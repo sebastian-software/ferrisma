@@ -28,6 +28,12 @@ pub enum ReadError {
     OutputSize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrictReadError {
+    Read(ReadError),
+    AlphaOrientationMismatch,
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageInfo {
     pub width: u32,
@@ -166,6 +172,38 @@ impl<'a> Decoder<'a> {
         max_pixels: u64,
         codec: Codec,
     ) -> Result<(Self, ImageInfo), ReadError> {
+        let (owner, result) = Self::parse_container(bytes, codec)?;
+        Self::finish_parse(owner, result, max_pixels)
+    }
+
+    /// Parse a still image and require the selected alpha auxiliary item to
+    /// share the primary item's rotation and mirroring properties.
+    pub fn parse_with_matching_alpha_orientation(
+        bytes: &'a [u8],
+        max_pixels: u64,
+        codec: Codec,
+    ) -> Result<(Self, ImageInfo), StrictReadError> {
+        let (owner, result) = Self::parse_container(bytes, codec).map_err(StrictReadError::Read)?;
+        // libavif accepts legacy missing associations and may already refuse
+        // certain explicit mismatches. Neither path has decoded pixels yet.
+        let alpha_orientation_mismatch = matches!(
+            result,
+            api::AVIF_RESULT_OK | api::AVIF_RESULT_NOT_IMPLEMENTED
+        ) && {
+            // SAFETY: Parse returned a supported status for this query. The
+            // owner exclusively holds the decoder and its input is still live.
+            unsafe { read::avif_decoder_has_mismatched_alpha_orientation(owner.raw.as_ptr()) }
+        };
+        if alpha_orientation_mismatch {
+            return Err(StrictReadError::AlphaOrientationMismatch);
+        }
+        Self::finish_parse(owner, result, max_pixels).map_err(StrictReadError::Read)
+    }
+
+    fn parse_container(
+        bytes: &'a [u8],
+        codec: Codec,
+    ) -> Result<(Self, api::avifResult), ReadError> {
         // SAFETY: The returned pointer is checked and guarded immediately.
         let raw =
             NonNull::new(unsafe { read::avifDecoderCreate() }).ok_or(ReadError::Allocation)?;
@@ -197,6 +235,14 @@ impl<'a> Decoder<'a> {
         }
         // SAFETY: The live decoder has a persistent memory reader.
         let result = unsafe { read::avifDecoderParse(owner.raw.as_ptr()) };
+        Ok((owner, result))
+    }
+
+    fn finish_parse(
+        owner: Self,
+        result: api::avifResult,
+        max_pixels: u64,
+    ) -> Result<(Self, ImageInfo), ReadError> {
         if result != api::AVIF_RESULT_OK {
             return Err(if result == api::AVIF_RESULT_OUT_OF_MEMORY {
                 ReadError::Allocation
@@ -264,7 +310,7 @@ impl<'a> Decoder<'a> {
         // SAFETY: Parse succeeded and owns the image until decoder destruction.
         let info = unsafe {
             let decoder = owner.raw.as_ref();
-            if decoder.codecChoice != codec.choice() || decoder.image.is_null() {
+            if decoder.codecChoice != owner.codec.choice() || decoder.image.is_null() {
                 return Err(ReadError::InvalidInput);
             }
             let image = &*decoder.image;

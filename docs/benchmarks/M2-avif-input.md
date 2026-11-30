@@ -180,14 +180,13 @@ All 43 fixtures agree under tolerances fixed in the script; the report is
 | Malformed (`alpha_noispe`, repeated `dimg`) | rejected (`MalformedInput`) |
 | FFmpeg/libdav1d, opaque untransformed items (advisory) | 8-bit max 1.49 codes; 10-bit max 3.95 codes; 12-bit max 15.8 codes (about 1 code at 8 bits), from FFmpeg's scaler |
 
-Two fixtures differ deliberately. `abc_color_irot_alpha_NOirot.avif` and
-`clop_irot_imor.avif` associate `irot` with the color item but not with the
-alpha item. libavif applies the color item's transforms to alpha for
-compatibility with files written by older libavif versions (its
-`AlphaIrotNoIrot` test), so Ferrisma rotates the alpha with the color.
-libheif leaves that alpha unrotated. Colors match; alpha differs. MIAF requires
-the same transformative properties on both items, so such files are
-nonconforming; Ferrisma follows libavif instead of failing closed.
+Two fixtures associate `irot` with the color item alone.
+In `abc_color_irot_alpha_NOirot.avif` and `clop_irot_imor.avif`,
+Ferrisma followed libavif's legacy behavior and rotated alpha with color.
+Libheif left alpha unrotated. Colors matched and alpha differed. MIAF
+requires the same transformative properties on both items. Ferrisma now
+refuses both files, as recorded in
+[ADR-0031](../adr/0031-workspace-libavif-input-experiment.md#amendment-log).
 
 The upright pixel check uses visible pixels only: where straight alpha is 0,
 the engine does not preserve color values (234 such pixels in
@@ -204,7 +203,9 @@ Also verified on this host:
 - Scoped tests pass with `avif-read`, `avif-read` + `avif-write` +
   `avif-own-write`, and `cli` (167 library tests and the CLI integration tests).
 
-Reproduce from the repository root (the tools must be on `PATH`):
+Reproduce the historical comparison from the repository root at
+`2b86d7c3`, which added the harness to the measured reader, with the
+tools on `PATH`:
 
 ```sh
 cargo build --release --features avif-read --example avif_reference_crosscheck

@@ -19,7 +19,7 @@
 //! as the source orientation and applied by the pipeline (ADR-0019).
 //! 10/12-bit input is emitted as normalized float samples.
 
-use ferrisma_avif_read::{Codec, Decoder, ReadError, Samples};
+use ferrisma_avif_read::{Codec, Decoder, ReadError, Samples, StrictReadError};
 
 use super::avif_meta::{MetaError, PrimaryProperties, SequenceColor, primary_properties};
 use crate::color::AlphaMode;
@@ -163,7 +163,13 @@ impl<'a> AvifSource<'a> {
             });
         }
         let (decoder, decoded_info) =
-            Decoder::parse_with(bytes, max_pixels, codec(avif_decoder)).map_err(bridge_error)?;
+            Decoder::parse_with_matching_alpha_orientation(bytes, max_pixels, codec(avif_decoder))
+                .map_err(|error| match error {
+                    StrictReadError::Read(error) => bridge_error(error),
+                    StrictReadError::AlphaOrientationMismatch => {
+                        Error::AvifAlphaOrientationMismatch
+                    }
+                })?;
         let coded_pixels = u64::from(decoded_info.sequence.max_width)
             .checked_mul(u64::from(decoded_info.sequence.max_height))
             .ok_or(Error::GeometryOverflow)?;

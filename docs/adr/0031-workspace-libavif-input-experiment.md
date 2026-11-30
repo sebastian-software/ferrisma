@@ -102,10 +102,7 @@ an AVIF feature needs another platform.
 
 ## Open questions
 
-- [Issue #205](https://github.com/sebastian-software/ferrisma/issues/205) tracks
-  whether to keep the current alpha orientation compatibility behavior as
-  policy or reject these nonconforming files. AVIF decode memory outside the
-  managed budget is tracked in #199.
+- AVIF decode memory outside the managed budget is tracked in #199.
 
 ## Amendment log
 
@@ -300,8 +297,29 @@ an AVIF feature needs another platform.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 
 - 2026-11-30 — The [supported matrix](../supported-matrix.md#avif-input-transforms-animation-channels-and-caps)
-  records the current behavior when the primary color item has a transform
-  missing from its alpha item. The pipeline applies the primary orientation
-  to both, following libavif's compatibility behavior. The two libavif
-  fixtures with missing alpha rotation are now checked through both AV1
-  backends. The policy question remains in #205.
+  recorded the then-current behavior when the primary color item had a
+  transform missing from its alpha item. The pipeline applied the primary
+  orientation to both, following libavif's compatibility behavior. The two
+  libavif fixtures with missing alpha rotation were checked through both AV1
+  backends.
+
+- 2026-11-30 — **Refuse mismatched alpha orientation**
+  ([#205](https://github.com/sebastian-software/ferrisma/issues/205)).
+  Ferrisma requires the selected alpha auxiliary item and the primary color
+  item to agree on `irot` and `imir` presence, values and order. The
+  still-image reader checks the container before decoding pixels. The
+  engine reports `UnsupportedInput` with `GeometricTransform`, following
+  [ADR-0042](0042-no-silent-loss-refuse-or-report.md) and
+  [ADR-0043](0043-formats-behave-alike.md). Dav1d and libaom use the same
+  check. Images with matching rotation, matching mirroring or no orientation
+  properties on either item retain their existing pixels. Grid alpha
+  assembled from auxiliary tiles shares the primary grid's orientation.
+
+  [Libavif through 1.3.0 could write files without these associations on alpha](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/src/read.c#L6034-L6075).
+  Its reader accepts such files for backward compatibility. On the two
+  legacy fixtures in the [recorded libheif cross-check](../benchmarks/M2-avif-input.md#independent-reader-cross-check-2026-11-12),
+  libavif applied the color rotation to alpha and libheif left alpha
+  unrotated. Ferrisma previously accepted these inputs with libavif's
+  behavior. Callers handling existing files may now receive a refusal
+  where those files were previously decoded. The underlying libavif port
+  retains its compatibility behavior for callers of its existing entry points.

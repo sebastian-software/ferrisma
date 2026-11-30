@@ -1502,6 +1502,8 @@ impl From<Error> for ProcessingError {
             | Error::ChromaPhaseRequiresResampling => Kind::UnsupportedInput,
             Error::UnsupportedAnimation => Kind::UnsupportedInput,
             Error::UnsupportedImageTransform => Kind::UnsupportedInput,
+            #[cfg(feature = "avif-read")]
+            Error::AvifAlphaOrientationMismatch => Kind::UnsupportedInput,
             Error::UnsupportedColorEncoding | Error::HdrTransfer => Kind::UnsupportedColor,
             #[cfg(feature = "icc")]
             Error::CicpBesideIcc(_) | Error::RenderedIccMissing | Error::IccColorSpaceMismatch => {
@@ -1545,6 +1547,8 @@ impl From<Error> for ProcessingError {
             Error::UnsupportedLayout => Some(RefusalReason::UnsupportedLayout),
             Error::UnsupportedAlphaMode => Some(RefusalReason::AlphaAssociation),
             Error::UnsupportedImageTransform => Some(RefusalReason::GeometricTransform),
+            #[cfg(feature = "avif-read")]
+            Error::AvifAlphaOrientationMismatch => Some(RefusalReason::GeometricTransform),
             // `UnsupportedColorEncoding` and `UnsupportedCodecLayout` remain
             // for profile, transform and wrapper failures without a
             // documented class; the engine-internal pixel-operation errors

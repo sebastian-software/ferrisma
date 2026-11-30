@@ -1,6 +1,77 @@
 // Handwritten consumer seam included after the generated read translation.
 // The generated read.rs bytes and their provenance hashes remain unchanged.
 
+/// Check the primary item against its selected alpha auxiliary image item.
+///
+/// # Safety
+/// `decoder` must be a live, exclusively accessed decoder after
+/// `avifDecoderParse` returned OK or NOT_IMPLEMENTED for a primary-item
+/// color and alpha request. The parser owns the initialized metadata and
+/// item properties for the duration of this call.
+pub unsafe fn avif_decoder_has_mismatched_alpha_orientation(decoder: *mut avifDecoder) -> bool {
+    // SAFETY: The caller owns the live decoder. Parse can return before
+    // allocating data or metadata, so check both before following pointers.
+    let Some(meta) = (unsafe { (*decoder).data.as_ref().map(|data| data.meta) })
+        .filter(|meta| !meta.is_null())
+    else {
+        return false;
+    };
+    // SAFETY: The parsed metadata owns the initialized item array. The
+    // generated selector borrows it for the duration of this call.
+    let color = unsafe { avifMetaFindColorItem(meta) };
+    if color.is_null() {
+        return false;
+    }
+
+    // Follow the same order and selection as avifMetaFindAlphaItem for alpha
+    // associated with the primary item. Synthetic grid alpha has no separate
+    // item orientation to compare.
+    // SAFETY: The nonnull color item implies a populated parser-owned array
+    // of live items. The decoder is exclusively held and no call mutates
+    // or reallocates that array.
+    unsafe {
+        let items = &(*meta).items;
+        let items = std::slice::from_raw_parts(items.item, items.count as usize);
+        for &item in items {
+            if avifDecoderItemShouldBeSkipped(item) == 0
+                && avifDecoderItemIsAlphaAux(item, (*color).id) != 0
+            {
+                return !item_orientation(&(*color).properties)
+                    .eq(item_orientation(&(*item).properties));
+            }
+        }
+    }
+    false
+}
+
+#[derive(PartialEq, Eq)]
+enum ItemOrientation {
+    Rotation(u8),
+    Mirror(u8),
+}
+
+/// Compare orientation properties in the order they are associated.
+unsafe fn item_orientation(
+    properties: &avifPropertyArray,
+) -> impl Iterator<Item = ItemOrientation> + '_ {
+    let properties = if properties.count == 0 {
+        &[]
+    } else {
+        // SAFETY: The selected item owns the initialized property array.
+        // The nonempty allocation stays live and immutable during iteration.
+        unsafe { std::slice::from_raw_parts(properties.prop, properties.count as usize) }
+    };
+    properties.iter().filter_map(|prop| {
+        // SAFETY: The parser initializes the union variant for each known
+        // box. Unknown opaque boxes do not carry either of these variants.
+        match (&prop.type_0, prop.isOpaque) {
+            (b"irot", 0) => Some(ItemOrientation::Rotation(unsafe { prop.u.irot.angle })),
+            (b"imir", 0) => Some(ItemOrientation::Mirror(unsafe { prop.u.imir.axis })),
+            _ => None,
+        }
+    })
+}
+
 /// Return each parsed primary color tile's coded AV1 sequence header.
 /// This only prepares compressed samples; it does not decode image pixels.
 ///
