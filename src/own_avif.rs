@@ -112,7 +112,7 @@ impl EncoderBackend for LibavifBackend {
                 writer::Frame::new(config).map_err(map_error)?,
             )
         };
-        Ok(Box::new(Frame {
+        Ok(Box::new(AvifRowEncoder {
             frame,
             bytes,
             max_output_bytes: request.max_output_bytes,
@@ -120,12 +120,12 @@ impl EncoderBackend for LibavifBackend {
     }
 }
 
-struct Frame {
+struct AvifRowEncoder {
     frame: writer::Frame,
     bytes: usize,
     max_output_bytes: usize,
 }
-impl RowEncoder for Frame {
+impl RowEncoder for AvifRowEncoder {
     fn write_row(&mut self, y: u32, rgba: &[u8]) -> Result<(), EncodeError> {
         self.frame.write_row(y, rgba).map_err(map_error)
     }
