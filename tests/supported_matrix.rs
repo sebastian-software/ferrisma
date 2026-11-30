@@ -585,14 +585,28 @@ fn avif_clean_aperture_is_rejected() {
             Some(RefusalReason::GeometricTransform),
         );
     }
-    // The same file with `clap` and `imir` renamed to unknown non-essential
-    // properties (libavif's own fixture) keeps only `irot` and is accepted.
-    transcode(
-        &avif("clop_irot_imor.avif"),
-        ImageFormat::Avif,
-        &options(OutputFormat::WebP, ASSUME),
-    )
-    .unwrap();
+}
+
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_mismatched_alpha_orientation_is_rejected() {
+    use ferrisma::pipeline::AvifDecoder;
+
+    for name in ["abc_color_irot_alpha_NOirot.avif", "clop_irot_imor.avif"] {
+        let bytes = avif(name);
+        for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+            refused(
+                transcode(
+                    &bytes,
+                    ImageFormat::Avif,
+                    &options(OutputFormat::WebP, ASSUME).with_avif_decoder(decoder),
+                ),
+                ProcessingErrorKind::UnsupportedInput,
+                "AVIF alpha orientation does not match the primary color image",
+                Some(RefusalReason::GeometricTransform),
+            );
+        }
+    }
 }
 
 #[cfg(feature = "avif-read")]

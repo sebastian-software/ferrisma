@@ -775,8 +775,148 @@ fn avif_irot_imir_match_libheif() {
 }
 
 #[cfg(feature = "avif-read")]
+fn avif_orientation_fixture(name: &str) -> Vec<u8> {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("codecs/libavif-rs/upstream/libavif/tests/data");
+    std::fs::read(fixtures.join(name)).unwrap()
+}
+
+#[cfg(feature = "avif-read")]
+fn avif_with_mirror_property(mut bytes: Vec<u8>) -> Vec<u8> {
+    // Both boxes have one byte of payload. The quarter turn's value 1
+    // becomes a left-right mirror.
+    let tag = bytes.windows(4).position(|bytes| bytes == b"irot").unwrap();
+    assert_eq!(bytes[tag + 4], 1);
+    bytes[tag..tag + 4].copy_from_slice(b"imir");
+    bytes
+}
+
+#[cfg(feature = "avif-read")]
 #[test]
-fn avif_missing_alpha_rotation_keeps_alpha_aligned_with_color() {
+fn avif_mismatched_alpha_orientation_fails_before_pixel_decode() {
+    use crate::codecs::avif::AvifSource;
+    use crate::error::Error;
+    use crate::pipeline::AvifDecoder;
+
+    let missing_rotation = avif_orientation_fixture("abc_color_irot_alpha_NOirot.avif");
+    let missing_rotation_with_unknown_properties = avif_orientation_fixture("clop_irot_imor.avif");
+    let missing_mirror = avif_with_mirror_property(missing_rotation.clone());
+
+    // Transfer the final color association (irot) to alpha in ipma, keeping
+    // both items and their payloads intact. Upstream refuses this explicit
+    // mismatch too, and Ferrisma should still give the specific diagnostic.
+    let mut alpha_only_rotation = missing_rotation.clone();
+    let entries = alpha_only_rotation
+        .windows(4)
+        .position(|bytes| bytes == b"ipma")
+        .unwrap()
+        + 12;
+    let associations = &mut alpha_only_rotation[entries..entries + 15];
+    assert_eq!(
+        associations,
+        &[0, 1, 5, 1, 2, 0x83, 4, 0x85, 0, 2, 4, 1, 6, 0x87, 8]
+    );
+    associations[7..].rotate_left(1);
+    associations[2] -= 1;
+    associations[9] += 1;
+
+    for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+        for bytes in [
+            &missing_rotation,
+            &missing_rotation_with_unknown_properties,
+            &missing_mirror,
+            &alpha_only_rotation,
+        ] {
+            assert!(
+                matches!(
+                    AvifSource::new_bounded(bytes, 512 * 256, decoder),
+                    Err(Error::AvifAlphaOrientationMismatch)
+                ),
+                "{decoder:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_unequal_alpha_orientation_values_and_order_are_rejected() {
+    use crate::codecs::avif::AvifSource;
+    use crate::error::Error;
+    use crate::pipeline::AvifDecoder;
+
+    fn with_transforms(
+        primary_tag: [u8; 4],
+        second_tag: [u8; 4],
+        second_value: u8,
+        associations: &[u8; 17],
+    ) -> Vec<u8> {
+        let mut bytes = avif_orientation_fixture("clop_irot_imor.avif");
+        for (old, tag, value) in [
+            (b"irot", primary_tag, 1),
+            (b"imor", second_tag, second_value),
+        ] {
+            let at = bytes.windows(4).position(|bytes| bytes == old).unwrap();
+            assert_eq!(bytes[at + 4], 1);
+            bytes[at..at + 4].copy_from_slice(&tag);
+            bytes[at + 4] = value;
+        }
+        let at = bytes.windows(4).position(|bytes| bytes == b"ipma").unwrap() + 12;
+        let entries = &mut bytes[at..at + associations.len()];
+        assert_eq!(
+            entries,
+            &[
+                0, 1, 7, 1, 2, 0x83, 4, 5, 0x86, 7, 0, 2, 4, 1, 8, 0x89, 0x0a
+            ]
+        );
+        entries.copy_from_slice(associations);
+        bytes
+    }
+
+    // Both items carry one property of the same type. Color uses index 6,
+    // and alpha uses the rewritten index 7.
+    let separate_properties = [
+        0, 1, 6, 1, 2, 0x83, 4, 5, 0x86, 0, 2, 5, 1, 8, 0x89, 0x0a, 0x87,
+    ];
+    // Both items carry the same rotation and mirror. Drop the redundant
+    // colr and the unknown clop associations to fit both transforms in the
+    // existing ipma box while retaining its size and the data offsets.
+    let ordered = [
+        0, 1, 5, 1, 2, 0x83, 0x86, 0x87, 0, 2, 6, 1, 8, 0x89, 0x0a, 0x86, 0x87,
+    ];
+    let mut reversed = ordered;
+    reversed.swap(15, 16);
+
+    for (matching, mismatched) in [
+        (
+            with_transforms(*b"irot", *b"irot", 1, &separate_properties),
+            with_transforms(*b"irot", *b"irot", 2, &separate_properties),
+        ),
+        (
+            with_transforms(*b"imir", *b"imir", 1, &separate_properties),
+            with_transforms(*b"imir", *b"imir", 0, &separate_properties),
+        ),
+        (
+            with_transforms(*b"irot", *b"imir", 1, &ordered),
+            with_transforms(*b"irot", *b"imir", 1, &reversed),
+        ),
+    ] {
+        for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+            assert!(AvifSource::new_bounded(&matching, 512 * 256, decoder).is_ok());
+            assert!(
+                matches!(
+                    AvifSource::new_bounded(&mismatched, 512 * 256, decoder),
+                    Err(Error::AvifAlphaOrientationMismatch)
+                ),
+                "{decoder:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_matching_alpha_orientation_is_applied_to_pixels() {
     use crate::codecs::avif::AvifSource;
     use crate::pipeline::AvifDecoder;
 
@@ -811,32 +951,41 @@ fn avif_missing_alpha_rotation_keeps_alpha_aligned_with_color() {
         AvifSource::new_bounded(bytes, 512 * 256, decoder).unwrap()
     }
 
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("codecs/libavif-rs/upstream/libavif/tests/data");
-    let read = |name| std::fs::read(fixtures.join(name)).unwrap();
-    let conforming = read("abc_color_irot_alpha_irot.avif");
-    let missing = read("abc_color_irot_alpha_NOirot.avif");
-    let unknown = read("clop_irot_imor.avif");
+    let matching_rotation = avif_orientation_fixture("abc_color_irot_alpha_irot.avif");
+    let matching_mirror = avif_with_mirror_property(matching_rotation.clone());
+    let no_orientation = avif_orientation_fixture("color_grid_alpha_nogrid.avif");
 
     for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
         let upright = |bytes| alpha(OrientedSource::new(Box::new(open(bytes, decoder))).unwrap());
-        // libavif's AlphaIrotNoIrot fixture pair differs in the alpha item's
-        // irot association. Both produce the same upright alpha plane.
-        assert_eq!(upright(&missing), upright(&conforming), "{decoder:?}");
+        assert_eq!(
+            upright(&no_orientation),
+            alpha(open(&no_orientation, decoder))
+        );
 
-        for bytes in [&missing, &unknown] {
+        for (bytes, rotated) in [(&matching_rotation, true), (&matching_mirror, false)] {
             let (stored_size, stored) = alpha(open(bytes, decoder));
             let (display_size, display) = upright(bytes);
-            assert_eq!(display_size.width, stored_size.height);
-            assert_eq!(display_size.height, stored_size.width);
+            assert_eq!(
+                (display_size.width, display_size.height),
+                if rotated {
+                    (stored_size.height, stored_size.width)
+                } else {
+                    (stored_size.width, stored_size.height)
+                }
+            );
             assert!(stored.iter().any(|&value| value != stored[0]));
 
-            // Both fixtures signal one anticlockwise quarter turn on color.
-            // Compare every alpha sample against that coordinate mapping.
+            // Compare every sample after the anticlockwise quarter turn or
+            // left-right mirror signaled by both items.
             for y in 0..stored_size.height {
                 for x in 0..stored_size.width {
                     let from = (y * stored_size.width + x) as usize;
-                    let to = ((stored_size.width - 1 - x) * display_size.width + y) as usize;
+                    let flipped_x = stored_size.width - 1 - x;
+                    let to = if rotated {
+                        flipped_x * display_size.width + y
+                    } else {
+                        y * display_size.width + flipped_x
+                    } as usize;
                     assert_eq!(display[to], stored[from], "{decoder:?} at ({x}, {y})");
                 }
             }

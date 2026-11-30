@@ -75,6 +75,8 @@ pub(crate) enum Error {
         allow(dead_code, reason = "constructed only by codec adapters")
     )]
     UnsupportedImageTransform,
+    #[cfg(feature = "avif-read")]
+    AvifAlphaOrientationMismatch,
     #[cfg_attr(
         not(any(feature = "webp-write", feature = "jpeg-xl-write")),
         allow(dead_code)
@@ -235,6 +237,10 @@ impl fmt::Display for Error {
                 f,
                 "orientation, mirroring or clean-aperture transforms are not supported yet"
             ),
+            #[cfg(feature = "avif-read")]
+            Self::AvifAlphaOrientationMismatch => {
+                f.write_str("AVIF alpha orientation does not match the primary color image")
+            }
             Self::InvalidAlphaValue => {
                 write!(f, "straight alpha must be finite and between zero and one")
             }

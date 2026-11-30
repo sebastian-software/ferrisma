@@ -180,14 +180,13 @@ All 43 fixtures agree under tolerances fixed in the script; the report is
 | Malformed (`alpha_noispe`, repeated `dimg`) | rejected (`MalformedInput`) |
 | FFmpeg/libdav1d, opaque untransformed items (advisory) | 8-bit max 1.49 codes; 10-bit max 3.95 codes; 12-bit max 15.8 codes (about 1 code at 8 bits), from FFmpeg's scaler |
 
-Two fixtures differ deliberately. `abc_color_irot_alpha_NOirot.avif` and
-`clop_irot_imor.avif` associate `irot` with the color item but not with the
-alpha item. libavif applies the color item's transforms to alpha for
-compatibility with files written by older libavif versions (its
-`AlphaIrotNoIrot` test), so Ferrisma rotates the alpha with the color.
-libheif leaves that alpha unrotated. Colors match; alpha differs. MIAF requires
-the same transformative properties on both items, so such files are
-nonconforming; Ferrisma follows libavif instead of failing closed.
+Two fixtures associate `irot` with the color item alone.
+In `abc_color_irot_alpha_NOirot.avif` and `clop_irot_imor.avif`,
+Ferrisma followed libavif's legacy behavior and rotated alpha with color.
+Libheif left alpha unrotated. Colors matched and alpha differed. MIAF
+requires the same transformative properties on both items. Ferrisma now
+refuses both files, as recorded in
+[ADR-0031](../adr/0031-workspace-libavif-input-experiment.md#amendment-log).
 
 The upright pixel check uses visible pixels only: where straight alpha is 0,
 the engine does not preserve color values (234 such pixels in
@@ -204,7 +203,20 @@ Also verified on this host:
 - Scoped tests pass with `avif-read`, `avif-read` + `avif-write` +
   `avif-own-write`, and `cli` (167 library tests and the CLI integration tests).
 
-Reproduce from the repository root (the tools must be on `PATH`):
+Run the comparison from the repository root with the tools on `PATH`.
+Use revision `2b86d7c3` to reproduce the historical result. The current
+verifier checks that the two legacy files decode through the standalone
+libavif reader and libheif and that the engine refuses them with
+`GeometricTransform` before emitting rows.
+
+The current engine also reads the 8-bit monochrome fox, which the
+historical engine refused. FFmpeg/libdav1d supplies the native luma.
+The verifier requires every engine and standalone reader RGB channel to
+equal that luma after expanding the signaled 16–235 range to 0–255.
+Libheif 1.23.7 writes the same native luma codes into RGB without range
+expansion. The report retains the resulting direct RGB difference
+(20 codes maximum and 9.4428 mean in the check on 2026-11-30)
+and checks that alpha stays opaque.
 
 ```sh
 cargo build --release --features avif-read --example avif_reference_crosscheck
