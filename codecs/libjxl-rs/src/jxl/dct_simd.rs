@@ -396,12 +396,15 @@ macro_rules! recursive_size {
         }
     };
 }
-// Levels up to 32 points inline into their callers, as the original's
-// templates do and as the scalar translation (dct.rs) does; larger levels are
-// left to the compiler (code size); on x86-64 each of those runs in the
-// target's attribute context (`level_method!`).
+// Cut the forced-inline tree at 16 points on x86-64 to limit spill space
+// in unoptimized builds. The compiler can still inline that level in an
+// optimized build, and the level retains the AVX2 attribute context when
+// out of line. Levels above 32 points use the same boundary for code size.
 recursive_size!(Size4, 4, Size2, always);
 recursive_size!(Size8, 8, Size4, always);
+#[cfg(target_arch = "x86_64")]
+recursive_size!(Size16, 16, Size8, root);
+#[cfg(not(target_arch = "x86_64"))]
 recursive_size!(Size16, 16, Size8, always);
 recursive_size!(Size32, 32, Size16, always);
 recursive_size!(Size64, 64, Size32, root);
