@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** The unimplemented `webp-read` target in [0018](0018-optional-codec-and-cms-dependencies.md); no prior implemented behavior
 - **Related:** [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [WebP port plan](../research/2026-11-05-libwebp-port-plan.md)
 
@@ -16,7 +16,7 @@ Add optional `webp-read` and enable it in the CLI. `ImageFormat::WebP` binds a p
 
 The source emits unsigned 8-bit RGB or straight-alpha RGBA using the port's non-premultiplied modes. Its ICC, if present, describes those emitted RGB samples; no CICP is invented from the coded YUV matrix. Without ICC, the output color is unspecified and the existing explicit `--assume-srgb` policy applies. EXIF orientation is reported to the source-side wrapper, so public crops use upright coordinates. Malformed EXIF and unsupported orientation values fail closed.
 
-The adapter requests a decoder crop into an engine-budgeted buffer. Lossless crops expand odd origins to the preceding even coordinate, then slice away the extra row or column. For lossy RGB, a differential test found that cropping at the requested top or horizontal edges changes rendered pixels relative to a full decode. The adapter therefore requests full width from the top through the requested bottom plus up to eight filter-context rows, then slices the requested region. `Config::output_size` validates the expanded request before allocation. The source lends each requested row to the sink; cancellation stops subsequent delivery. Lossy input reports `CodecRegionRequest` only because it can avoid rows below that expanded bottom; it saves no top or horizontal work. Lossless input reports `FullFrameFallback` because its internal decoder builds a full ARGB image. A caller-owned buffer equal to the entire frame is counted as a known full-frame buffer; both paths report unbounded opaque codec memory. The budget covers the decoded output buffer, including expansion, but not libwebp scratch or its lossless full-frame allocation.
+The adapter requests a decoder crop into an engine-budgeted buffer. Lossless crops expand odd origins to the preceding even coordinate. Lossy output keeps the full width and up to eight rows after the requested bottom for filtering and fancy chroma upsampling. For opaque VP8, the output starts eight rows before the requested top, rounded down to a macroblock boundary and clamped to the image. This keeps the leading context out of the delivered crop and avoids retaining the earlier RGB rows. VP8 with alpha keeps the output origin at the top because libwebp's paletted alpha filtering uses the crop origin to decide which rows to reconstruct. `Config::output_size` validates the expanded request before allocation. The source lends each requested row to the sink; cancellation stops subsequent delivery. Lossy input reports `CodecRegionRequest` because it can avoid rows below the expanded bottom. It still reconstructs full-width rows from the top. Lossless input reports `FullFrameFallback` because its internal decoder builds a full ARGB image. A caller-owned buffer equal to the entire frame is counted as a known full-frame buffer. The budget covers the decoded output buffer, including expansion. Libwebp's scratch and lossless full-frame allocation remain outside it.
 
 ## Consequences
 
@@ -42,12 +42,14 @@ Review if the port changes crop memory or row-work behavior, its color conversio
 
 ## Open questions
 
-- A row-callback decode that keeps only the requested rows is not implemented; incremental compressed-input streaming is not decided (review trigger above).
+- [Issue #198](https://github.com/sebastian-software/ferrisma/issues/198) tracks whether a row callback can shrink the buffer further, including for VP8 with alpha. Incremental compressed-input streaming is also open.
 
 ## Amendment log
 
 - 2026-11-11 — Adopted still-image input through the safe, local `libwebp-rs` API under the existing private source contract; retained explicit color, orientation, budget and opaque-memory gates.
 - 2026-11-12 — Recorded the measured row work of lossy and lossless crops (issue #19).
+- 2026-11-30 — Bound the managed RGB output for low opaque VP8 crops with the
+  existing libwebp crop API. See [the measurement](#2026-11-30-opaque-vp8-crop-memory-198).
 
 
 ## 2026-11-12: measured crop row work
@@ -119,3 +121,45 @@ Results (**indicative; loaded host**, Apple M1 Ultra, `arm64`, 20 cores, load av
 | 24 Mpx (`6000×4000` → `1600×1067`) | baseline (`1d26db83`, auto) | 173.85 ms (172.29 ms) | 239.26 ms | 101.66 MiB (103.27 MiB) | 106.07 MiB | `85b41be8f93e35ef…` |
 | 24 Mpx (`6000×4000` → `1600×1067`) | candidate (auto) | 110.35 ms (108.82 ms) | 175.19 ms | 102.08 MiB (104.50 MiB) | 105.74 MiB | `85b41be8f93e35ef…` |
 | 24 Mpx (`6000×4000` → `1600×1067`) | candidate (`--transform-threads=1`) | 172.75 ms (171.69 ms) | 353.88 ms | 92.03 MiB (93.00 MiB) | 98.08 MiB | `85b41be8f93e35ef…` |
+
+## 2026-11-30: opaque VP8 crop memory (#198)
+
+Measured on macOS ARM64 with Rust 1.100.0-nightly (`5a2be9f5f`). Build the CLI
+subset from the baseline `68b07997` and the candidate with the same release
+command used above. Generate the 6000×4000 quality-80 WebP from the committed
+dog photograph using the baseline binary and `--transform-threads=1`. Keep
+the VP8 payload, remove the embedded ICC, and add TIFF orientation 6 in the
+WebP EXIF chunk. For example, with `webpmux`:
+
+```sh
+python3 -c 'from pathlib import Path; Path("/tmp/orientation6.exif").write_bytes(bytes.fromhex("49492a0008000000010012010300010000000600000000000000"))'
+webpmux -strip icc /tmp/dog-6000x4000-q80.webp -o /tmp/dog-6000x4000-untagged.webp
+webpmux -set exif /tmp/orientation6.exif /tmp/dog-6000x4000-untagged.webp -o /tmp/dog-6000x4000-o6.webp
+```
+
+Run each binary with the 2000×1500 upright crop, then compare the encoded
+lossless files:
+
+```sh
+for version in baseline candidate; do
+  "/tmp/$version" /tmp/dog-6000x4000-o6.webp "/tmp/$version-output.webp" 1000 750 \
+    --crop=1000,1000,2000,1500 --assume-srgb --webp-lossless \
+    --budget-mb=512 --transform-threads=1
+done
+cmp /tmp/baseline-output.webp /tmp/candidate-output.webp
+```
+
+| Observation | Baseline | Candidate |
+| --- | ---: | ---: |
+| Codec output in stored coordinates | 6000×3008 at (0, 0) | 6000×2016 at (0, 992) |
+| Managed decoder RGB bytes | 54,144,000 | 36,288,000 |
+| Peak engine-managed bytes | 74,886,112 | 57,030,112 |
+| Lower bound on reconstructed pixels | 18,048,000 | 18,048,000 |
+| Lower bound on entropy rows | 3,008 | 3,008 |
+
+The 736,976-byte lossless outputs were byte-identical with SHA-256
+`635a09d3170bf255e5b6f20e14b3f9f1143a8be96479ab3edfa1a93fd2fbbe25`.
+The candidate produced the same output with `--budget-mb=60`. The baseline
+reported `ResourceExhausted` with that budget. The focused adapter test also
+checks exact samples against a full decode with no filter, the simple filter,
+and the strong filter on one and two decoder threads.
