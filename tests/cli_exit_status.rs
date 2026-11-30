@@ -300,7 +300,7 @@ fn refuses_dangling_symlinks_and_unwritable_destinations() {
             text(&result.stderr)
                 .starts_with(&format!("error: cannot write {}: ", destination.display()))
         );
-        assert!(result.stdout.is_empty());
+        assert_eq!(result.stdout.as_slice(), b"");
     };
     refuse(&link);
     assert!(!directory.join("missing.webp").exists());
