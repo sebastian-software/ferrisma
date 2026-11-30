@@ -56,6 +56,18 @@ a second line such as
 kind and refusal reason for scripts. See the
 [compatibility guide](compatibility.md#cli-units-and-exit-status).
 
+The CLI in this checkout stages the converted image beside the destination,
+synchronizes it, and renames it into place. A failed write, sync, or rename
+preserves the previous destination. An existing regular file can be
+overwritten, including when it is also the input. If the destination is a
+symbolic link, the CLI replaces the resolved regular file and keeps the link.
+It refuses dangling links, unwritable files, and nonregular targets.
+Replacement requires write access to the target file and its directory.
+On Unix, new files use the process umask and replacements carry over the
+previous file's ordinary permission bits. Ownership, access control lists,
+and other metadata come from new file creation. Other hard links continue
+to refer to the prior file.
+
 The `cli` feature enables JPEG, still WebP, JPEG XL and AVIF input, AVIF and
 still WebP output, and ICC support. The AVIF encoder is the workspace
 libavif/AOM writer (`avif-write`; `AvifOptions` in Rust, `--avif-*` on
