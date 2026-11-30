@@ -846,8 +846,8 @@ fn avif_unequal_alpha_orientation_values_and_order_are_rejected() {
     use crate::pipeline::AvifDecoder;
 
     fn with_transforms(
-        primary_tag: &[u8; 4],
-        second_tag: &[u8; 4],
+        primary_tag: [u8; 4],
+        second_tag: [u8; 4],
         second_value: u8,
         associations: &[u8; 17],
     ) -> Vec<u8> {
@@ -858,7 +858,7 @@ fn avif_unequal_alpha_orientation_values_and_order_are_rejected() {
         ] {
             let at = bytes.windows(4).position(|bytes| bytes == old).unwrap();
             assert_eq!(bytes[at + 4], 1);
-            bytes[at..at + 4].copy_from_slice(tag);
+            bytes[at..at + 4].copy_from_slice(&tag);
             bytes[at + 4] = value;
         }
         let at = bytes.windows(4).position(|bytes| bytes == b"ipma").unwrap() + 12;
@@ -889,16 +889,16 @@ fn avif_unequal_alpha_orientation_values_and_order_are_rejected() {
 
     for (matching, mismatched) in [
         (
-            with_transforms(b"irot", b"irot", 1, &separate_properties),
-            with_transforms(b"irot", b"irot", 2, &separate_properties),
+            with_transforms(*b"irot", *b"irot", 1, &separate_properties),
+            with_transforms(*b"irot", *b"irot", 2, &separate_properties),
         ),
         (
-            with_transforms(b"imir", b"imir", 1, &separate_properties),
-            with_transforms(b"imir", b"imir", 0, &separate_properties),
+            with_transforms(*b"imir", *b"imir", 1, &separate_properties),
+            with_transforms(*b"imir", *b"imir", 0, &separate_properties),
         ),
         (
-            with_transforms(b"irot", b"imir", 1, &ordered),
-            with_transforms(b"irot", b"imir", 1, &reversed),
+            with_transforms(*b"irot", *b"imir", 1, &ordered),
+            with_transforms(*b"irot", *b"imir", 1, &reversed),
         ),
     ] {
         for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
