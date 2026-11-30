@@ -209,6 +209,15 @@ verifier checks that the two legacy files decode through the standalone
 libavif reader and libheif and that the engine refuses them with
 `GeometricTransform` before emitting rows.
 
+The current engine also reads the 8-bit monochrome fox, which the
+historical engine refused. FFmpeg/libdav1d supplies the native luma.
+The verifier requires every engine and standalone reader RGB channel to
+equal that luma after expanding the signaled 16–235 range to 0–255.
+Libheif 1.23.7 writes the same native luma codes into RGB without range
+expansion. The report retains the resulting direct RGB difference
+(20 codes maximum and 9.4428 mean in the check on 2026-11-30)
+and checks that alpha stays opaque.
+
 ```sh
 cargo build --release --features avif-read --example avif_reference_crosscheck
 python3 -I scripts/avif_reference_crosscheck.py --output target/avif-crosscheck.json

@@ -33,6 +33,7 @@ LIBAVIF = ROOT / 'codecs/libavif-rs/upstream/libavif'
 ANDROID = LIBAVIF / 'android_jni/avifandroidjni/src/androidTest/assets/avif'
 DATA = LIBAVIF / 'tests/data'
 ORIENTATION = ROOT / 'tests/fixtures/orientation'
+LIMITED_MONOCHROME = ANDROID / 'fox.profile0.8bpc.yuv420.monochrome.avif'
 
 LEGACY_ALPHA_REFUSAL = 'UnsupportedInput/GeometricTransform'
 
@@ -73,7 +74,7 @@ FIXTURES = [
     (ANDROID / 'fox.profile2.12bpc.yuv420.avif', 'ok', '12-bit 4:2:0'),
     (ANDROID / 'fox.profile2.12bpc.yuv422.avif', 'ok', '12-bit 4:2:2'),
     (ANDROID / 'fox.profile2.12bpc.yuv444.avif', 'ok', '12-bit 4:4:4'),
-    (ANDROID / 'fox.profile0.8bpc.yuv420.monochrome.avif', 'ok', 'monochrome expanded to RGB'),
+    (LIMITED_MONOCHROME, 'ok', 'limited-range monochrome expanded to RGB'),
     (ANDROID / 'blue-and-magenta-crop.avif', 'UnsupportedInput', 'clap rejection'),
 ] + [(ORIENTATION / f'avif-{n}.avif', 'any', f'irot/imir orientation {n}') for n in range(1, 9)]
 
@@ -164,6 +165,53 @@ def ffmpeg_rgb16(path, width, height):
     if out.returncode != 0 or len(data) != width * height * 6:
         return None
     return [int.from_bytes(data[i:i + 2], 'little') for i in range(0, len(data), 2)]
+
+
+def check_limited_monochrome(path, prefix, wrapper, probe, rows, heif_pixels, result):
+    """Verify 8-bit RGB against native AV1 luma after its signaled range conversion."""
+    if (probe.get('codec_name'), probe.get('pix_fmt'), probe.get('color_range')) != ('av1', 'gray', 'tv'):
+        return [f'expected an 8-bit limited-range AV1 luma plane: {probe}']
+    if (wrapper.get('decode') != 'ok' or wrapper['depth'] != 8 or wrapper['alpha']
+            or not wrapper['sequence']['monochrome'] or wrapper['sequence']['cicp'][3] != 0):
+        return [f'expected the wrapper to decode limited-range monochrome: {wrapper}']
+    if (wrapper['width'], wrapper['height']) != (probe.get('width'), probe.get('height')):
+        return ['wrapper dimensions differ from the native FFmpeg/libdav1d luma plane']
+    count = wrapper['width'] * wrapper['height']
+    native = run(['ffmpeg', '-v', 'error', '-c:v', 'libdav1d', '-i', path,
+                  '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+    if native.returncode != 0 or len(native.stdout) != count:
+        return [f'failed to read the native FFmpeg/libdav1d luma plane ({len(native.stdout)} bytes)']
+    native_luma = native.stdout
+    expand = bytes(max(0, min(255, ((y - 16) * 255 + 109) // 219)) for y in range(256))
+    full_luma = native_luma.translate(expand)
+    wrapper_rgb = Path(f'{prefix}.wrapper.raw').read_bytes()
+
+    def heif_rgb_matches(luma):
+        return len(heif_pixels) == count * 4 and all(
+            all(sample == value * 257 for sample, value in zip(heif_pixels[c::4], luma))
+            for c in range(3)
+        )
+
+    if heif_rgb_matches(native_luma):
+        heif_range = 'limited'
+    elif heif_rgb_matches(full_luma):
+        heif_range = 'full'
+    else:
+        heif_range = None
+
+    checks = {
+        'engine RGB equals expanded luma': all(rows[c::4] == full_luma for c in range(3)),
+        'wrapper RGB equals expanded luma': all(wrapper_rgb[c::3] == full_luma for c in range(3)),
+        'engine and libheif alpha are opaque': rows[3::4] == b'\xff' * count
+        and len(heif_pixels) == count * 4 and all(alpha == 65535 for alpha in heif_pixels[3::4]),
+        'libheif RGB equals native or expanded luma': heif_range is not None,
+    }
+    result['monochrome_range'] = dict(source='FFmpeg/libdav1d native 8-bit limited-range luma',
+                                      libheif_rgb_range=heif_range, checks=checks)
+    if heif_range == 'limited':
+        result['notes'].append('libheif RGB retains the limited-range luma codes')
+    return [f'limited-range monochrome check failed: {check}' for check, passed in checks.items()
+            if not passed]
 
 
 def diff(a, b, scale_a, scale_b, channels, select, visible=False):
@@ -263,6 +311,7 @@ def check(binary, path, expected, purpose, work):
         heif_pixels, error = heif_rgba16(path, work, heif)
         if heif_pixels is None:
             notes.append(f'libheif decode failed: {error}')
+            failed |= path == LIMITED_MONOCHROME
         elif (engine['width'], engine['height']) != (heif.get('width'), heif.get('height')):
             failed = True
             notes.append(f'upright size {engine["width"]}x{engine["height"]} vs libheif '
@@ -272,10 +321,15 @@ def check(binary, path, expected, purpose, work):
             rgb = diff(rows, heif_pixels, 1, 255 / 65535, (4, 4), (0, 1, 2), visible=True)
             alpha = diff(rows, heif_pixels, 1, 255 / 65535, (4, 4), (3,))
             result['engine_vs_libheif'] = dict(rgb_max_mean=rgb, alpha_max_mean=alpha)
-            if rgb[0] > ENGINE_MAX or rgb[1] > ENGINE_MEAN or alpha[0] > 1:
+            if path == LIMITED_MONOCHROME:
+                errors = check_limited_monochrome(path, prefix, wrapper, probe, rows, heif_pixels,
+                                                  result)
+                failed |= bool(errors)
+                notes.extend(errors)
+            elif rgb[0] > ENGINE_MAX or rgb[1] > ENGINE_MEAN or alpha[0] > 1:
                 failed = True
                 notes.append(f'engine pixels differ from libheif: rgb {rgb}, alpha {alpha}')
-            if not heif['transforms'] and wrapper.get('decode') == 'ok':
+            if path != LIMITED_MONOCHROME and not heif['transforms'] and wrapper.get('decode') == 'ok':
                 raw = Path(f'{prefix}.wrapper.raw').read_bytes()
                 channels = 4 if wrapper['alpha'] else 3
                 if wrapper['depth'] == 8:
