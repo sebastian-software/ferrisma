@@ -92,8 +92,8 @@ function Opening() {
         originals, held to their output bit for bit.
       </p>
       <div className="mono-actions">
-        <MonoAction href={path("guide/getting-started")} primary detail="from the repository">
-          Build from source
+        <MonoAction href={path("guide/getting-started")} primary detail="crates.io or a checkout">
+          Get started
         </MonoAction>
         <MonoAction href="#use" detail="Rust and the CLI">
           See it in use
@@ -113,7 +113,7 @@ function Opening() {
           what each port must match
         </li>
         <li>
-          <strong>Experimental</strong>no release yet
+          <strong>Experimental</strong>Rust preview
         </li>
       </ul>
       <nav className="fx-contents" aria-label="On this page">
@@ -326,14 +326,14 @@ function Status() {
     <MonoSection
       id="status"
       title="Experimental, and plain about it."
-      standfirst="The pipeline runs today, built from source. Nothing functional is published yet."
+      standfirst="The Rust crate ships the image pipeline and a command-line tool."
     >
       <MonoWide>
         <div className="fx-ledger">
           <div>
             <h3>Works today</h3>
             <ul>
-              <li>The command-line tool and the Rust facade, built from the repository with Rust 1.99 or later.</li>
+              <li>The Rust facade and feature-gated CLI are available in the <a href="https://crates.io/crates/ferrisma/0.1.0">0.1.0 preview on crates.io</a> for Rust 1.99 or later.</li>
               <li>Still images in SDR: JPEG, WebP, JPEG XL and AVIF in; AVIF, WebP and JPEG XL out, WebP and JPEG XL lossy or lossless.</li>
               <li>Verified on macOS ARM64 and GNU Linux x86-64.</li>
             </ul>
@@ -341,8 +341,8 @@ function Status() {
           <div>
             <h3>Not there yet</h3>
             <ul>
-              <li>Published packages: the crate and the npm package at 0.0.0 are placeholders, and there is no Node.js binding.</li>
-              <li>A stable API: the compatibility policy is still a proposal.</li>
+              <li>A Node.js binding. The npm package at 0.0.0 reserves the name.</li>
+              <li>A stable API. The compatibility guarantees begin with 1.0.</li>
               <li>Animation, HDR and JPEG output.</li>
               <li>Windows and other targets.</li>
             </ul>
@@ -395,7 +395,7 @@ export default function Home() {
         actions={
           <>
             <MonoAction href={path("guide/getting-started")} primary>
-              Build from source
+              Get started
             </MonoAction>
             <MonoAction href={path("how-it-is-built")}>How Ferrisma is built</MonoAction>
           </>
