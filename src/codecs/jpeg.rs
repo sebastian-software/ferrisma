@@ -62,11 +62,11 @@ fn decoder(bytes: &[u8]) -> Result<Decoder<'_>, Error> {
     )
     .map_err(|_| Error::DecodeFailed)
 }
-fn start_scanlines<'a>(
-    decoder: Decoder<'a>,
+fn start_scanlines(
+    decoder: Decoder<'_>,
     layout: ChannelLayout,
     max_scans: NonZeroU32,
-) -> Result<Scanlines<'a>, Error> {
+) -> Result<Scanlines<'_>, Error> {
     decoder
         .start_with_scan_limit(&output_options(layout), max_scans)
         .map_err(|error| match error {
