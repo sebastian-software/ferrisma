@@ -315,9 +315,12 @@ an AVIF feature needs another platform.
   properties on either item retain their existing pixels. Grid alpha
   assembled from auxiliary tiles shares the primary grid's orientation.
 
-  [Libavif through 1.3.0 could write files without these associations on alpha](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/src/read.c#L6034-L6075).
-  Its reader accepts such files for backward compatibility. On the two
-  legacy fixtures in the [recorded libheif cross-check](../benchmarks/M2-avif-input.md#independent-reader-cross-check-2026-11-12),
+  Libavif through 1.3.0 could write files without these associations on alpha.
+  Its reader accepts such files for backward compatibility.
+  [Upstream reader source](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/src/read.c#L5921-L5938).
+
+  On the two legacy fixtures in the
+  [recorded libheif cross-check](../benchmarks/M2-avif-input.md#independent-reader-cross-check-2026-11-12),
   libavif applied the color rotation to alpha and libheif left alpha
   unrotated. Ferrisma previously accepted these inputs with libavif's
   behavior. Callers handling existing files may now receive a refusal
