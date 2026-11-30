@@ -5,9 +5,9 @@ and codec workspace. M1 is implemented in part and under validation, not a
 release candidate. This page owns the current cross-component overview;
 the linked guides and evidence records own the details.
 
-The `ferrisma` npm package and crate at version `0.0.0` have been published as
-placeholders. They contain no image processing implementation; the functional
-engine is available from this repository. The name and domain are recorded in
+**Distribution update, 2026-11-30.** The [0.1.0 Rust preview](https://crates.io/crates/ferrisma/0.1.0)
+ships the engine and CLI. The [npm package](https://www.npmjs.com/package/ferrisma)
+at 0.0.0 remains a name reservation. The name and domain are recorded in
 [ADR-0038](adr/0038-ferrisma-project-name.md). The domain `ferrisma.dev` has
 served this project's homepage since 2026-11-20. Before that, on 2026-11-13, it
 answered with a GitHub Pages page that was not ours
@@ -64,7 +64,7 @@ Current behavior and boundaries:
   inside/centered-cover/fill geometry, and explicit no-enlargement behavior
   after orientation and an optional upright crop. Existing exact-size calls
   retain their pixel behavior. Results report actual dimensions; the public
-  `Output` type gains fields in this unpublished experimental API. JPEG/WebP
+  `Output` type gains fields in this experimental API. JPEG/WebP
   header inspection has byte/pixel limits and does not validate complete pixel
   data or assume a color profile ([ADR-0034](adr/0034-thumbnail-geometry.md)).
 - **Output depth:** output depth follows the input (owner decision of

@@ -3,6 +3,21 @@
 Ferrisma is an experimental Rust image pipeline. Its M1 release
 and audit gates remain open; see [current status](status.md).
 
+## Install the CLI
+
+The [0.1.0 preview on crates.io](https://crates.io/crates/ferrisma/0.1.0)
+includes the CLI behind the `cli` feature. On macOS ARM64 or GNU Linux
+x86-64 with Rust 1.99 or later, install it and check the compiled features:
+
+```sh
+cargo install --locked --version '=0.1.0' --features cli ferrisma
+ferrisma --version
+```
+
+Rust applications can depend on the crate with the codec features they need.
+For AVIF, follow the [consumer profile requirements](publishing.md#3-consumer-profile-requirements-of-the-avif-packages-209).
+The npm package at 0.0.0 is a name reservation.
+
 ## Build the CLI
 
 Ferrisma needs **Rust 1.99 or later** for every feature, AVIF included.

@@ -16,9 +16,11 @@ pipeline, Rust facade, and CLI work for supported SDR inputs. M1 quality,
 hardening, dependency, and release gates remain open; there is no stable API
 or production-readiness claim.
 
-The published npm package and crate at version `0.0.0` are placeholders without
-image processing functionality. Build the engine from this repository; see
-[ADR-0038](docs/adr/0038-ferrisma-project-name.md) for the naming transition.
+[Ferrisma 0.1.0 on crates.io](https://crates.io/crates/ferrisma/0.1.0) ships
+the Rust engine and a feature-gated CLI. Follow the
+[getting started guide](docs/getting-started.md) to install the CLI or build
+it from a checkout. The [npm package](https://www.npmjs.com/package/ferrisma)
+at 0.0.0 reserves the name for a future Node.js binding.
 
 **Requires Rust 1.99 or later** (stable), for every feature including AVIF.
 The pinned nightly in `rust-toolchain.toml` is for development only

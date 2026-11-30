@@ -94,8 +94,7 @@ export function SiteHeader({ home, links, actions }: SiteHeaderProps) {
             </ul>
           </nav>
           <div className="mono-header-end">
-            {/* No release yet: the tag says what the project is instead of a version. */}
-            <span className="mono-release" title="No functional release yet">
+            <span className="mono-release" title="Experimental Rust preview">
               experimental
             </span>
             <a className="mono-family" href={FAMILY_SITE}>
