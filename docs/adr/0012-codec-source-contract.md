@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** None
 - **Related:** [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0013](0013-sample-domain-resize.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md)
 
@@ -153,7 +153,7 @@ Per adapter (all pinned by `tests/decoder_work.rs` and the adapter tests):
 | Adapter | `codec_output` | reconstructed | entropy rows |
 | --- | --- | --- | --- |
 | JPEG (libjpeg-turbo-rs, port of 3.2.1) | requested rows × libjpeg's column crop: left edge of request − 1 aligned down to the iMCU width, right edge + 1 | ≥ output width × (rows + 1 tail row) | exactly the image height |
-| WebP lossy (libwebp-rs, port of 1.6.0) | full width, rows 0 to request bottom + 8 | ≥ full width × output rows | ≥ output rows |
+| WebP lossy (libwebp-rs, port of 1.6.0) | full width to request bottom + 8, clamped to the frame. Since [2026-11-30](0029-webp-still-input.md#2026-11-30-opaque-vp8-crop-memory-198), opaque output starts a macroblock-aligned eight or more rows before the crop when available. Output with alpha starts at row 0 | ≥ full width × output bottom | ≥ output bottom |
 | WebP lossless | request expanded to even x/y | ≥ full width × output bottom | ≥ output bottom |
 | JPEG XL, jxl-oxide 0.12.6 | exactly the request | ≥ request | ≥ request rows |
 | JPEG XL, libjxl-rs (a16d32d) | full frame | ≥ full frame | ≥ height |
