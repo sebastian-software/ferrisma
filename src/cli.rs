@@ -4,7 +4,7 @@
 
 use std::error::Error;
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -16,6 +16,8 @@ use crate::pipeline::{
     RefusalReason, ResizeFilter, Threads, TransformOptions, WebpLossless, WebpOptions,
     WorkingPrecision, transcode, transcode_with,
 };
+
+mod destination;
 
 /// A wrong command line: an unknown, repeated or contradictory flag, a
 /// missing or unsupported positional argument, or a value that does not
@@ -494,6 +496,10 @@ fn version_text(build_id: Option<&str>) -> String {
 /// error and return exit status 2. [`main`] prints a returned error and
 /// chooses its exit status.
 ///
+/// Encoded bytes are staged in the destination directory and published by a
+/// single rename. A failed write leaves the previous destination in place.
+/// The destination may be a new path or a regular file with write bits set.
+///
 /// # Errors
 /// Invalid arguments, unreadable input, unwritable output and every
 /// transcode error (a [`ProcessingError`]).
@@ -550,7 +556,7 @@ pub fn run(
         None => transcode(&data, format, &options)?,
         Some(backend) => transcode_with(&data, format, &options, backend)?,
     };
-    std::fs::write(output_path, &output.bytes)
+    destination::replace(output_path, |file| file.write_all(&output.bytes))
         .map_err(|error| format!("cannot write {}: {error}", output_path.display()))?;
     println!(
         "Encoded {} bytes. Decoder requests: {}, known decoded full frames: {}, \

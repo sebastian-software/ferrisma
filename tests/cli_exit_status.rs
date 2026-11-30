@@ -5,8 +5,11 @@
 //! engine returned adds a `failure: kind=… reason=…` line.
 #![cfg(feature = "cli")]
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+use ferrisma::pipeline::{ImageFormat, InspectionLimits, inspect};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -193,4 +196,88 @@ fn processing_errors_exit_with_status_1() {
     assert_eq!(success.status.code(), Some(0), "{}", text(&success.stderr));
     assert!(!text(&success.stderr).contains("error"));
     std::fs::remove_file(webp).unwrap();
+}
+
+#[test]
+fn replaces_an_existing_image_and_can_convert_in_place() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let jpeg = format!("{ROOT}/tests/fixtures/sample.jpg");
+    let directory = temp("overwrite");
+    fs::create_dir(&directory).unwrap();
+    let destination = directory.join("image.webp");
+    fs::write(&destination, b"previous image").unwrap();
+    #[cfg(unix)]
+    let alias = {
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
+        let alias = directory.join("previous.webp");
+        fs::hard_link(&destination, &alias).unwrap();
+        alias
+    };
+
+    let run = |input: &str, size: &str, profile: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_ferrisma"))
+            .current_dir(&directory)
+            .args([input, "image.webp", size, size, profile])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+        let bytes = fs::read(&destination).unwrap();
+        inspect(&bytes, ImageFormat::WebP, &InspectionLimits::default()).unwrap()
+    };
+
+    let first = run(&jpeg, "8", "--assume-srgb");
+    assert_eq!((first.width, first.height), (8, 8));
+    let second = run("image.webp", "4", "--use-rendered-icc");
+    assert_eq!((second.width, second.height), (4, 4));
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(fs::read(&alias).unwrap(), b"previous image");
+        fs::remove_file(alias).unwrap();
+    }
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinks_and_read_only_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let jpeg = format!("{ROOT}/tests/fixtures/sample.jpg");
+    let directory = temp("unwritable");
+    fs::create_dir(&directory).unwrap();
+    let original = directory.join("original.webp");
+    let link = directory.join("link.webp");
+    fs::write(&original, b"previous image").unwrap();
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o444)).unwrap();
+    symlink("original.webp", &link).unwrap();
+
+    for (destination, reason) in [
+        (&link, "destination is not a regular file"),
+        (&original, "destination is read-only"),
+    ] {
+        let result = ferrisma(&[
+            &jpeg,
+            destination.to_str().unwrap(),
+            "8",
+            "8",
+            "--assume-srgb",
+        ]);
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(
+            text(&result.stderr),
+            format!("error: cannot write {}: {reason}\n", destination.display())
+        );
+        assert!(result.stdout.is_empty());
+    }
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read(&original).unwrap(), b"previous image");
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    fs::remove_dir_all(&directory).unwrap();
 }

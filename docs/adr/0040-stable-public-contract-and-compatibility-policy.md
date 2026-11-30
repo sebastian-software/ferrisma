@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the tiers bind from 1.0.0; items marked "Tier not decided" are experimental)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when the version 1.0 may be used, and the release tooling)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
@@ -135,6 +135,7 @@ command line, not these functions, is the stable CLI contract.
 | `--help`, `-h`: usage on stdout, exit 0 (since 2026-11-16) | Tier not decided |
 | `--version`, `-V`: four lines on stdout (version, target, features, build), exit 0, precedence over every other argument | Tier not decided |
 | Each flag at most once; mutually exclusive pairs refused with both names (owner decision 2026-11-15) | Stable |
+| Publish the encoded destination by atomic rename after staging and synchronizing it (since 2026-11-30, #255) | Tier not decided |
 | `report:` key=value line on stdout | Stable keys; new keys are additive; integer values except `precision`, `kernel_level`, `encoder`, `decoder` (appended 2026-11-14, #217), `color_signal` and `discarded`; the names taken from enums are the CLI's own lower-case hyphenated values since 2026-11-16 (tier of the values not decided); `encoder=`/`decoder=` name the ported originals (`libjpeg-turbo`, `libwebp`, `libjxl`, `libavif/aom`) since 2026-11-16; the AVIF reader's `decoder=` is `libavif/dav1d` by default since 2026-11-22 (`libavif/aom` with `--avif-decoder=libaom`) |
 | `decoder_work:` line on stdout (rectangles `WxH+X+Y`, counts with `>=` for a lower bound) | Tier not decided |
 | Human-readable `Encoded …`, `Timings: …` lines and the stderr memory note | Not stable |
@@ -329,8 +330,8 @@ owner requires of the API review before 1.0.
     `&mut dyn Write` returning the report, and a defaulted
     `EncoderBackend::begin_into`), and tiled or region rows through a new
     defaulted `RowEncoder` method with an `EncoderBackend` capability (the
-    opt-in rule of item 7). The CLI's output-file atomicity (written only
-    after success today) stays undecided and is not promised.
+    opt-in rule of item 7). CLI output-file atomicity was resolved on
+    2026-11-30 (see the amendment of that date).
 
 ## Consequences
 
@@ -380,8 +381,8 @@ reports that a stable item cannot express its use case.
 
 ## Open questions
 
-- Tiers not decided (treated as experimental until the owner decides): `WebpOptions::DEFAULT_METHOD`/`MAX_METHOD`; `JpegXlOptions` distance constants, `depth()`, `with_depth()`; `BitDepth`; `DecoderWork`; `WorkCount`; `input_depth`/`output_depth`; the `avif-read`, `avif-write` and `cli` features; `--jxl-depth`; the error lines; `--help`; `--version`; the `decoder_work:` line.
-- Problem 4 (the `_with` twins), problem 6 (additive accessors), units in the compatibility guide, `cli::run` visibility (problem 12), `--filter`/`--fit` (problem 15), streaming entry points and CLI output atomicity (problem 16). The public API review is tracked in #271.
+- Tiers not decided (treated as experimental until the owner decides): `WebpOptions::DEFAULT_METHOD`/`MAX_METHOD`; `JpegXlOptions` distance constants, `depth()`, `with_depth()`; `BitDepth`; `DecoderWork`; `WorkCount`; `input_depth`/`output_depth`; the `avif-read`, `avif-write` and `cli` features; `--jxl-depth`; the error lines; `--help`; `--version`; the `decoder_work:` line; CLI output-file atomicity.
+- Problem 4 (the `_with` twins), problem 6 (additive accessors), units in the compatibility guide, `cli::run` visibility (problem 12), `--filter`/`--fit` (problem 15), and streaming entry points (problem 16). The public API review is tracked in #271.
 
 ## Amendment log
 
@@ -894,3 +895,18 @@ reports that a stable item cannot express its use case.
   (were `libavif/aom` for every AVIF read); `libavif/aom` names the libaom
   reference when selected. Tiers unchanged.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-11-30 — CLI output-file atomicity (#255, problem 16). A direct write
+  could truncate an existing image before a short write failed. The CLI
+  now stages the encoded bytes in a private directory on the destination
+  filesystem, synchronizes the staged file, and publishes it with one
+  rename. A failed write, sync, or rename preserves the destination and
+  triggers cleanup of the staged file. Abrupt termination can leave a
+  staging directory, and persistence after power loss depends on the
+  filesystem's directory-entry recovery. The last successful rename wins
+  when conversions target the same path. Replacement requires a writable
+  destination directory, creates a new file identity, and on Unix carries
+  forward the previous mode's ordinary permission bits. The new file
+  receives its ownership and other metadata at creation. Read-only files,
+  final symlinks, and other nonregular destinations are refused. Evidence:
+  the partial-write and rename-failure tests in `cli::destination` and the
+  overwrite, in-place conversion, and refusal tests in `cli_exit_status`.
