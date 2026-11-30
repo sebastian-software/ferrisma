@@ -60,6 +60,7 @@ every report type is `#[non_exhaustive]` with public fields.
 | `InspectionLimits`, `ImageMetadata` | struct, struct | Stable | JPEG and WebP only; `InspectionLimits` in the construction style, `ImageMetadata` non-exhaustive |
 | `Cicp` (`ImageMetadata::rendered_cicp`) | struct | Stable with `ImageMetadata` | Non-exhaustive output struct with named fields since 2026-11-16 (problem 8) |
 | `TransformOptions` | struct, private fields, `Clone`, `new(geometry)`, `with_*`/getters | Stable | Problems 1–3 and 10 closed 2026-11-16; field docs state each setting's scale and limit; `max_output_bytes` describes when the limit is checked as this release's behavior (problem 16) |
+| `CancellationToken`, `TransformOptions` cancellation token and deadline settings | struct, methods | Experimental | Cooperative image cancellation (#201). Cloned tokens share a signal, and deadlines use a monotonic clock. |
 | `OutputGeometry` (`Exact { width, height }`, `Resize(ResizeOptions)`) | enum | Stable | Non-exhaustive; replaces `output_width`/`output_height` and `transcode_resized` (problem 3) |
 | `OutputSettings` (`Avif`, `WebP`, `JpegXl`), `OutputSettings::format`, `default_for` | enum, methods | Stable; the `Avif` and `JpegXl` payloads keep their own tiers | Non-exhaustive; replaces `output_format` and the per-format fields in `TransformOptions` and `EncodeRequest` (problem 2) |
 | `Crop` | struct, `Copy`, `new`, getters | Stable | Non-exhaustive since 2026-11-16 (was a deliberately exhaustive plain rectangle) |
@@ -90,7 +91,7 @@ every report type is `#[non_exhaustive]` with public fields.
 | `ProcessingReport::discarded`, `Discarded`, `DiscardedSet` | field, enum, set | Experimental (working decision 2026-11-15, ADR-0042 D2) | Non-exhaustive classes of information left out of a correct picture; CLI `discarded=` |
 | `Engine`, `Engine::new(Threads) -> Result`, `BatchItem` | struct, struct | Stable | ADR-0022; `Engine` `Clone` not `Copy`; `BatchItem` in the construction style (`new`, getters) |
 | `transcode_with`, `Engine::transcode_batch_with` | fn | Experimental | ADR-0024 backend extension point (`transcode_resized_with` removed 2026-11-16) |
-| `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; every new row axis is an opt-in with a conservative default (ADR-0024) |
+| `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`, `max_output_bytes`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; output-limit request and error since 2026-11-30 (#201). Every new row axis is an opt-in with a conservative default (ADR-0024). |
 
 No type of another crate is part of this API since 2026-11-16 (the kernel
 enums were the last; `cargo public-api` of the reshaping change shows no

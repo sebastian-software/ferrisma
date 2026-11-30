@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** None; settles the separate JPEG XL output gate left open by [0018](0018-optional-codec-and-cms-dependencies.md) and the [M1 plan](../milestones/M1-complete-image-pipeline.md)
 - **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0019](0019-source-side-orientation.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), [0032](0032-jpeg-xl-workspace-decoder-input.md), [0037](0037-selectable-workspace-avif-encoder.md), libjxl-rs [encoder plan](../../codecs/libjxl-rs/docs/ENCODER_EXPANSION.md) and [first image path](../../codecs/libjxl-rs/docs/FIRST_IMAGE.md), issues [#27](https://github.com/sebastian-software/ferrisma/issues/27), [#249](https://github.com/sebastian-software/ferrisma/issues/249), [#238](https://github.com/sebastian-software/ferrisma/issues/238), [#92](https://github.com/sebastian-software/ferrisma/issues/92), [#102](https://github.com/sebastian-software/ferrisma/issues/102), [#66](https://github.com/sebastian-software/ferrisma/issues/66)
 
@@ -76,9 +76,9 @@ actually admits, and widen it only as the port's steps land.
     `InvalidOptions`. The raw codestream carries no `jxll` box, so a decoder
     assumes level 5; the encoder's level 10 parameters are not signaled.
   - a managed budget too small for the frames below: `ResourceExhausted`;
-  - an encoded result above `max_output_bytes`: `OutputLimitExceeded`; lossless
-    checks after encoding because the codec returns the whole codestream,
-    lossy stops copying out of the encoder at the limit.
+  - an encoded result above `max_output_bytes`: `OutputLimitExceeded`. Both
+    profiles stop copying out of the encoder at the limit since 2026-11-30
+    (#201). The codec can hold its own encoded frame while producing output.
 
   Since the 2026-11-12 alpha and patches amendment no content-dependent
   rejection remains: lossy output with alpha encodes, and lossy output always

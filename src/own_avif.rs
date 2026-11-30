@@ -112,13 +112,18 @@ impl EncoderBackend for LibavifBackend {
                 writer::Frame::new(config).map_err(map_error)?,
             )
         };
-        Ok(Box::new(Frame { frame, bytes }))
+        Ok(Box::new(Frame {
+            frame,
+            bytes,
+            max_output_bytes: request.max_output_bytes,
+        }))
     }
 }
 
 struct Frame {
     frame: writer::Frame,
     bytes: usize,
+    max_output_bytes: usize,
 }
 impl RowEncoder for Frame {
     fn write_row(&mut self, y: u32, rgba: &[u8]) -> Result<(), EncodeError> {
@@ -128,7 +133,15 @@ impl RowEncoder for Frame {
         self.frame.write_row_u16(y, rgba).map_err(map_error)
     }
     fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        let bytes = self.frame.finish().map_err(map_error)?;
+        let bytes = self
+            .frame
+            .finish_with_limit(self.max_output_bytes)
+            .map_err(|error| match error {
+                writer::BoundedEncodeError::Encode(error) => map_error(error),
+                excess @ writer::BoundedEncodeError::OutputLimitExceeded { .. } => {
+                    EncodeError::new(EncodeErrorKind::OutputLimitExceeded, excess.to_string())
+                }
+            })?;
         Ok(EncodedImage::new(
             OutputFormat::Avif,
             bytes,

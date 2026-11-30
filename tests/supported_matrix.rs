@@ -950,8 +950,8 @@ fn assert_exact_output_limit(base: TransformOptions, reason: &str) {
     );
 }
 
-/// WebP and lossy JPEG XL stop while writing; lossless JPEG XL is checked by
-/// the facade after the encoder returns. Every path has the same kind and
+/// WebP and both JPEG XL profiles stop while draining encoded output.
+/// Every path has the same kind and
 /// message prefix since 2026-11-16 (before, WebP and lossy JPEG XL said
 /// "managed buffer needs …", the memory budget's message).
 #[test]
@@ -966,8 +966,7 @@ fn output_byte_limit_applies_at_the_exact_byte_for_webp_and_jpeg_xl() {
     );
 }
 
-/// The AVIF writer is checked by the facade after the encoder returns.
-/// (Until 2026-11-15 this also ran on rav1e.)
+/// The AVIF writer checks the codec buffer before copying it.
 #[cfg(feature = "avif-write")]
 #[test]
 fn output_byte_limit_applies_at_the_exact_byte_for_avif() {

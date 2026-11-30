@@ -37,6 +37,7 @@
     allow(dead_code)
 )]
 
+mod cancellation;
 // The shared command accepts an external backend without a built-in writer;
 // missing decoder adapters report `FeatureDisabled`.
 pub mod cli;
