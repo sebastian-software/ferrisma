@@ -1,9 +1,30 @@
 # Publishing the crates.io dependency chain
 
-Ferrisma's first functional release is **0.1.0**. The workspace uses one
-version for the engine and its codec crates. The [maintainer procedure](#release-procedure-for-the-maintainer)
-covers the manual upload and the switch to Trusted Publishing. The 0.0.0
-placeholders are documented in [`publishing/ferrisma`](../publishing/ferrisma/README.md).
+[Ferrisma 0.1.0](https://crates.io/crates/ferrisma/0.1.0) is the first functional
+Rust preview. All 15 crates were published on November 27, 2026 from
+[commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae).
+The workspace uses one version across the chain. For installation, see
+[Getting started](getting-started.md#install-the-cli). The [0.0.0 publication
+archive](../publishing/ferrisma/README.md) records the original Rust and npm name
+reservations.
+
+## 0.1.0 release record
+
+Publication and validation were checked on November 30, 2026 for
+[#137](https://github.com/sebastian-software/ferrisma/issues/137).
+
+| Check | Result |
+| --- | --- |
+| Registry packages | All 15 crates are available and unyanked. Every archive matches the crates.io index SHA-256, records the same clean source commit in `.cargo_vcs_info.json`, and fits within the 10 MiB upload limit. |
+| Hosted validation at the published commit | [CI](https://github.com/sebastian-software/ferrisma/actions/runs/46078871887) and [Deep](https://github.com/sebastian-software/ferrisma/actions/runs/46283165798) passed. [Nightly](https://github.com/sebastian-software/ferrisma/actions/runs/46409860481) failed in the JXL and AVIF jobs tracked by [#301](https://github.com/sebastian-software/ferrisma/issues/301), [#303](https://github.com/sebastian-software/ferrisma/issues/303), [#304](https://github.com/sebastian-software/ferrisma/issues/304), and [#305](https://github.com/sebastian-software/ferrisma/issues/305). |
+| Registry consumer | The documented `examples/consumer.rs --self-check` passed all cases in a separate project depending on exact crates.io `ferrisma` 0.1.0 with `jpeg-read,webp-read,webp-write`, on macOS ARM64 with Rust 1.99.1. |
+| Tag, GitHub release, and automation | The `ferrisma-v0.1.0` tag and GitHub release are pending. Release Please and `.github/workflows/publish.yml` remain inactive. |
+| Registry ownership and credentials | The public owner lists show the individual publisher on all 15 crates. Team co-ownership is pending. The owner needs to confirm per-crate Trusted Publishing and revocation of the initial upload token in crates.io settings. |
+
+The preview's publication establishes that the entire dependency chain can be
+retrieved from crates.io. The Nightly results remain open against the applicable
+release validation policy, and the [1.0 quality gates](quality-gate.md) remain
+separate from preview availability.
 
 ## Why the codec ports must be published
 
@@ -37,99 +58,57 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table records historical package names, versions, and compressed sizes
-from the packaging run of 2026-11-14 below
-(`aarch64-apple-darwin`, `main` at `776747fd` plus this branch). crates.io's
-upload limit is 10 MiB per `.crate` (Cargo reference, "Publishing on
-crates.io").
+The table follows the `CRATES` upload order in
+[`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py).
+Every row is the published version 0.1.0. The archive sizes and Rust versions
+come from the corresponding crates.io release records.
 
-| Order | Package | Version today | License expression | Needs nightly | `rust-version` | README | `.crate` size | Role |
-| --- | --- | --- | --- | --- | --- | --- | ---: | --- |
-| 1 | `libsharpyuv-core` | 0.1.0 | BSD-3-Clause | no | 1.88 | yes | 21.1 KiB | Shared SharpYUV core |
-| 1 | `ferrisma-kernels` | 0.1.0 | MIT OR Apache-2.0 | no | 1.99 | yes | 18.3 KiB | Engine SIMD kernels (unconditional dependency) |
-| 1 | JPEG port, today `libjpeg-turbo-rs` | 0.1.0 | IJG AND Zlib | no | 1.93 | yes | 318.9 KiB | `jpeg-read` |
-| 1 | `libjxl-rs` | 0.1.0 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | no | 1.94 | yes | 868.2 KiB | `jpeg-xl-read`, `jpeg-xl-write` |
-| 1 | `ferrisma-libaom` | 0.1.0 | BSD-2-Clause AND BSD-3-Clause AND MIT | no (since 2026-11-15) | 1.99 | yes | 4.8 MiB (one source, 2026-11-21) | AVIF encode; the reference AVIF decoder (selectable since 2026-11-22) |
-| 1 | `libavif-dav1d` | 0.1.0 | BSD-2-Clause | no (since 2026-11-15) | 1.99 | yes | 2.6 MiB | Normal dependency of `libavif-rs`; the default AVIF decoder since 2026-11-22 (owner decision) and part of the chain, with `ferrisma-dav1d-kernels` (its removal, decided 2026-11-15 and paused 2026-11-16, is superseded: [ADR-0031](adr/0031-workspace-libavif-input-experiment.md)) |
-| 2 | `libwebp-rs` | 0.1.0 | BSD-3-Clause | no | 1.95 | yes | 796.9 KiB | `webp-read`, `webp-write` |
-| 2 | `libavif-sharpyuv` | 0.1.0 | BSD-3-Clause | no | 1.95 | yes | 21.8 KiB | SharpYUV C ABI for libavif |
-| 3 | `libavif-rs` | 0.1.0 | BSD-2-Clause AND BSD-3-Clause | no (since 2026-11-15) | 1.99 | yes | 4.6 MiB | libavif port |
-| 4 | `ferrisma-avif-read` | **0.0.0** | MIT OR Apache-2.0 | no (since 2026-11-15) | 1.99 | yes (2026-11-14) | 10.0 KiB | `avif-read` safe bridge |
-| 4 | `ferrisma-avif-write` | **0.0.0** | MIT OR Apache-2.0 | no (since 2026-11-15) | 1.99 | yes (2026-11-14) | 12.5 KiB | `avif-write` safe bridge |
-| 4 | `ferrisma-jxl-decoder` | 0.1.0 | MIT OR Apache-2.0 | no | 1.99 | yes (2026-11-14) | 13.5 KiB | `jpeg-xl-read` safe bridge |
-| 4 | `ferrisma-jxl-encoder` | 0.1.0 | MIT OR Apache-2.0 | no | 1.99 | yes (2026-11-14) | 17.6 KiB, first packaged 2026-11-14 | `jpeg-xl-write` safe bridge (lossy) |
-| 5 | `ferrisma` | 0.1.0 | MIT OR Apache-2.0 | no | 1.99 | yes | 606.9 KiB | Engine, facade, CLI binary |
+| Order | Package | Minimum Rust | License expression | Archive bytes | Role |
+| --- | --- | --- | --- | ---: | --- |
+| 1 | `ferrisma-sharpyuv` | 1.88 | BSD-3-Clause | 21,733 | Shared SharpYUV core |
+| 2 | `ferrisma-kernels` | 1.99 | MIT OR Apache-2.0 | 50,230 | Engine SIMD kernels |
+| 3 | `ferrisma-libjpeg-turbo` | 1.93 | IJG AND Zlib | 327,050 | JPEG port |
+| 4 | `ferrisma-libjxl` | 1.94 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 970,642 | JPEG XL port |
+| 5 | `ferrisma-libaom` | 1.99 | BSD-2-Clause AND BSD-3-Clause AND MIT | 5,000,931 | AVIF encoder and selectable reference decoder |
+| 6 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
+| 7 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
+| 8 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
+| 9 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
+| 10 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
+| 11 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
+| 12 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
+| 13 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
+| 14 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
+| 15 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
-Every package now has `description`, `license`, `repository`, `homepage`
-(`https://ferrisma.dev`, added to the ports, the AVIF sub-crates and
-`libsharpyuv-core` on 2026-11-14), an `include` list, and a README in the
-package. Until 2026-11-15 the six AVIF packages needed the pinned nightly and declared
-no `rust-version` on purpose (a value cannot say "the pinned nightly").
-Since the port's translations were rewritten for stable Rust (libavif-rs
-[ADR 0060](../codecs/libavif-rs/docs/adr/0060-build-the-translations-on-stable-rust.md)),
-`libavif-aom`, `libavif-dav1d`, `libavif-rs` and the two AVIF bridges
-declare `rust-version = "1.99"` (C-variadic functions are stable since
-1.99), and `libavif-sharpyuv`, which never used a nightly feature, declares
-1.95. ADR-0040 decision 4 (naming the nightly in the release notes) no
-longer applies to them. Since the owner's MSRV decision of 2026-11-15
-(ADR-0040 amendment) the engine, `ferrisma-kernels` and the four bridges
-declare 1.99, the product's one minimum, and the ports published on their
-own declare their floors: `libjxl-rs` 1.94 (since 2026-11-16, for the NEON
-half-precision intrinsics; 1.88 before), `libsharpyuv-core` 1.88,
-`libjpeg-turbo-rs` 1.93, `libwebp-rs` 1.95
-([minimum Rust versions](supported-matrix.md#minimum-rust-versions)). The sizes moved since 2026-11-12: `libjxl-rs` 723 to 868 KiB and
-`libavif-aom` 16.4 to 16.6 MiB with their sources. `ferrisma` measured
-204.1 KiB on 2026-11-12 and 606.9 KiB now, although its `include` list and
-the size of its tracked `src`, `tests` and `examples` (1.69 versus 1.73 MB)
-barely changed; the earlier figure could not be reproduced, today's is the
-measured one (195 files, 2.2 MiB unpacked, 1.1 MiB of it `tests/fixtures`).
-
-**Packaged again on 2026-11-20** (`main` at `61e20ecf`, the same
-`cargo package --no-verify --exclude-lockfile --offline` per package; leaves
-also verified, that is built from the extracted package:
-`libsharpyuv-core`, `ferrisma-kernels`, `libjpeg-turbo-rs`, `libjxl-rs`).
-All 14 package; sizes that moved: `libjxl-rs` 938.8 KiB, `libavif-aom`
-16.8 MiB, `libavif-dav1d` 3.3 MiB, `libjpeg-turbo-rs` 319.2 KiB, `libwebp-rs`
-798.7 KiB, the AVIF bridges 11.2 and 14.6 KiB, `ferrisma-jxl-decoder`
-15.4 KiB, `ferrisma-jxl-encoder` 19.8 KiB, and `ferrisma` **1.6 MiB**
-(244 files; 606.9 KiB and 195 files on 2026-11-14). `cargo publish --dry-run`
-stops every package at `publish = false`, as intended.
-
-Packages within one order level do not depend on each other. The JPEG XL
-encoder bridge `ferrisma-jxl-encoder` is at level 4: it depends only on
-`libjxl-rs` and must be published before `ferrisma`.
-
-**Stay internal (never published):** `ferrisma-xtask` (workspace tooling),
-the isolated fuzz and benchmark workspaces, and `ferrisma-libavif`. The last
-is the ADR-0024 compatibility adapter; its encoder is reachable through
-`ferrisma`'s own `avif-write` feature (ADR-0037), and its dependency on
-`ferrisma` has no version requirement. Publish it only after an explicit
-decision, and then after `ferrisma`.
+All published packages build with stable Rust. Their licenses and vendored
+notices are recorded in the [license audit](license-audit.md). The compatibility
+adapter `ferrisma-avif-adapter` and tooling `ferrisma-xtask` are internal workspace
+members with `publish = false`. The isolated fuzz and benchmark workspaces also
+stay internal.
 
 ## Blockers before the first functional publication
 
-State on 2026-11-14 (on `main` since `aba85c54`), with the owner's decisions
-of 2026-11-15 entered. "Proven" means measured on 2026-11-14 with the
-commands in [the evidence below](#evidence-2026-11-14); "decision" names who
-has to decide.
+This table summarizes the packaging work ahead of 0.1.0. The release record
+above tracks the current registry and GitHub state.
 
-| # | Blocker | State | Waits for |
-| --- | --- | --- | --- |
-| 1 | JPEG port's package name is taken on crates.io (#207) | **Renamed** (2026-11-20, `tools/rename_ports.py --sub-crates`): the four ports and the sub-crates take the `ferrisma-` prefix, the internal adapter is `ferrisma-avif-adapter` (section 1) | Prose of other documents; license inventory and bundles (blocker 6) |
-| 2 | `ferrisma-libaom` exceeded the 10 MiB upload limit (#208) | **Resolved** 2026-11-21: one owned translation (libavif-rs ADR 0063), 16.9 MiB to 4.8 MiB (section 2) | none |
-| 3 | AVIF packages need profile settings dependents do not inherit (#209) | Reproduced with outside consumers: no overflow failure found in the default `dev` profile; `panic = "abort"` is a compile-time error; the documented block works for dependents. **Decided** (owner, 2026-11-15): option (a) (section 3). The dav1d kernels' opt-level-0 crash found on 2026-11-20 is fixed in the code (section 3). The block is in the README since 2026-11-20 | Codec owners: the AOM kernel tier and the debug translation with overflow checks on |
-| 4 | Exact `libc` and `c2rust-bitfields` pins | Fixed on `main` since `aba85c54`: caret requirements, same minimum, `Cargo.lock` unchanged | Codec owners: ABI checks against a newer `libc` (not run) |
-| 5 | Versions (the AVIF bridges are 0.0.0) | **Decided** (owner, 2026-11-15, O3): one shared version for all packages (section 5) | Prepared at 0.1.0 |
-| 6 | License review gates | **Decided** (owner, 2026-11-15): the #136 policy is confirmed; the documented self-review is accepted for 1.0, without an independent legal review before 1.0; the scope of the patent grants for the translated ports stays named as not assessed (section 6) | Generate and review the bundles for the release commit |
-| 7 | crates.io account setup: team owner, first-publish token, Trusted Publishing per crate | Open, outside Git | Owner |
-| 8 | Release Please key mismatch (#248) | Fixed on `main` (`86f9e0df`); rehearsal clean on 2026-11-14 ([release automation](release-automation.md)) | Nobody |
+| # | Blocker | Outcome |
+| --- | --- | --- |
+| 1 | JPEG port's package name was already used on crates.io (#207) | Renamed the four ports and AVIF sub-crates on 2026-11-20. |
+| 2 | `ferrisma-libaom` exceeded the 10 MiB upload limit (#208) | Consolidated the translation on 2026-11-21. The published archive is about 4.8 MiB. |
+| 3 | AVIF consumer profile requirements (#209) | Documented the required unwind setting and the recommended overflow overrides. Fixed the dav1d kernel stack usage in the code. |
+| 4 | Exact external `libc` and `c2rust-bitfields` pins | Changed them to caret requirements on 2026-11-14. The documented ABI observations used `libc` 0.2.191. |
+| 5 | Shared-version policy | All 15 crates published at 0.1.0. |
+| 6 | License review gates (#136) | Owner accepted the documented self-review for 1.0. Release-commit bundles and their review are tracked in the maintainer checklist. |
+| 7 | crates.io setup | The first upload succeeded. Team ownership and Trusted Publishing follow in the maintainer checklist. |
+| 8 | Release Please dependency-key mismatch (#248) | Fixed in `86f9e0df`. The drafts remain inactive. See [release automation](release-automation.md). |
 
 ### 1. The JPEG port's package name (#207)
 
 crates.io's `libjpeg-turbo-rs` is an unrelated crate (versions 0.1.0 through
 0.9.0, created 2026-03-29, another repository; read again on 2026-11-14). A
 published `ferrisma` declaring `libjpeg-turbo-rs = "0.1.0"` would resolve to
-that crate. Do not publish under today's name.
+that crate. The published port uses `ferrisma-libjpeg-turbo`.
 
 Free on 2026-11-14 (crates.io API `GET /api/v1/crates/<name>`, 404):
 `ferrisma-libjpeg-turbo`, `ferrisma-jpeg`, `ferrisma-jpeg-turbo`,
@@ -168,9 +147,8 @@ Directories and library target names stay (`jpeg`, `webp`, `jxl`, `avif`,
 `aom`, `dav1d`, `dav1d_kernels`, `sharpyuv`; `libsharpyuv_core` and
 `ferrisma_libavif` are now pinned in their manifests), so no Rust `use`
 changes. The engine's decoder identifiers (`--jxl-decoder=libjxl-rs`,
-`pipeline` names) are API values, not package names, and stay. The tables,
-sizes and dated evidence on this page keep the names they were measured
-with; read them through the two tables above.
+`pipeline` names) are API values, not package names, and stay. The dated evidence below uses the package names in effect when each run was
+recorded.
 
 The recommendation of 2026-11-14 (rename only the JPEG port to
 `ferrisma-libjpeg-turbo`, the other ports keep `lib*-rs`) is replaced by the
@@ -317,31 +295,11 @@ Options and their cost:
 
 **Decision (owner, 2026-11-15): option (a).** `panic = "unwind"` is
 required (it is enforced at compile time), and the four overflow overrides
-are recommended, not required. Removing the unwind requirement is a
-candidate for after 1.0, together with consolidation step (c). (b) is not
-started. Since the rename (2026-11-20) the block, with the new names, is in
-the [`ferrisma` README](../README.md#build-profile-for-the-avif-features);
-the supported matrix does not repeat it yet. The block as it stood before
-the rename:
-
-```toml
-# Required by the AVIF features (avif-read, avif-write, cli): the
-# libaom port maps C's longjmp error recovery to unwinding.
-[profile.dev]
-panic = "unwind"
-[profile.release]
-panic = "unwind"
-# Recommended: build the generated AVIF code as the codec evidence was
-# recorded (no overflow checks); repeat for every profile with overflow checks.
-[profile.dev.package.libavif-rs]
-overflow-checks = false
-[profile.dev.package.libavif-aom]
-overflow-checks = false
-[profile.dev.package.libavif-dav1d]
-overflow-checks = false
-[profile.dev.package.libavif-sharpyuv]
-overflow-checks = false
-```
+are recommended. Removing the unwind requirement is a candidate for after 1.0.
+Copy the current [`ferrisma` README profile block](../README.md#build-profile-for-the-avif-features)
+into the consuming workspace root. The package keys are `ferrisma-libavif`,
+`ferrisma-libaom`, `ferrisma-dav1d`, and `ferrisma-libavif-sharpyuv`. The optional
+optimization settings name `ferrisma-dav1d-kernels` and `fearless_simd`.
 
 **The kernels' optimization level (2026-11-20, resolved the same day).**
 The dav1d kernel rollout moved dav1d's CDEF and inverse transforms into a
@@ -419,7 +377,8 @@ and no version was changed, not even temporarily.
    `--exclude-lockfile` skips the lockfile generation that would look up the
    unpublished first-party dependencies on crates.io; the multi-package run
    of 2026-11-12 needed `publish = false` removed for Cargo's local overlay
-   registry, which this run avoids. The sizes are in the table above.
+   registry, which this run avoids. The current package table gives the
+   published sizes.
 2. **Build from the packaged crates:** the 14 `.crate` files were unpacked
    outside the repository and a separate consumer crate (its own
    `[workspace]`, the workspace's `Cargo.lock` copied in) depended on
@@ -454,7 +413,7 @@ cargo package --allow-dirty \
   -p ferrisma-jxl-decoder --features ferrisma/cli,ferrisma/jpeg-xl-own-read
 ```
 
-Result: exit status 0. Cargo chose the order shown in the table; every
+Result: exit status 0. Cargo chose a dependency-first order; every
 package built from its extracted `.crate` (debug profile), and `ferrisma` built
 with `cli,jpeg-xl-own-read` against the packaged dependencies. The edits were
 then reverted. This proves that the packages contain what their library
@@ -475,70 +434,69 @@ file.
 
 ## Release procedure for the maintainer
 
-Run from a clean checkout of the release commit with the pinned toolchain.
+### Validate a release candidate
 
-1. Review the release commit. The Python script checks the version, the
-   crates.io allowlist, and the order of all 15 crates. The compatibility
-   adapter (`ferrisma-avif-adapter`) and tooling (`ferrisma-xtask`) stay internal.
-2. Run `cargo fmt --all --check`, the engine checks in
-   [codec development](codecs.md), `cargo xtask codecs --stage pr` for each
-   codec, and the consumer self-check.
+Run from a clean checkout of the candidate commit with the pinned development
+toolchain.
+
+1. Review the shared version, crates.io allowlist, and dependency-first publish
+   order. Run `cargo fmt --all --check`, the engine checks in
+   [codec development](codecs.md), and `cargo xtask codecs --stage pr` for each
+   codec. Exercise the consumer facade.
 
    ```sh
    cargo run --example consumer --features jpeg-read,webp-read,webp-write -- --self-check
    ```
 
-   Require a passing [Nightly](../.github/workflows/nightly.yml) and
-   [Deep](../.github/workflows/deep.yml) run on that commit (ADR-0027,
+2. Require passing [Nightly](../.github/workflows/nightly.yml) and
+   [Deep](../.github/workflows/deep.yml) runs on the candidate commit (ADR-0027,
    2026-11-17). Dispatch a missing run with
    `gh workflow run <workflow> --ref <branch-at-release-commit>`.
-3. Generate and review the [license bundles](license-audit.md) for the
-   release candidate. Keep the source identities for the GitHub release.
-4. Rehearse the whole chain. The script checks all archive sizes and builds
-   the CLI with all codecs from the packaged first-party sources.
+3. Generate and review the [target-specific license bundles](license-audit.md#target-specific-distribution-evidence).
+   Keep their source identities with the release artifacts.
+4. Rehearse packaging the dependency chain and building the CLI from those
+   archives. The initial-release script is fixed to 0.1.0 and can rehearse that
+   version. Rehearse Release Please separately before activating it.
 
    ```sh
    python3 scripts/publish-initial-crates.py --dry-run
    ```
-5. Sign in as a publisher of the existing `ferrisma` placeholder. Create a
-   short-lived [crates.io token](https://crates.io/settings/tokens) with
-   `publish-new` for the new crates and `publish-update` for the placeholder.
-   Paste it into Cargo's prompt and publish from the same clean commit.
 
-   ```sh
-   cargo login --registry crates-io
-   python3 scripts/publish-initial-crates.py --publish
-   ```
-
-   If crates.io rate-limits the upload, wait for the registry and rerun
-   `--publish` from the same commit. The script skips published versions
-   after verifying each archive's checksum and embedded commit.
-6. From outside the checkout, verify a CLI install and a consumer build
-   against crates.io.
+5. After publication, verify the CLI install outside the checkout. For 0.1.0,
+   run the commands below. Also run `examples/consumer.rs --self-check` in an
+   external project with `ferrisma = "=0.1.0"`, features
+   `jpeg-read,webp-read,webp-write`, and the two fixtures it includes. Exercise
+   AVIF from an external project with and without the
+   [recommended profile overrides](#3-consumer-profile-requirements-of-the-avif-packages-209).
 
    ```sh
    cargo install --locked --version '=0.1.0' --features cli ferrisma
+   ferrisma --version
    ```
 
-   Run the repository's `examples/consumer.rs` self-check in a project
-   depending on `ferrisma = "=0.1.0"` with `jpeg-read,webp-read,webp-write`.
-   Exercise AVIF with and without the
-   [documented profile settings](#3-consumer-profile-requirements-of-the-avif-packages-209).
-7. Add the project's crates.io owner team to the new crates. Configure
-   [Trusted Publishing](https://crates.io/docs/trusted-publishing) for all
-   15 crates in crates.io Settings. Set the GitHub organization to
-   `sebastian-software`, repository to `ferrisma`, and workflow filename to
-   `publish.yml`. Leave Environment empty to match the draft. Revoke the
-   temporary token and run `cargo logout --registry crates-io`.
-8. Tag the published commit `ferrisma-v0.1.0` and attach the license bundles
-   and source identities to the GitHub release. Follow the
-   [Release Please activation procedure](release-automation.md#activation-after-the-manual-010-release)
-   to enable automated publishing.
+### Finish the 0.1.0 release record and enable future automation
+
+1. Review the validation evidence above and the outstanding Nightly failures.
+   Create `ferrisma-v0.1.0` and the GitHub prerelease at the exact published
+   commit once the maintainer has resolved how to record that validation gap.
+   Review the matching license bundles and attach them and their source
+   identities to the release.
+2. Add the project's crates.io owner team to the 15 crates and configure
+   [Trusted Publishing](https://crates.io/docs/trusted-publishing) for each
+   crate. Set the GitHub organization to `sebastian-software`, the repository to
+   `ferrisma`, and the workflow filename to `publish.yml`. Leave Environment
+   empty to match the draft. Confirm the temporary token was revoked and remove
+   the local credential with `cargo logout --registry crates-io` if needed.
+3. Follow the [Release Please activation procedure](release-automation.md#activation-after-the-manual-010-release)
+   for the next version. The first generated release PR should start from
+   0.1.0 and pass CI before it is merged.
+
+The initial-release script checks existing registry archives against the clean
+release commit before skipping a version. The archive verification above used
+that same check for every published crate.
 
 ## Review when
 
-The rename of #207 is done (this page then needs the new names throughout);
-consolidation step (b) changes the `libavif-aom` size; a package is added to or removed from `ferrisma`'s dependency graph, a
-package name or version changes, the AVIF packages stop needing nightly or
-the profile exceptions, crates.io limits change, or a binary distribution
-(CLI archives, npm) is added to the release.
+Review when the published set, package names, shared version policy, AVIF profile
+requirements, registry limits, or release automation changes, or when a new
+artifact (CLI archives or an npm binding) is added to the release.

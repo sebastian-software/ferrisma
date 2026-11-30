@@ -1,16 +1,13 @@
 # Release automation with Release Please (decision D10, inert draft)
 
-Status: **draft, inactive.** Prepared 2026-11-13 for owner decision D10
-("0.x pre-releases from `main`; 1.0 is reserved for the state that meets the
-quality gate completely; releases use Release Please the way the
-organization's other packages do"). Nothing here runs: the configurations and
-the workflow live in [`publishing/release-please/`](../publishing/release-please/),
-which GitHub and Release Please do not read, the workflow file has a
-non-`.yml` extension. The Cargo manifests are prepared separately for the
-[manual 0.1.0 release](publishing.md#release-procedure-for-the-maintainer). **O3 is decided (owner, 2026-11-15): one shared version for all
-packages, configuration A below.** The owner's reason: the organization's
-other packages do the same. Configuration B stays documented as the option
-to switch to later. Nothing was activated with the decision.
+Status: **draft, inactive.** Ferrisma 0.1.0 is already on crates.io. The
+[release record](publishing.md#010-release-record) tracks the outstanding tag,
+GitHub release, and registry setup. The owner selected one shared version
+(configuration A) on 2026-11-15. The configuration and workflow remain under
+[`publishing/release-please/`](../publishing/release-please/) for rehearsal.
+Use the [activation procedure](#activation-after-the-manual-010-release) to
+prepare automation for subsequent versions. Configuration B remains an
+alternative that requires a workspace change.
 
 Related: [publishing](publishing.md) (the crates.io chain, order, and manual
 procedure, #137), [ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)
@@ -101,52 +98,10 @@ fourteen tags and fourteen GitHub releases per release.
 
 File: [`publishing/release-please/config-shared-version.json`](../publishing/release-please/config-shared-version.json)
 
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "release-type": "rust",
-  "include-component-in-tag": true,
-  "bump-minor-pre-major": true,
-  "bump-patch-for-minor-pre-major": false,
-  "prerelease": true,
-  "bootstrap-sha": "e4038a4a9adb4a4b92b9a9ba4c6441f58bbcbfbf",
-  "packages": {
-    ".": {
-      "component": "ferrisma",
-      "changelog-path": "CHANGELOG.md",
-      "extra-files": [
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma-kernels' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma-avif-read' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma-avif-write' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma-jxl-decoder' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='ferrisma-jxl-encoder' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libsharpyuv-core' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libjpeg-turbo-rs' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libwebp-rs' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libjxl-rs' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libavif-rs' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libavif-aom' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libavif-dav1d' && !@.source)].version"},
-        {"type": "toml", "path": "fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libavif-sharpyuv' && !@.source)].version"},
-        {"type": "toml", "path": "codecs/libjpeg-turbo-rs/fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libjpeg-turbo-rs' && !@.source)].version"},
-        {"type": "toml", "path": "codecs/libwebp-rs/fuzz/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='libwebp-rs' && !@.source)].version"}
-      ]
-    }
-  }
-}
-```
-
-Manifest, [`publishing/release-please/manifest-shared-version.json`](../publishing/release-please/manifest-shared-version.json)
-(becomes `.release-please-manifest.json`; `0.0.0` records that no functional
-version was released; the crates.io placeholder `ferrisma 0.0.0` was not
-tagged):
-
-```json
-{
-  ".": "0.0.0"
-}
-```
+The draft includes the affected secondary lockfiles. The companion
+[`manifest-shared-version.json`](../publishing/release-please/manifest-shared-version.json)
+retains `0.0.0` as the input for the historical first-release rehearsal. Set
+the active manifest to `0.1.0` when enabling automation.
 
 What A implies:
 
@@ -167,11 +122,9 @@ What A implies:
   script refuses a pin whose version disagrees with its package instead of
   repairing it. The other first-party requirements (the ports, which have
   their own SemVer as standalone crates) stay caret.
-- **Publish order.** Every release publishes all fourteen crates in the order
-  of [publishing](publishing.md); the shared action skips nothing new, so a
-  one-line fix in one port still uploads fourteen versions. Unchanged codec
-  ports get new versions with no change, which costs crates.io storage (the AVIF
-  ports are several MiB each) and download noise.
+- **Publish order.** Each new shared version publishes all 15 crates in the
+  [documented order](publishing.md#packages). A release for a one-line fix
+  therefore also versions unchanged codec crates.
 - **SemVer.** A breaking change anywhere bumps everyone's minor (in 0.x),
   including ports whose API did not change. ADR-0040 problem 7
   (`ferrisma-kernels` as a public dependency) is solved by construction.
@@ -399,10 +352,10 @@ proposed release.
 
 ## Pre-1.0 versions and the reserved 1.0
 
-- **First release.** Land the activation with a `Release-As: 0.1.0` footer (A:
-  on any commit; B: on a commit that touches every component's directory, or a
-  temporary `release-as` per package removed afterwards). Rehearsed: all
-  packages 0.1.0, including the two AVIF bridges now at 0.0.0.
+- **Starting version.** The offline rehearsal covers a synthetic first
+  release with `Release-As: 0.1.0`. The real 0.1.0 crates are already
+  published. The active configuration starts at the `ferrisma-v0.1.0` tag
+  and manifest version 0.1.0.
 - **0.x cycle.** `fix:` → 0.1.1, `feat:` → 0.2.0, breaking (`!` or
   `BREAKING CHANGE:`) → 0.2.0, never 1.0.0. Rehearsed; the negative control
   confirms that without `bump-minor-pre-major` a breaking change proposes
@@ -582,9 +535,8 @@ to be presented to the owner later in one batch, with defaults.
 
 ## Activation after the manual 0.1.0 release
 
-1. Finish the [manual upload and registry setup](publishing.md#release-procedure-for-the-maintainer)
-   and create the `ferrisma-v0.1.0` tag and GitHub release from the exact
-   published commit.
+1. Complete the [0.1.0 release record and registry setup](publishing.md#finish-the-010-release-record-and-enable-future-automation),
+   including the `ferrisma-v0.1.0` tag at the exact published commit.
 2. Copy `config-shared-version.json` to `release-please-config.json` and
    `manifest-shared-version.json` to `.release-please-manifest.json` at the
    repository root. Set the active manifest's `"."` entry to `"0.1.0"` and
