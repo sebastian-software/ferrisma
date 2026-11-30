@@ -246,7 +246,36 @@ fn replaces_an_existing_image_and_can_convert_in_place() {
 
 #[cfg(unix)]
 #[test]
-fn refuses_symlinks_and_read_only_files() {
+fn replaces_the_target_of_an_existing_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let jpeg = format!("{ROOT}/tests/fixtures/sample.jpg");
+    let directory = temp("linked");
+    let targets = directory.join("targets");
+    fs::create_dir_all(&targets).unwrap();
+    let target = targets.join("original.webp");
+    let link = directory.join("link.webp");
+    fs::write(&target, b"previous image").unwrap();
+    symlink("targets/original.webp", &link).unwrap();
+
+    let result = ferrisma(&[&jpeg, link.to_str().unwrap(), "8", "8", "--assume-srgb"]);
+
+    assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        PathBuf::from("targets/original.webp")
+    );
+    let bytes = fs::read(&target).unwrap();
+    let image = inspect(&bytes, ImageFormat::WebP, &InspectionLimits::default()).unwrap();
+    assert_eq!((image.width, image.height), (8, 8));
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&targets).unwrap().count(), 1);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_dangling_symlinks_and_unwritable_destinations() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let jpeg = format!("{ROOT}/tests/fixtures/sample.jpg");
@@ -256,12 +285,9 @@ fn refuses_symlinks_and_read_only_files() {
     let link = directory.join("link.webp");
     fs::write(&original, b"previous image").unwrap();
     fs::set_permissions(&original, fs::Permissions::from_mode(0o444)).unwrap();
-    symlink("original.webp", &link).unwrap();
+    symlink("missing.webp", &link).unwrap();
 
-    for (destination, reason) in [
-        (&link, "destination is not a regular file"),
-        (&original, "destination is read-only"),
-    ] {
+    let refuse = |destination: &std::path::Path| {
         let result = ferrisma(&[
             &jpeg,
             destination.to_str().unwrap(),
@@ -270,13 +296,20 @@ fn refuses_symlinks_and_read_only_files() {
             "--assume-srgb",
         ]);
         assert_eq!(result.status.code(), Some(1));
-        assert_eq!(
-            text(&result.stderr),
-            format!("error: cannot write {}: {reason}\n", destination.display())
+        assert!(
+            text(&result.stderr)
+                .starts_with(&format!("error: cannot write {}: ", destination.display()))
         );
         assert!(result.stdout.is_empty());
-    }
+    };
+    refuse(&link);
+    assert!(!directory.join("missing.webp").exists());
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+
+    // A privileged test process can have write access to mode 0444.
+    if fs::File::options().write(true).open(&original).is_err() {
+        refuse(&original);
+    }
     assert_eq!(fs::read(&original).unwrap(), b"previous image");
     assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
     fs::remove_dir_all(&directory).unwrap();

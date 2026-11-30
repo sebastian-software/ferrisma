@@ -496,9 +496,9 @@ fn version_text(build_id: Option<&str>) -> String {
 /// error and return exit status 2. [`main`] prints a returned error and
 /// chooses its exit status.
 ///
-/// Encoded bytes are staged in the destination directory and published by a
-/// single rename. A failed write leaves the previous destination in place.
-/// The destination may be a new path or a regular file with write bits set.
+/// Encoded bytes are staged beside the resolved destination and published by
+/// a single rename. A failed write leaves the previous destination in place.
+/// Existing symbolic links must resolve to a writable regular file.
 ///
 /// # Errors
 /// Invalid arguments, unreadable input, unwritable output and every

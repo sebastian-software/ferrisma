@@ -1,4 +1,5 @@
-use std::fs::{self, DirBuilder, File};
+use std::borrow::Cow;
+use std::fs::{self, DirBuilder, File, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,30 +11,11 @@ pub(super) fn replace(
     destination: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
+    let (destination, permissions) = resolve(destination)?;
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let permissions = match fs::symlink_metadata(destination) {
-        Ok(metadata) if metadata.is_file() => {
-            let permissions = metadata.permissions();
-            if permissions.readonly() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "destination is read-only",
-                ));
-            }
-            Some(permissions)
-        }
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "destination is not a regular file",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
 
     let staging = StagingDirectory::create(parent)?;
     let staged_path = staging.0.join("output");
@@ -42,12 +24,39 @@ pub(super) fn replace(
     if let Some(permissions) = permissions {
         // Carry over the ordinary read, write, and execute bits.
         #[cfg(unix)]
-        let permissions = fs::Permissions::from_mode(permissions.mode() & 0o777);
+        let permissions = Permissions::from_mode(permissions.mode() & 0o777);
         staged_file.set_permissions(permissions)?;
     }
     staged_file.sync_all()?;
     drop(staged_file);
     fs::rename(staged_path, destination)
+}
+
+fn resolve(destination: &Path) -> io::Result<(Cow<'_, Path>, Option<Permissions>)> {
+    match fs::symlink_metadata(destination) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((Cow::Borrowed(destination), None));
+        }
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+
+    // Keep an existing link and stage beside its target, which may be on
+    // another filesystem. Canonicalization rejects a dangling link.
+    let resolved = fs::canonicalize(destination)?;
+    if !fs::symlink_metadata(&resolved)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination is not a regular file",
+        ));
+    }
+    // Check the same write access as a direct write without truncating the
+    // file. A rename alone would only check the directory's permissions.
+    let original = File::options().write(true).open(&resolved)?;
+    Ok((
+        Cow::Owned(resolved),
+        Some(original.metadata()?.permissions()),
+    ))
 }
 
 // Keep staged bytes private on Unix while giving a newly created file the

@@ -903,10 +903,13 @@ reports that a stable item cannot express its use case.
   triggers cleanup of the staged file. Abrupt termination can leave a
   staging directory, and persistence after power loss depends on the
   filesystem's directory-entry recovery. The last successful rename wins
-  when conversions target the same path. Replacement requires a writable
-  destination directory, creates a new file identity, and on Unix carries
-  forward the previous mode's ordinary permission bits. The new file
-  receives its ownership and other metadata at creation. Read-only files,
-  final symlinks, and other nonregular destinations are refused. Evidence:
-  the partial-write and rename-failure tests in `cli::destination` and the
-  overwrite, in-place conversion, and refusal tests in `cli_exit_status`.
+  when conversions target the same path. A symbolic link selects its
+  resolved regular file, so staging happens beside that file and the link
+  remains intact. Dangling links and nonregular targets are refused.
+  Replacement requires effective write access to the existing file and
+  write access to its directory. It creates a new file identity, and on
+  Unix carries forward the previous mode's ordinary permission bits.
+  The new file receives its ownership, access control lists, and other
+  metadata at creation. The partial-write and rename-failure tests in
+  `cli::destination` and the overwrite, in-place conversion, link, and
+  refusal tests in `cli_exit_status` cover these behaviors.
