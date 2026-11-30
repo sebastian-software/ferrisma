@@ -90,8 +90,8 @@ jobs:
       if: inputs.runner == 'ubuntu-24.04'
       run: |
         test "$(uname -m)" = x86_64
-        sudo apt-get update
-        sudo apt-get install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev nasm libssl-dev
+        sudo apt-get -o Acquire::Retries=5 update
+        sudo apt-get -o Acquire::Retries=5 install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev nasm libssl-dev
         echo LLVM_CONFIG_PATH=/usr/bin/llvm-config-16 >> "$GITHUB_ENV"
         echo LIBCLANG_PATH=/usr/lib/llvm-16/lib >> "$GITHUB_ENV"
         echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include >> "$GITHUB_ENV"
