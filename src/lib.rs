@@ -20,10 +20,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! No release is stable yet: before
-//! 1.0 every 0.x minor release may break it, and the tiers proposed for 1.0
-//! (stable or experimental per item) are in ADR-0040 and
-//! `docs/compatibility.md`, pending the maintainer's acceptance.
+//! The current facade is available in 0.x previews. A minor 0.x release may
+//! change it. ADR-0040 and `docs/compatibility.md` record the compatibility
+//! policy that binds from 1.0.0, and ADR-0045 describes the planned recipe API.
 //!
 //! See `docs/architecture.md` and `docs/adr/` in the repository.
 
