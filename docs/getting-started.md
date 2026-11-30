@@ -56,12 +56,24 @@ a second line such as
 kind and refusal reason for scripts. See the
 [compatibility guide](compatibility.md#cli-units-and-exit-status).
 
+The CLI in this checkout stages the converted image beside the destination,
+synchronizes it, and renames it into place. A failed write, sync, or rename
+preserves the previous destination. An existing regular file can be
+overwritten, including when it is also the input. If the destination is a
+symbolic link, the CLI replaces the resolved regular file and keeps the link.
+It refuses dangling links, unwritable files, and nonregular targets.
+Replacement requires write access to the target file and its directory.
+On Unix, new files use the process umask and replacements carry over the
+previous file's ordinary permission bits. Ownership, access control lists,
+and other metadata come from new file creation. Other hard links continue
+to refer to the prior file.
+
 The `cli` feature enables JPEG, still WebP, JPEG XL and AVIF input, AVIF and
 still WebP output, and ICC support. The AVIF encoder is the workspace
 libavif/AOM writer (`avif-write`; `AvifOptions` in Rust, `--avif-*` on
 the command line), the only one since 2026-11-15:
 `rav1e`, `--avif-encoder=` and `AvifEncoder` were removed. The separate
-[`ferrisma-libavif` adapter](../crates/ferrisma-libavif/README.md) delegates
+[`ferrisma-avif-adapter`](../crates/ferrisma-libavif/README.md) delegates
 to the same implementation. `--avif-quality`, `--avif-alpha-quality`,
 `--avif-speed`, `--avif-depth` and `--avif-chroma` go unchanged to it on
 libavif's scales (quality 0–100 in 64 quantizer steps, speed 0–10, depth 8
@@ -83,8 +95,16 @@ WebP lossy uses libwebp's own quality (`--webp-quality=`, 1–100, default
 `--webp-level=0..9`; the lossy settings, the `--avif-*` flags and multiple
 encoder threads are refused for that output. Still WebP output embeds an sRGB ICC
 profile for the rendered samples and drops source EXIF orientation and XMP.
-`--max-output-mb` caps the retained file; the WebP writer checks it during
-encoding, while AVIF and external backends check after encoding.
+`--max-output-mb` caps the retained file. WebP and JPEG XL check while
+collecting encoded bytes. The AVIF writer checks the size of the codec's
+output buffer before copying it into the result.
+
+Rust callers can set a shared `CancellationToken` or a monotonic
+`Instant` deadline in `TransformOptions`. Ferrisma checks at stage
+boundaries and as decoded and transformed rows are delivered, and
+returns `ProcessingErrorKind::Cancelled` when either triggers. Codec
+calls can finish before the next check. Batch items use their own
+options and can share one cancellation token.
 
 JPEG XL input uses the workspace libjxl-rs reference decoder
 (`jpeg-xl-read`, part of `cli`), the only JPEG XL reader since 2026-11-15

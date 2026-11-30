@@ -1,11 +1,11 @@
 # Ferrisma homepage
 
-This Ardo site uses the Ferramenta family's pinned Monografie package. Ferrisma
-is not yet a registered family identity, so its header, footer, mark and
-instrument are site-local (`app/site/chrome.tsx`); shared typography, color and reading components come
-from the package. The Ferrisma instrument and mark are rendered in Blender
-using the family's pinned studio and mark helpers; their editable recipes and
-provenance are in [artwork/](artwork/README.md). Blender is not needed to build or test the site.
+The Ardo site takes its header, footer, search, documentation layout, and
+Ferrisma identity assets from the Ferramenta family's Monografie package. The
+package and the root README frame use the same reviewed Ferramenta commit
+(`f8f48f77283573754933d4f318fd2880b9c57aa4`). Use that Git pin until a published
+`ferramenta-family` version ships Ferrisma's registry entry and assets. The
+original render recipes and their provenance remain in [artwork/](artwork/README.md).
 
 From `homepage/`, run `pnpm install --frozen-lockfile`, then `pnpm dev`.
 `pnpm test` checks the Markdown link and anchor translation. `pnpm typecheck` and
@@ -17,8 +17,8 @@ spelling GitHub Pages serves a folder's `index.html` under; `path()` in
 `app/ferrisma.ts` writes internal links the same way. `pnpm preview` serves the
 built site at `/`.
 
-The Homepage workflow checks types, tests the link translation, builds every
-route, and uploads the static site as a GitHub Pages artifact on every run. A
+The Homepage workflow checks the generated root README, checks types, tests
+link translation, builds every route, and uploads the static site as a GitHub Pages artifact on every run. A
 push to `main`, or a manual run started from `main`, then deploys it to GitHub
 Pages; pull requests and other branches stop after the build. Only the deploy
 job holds `pages: write` and `id-token: write`, in the `github-pages`
@@ -38,8 +38,7 @@ document it comes from; update the document first, then that file. The
 drawings are inline SVG components in `app/drawings/`, in a wide and a narrow
 layout. The per-port gate state is generated from the table "Where each port
 stands" in `docs/quality-gate.md` (`scripts/gate-state.ts`, run with the docs
-sync); `/how-a-port-is-made` explains the making of one port. `DESIGN-NOTES.md` records the page's arc, the copy decisions, what is
-provisional and what changes once Ferrisma is in the family registry. Current
+sync); `/how-a-port-is-made` explains the making of one port. `DESIGN-NOTES.md` records the page's arc, the copy decisions, and the details of the shared shell. Current
 component status remains owned by `docs/status.md`. Guides are derived from
 canonical Markdown, including the quality gate guide, the supported matrix,
 the color contract, codec development and the M1 acceptance register.

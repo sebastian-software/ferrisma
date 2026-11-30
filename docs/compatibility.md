@@ -1,6 +1,7 @@
 # Compatibility and stability
 
-The 0.1.0 preview exposes the `pipeline` facade described here. The owner
+The 0.1.0 preview introduced the `pipeline` facade. This guide describes
+the current checkout, including changes since that preview. The owner
 accepted the [ADR-0040 compatibility policy](adr/0040-stable-public-contract-and-compatibility-policy.md)
 on November 26, 2026. Its stable tiers bind from 1.0.0. Cargo allows breaking
 changes between 0.x minor versions.
@@ -12,15 +13,16 @@ tracks which current entry points, flags, and outputs will remain public.
 ## Compatibility tiers
 
 The working 1.0 policy covers the documented `ferrisma::pipeline` facade, the
-`ferrisma` command line, and the stable Cargo features below. The table lists the current tiers. Pending items follow the experimental tier.
+`ferrisma` command line, and the stable Cargo features below. Pending items
+follow the experimental tier.
 
 | Area | Stable | Experimental (may change in a minor release) |
 | --- | --- | --- |
 | Entry points | `transcode`, `inspect`, `Engine::transcode_batch` | `transcode_with`, `Engine::transcode_batch_with`, the `EncoderBackend`/`RowEncoder` extension traits, `cli::run`, `cli::main` |
-| Options | `TransformOptions` (constructor, `with_*` methods and getters) for output, geometry (`OutputGeometry`), crop, filter, color policy, threads, and the four resource limits; `OutputSettings`; `WebpOptions` with `WebpLossy` and `WebpLossless` (libwebp quality and method, lossless level); `ResizeOptions`; `Crop`; `InspectionLimits`; `BatchItem` | `AvifDecoder` and its transform setting, batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, `AvifOptions` (`OutputSettings::Avif`), `JpegXlOptions` with `JpegXlLossy` and `JpegXlLossless`, `BitDepth` |
+| Options | `TransformOptions` (constructor, `with_*` methods and getters) for output, geometry (`OutputGeometry`), crop, filter, color policy, threads, and the four resource limits; `OutputSettings`; `WebpOptions` with `WebpLossy` and `WebpLossless` (libwebp quality and method, lossless level); `ResizeOptions`; `Crop`; `InspectionLimits`; `BatchItem` | `AvifDecoder` and its transform setting, `CancellationToken` and deadline settings, `CoverAnchor` and its `ResizeOptions` methods, batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, `AvifOptions` (`OutputSettings::Avif`), `JpegXlOptions` with `JpegXlLossy` and `JpegXlLossless`, `BitDepth` |
 | Results | `Output`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `ProcessingError::kind()` | `StageTimings` values, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason` (Ferrisma's own enums since 2026-11-16), `ColorSignal`, batch ICC cache peak, `RefusalReason` and `ProcessingError::refusal_reason()`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) |
 | Cargo features | `jpeg-read`, `webp-read`, `webp-write`, `jpeg-xl-read`, `icc` | `jpeg-xl-write`, `avif-read`, `avif-write`, and the `cli` feature's bundled capabilities |
-| CLI | Positional arguments, color policy, `--webp-quality=`, `--webp-method=`, WebP lossless/level, crop, thread, limit flags, and `--area`; exit status; `report:` keys | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=` |
+| CLI | Positional arguments, color policy, `--webp-quality=`, `--webp-method=`, WebP lossless/level, crop, thread, limit flags, and `--area`; exit status; `report:` keys | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; atomic destination replacement (tier undecided) |
 
 `jpeg-xl-read` promises the *capability* (JPEG XL input), not a particular
 backend: ADR-0025 may switch the backend behind it in a minor release when its

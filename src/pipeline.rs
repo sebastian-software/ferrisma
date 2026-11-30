@@ -6,6 +6,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
+use crate::cancellation::ProcessingControl;
 use crate::color::ColorEncoding;
 use crate::decoder::{DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo};
 use crate::error::Error;
@@ -21,6 +22,7 @@ use crate::quality_execute::execute_quality;
 #[cfg(feature = "webp-write")]
 use crate::webp_sink::WebpSink;
 
+pub use crate::cancellation::CancellationToken;
 pub use crate::decoder::WorkCount;
 pub use crate::discarded::{Discarded, DiscardedSet};
 pub use crate::encoder_backend::{
@@ -29,7 +31,7 @@ pub use crate::encoder_backend::{
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
-pub use crate::resize_geometry::{ResizeFit, ResizeOptions};
+pub use crate::resize_geometry::{CoverAnchor, ResizeFit, ResizeOptions};
 
 /// One setting of an option type in the construction style of the facade
 /// (ADR-0040 amendment of 2026-11-16): a private field, a `with_*` method
@@ -882,6 +884,8 @@ pub struct TransformOptions {
     max_input_bytes: usize,
     max_input_pixels: u64,
     max_output_bytes: usize,
+    cancellation_token: Option<CancellationToken>,
+    deadline: Option<Instant>,
 }
 
 impl TransformOptions {
@@ -889,6 +893,8 @@ impl TransformOptions {
     const DEFAULT_MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
     /// Default decoded pixel limit: 100 million pixels.
     const DEFAULT_MAX_INPUT_PIXELS: u64 = 100_000_000;
+    /// Default retained output limit: 256 MiB.
+    pub(crate) const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
     /// The options for `geometry` with every other setting at its default:
     /// AVIF at `avifenc`'s defaults, no crop, Lanczos3, the `f32` executor,
@@ -915,7 +921,9 @@ impl TransformOptions {
             max_managed_bytes: 2 * 1024 * 1024 * 1024,
             max_input_bytes: Self::DEFAULT_MAX_INPUT_BYTES,
             max_input_pixels: Self::DEFAULT_MAX_INPUT_PIXELS,
-            max_output_bytes: 256 * 1024 * 1024,
+            max_output_bytes: Self::DEFAULT_MAX_OUTPUT_BYTES,
+            cancellation_token: None,
+            deadline: None,
         }
     }
 
@@ -1015,13 +1023,33 @@ impl TransformOptions {
         max_input_pixels, with_max_input_pixels: u64
     );
     setting!(
-        /// Maximum retained encoded output bytes; default 256 MiB. Today the
-        /// WebP and lossy JPEG XL writers stop while writing, and AVIF,
-        /// lossless JPEG XL and external backends are checked after their
-        /// encoder returns. When the limit is checked describes this
-        /// release, not a promise: a later release may stop an encoder
-        /// earlier.
+        /// Maximum retained encoded output bytes; default 256 MiB.
+        /// WebP and JPEG XL check while draining encoded output. AVIF first
+        /// checks the codec-owned output before copying it. External
+        /// backends receive the limit and the facade checks what they return.
         max_output_bytes, with_max_output_bytes: usize
+    );
+
+    /// The shared cancellation signal, if configured.
+    #[must_use]
+    pub fn cancellation_token(&self) -> Option<&CancellationToken> {
+        self.cancellation_token.as_ref()
+    }
+
+    /// Set or clear cooperative cancellation for this image. Options cloned
+    /// for a batch item share the signal. Transcoding checks the signal at
+    /// stage boundaries and as decoded and transformed rows are delivered.
+    /// An opaque codec call can complete before cancellation is observed.
+    #[must_use]
+    pub fn with_cancellation_token(mut self, token: Option<CancellationToken>) -> Self {
+        self.cancellation_token = token;
+        self
+    }
+
+    setting!(
+        /// Optional monotonic deadline for the image, including time queued
+        /// in a batch. It is checked at the same points as cancellation.
+        deadline, with_deadline: Option<Instant>
     );
 }
 
@@ -1296,7 +1324,7 @@ pub enum ProcessingErrorKind {
     /// promised; the kind is the same either way. The command line exits
     /// with status 1 for it, as for every processing error.
     OutputLimitExceeded,
-    /// Processing was cancelled by the output sink.
+    /// The caller or output sink cancelled processing, or the deadline expired.
     Cancelled,
     /// The encoder failed.
     EncodeFailed,
@@ -1444,6 +1472,9 @@ impl From<EncodeError> for ProcessingError {
         let kind = match value.kind() {
             EncodeErrorKind::InvalidOptions => ProcessingErrorKind::InvalidOptions,
             EncodeErrorKind::ResourceExhausted => ProcessingErrorKind::ResourceExhausted,
+            EncodeErrorKind::OutputLimitExceeded => {
+                return Self::new(ProcessingErrorKind::OutputLimitExceeded, value.to_string());
+            }
             EncodeErrorKind::Failed => ProcessingErrorKind::EncodeFailed,
         };
         Self::new(kind, format!("encoder backend: {value}"))
@@ -1453,9 +1484,10 @@ impl From<Error> for ProcessingError {
     fn from(value: Error) -> Self {
         use ProcessingErrorKind as Kind;
         let kind = match &value {
-            Error::InvalidDimensions | Error::GeometryOverflow | Error::OutOfBounds => {
-                Kind::InvalidOptions
-            }
+            Error::InvalidDimensions
+            | Error::CoverAnchorRequiresCover
+            | Error::GeometryOverflow
+            | Error::OutOfBounds => Kind::InvalidOptions,
             Error::InvalidEncodeOptions => Kind::InvalidOptions,
             #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
             Error::InputPixelLimitExceeded { .. } => Kind::InputLimitExceeded,
@@ -1483,7 +1515,7 @@ impl From<Error> for ProcessingError {
                 Kind::ResourceExhausted
             }
             Error::OutputLimitExceeded { .. } => Kind::OutputLimitExceeded,
-            Error::Cancelled => Kind::Cancelled,
+            Error::Cancelled | Error::CallerCancelled | Error::DeadlineExceeded => Kind::Cancelled,
             Error::EncodeFailed => Kind::EncodeFailed,
             Error::IncompleteOutput => Kind::Internal,
             #[cfg(feature = "jpeg-xl-write")]
@@ -2130,12 +2162,19 @@ fn run(
         WorkingPrecision::F64Reference => 1,
         WorkingPrecision::F32 => transform_threads,
     };
-    let mut source = open_source(
+    let control = ProcessingControl {
+        token: options.cancellation_token(),
+        deadline: options.deadline(),
+    };
+    control.check()?;
+    let source = open_source(
         encoded,
         format,
         options.max_input_pixels,
         options.avif_decoder,
     )?;
+    control.check()?;
+    let mut source = control.wrap_source(source);
     // Alpha is processed straight (ADR-0014); an association the reader
     // did not convert is refused under every policy, before color, rather
     // than guessed (ADR-0015).
@@ -2295,6 +2334,7 @@ fn run(
             })?;
     discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
     let request_rect = Rect::new(0, 0, target_size.width, target_size.height)?;
+    control.check()?;
     let mut output_sink = match backend {
         None => match output_format {
             // With `avif-write` the AOM writer is the backend above.
@@ -2360,6 +2400,7 @@ fn run(
                 has_alpha: transparent,
                 depth: output_depth,
                 threads: encoder_threads,
+                max_output_bytes: options.max_output_bytes,
                 concurrent_row_producer,
             };
             let frame_reservation =
@@ -2373,8 +2414,10 @@ fn run(
     };
     // All request, crop, resize, depth, and encoder options have now been
     // validated; prepare any deferred ICC lookup tables under the image budget.
+    control.check()?;
     let crop_pixels = u64::from(crop.width).saturating_mul(u64::from(crop.height));
     actual.prepare_conversion(crop_pixels, &budget)?;
+    control.check()?;
     let encoder_backend = backend.map_or(
         match output_format {
             OutputFormat::Avif => "libavif/aom",
@@ -2420,6 +2463,7 @@ fn run(
             transform_threads,
             output_depth,
             |y, row| {
+                control.check()?;
                 let row_started = Instant::now();
                 let result = output_sink.write_row(y, row);
                 sink_time += row_started.elapsed();
@@ -2435,6 +2479,7 @@ fn run(
             &budget,
             output_depth,
             |y, row| {
+                control.check()?;
                 let row_started = Instant::now();
                 let result = output_sink.write_row(y, row);
                 sink_time += row_started.elapsed();
@@ -2443,6 +2488,7 @@ fn run(
         ),
     };
     let processed = processed.map_err(|error| output_sink.explain(error))?;
+    control.check()?;
     let (kernel_level, kernel_level_reason) =
         if options.precision == WorkingPrecision::F32 && !processed.used_kernels {
             (KernelLevel::Scalar, KernelLevelReason::Bypassed)
@@ -2451,6 +2497,7 @@ fn run(
         };
     let encode_started = Instant::now();
     let encoded_image = output_sink.finish()?;
+    control.check()?;
     if encoded_image.format != output_format {
         return Err(ProcessingError::new(
             ProcessingErrorKind::EncodeFailed,

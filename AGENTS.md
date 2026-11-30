@@ -7,6 +7,8 @@ Ferrisma is in an intentionally **design-first** phase. Do not turn a proposed a
 - **US English** for source code, comments, documentation, ADRs, tests, commit messages, and issues.
 - **Conventional Commits** for commit messages.
 - Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and [docs/adr/README.md](docs/adr/README.md) before implementation.
+- Edit `README.md.src` for root README changes. Run `mise install --locked`
+  once and `mise run readme:write` to regenerate the README.
 - Keep architecture decisions **living**: update the ADR and its evidence and review date when design changes. Record replacements and supersessions explicitly; do not silently rewrite historical rationale.
 - Prefer narrow abstractions supported by a realistic end-to-end use case to speculative extensibility.
 - No `unsafe` in the engine crate. If a future codec or platform adapter needs `unsafe` or FFI, isolate and audit that boundary; do not imply that the entire dependency graph is memory-safe.

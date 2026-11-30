@@ -51,7 +51,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0031](0031-workspace-libavif-input-experiment.md) | Experimental AVIF input through an isolated safe reader: the workspace dav1d port by default since 2026-11-22, the libaom reference decoder selectable | Accepted |
 | [0032](0032-jpeg-xl-workspace-decoder-input.md) | JPEG XL input through the workspace reference decoder, with a budgeted full-frame fallback | Accepted |
 | [0033](0033-shared-sharpyuv-conversion-core.md) | One safe SharpYUV conversion core with WebP and AVIF boundary adapters | Accepted |
-| [0034](0034-thumbnail-geometry.md) | Upright thumbnail geometry, centered cover, explicit no-enlargement behavior and bounded JPEG/WebP header inspection | Accepted |
+| [0034](0034-thumbnail-geometry.md) | Upright thumbnail geometry, cover anchors, explicit no-enlargement behavior and bounded JPEG/WebP header inspection | Accepted |
 | [0037](0037-selectable-workspace-avif-encoder.md) | Explicit workspace libavif/AOM output selection through an independent writer boundary; Rav1e remains default | Accepted |
 | [0038](0038-ferrisma-project-name.md) | Ferrisma project identity, technical rename, ferrisma.dev, and published placeholder packages | Accepted |
 | [0039](0039-jpeg-xl-output-through-the-workspace-encoder.md) | JPEG XL output through the workspace libjxl-rs encoder: lossy VarDCT by default (straight alpha, patches off) and the verified lossless profile; explicit output semantics and license gate; `jxl-encoder` stays excluded | Accepted |

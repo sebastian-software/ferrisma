@@ -101,40 +101,18 @@ argument, and a table keeps them exact and accessible.
 - No social proof, no superlatives, no "fast". The family register: honor the
   original, state the succession, give the why.
 
-## Chrome without a registry entry
+## Shared shell and identity
 
-`MonoHeader`, `MonoFooter`, `MonoOpening` and `MonoArdoSite` take a
-registered identity (`product`), and the pinned package has no `ferrisma`
-identity. `app/site/chrome.tsx` renders the same markup and classes as the
-package's header and footer, with the menu behavior copied from
-`MonoChrome.tsx`, and the site-local mark (`.fx-mark`). The family link uses
-the registered `ferramenta` mark. The opening uses Monografie's markup with
-`public/ferrisma-instrument.webp`. `root.tsx` follows `MonoArdoSite`'s
-structure: the header in Ardo's header slot, Ardo's menu and search on
-documentation pages (with the header's links in the menu), Monografie's prose
-as the MDX wrapper, the footer outside Ardo's main.
-
-What switches over when the registry has a `ferrisma` entry with its mark and
-instrument (and the pin is bumped to a commit that has it):
-
-- `root.tsx` becomes `MonoArdoLayout` + `MonoArdoSite product="ferrisma"`
-  with the same links and sections; `app/site/chrome.tsx` and the `.fx-mark`
-  rule are deleted.
-- The opening becomes `MonoOpening product="ferrisma"`; the local
-  `public/ferrisma-instrument.webp` and the favicons in `app/assets/` give way
-  to the package's `ferra-assets/ferrisma/*`.
-- `NAME`, `REPOSITORY` and the status line can be read from the registry.
-
-Note for the owner: the Ferramenta repository's `main` already registers this
-project under its former name, `ferrixel` (status `early`, version `0.1.0`,
-with a mark and an instrument), in a commit after the pinned one. It will need
-the rename before this site can switch over.
+`MonoArdoLayout` supplies the document and Ferrisma's icons. `MonoArdoSite`
+supplies the header, footer, search, and documentation layout. The homepage
+and the two illustrated explainers keep their full-width layout. The guide
+and codec pages pass their sections to the shared sidebar. The opening's
+plate uses the shared `ferra-instrument` asset and retains the homepage's
+chapter navigation. The registry supplies Ferrisma's name, repository, and
+release shown in the header.
 
 ## What is provisional
 
-- **No member icon, no registered mark.** The header mark and the instrument
-  are the site-local renders in `artwork/`.
-- **No registry entry** (see above).
 - **Figures that will move.** The speed table is a snapshot of the records of
   November 13 and 14, 2026; the JPEG XL rows predate the encoder's SIMD work;
   there is no x86-64 JPEG XL decode figure in a record yet, and the JPEG XL

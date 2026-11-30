@@ -14,6 +14,10 @@ use crate::geometry::{Rect, Size};
 use crate::memory::MemoryBudget;
 use crate::orientation::Orientation;
 
+// libwebp's normal VP8 filter can need eight luma rows of context.
+const VP8_FILTER_CONTEXT: u32 = 8;
+const VP8_MACROBLOCK_ROWS: u32 = 16;
+
 pub(crate) struct WebpSource<'a> {
     bytes: &'a [u8],
     features: Features,
@@ -133,12 +137,23 @@ impl DecodeSource for WebpSource<'_> {
         if !region.fits(self.info.size) {
             return Err(Error::OutOfBounds);
         }
-        // Lossless can use an even-expanded output crop. Lossy filtering and
-        // fancy chroma upsampling alter pixels at crop edges, so retain the
-        // full left/top context and width for the original RGB rendering.
+        // Lossless can use an even-expanded output crop. Keep VP8 output
+        // full-width for horizontal filtering and fancy chroma upsampling.
         let lossy = self.features.format == Some(Format::Lossy);
         let left = if lossy { 0 } else { region.x & !1 };
-        let top = if lossy { 0 } else { region.y & !1 };
+        let top = if !lossy {
+            region.y & !1
+        } else if self.features.has_alpha {
+            // Some VP8 alpha filters depend on preceding rows. Leave the
+            // decoder's alpha crop origin at the top of the frame.
+            0
+        } else {
+            // Leave enough leading rows for filtering and for the fancy
+            // upsampler's special first row. Align to a VP8 macroblock so
+            // libwebp retains its usual chroma phase and filter boundaries.
+            let start = region.y.saturating_sub(VP8_FILTER_CONTEXT);
+            start - start % VP8_MACROBLOCK_ROWS
+        };
         let skip_x = region.x - left;
         let skip_y = region.y - top;
         let width = if lossy {
@@ -155,7 +170,9 @@ impl DecodeSource for WebpSource<'_> {
             .ok_or(Error::GeometryOverflow)?;
         if lossy {
             // Keep the decoder's documented maximum filter-row context.
-            height = height.saturating_add(8).min(self.info.size.height - top);
+            height = height
+                .saturating_add(VP8_FILTER_CONTEXT)
+                .min(self.info.size.height - top);
         }
         let channels = usize::from(self.info.layout.channels());
         let config = self.decode_config(left, top, width, height);
@@ -475,6 +492,84 @@ mod tests {
                 })
                 .collect();
             assert_eq!(actual, expected, "{crop:?}");
+        }
+    }
+
+    #[test]
+    fn opaque_lossy_low_crop_preserves_pixels_with_a_smaller_buffer() {
+        use webp::api::encode::{Config as EncodeConfig, Encoder, Picture, SampleForm};
+
+        let (width, height) = (545, 99);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend([
+                    u8::try_from((x * 7 + y * 13) % 256).unwrap(),
+                    u8::try_from((x * 17 + y * 19) % 256).unwrap(),
+                    u8::try_from((x * y) % 256).unwrap(),
+                ]);
+            }
+        }
+        let full = Rect::new(0, 0, width, height).unwrap();
+        let crops = [
+            (Rect::new(17, 33, 257, 21).unwrap(), 16),
+            (Rect::new(23, 55, 181, 24).unwrap(), 32),
+            (Rect::new(513, 82, 32, 17).unwrap(), 64),
+        ];
+        for (filter_type, strength) in [(0, 0), (0, 60), (1, 60)] {
+            let mut raw = *EncodeConfig::new().as_raw();
+            raw.filter_type = filter_type;
+            raw.filter_strength = strength;
+            let config = EncodeConfig::from(raw);
+            let mut picture = Picture::import(
+                PixelRows {
+                    layout: PixelLayout::Rgb,
+                    data: &pixels,
+                    width,
+                    height,
+                    stride: width as usize * 3,
+                },
+                SampleForm::Yuva,
+            )
+            .unwrap();
+            let image = Encoder::new(&config).encode(&mut picture).unwrap();
+            let reference = decode_region_with_threads(&image, full, 1);
+            for (crop, top) in crops {
+                let bottom = (crop.bottom() + 8).min(height);
+                let budget_bytes = (width * (bottom - top) * 3) as usize;
+                for threads in [1, 2] {
+                    let budget = MemoryBudget::new(budget_bytes);
+                    let mut source =
+                        WebpSource::new_bounded(&image, u64::from(width * height)).unwrap();
+                    source.set_decode_threads(threads);
+                    let report = source
+                        .read_region(crop, &budget, &mut |y, row| {
+                            let DecodedRow::U8(row) = row else {
+                                panic!("expected RGB bytes");
+                            };
+                            let start = ((y * width + crop.x) * 3) as usize;
+                            let end = start + (crop.width * 3) as usize;
+                            assert_eq!(row, &reference[start..end], "{crop:?}, row {y}");
+                            Ok(())
+                        })
+                        .unwrap();
+                    assert_eq!(report.rows, u64::from(crop.height));
+                    assert_eq!(
+                        report.work.codec_output,
+                        Rect::new(0, top, width, bottom - top).unwrap()
+                    );
+                    assert_eq!(
+                        report.work.entropy_rows,
+                        WorkCount::AtLeast(u64::from(bottom))
+                    );
+                    assert_eq!(
+                        report.work.reconstructed_pixels,
+                        WorkCount::AtLeast(u64::from(width * bottom))
+                    );
+                    assert_eq!(budget.snapshot().peak, budget_bytes);
+                    assert_eq!(budget.snapshot().live, 0);
+                }
+            }
         }
     }
 

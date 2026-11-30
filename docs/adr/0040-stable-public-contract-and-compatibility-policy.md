@@ -60,10 +60,12 @@ public fields. The owner review below covers the transition to ADR-0045.
 | `InspectionLimits`, `ImageMetadata` | struct, struct | Stable | JPEG and WebP only; `InspectionLimits` in the construction style, `ImageMetadata` non-exhaustive |
 | `Cicp` (`ImageMetadata::rendered_cicp`) | struct | Stable with `ImageMetadata` | Non-exhaustive output struct with named fields since 2026-11-16 (problem 8) |
 | `TransformOptions` | struct, private fields, `Clone`, `new(geometry)`, `with_*`/getters | Stable | Problems 1–3 and 10 closed 2026-11-16; field docs state each setting's scale and limit; `max_output_bytes` describes when the limit is checked as this release's behavior (problem 16) |
+| `CancellationToken`, `TransformOptions` cancellation token and deadline settings | struct, methods | Experimental | Cooperative image cancellation (#201). Cloned tokens share a signal, and deadlines use a monotonic clock. |
 | `OutputGeometry` (`Exact { width, height }`, `Resize(ResizeOptions)`) | enum | Stable | Non-exhaustive; replaces `output_width`/`output_height` and `transcode_resized` (problem 3) |
 | `OutputSettings` (`Avif`, `WebP`, `JpegXl`), `OutputSettings::format`, `default_for` | enum, methods | Stable; the `Avif` and `JpegXl` payloads keep their own tiers | Non-exhaustive; replaces `output_format` and the per-format fields in `TransformOptions` and `EncodeRequest` (problem 2) |
 | `Crop` | struct, `Copy`, `new`, getters | Stable | Non-exhaustive since 2026-11-16 (was a deliberately exhaustive plain rectangle) |
 | `ResizeOptions`, `ResizeFit` | struct, enum | Stable | Construction style; `ResizeFit` non-exhaustive |
+| `CoverAnchor`, `ResizeOptions::cover_anchor`, `with_cover_anchor` | enum, methods | Experimental | Non-exhaustive named positions for cover. Default `Center` preserves prior rounding. |
 | `ResizeFilter` (`Area`, `Lanczos3`) | enum | Stable | Non-exhaustive |
 | `InputProfilePolicy` | enum | Stable | Non-exhaustive; `Strict` default |
 | `ImageFormat`, `OutputFormat` | enum | Stable | Non-exhaustive |
@@ -92,7 +94,7 @@ public fields. The owner review below covers the transition to ADR-0045.
 | `Engine` (`new`, `threads`, `transcode_batch`), `BatchItem` | structs, methods | Stable | ADR-0022; `Engine` implements `Clone`; `BatchItem` uses `new` and getters |
 | `Engine::with_icc_cache_bytes`, `Engine::icc_cache_bytes`, `ProcessingReport::batch_icc_cache_peak_bytes` | methods, field | Tier not decided | Batch-scoped cache control and observation (ADR-0022); the cache has a separate allowance. |
 | `transcode_with`, `Engine::transcode_batch_with` | fn | Experimental | ADR-0024 backend extension point (`transcode_resized_with` removed 2026-11-16) |
-| `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; every new row axis is an opt-in with a conservative default (ADR-0024) |
+| `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`, `max_output_bytes`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; output-limit request and error since 2026-11-30 (#201). Every new row axis is an opt-in with a conservative default (ADR-0024). |
 
 No type of another crate is part of this API since 2026-11-16 (the kernel
 enums were the last; `cargo public-api` of the reshaping change shows no
@@ -138,6 +140,7 @@ command line, not these functions, is the stable CLI contract.
 | `--help`, `-h`: usage on stdout, exit 0 (since 2026-11-16) | Tier not decided |
 | `--version`, `-V`: four lines on stdout (version, target, features, build), exit 0, precedence over every other argument | Tier not decided |
 | Each flag at most once; mutually exclusive pairs refused with both names (owner decision 2026-11-15) | Stable |
+| Publish the encoded destination by atomic rename after staging and synchronizing it (since 2026-11-30, #255) | Tier not decided |
 | `report:` key=value line on stdout | Stable keys; new keys are additive; integer values except `precision`, `kernel_level`, `encoder`, `decoder` (appended 2026-11-14, #217), `color_signal` and `discarded`; the names taken from enums are the CLI's own lower-case hyphenated values since 2026-11-16 (tier of the values not decided); `encoder=`/`decoder=` name the ported originals (`libjpeg-turbo`, `libwebp`, `libjxl`, `libavif/aom`) since 2026-11-16; the AVIF reader's `decoder=` is `libavif/dav1d` by default since 2026-11-22 (`libavif/aom` with `--avif-decoder=libaom`) |
 | `decoder_work:` line on stdout (rectangles `WxH+X+Y`, counts with `>=` for a lower bound) | Tier not decided |
 | Human-readable `Encoded …`, `Timings: …` lines and the stderr memory note | Not stable |
@@ -331,8 +334,8 @@ including the streaming compatibility check in item 16.
     `&mut dyn Write` returning the report, and a defaulted
     `EncoderBackend::begin_into`), and tiled or region rows through a new
     defaulted `RowEncoder` method with an `EncoderBackend` capability (the
-    opt-in rule of item 7). The CLI's output-file atomicity (written only
-    after success today) stays undecided and is not promised.
+    opt-in rule of item 7). CLI output-file atomicity was resolved on
+    2026-11-30 (see the amendment of that date).
 
 ## Consequences
 
@@ -367,7 +370,7 @@ including the streaming compatibility check in item 16.
   (`#![warn(missing_docs)]`, denied in CI through `-D warnings`).
 - `examples/consumer.rs --self-check` in CI asserts the stable failure
   categories and limits through the public API.
-- A consumer of the published 0.1.0 crates exercised the current facade from
+- A consumer of the published 0.1.0 crates exercised the preview facade from
   a separate workspace. See the [publication evidence](../publishing.md).
 - Before 1.0, exercise the agreed Rust and CLI surfaces from an external
   consumer. For releases after 1.0.0, check against the previous public
@@ -383,17 +386,18 @@ that a stable item cannot express its use case.
 
 The owner can record one decision per row in
 [#271](https://github.com/sebastian-software/ferrisma/issues/271). The rows
-cover the published `pipeline` and `cli` surfaces and the 1.0 handoff to
-[ADR-0045](0045-recipe-api.md). Undecided items remain experimental.
+cover the current `pipeline` and `cli` surfaces, including changes made
+after the 0.1.0 preview, and the 1.0 handoff to [ADR-0045](0045-recipe-api.md).
+Undecided items remain experimental.
 
 | Decision for 1.0 | Current surface and evidence to review |
 | --- | --- |
 | Rust entry points and migration | Confirm which of `transcode`, `inspect`, `Engine::transcode_batch`, `BatchItem`, and their option types remain public alongside the recipe. Decide the migration and deprecation treatment for each signature the recipe replaces. Keep future reader, writer, and multi-target execution possible. |
 | Backend and diagnostic API | Choose the scope of `transcode_with`, `Engine::transcode_batch_with`, `EncoderBackend`, `RowEncoder`, and `LibavifBackend`, and the visibility of `cli::run` and `cli::main`. Decide whether the AVIF reference decoder selector, kernel override, or batch ICC cache controls and report field gain a stable contract. |
 | Cargo features and codec controls | Decide tiers for `avif-read`, `avif-write`, and the `cli` feature's bundled capabilities. `jpeg-xl-write` remains experimental under the current policy. Decide which WebP method constants, JPEG XL distance/depth controls, `BitDepth`, and format-specific options stay supported as the recipe moves native encoder settings into configuration. |
-| Error categories, resource limits, and reports | Confirm `ProcessingErrorKind`, which structured details and refusal reasons callers may rely on, and whether `DecoderWork`, `WorkCount`, input/output depths, discarded information, and backend strings gain a stable meaning. Review cancellation and the incremental output cap with [#201](https://github.com/sebastian-software/ferrisma/issues/201). `OutputLimitExceeded` already identifies the cap, and enforcement timing currently varies by encoder. |
+| Error categories, resource limits, and reports | Confirm `ProcessingErrorKind`, which structured details and refusal reasons callers may rely on, and whether `DecoderWork`, `WorkCount`, input/output depths, discarded information, and backend strings gain a stable meaning. [#201](https://github.com/sebastian-software/ferrisma/issues/201) implemented cooperative cancellation and deadlines and moved output cap checks earlier: WebP and JPEG XL check while draining output, and AVIF checks its codec buffer before copying. Cancellation controls are experimental. Decide which observation points and output-limit behavior the stable API guarantees. |
 | CLI invocation and machine-readable output | Review positional arguments and existing flag spellings against the recipe CLI. Decide the treatment of `--area`, the proposed filter and fit flags, `--avif-decoder`, and JPEG XL depth. Decide which consumers may rely on exit codes, the `failure:`, `report:` and `decoder_work:` formats and values, and the behavior and output of `--help` and `--version`. MiB and megapixel units are already documented. |
-| CLI destination and geometry behavior | Resolve the failed-write and replacement guarantee with [#255](https://github.com/sebastian-software/ferrisma/issues/255). Review crop positioning and centered defaults with [#256](https://github.com/sebastian-software/ferrisma/issues/256) alongside ADR-0045 focus rules. |
+| CLI destination and geometry behavior | [#255](https://github.com/sebastian-software/ferrisma/issues/255) implemented staged CLI replacement and preserves the existing destination on write, sync, or rename failure. Its stability tier is open. [#256](https://github.com/sebastian-software/ferrisma/issues/256) implemented experimental `CoverAnchor` with a centered default. Review its migration alongside the recipe focus rules. |
 
 Record the final tiers and compatibility guarantees here, carry approved changes
 into the compatibility guide, and verify them from an external Rust consumer and
@@ -910,8 +914,25 @@ the CLI before declaring the 1.0 surface complete.
   (were `libavif/aom` for every AVIF read); `libavif/aom` names the libaom
   reference when selected. Tiers unchanged.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
-
-- 2026-11-30 — Reconciled the current 0.1.0 public surface with the accepted
-  compatibility policy and the planned recipe API. Made the remaining owner
-  decisions in #271 explicit and linked the separate cancellation, destination
-  write, and cover-position work.
+- 2026-11-30 — CLI output-file atomicity (#255, problem 16). A direct write
+  could truncate an existing image before a short write failed. The CLI
+  now stages the encoded bytes in a private directory on the destination
+  filesystem, synchronizes the staged file, and publishes it with one
+  rename. A failed write, sync, or rename preserves the destination and
+  triggers cleanup of the staged file. Abrupt termination can leave a
+  staging directory, and persistence after power loss depends on the
+  filesystem's directory-entry recovery. The last successful rename wins
+  when conversions target the same path. A symbolic link selects its
+  resolved regular file, so staging happens beside that file and the link
+  remains intact. Dangling links and nonregular targets are refused.
+  Replacement requires effective write access to the existing file and
+  write access to its directory. It creates a new file identity, and on
+  Unix carries forward the previous mode's ordinary permission bits.
+  The new file receives its ownership, access control lists, and other
+  metadata at creation. The partial-write and rename-failure tests in
+  `cli::destination` and the overwrite, in-place conversion, link, and
+  refusal tests in `cli_exit_status` cover these behaviors.
+- 2026-11-30 — Reconciled the current public surface with the accepted compatibility
+  policy and the planned recipe API. Recorded the implemented cancellation,
+  destination replacement, and cover-anchor changes and the remaining owner
+  decisions in #271.

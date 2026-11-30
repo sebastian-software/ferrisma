@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use crate::pipeline::{OutputFormat, OutputSettings};
+use crate::pipeline::{OutputFormat, OutputSettings, TransformOptions};
 
 /// What one image's encoder is asked to produce: the output settings of
 /// the transcode, as the caller set them, and the frame the rows describe.
@@ -50,6 +50,10 @@ pub struct EncodeRequest {
     /// Encoder threads, resolved (at least 1); 1 means the caller asked
     /// for single-threaded encoding.
     pub threads: usize,
+    /// Maximum encoded output size in bytes. Backends can enforce it while
+    /// producing output and return [`EncodeErrorKind::OutputLimitExceeded`].
+    /// The engine also checks the bytes returned by the backend.
+    pub max_output_bytes: usize,
     /// Internal hint that the engine's transform stage will keep its own
     /// worker pool alive while delivering rows to `write_row` / `write_row_u16`,
     /// so row-intake conversion stays serial instead of spawning a second
@@ -66,6 +70,7 @@ impl PartialEq for EncodeRequest {
             && self.has_alpha == other.has_alpha
             && self.depth == other.depth
             && self.threads == other.threads
+            && self.max_output_bytes == other.max_output_bytes
     }
 }
 
@@ -97,6 +102,7 @@ impl EncodeRequest {
             has_alpha: false,
             depth: 8,
             threads: 1,
+            max_output_bytes: TransformOptions::DEFAULT_MAX_OUTPUT_BYTES,
             concurrent_row_producer: false,
         }
     }
@@ -151,6 +157,8 @@ pub enum EncodeErrorKind {
     InvalidOptions,
     /// The backend could not allocate memory.
     ResourceExhausted,
+    /// The encoded output would exceed [`EncodeRequest::max_output_bytes`].
+    OutputLimitExceeded,
     /// The encoder itself failed.
     Failed,
 }

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Partially supersedes:** [0018](0018-optional-codec-and-cms-dependencies.md), the interim AVIF reader and its toolchain contract; [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) and [0026](0026-codecs-in-one-repository-and-workspace.md), the AVIF reader/encoder link exclusion. [0025](0025-codec-selection-reference-conformance-and-image-scope.md)'s final selection gates remain in force.
 - **Related:** [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [issue 54](https://github.com/sebastian-software/ferrisma/issues/54)
 
@@ -102,7 +102,10 @@ an AVIF feature needs another platform.
 
 ## Open questions
 
-- Alpha without `irot` is not decided to fail closed (no issue). AVIF decode memory outside the managed budget: #199.
+- [Issue #205](https://github.com/sebastian-software/ferrisma/issues/205) tracks
+  whether to keep the current alpha orientation compatibility behavior as
+  policy or reject these nonconforming files. AVIF decode memory outside the
+  managed budget is tracked in #199.
 
 ## Amendment log
 
@@ -295,3 +298,10 @@ an AVIF feature needs another platform.
   ADR-0025 point 1 is resolved. The large-scale-tile, stress and error streams
   were not run.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+
+- 2026-11-30 — The [supported matrix](../supported-matrix.md#avif-input-transforms-animation-channels-and-caps)
+  records the current behavior when the primary color item has a transform
+  missing from its alpha item. The pipeline applies the primary orientation
+  to both, following libavif's compatibility behavior. The two libavif
+  fixtures with missing alpha rotation are now checked through both AV1
+  backends. The policy question remains in #205.

@@ -689,18 +689,18 @@ impl JxlSink {
         let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
         let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
         let mut bytes = Vec::new();
-        // No limit here: as before, the facade checks `max_output_bytes`
-        // after the encoder returns ("encoded output exceeds
-        // max_output_bytes").
         let result = match &self.frame {
-            FrameBuffer::U8(frame) => {
-                bridge::encode_lossless(image, &frame.as_slice()[..samples], &mut bytes, usize::MAX)
-            }
+            FrameBuffer::U8(frame) => bridge::encode_lossless(
+                image,
+                &frame.as_slice()[..samples],
+                &mut bytes,
+                self.max_output_bytes,
+            ),
             FrameBuffer::U16(frame) => bridge::encode_lossless_u16(
                 image,
                 &frame.as_slice()[..samples],
                 &mut bytes,
-                usize::MAX,
+                self.max_output_bytes,
             ),
         };
         result.map_err(|error| match error {
@@ -710,6 +710,10 @@ impl JxlSink {
             bridge::Error::NotAdmitted(_) => Error::UnsupportedEncoderProfile(
                 "the workspace encoder does not admit this lossless request",
             ),
+            bridge::Error::OutputLimit { limit } => Error::OutputLimitExceeded {
+                needed: limit.saturating_add(1),
+                limit,
+            },
             bridge::Error::OutOfMemory => Error::AllocationFailed,
             _ => Error::EncodeFailed,
         })?;

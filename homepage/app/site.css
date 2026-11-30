@@ -3,20 +3,7 @@
  * --mono- tokens; the drawings have their own sheet (drawings/drawings.css).
  */
 
-/* The site-local mark, until the family registry carries Ferrisma's
-   (then `.ferra-mark[data-product="ferrisma"]` from ferra-assets.css). */
-.fx-mark {
-  background-image: url("./assets/ferrisma-mark.webp");
-}
-
 /* ---------- Opening ---------- */
-.fx-instrument img {
-  display: block;
-  width: 100%;
-  height: auto;
-  position: relative;
-  z-index: 1;
-}
 .fx-opening h1 {
   max-width: 22ch;
   margin-inline: auto;

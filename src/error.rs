@@ -5,6 +5,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Error {
     InvalidDimensions,
+    CoverAnchorRequiresCover,
     GeometryOverflow,
     OutOfBounds,
     UnknownNode,
@@ -45,6 +46,8 @@ pub(crate) enum Error {
         allow(dead_code, reason = "used by test-only architecture experiments")
     )]
     Cancelled,
+    CallerCancelled,
+    DeadlineExceeded,
     // Constructed only when an optional real codec is enabled.
     #[allow(dead_code)]
     DecodeFailed,
@@ -144,6 +147,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDimensions => write!(f, "image dimensions must be nonzero"),
+            Self::CoverAnchorRequiresCover => {
+                write!(
+                    f,
+                    "a noncenter cover anchor requires cover fit and both dimensions"
+                )
+            }
             Self::GeometryOverflow => write!(f, "image geometry or byte count overflow"),
             Self::OutOfBounds => write!(f, "requested region is outside image bounds"),
             Self::UnknownNode => write!(f, "graph node does not exist"),
@@ -183,6 +192,8 @@ impl fmt::Display for Error {
                  and the limit is {limit}"
             ),
             Self::Cancelled => write!(f, "processing was cancelled by the output sink"),
+            Self::CallerCancelled => write!(f, "processing was cancelled by the caller"),
+            Self::DeadlineExceeded => write!(f, "processing deadline expired"),
             Self::DecodeFailed => write!(f, "decoder rejected input or could not render it"),
             Self::NonFinitePixelSample => write!(f, "non-finite sample during resampling"),
             Self::InvalidEncodeOptions => {
