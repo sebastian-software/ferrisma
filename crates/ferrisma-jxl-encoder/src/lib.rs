@@ -749,7 +749,7 @@ impl Encoder {
             // Grow geometrically but never past the limit; a zero-sized
             // window lets the port report completion at exactly the limit.
             let room = remaining.min(written.max(FIRST_CHUNK));
-            if out.try_reserve(room).is_err() {
+            if out.try_reserve_exact(room).is_err() {
                 self.failed = true;
                 return Err(Error::OutOfMemory);
             }

@@ -73,6 +73,47 @@ impl std::fmt::Display for EncodeError {
 }
 impl std::error::Error for EncodeError {}
 
+/// Errors that can occur when finishing with an encoded output limit.
+#[derive(Debug)]
+pub enum BoundedEncodeError {
+    /// An error during ordinary encoder operation.
+    Encode(EncodeError),
+    /// libavif produced more than the requested number of bytes.
+    OutputLimitExceeded {
+        /// Size of libavif's encoded buffer.
+        needed: usize,
+        /// Requested maximum encoded size.
+        limit: usize,
+    },
+}
+
+impl std::fmt::Display for BoundedEncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encode(error) => std::fmt::Display::fmt(error, f),
+            Self::OutputLimitExceeded { needed, limit } => write!(
+                f,
+                "encoded output exceeds max_output_bytes: it needs at least {needed} bytes, and the limit is {limit}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BoundedEncodeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Encode(error) => Some(error),
+            Self::OutputLimitExceeded { .. } => None,
+        }
+    }
+}
+
+impl From<EncodeError> for BoundedEncodeError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
 // Values from libavif's `avif.h`; the generated bindings keep C enums as
 // plain integers.
 const AVIF_RESULT_OK: u32 = 0;
@@ -442,6 +483,28 @@ impl Frame {
     /// Returns an error for a poisoned frame, incomplete input, failed
     /// encoding or allocation.
     pub fn finish(self) -> Result<Vec<u8>, EncodeError> {
+        self.encode()?.into_bytes()
+    }
+
+    /// Encode the complete frame and limit the bytes copied from libavif.
+    /// The codec first materializes its own output buffer.
+    ///
+    /// # Errors
+    /// The errors from [`Self::finish`], or
+    /// [`BoundedEncodeError::OutputLimitExceeded`] if the encoded buffer is
+    /// larger than `max_output_bytes`.
+    pub fn finish_with_limit(self, max_output_bytes: usize) -> Result<Vec<u8>, BoundedEncodeError> {
+        let output = self.encode()?;
+        if output.0.size > max_output_bytes {
+            return Err(BoundedEncodeError::OutputLimitExceeded {
+                needed: output.0.size,
+                limit: max_output_bytes,
+            });
+        }
+        output.into_bytes().map_err(BoundedEncodeError::from)
+    }
+
+    fn encode(self) -> Result<Output, EncodeError> {
         self.check_not_poisoned()?;
         if self.next != self.request.height || self.buffered != 0 {
             return Err(EncodeError::new(
@@ -617,6 +680,23 @@ impl Drop for Encoder {
 
 /// Owns the output buffer libavif allocates in `avifEncoderWrite`.
 struct Output(write::avifRWData);
+impl Output {
+    fn into_bytes(self) -> Result<Vec<u8>, EncodeError> {
+        // SAFETY: encode_image returns this buffer only after libavif
+        // initializes its bytes, with a non-null data pointer and valid size.
+        let source = unsafe { std::slice::from_raw_parts(self.0.data, self.0.size) };
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(source.len()).map_err(|_| {
+            EncodeError::new(
+                ErrorKind::ResourceExhausted,
+                "cannot allocate the encoded AVIF output",
+            )
+        })?;
+        bytes.extend_from_slice(source);
+        Ok(bytes)
+    }
+}
+
 impl Drop for Output {
     fn drop(&mut self) {
         // SAFETY: the struct is zero-initialized (null data, size 0) or
@@ -959,7 +1039,7 @@ fn new_image(request: &Config, format: u32) -> Result<Image, EncodeError> {
     Ok(image)
 }
 
-fn encode_image(request: &Config, image: &Image) -> Result<Vec<u8>, EncodeError> {
+fn encode_image(request: &Config, image: &Image) -> Result<Output, EncodeError> {
     // SAFETY: no arguments; a null result is handled below.
     let encoder = unsafe { write::avifEncoderCreate() };
     if encoder.is_null() {
@@ -997,23 +1077,43 @@ fn encode_image(request: &Config, image: &Image) -> Result<Vec<u8>, EncodeError>
             "libavif returned an invalid output buffer",
         ));
     }
-    // SAFETY: on success libavif sets `data` to an allocation of `size`
-    // initialized bytes, owned by `output` until it is dropped below.
-    let source = unsafe { std::slice::from_raw_parts(output.0.data, output.0.size) };
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(source.len()).map_err(|_| {
-        EncodeError::new(
-            ErrorKind::ResourceExhausted,
-            "cannot allocate the encoded AVIF output",
-        )
-    })?;
-    bytes.extend_from_slice(source);
-    Ok(bytes)
+    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_applies_the_output_limit_to_the_codec_buffer() {
+        let config = Config {
+            width: 8,
+            height: 8,
+            has_alpha: false,
+            quality: 60,
+            alpha_quality: 60,
+            speed: 10,
+            threads: 1,
+            chroma: Chroma::Yuv444,
+            depth: 8,
+            sample_depth: 8,
+        };
+        let encode = |limit| {
+            let mut frame = Frame::new(config).unwrap();
+            let row = [9, 18, 27, 255].repeat(config.width as usize);
+            for y in 0..config.height {
+                frame.write_row(y, &row).unwrap();
+            }
+            frame.finish_with_limit(limit)
+        };
+        let full = encode(usize::MAX).unwrap();
+        assert_eq!(encode(full.len()).unwrap(), full);
+        assert!(matches!(
+            encode(full.len() - 1).unwrap_err(),
+            BoundedEncodeError::OutputLimitExceeded { needed, limit }
+                if needed == full.len() && limit == needed - 1
+        ));
+    }
 
     /// Every plane's sample bytes, row by row without padding.
     fn planes(image: &Image, request: &Config) -> Vec<Vec<u8>> {
@@ -1274,7 +1374,10 @@ mod tests {
                                 FrameSamples::U8(rgba.clone())
                             };
                             let ref_image = full_frame_rgba_image(&request, &full_rgba);
-                            let expected_bytes = encode_image(&request, &ref_image).unwrap();
+                            let expected_bytes = encode_image(&request, &ref_image)
+                                .unwrap()
+                                .into_bytes()
+                                .unwrap();
                             let mut frame = Frame::new(request).unwrap();
                             match &full_rgba {
                                 FrameSamples::U8(buf) => {

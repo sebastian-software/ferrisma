@@ -95,8 +95,16 @@ WebP lossy uses libwebp's own quality (`--webp-quality=`, 1–100, default
 `--webp-level=0..9`; the lossy settings, the `--avif-*` flags and multiple
 encoder threads are refused for that output. Still WebP output embeds an sRGB ICC
 profile for the rendered samples and drops source EXIF orientation and XMP.
-`--max-output-mb` caps the retained file; the WebP writer checks it during
-encoding, while AVIF and external backends check after encoding.
+`--max-output-mb` caps the retained file. WebP and JPEG XL check while
+collecting encoded bytes. The AVIF writer checks the size of the codec's
+output buffer before copying it into the result.
+
+Rust callers can set a shared `CancellationToken` or a monotonic
+`Instant` deadline in `TransformOptions`. Ferrisma checks at stage
+boundaries and as decoded and transformed rows are delivered, and
+returns `ProcessingErrorKind::Cancelled` when either triggers. Codec
+calls can finish before the next check. Batch items use their own
+options and can share one cancellation token.
 
 JPEG XL input uses the workspace libjxl-rs reference decoder
 (`jpeg-xl-read`, part of `cli`), the only JPEG XL reader since 2026-11-15

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-05
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** The "no public fluent API or CLI as initial prerequisites" clause of [ADR-0008](0008-initial-vertical-slice.md), for M1 only
 - **Partially superseded by:** [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), AVIF-only output result and feature gating
 - **Related:** [0008](0008-initial-vertical-slice.md), [0012](0012-codec-source-contract.md), [0016](0016-working-color-space-and-transform-boundaries.md), [M1 plan](../milestones/M1-complete-image-pipeline.md) work package 8
@@ -96,3 +96,12 @@ A first publication is decided; a consumer needs multiple outputs or streaming i
 - 2026-11-16 — Codec names in the report (owner decision of 2026-11-16; decides the question the ADR-0040 amendment of the same day, item 3, left open). `ProcessingReport::decoder_backend` and `encoder_backend`, and the CLI's `decoder=` and `encoder=` values, name the ported original, not the Rust package: `"libjpeg-turbo"` (was `"libjpeg-turbo-rs"`), `"libwebp"` (was `"libwebp-rs"`), `"libjxl"` (was `"libjxl-rs"`) and `"libavif/aom"` (was `"libavif-rs/aom"`), for the readers and the writers alike; an external backend keeps its own `name()`. Reason: the packages may be renamed before publication, and the report describes which codec ran, so the values no longer change with a package name. The field form (a string, decision (a) of 2026-11-14) and the tier of the values are unchanged. The facade's shape changed the same day (ADR-0040 amendment of 2026-11-16): one construction style for the option types, `OutputSettings`, `OutputGeometry` instead of `transcode_resized`, `Threads`, own kernel-level enums, `OutputLimitExceeded`.
 - 2026-11-22 — AV1 decoder choice for AVIF input (owner decision of 2026-11-22, [ADR-0031](0031-workspace-libavif-input-experiment.md) amendment of that day). `TransformOptions::avif_decoder` (`AvifDecoder::Dav1d`, the default, or `AvifDecoder::Libaom`, the reference) and the CLI flag `--avif-decoder=dav1d|libaom`; a nondefault choice with an input that is not AVIF is `InvalidOptions` ([ADR-0042](0042-no-silent-loss-refuse-or-report.md)). The report's AVIF `decoder_backend`/`decoder=` is `libavif/dav1d` by default and `libavif/aom` with the reference.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-11-30 — Caller cancellation and deadlines (#201). An optional
+  `CancellationToken` in `TransformOptions` shares a one-way signal across
+  its clones. An optional `Instant` deadline includes time queued in a
+  batch. The facade checks before starting codec work, at stage boundaries,
+  and during decoded and transformed row delivery. A check that stops work
+  returns `ProcessingErrorKind::Cancelled`. An opaque codec call can finish
+  before the next check. Batch results remain per image. The
+  `processing_control` tests cover early cancellation, expiry, partial
+  delivery, cancellation during finish, and batch behavior.

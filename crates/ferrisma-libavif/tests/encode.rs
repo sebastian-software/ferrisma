@@ -489,7 +489,7 @@ fn invalid_geometry_is_rejected_before_allocation() {
 }
 
 #[test]
-fn output_limit_is_enforced_after_backend_finish() {
+fn backend_enforces_the_requested_output_limit() {
     let backend = LibavifBackend::new();
     let opts = options(16, 12);
     let output = transcode_with(JPEG, ImageFormat::Jpeg, &opts, &backend).unwrap();
