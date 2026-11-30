@@ -197,11 +197,19 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::dec::frame_dec::{vp8_get_thread_method, vp8_init_dithering};
 use crate::dec::idec_dec::{
     WebPIDecoder, webp_i_append, webp_i_dec_get_rgb, webp_i_dec_get_yuva, webp_i_decoded_area,
     webp_i_new_decoder, webp_i_new_rgb, webp_i_new_yuva, webp_i_update,
 };
-use crate::dec::webp_dec::{webp_check_crop_dimensions, webp_decode, webp_validate_decoder_config};
+use crate::dec::io_dec::CustomIo;
+use crate::dec::vp8_dec::{
+    VP8Io, VP8IoHooks, VP8IoRows, vp8_decode, vp8_get_headers, vp8_init_io, vp8_new,
+};
+use crate::dec::webp_dec::{
+    webp_check_crop_dimensions, webp_decode, webp_parse_headers, webp_validate_decoder_config,
+};
+use crate::dec::webpi_dec::{WebPDecParams, WebPHeaderStructure};
 use crate::demux::anim_decode::{
     WebPAnimDecoder, anim_decoder_new_bytes, webp_anim_decoder_get_info,
     webp_anim_decoder_get_next, webp_anim_decoder_has_more_frames, webp_anim_decoder_reset,
@@ -1854,6 +1862,10 @@ impl Image {
 /// animation that libwebp would report, and the output size.
 fn prepare(data: &[u8], config: &Config) -> Result<(u32, u32), DecodeError> {
     config.validate()?;
+    config.output_size(&still_features(data)?)
+}
+
+fn still_features(data: &[u8]) -> Result<Features, DecodeError> {
     let features = match Features::parse(data) {
         Ok(features) => features,
         // WebPDecode treats not enough data as a bitstream error.
@@ -1863,7 +1875,7 @@ fn prepare(data: &[u8], config: &Config) -> Result<(u32, u32), DecodeError> {
     if features.has_animation {
         return Err(DecodeError::UnsupportedFeature);
     }
-    config.output_size(&features)
+    Ok(features)
 }
 
 /// Decodes a still WebP image into memory that libwebp allocates (C:
@@ -1940,6 +1952,189 @@ pub fn decode_into(
     attach(&mut raw.output, output);
     status(webp_decode(data, &mut raw))?;
     Ok((width, height))
+}
+
+// VP8IoHooks lends up to 24 input rows. Leave two leading rows to preserve
+// the stock emitter's even starts and accommodate a delayed output row.
+const VP8_PACKED_BLOCK_ROWS: u8 = 26;
+
+struct PackedRows<'a, F> {
+    params: WebPDecParams<'a>,
+    output: WebPDecBuffer<'a>,
+    stride: usize,
+    emit_row: F,
+    aborted: bool,
+}
+
+impl<F: FnMut(u32, &[u8]) -> bool> VP8IoHooks for PackedRows<'_, F> {
+    fn setup(&mut self, io: &mut VP8Io) -> bool {
+        CustomIo {
+            params: &mut self.params,
+            output: &mut self.output,
+        }
+        .setup(io)
+    }
+
+    fn put(&mut self, io: &VP8Io, rows: &mut VP8IoRows<'_>) -> bool {
+        if self.aborted {
+            return false;
+        }
+        // Rebase the stock emitter's output positions, keeping row parity
+        // and the first/last block tests. The YUV and alpha slices keep their
+        // original positions. Fancy upsampling can finish one preceding row.
+        let local_start = if io.mb_y == 0 { 0 } else { 2 };
+        let local = VP8Io {
+            mb_y: local_start,
+            crop_bottom: io.crop_bottom - io.mb_y + local_start,
+            ..*io
+        };
+        let first = self.params.last_y;
+        let mut stock = CustomIo {
+            params: &mut self.params,
+            output: &mut self.output,
+        };
+        if !stock.put(&local, rows) {
+            return false;
+        }
+        let packed = self.output.storage.region(0).expect("packed VP8 block");
+        for row in first..self.params.last_y {
+            let local_row =
+                usize::try_from(row - io.mb_y + local_start).expect("packed row in block");
+            let offset = local_row * self.stride;
+            if !(self.emit_row)(
+                u32::try_from(row).expect("nonnegative row"),
+                &packed[offset..offset + self.stride],
+            ) {
+                self.aborted = true;
+                return false;
+            }
+        }
+        true
+    }
+
+    fn teardown(&mut self, io: &VP8Io) {
+        CustomIo {
+            params: &mut self.params,
+            output: &mut self.output,
+        }
+        .teardown(io);
+    }
+}
+
+/// The required caller scratch for [`decode_lossy_rows`].
+///
+/// # Errors
+/// Returns [`DecodeError::InvalidParameter`] for a width outside the VP8
+/// dimension limit or for a mode other than RGB or RGBA.
+pub fn lossy_rows_scratch_size(width: u32, mode: ColorMode) -> Result<usize, DecodeError> {
+    if !(1..=MAX_SCALED_DIMENSION).contains(&width) {
+        return Err(DecodeError::InvalidParameter { name: "width" });
+    }
+    let channels = match mode {
+        ColorMode::Rgb => 3,
+        ColorMode::Rgba => 4,
+        _ => return Err(DecodeError::InvalidParameter { name: "mode" }),
+    };
+    Ok(width as usize * channels * usize::from(VP8_PACKED_BLOCK_ROWS))
+}
+
+/// Decodes the first `height` rows of a still VP8 WebP with the stock libwebp
+/// RGB conversion and straight alpha. `emit_row` receives full-width packed
+/// rows in order. Lend at least [`lossy_rows_scratch_size`] bytes of scratch.
+/// The codec's own allocations, including its alpha plane, are separate.
+///
+/// Rows lent before a decode error are visible to the callback. Return `false`
+/// to stop delivery and receive [`DecodeError::UserAbort`].
+///
+/// # Errors
+///
+/// Returns the decoder's errors, [`DecodeError::UnsupportedFeature`] for
+/// VP8L or animation, [`DecodeError::InvalidParameter`] for a mode other
+/// than RGB or RGBA, [`DecodeError::InvalidCrop`] if the height is out
+/// of range, or [`DecodeError::BufferTooShort`] for insufficient scratch.
+pub fn decode_lossy_rows(
+    data: &[u8],
+    mode: ColorMode,
+    height: u32,
+    multithreaded: bool,
+    scratch: &mut [u8],
+    emit_row: impl FnMut(u32, &[u8]) -> bool,
+) -> Result<(), DecodeError> {
+    let features = still_features(data)?;
+    let width = features.width;
+    let config = Config::new(mode)
+        .crop(0, 0, width, height)
+        .multithreaded(multithreaded);
+    config.validate()?;
+    config.output_size(&features)?;
+    let required = lossy_rows_scratch_size(width, mode)?;
+
+    let mut headers = WebPHeaderStructure {
+        data,
+        have_all_data: true,
+        ..WebPHeaderStructure::default()
+    };
+    status(webp_parse_headers(&mut headers))?;
+    if headers.is_lossless {
+        return Err(DecodeError::UnsupportedFeature);
+    }
+    let mut decoder = vp8_new();
+    let mut io = VP8Io::default();
+    if !vp8_init_io(&mut io) {
+        return Err(DecodeError::InvalidParam);
+    }
+    let payload = &data[headers.offset..];
+    let alpha = headers
+        .alpha_data
+        .map(|start| &data[start..start + headers.alpha_data_size]);
+    status(vp8_get_headers(&mut decoder, &mut io, payload))?;
+    if io.width != to_int(width) || io.height != to_int(features.height) {
+        return Err(DecodeError::BitstreamError);
+    }
+    let size = scratch.len();
+    let block = scratch
+        .get_mut(..required)
+        .ok_or(DecodeError::BufferTooShort {
+            plane: Plane::Rows,
+            len: size,
+            needed: required,
+        })?;
+    let options = Some(config.as_raw());
+    decoder.mt_method = vp8_get_thread_method(options, io.width, io.height);
+    vp8_init_dithering(options, &mut decoder);
+
+    let stride = required / usize::from(VP8_PACKED_BLOCK_ROWS);
+    let mut hooks = PackedRows {
+        params: WebPDecParams {
+            options,
+            ..WebPDecParams::default()
+        },
+        output: WebPDecBuffer {
+            colorspace: mode.raw(),
+            width: io.width,
+            height: i32::from(VP8_PACKED_BLOCK_ROWS),
+            u: WebPDecBufferPlanes::RGBA(WebPRGBABuffer {
+                rgba: PlaneOffset::default(),
+                stride: stride_int(stride),
+                size: required,
+            }),
+            storage: PlaneStorage::External(vec![block]),
+            ..WebPDecBuffer::default()
+        },
+        stride,
+        emit_row,
+        aborted: false,
+    };
+    if vp8_decode(&mut decoder, &mut io, payload, alpha, Some(&mut hooks)) {
+        if hooks.params.last_y != to_int(height) {
+            return Err(DecodeError::BitstreamError);
+        }
+        Ok(())
+    } else if hooks.aborted {
+        Err(DecodeError::UserAbort)
+    } else {
+        status(Err(decoder.status))
+    }
 }
 
 //------------------------------------------------------------------------------

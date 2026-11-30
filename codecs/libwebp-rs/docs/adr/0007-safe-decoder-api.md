@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-09
-- Updated: 2026-11-10
+- Updated: 2026-11-30
 
 ## Context
 
@@ -349,3 +349,25 @@ Revisit when WP21 needs a form or option that is missing (slow memory, a
 `Send` incremental decoder, a derived scale side, odd crop offsets for
 lossless images, a memory limit for animation canvases), when WP15 changes the
 demuxer, or when the upstream pin advances.
+
+## 2026-11-30: packed rows for still VP8
+
+Ferrisma needs to keep only the pixels in its requested crop while retaining
+libwebp's filter and alpha context. `decode_lossy_rows` takes complete input,
+RGB or straight RGBA, a full-width prefix height, the worker setting, and
+caller-owned scratch. `lossy_rows_scratch_size` gives the required bytes. It
+lends rows in stored order on the calling thread. A callback returning
+`false` gets `UserAbort`, including in the final threaded block. A decode
+error may occur after earlier rows were lent. VP8L, animation, and scaling
+remain with their existing APIs.
+
+The implementation keeps the stock packed color and alpha output functions.
+It rebases each output block into a scratch buffer of 26 packed rows, keeping
+row parity and the first and last block conditions. The stock upsampler
+retains its deferred chroma row across blocks, and alpha still addresses the
+original alpha plane. Codec memory such as that plane can scale with image
+size. The limit applies to the caller's packed scratch alone. The tests compare the
+callback output byte for byte with stock decoding, including odd output
+heights, transparent samples, compressed and raw alpha, and threaded
+cancellation. This extension supplies one bounded callback and keeps the
+translation's general-purpose I/O hooks internal to the port contract.

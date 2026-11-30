@@ -16,7 +16,7 @@ Add optional `webp-read` and enable it in the CLI. `ImageFormat::WebP` binds a p
 
 The source emits unsigned 8-bit RGB or straight-alpha RGBA using the port's non-premultiplied modes. Its ICC, if present, describes those emitted RGB samples; no CICP is invented from the coded YUV matrix. Without ICC, the output color is unspecified and the existing explicit `--assume-srgb` policy applies. EXIF orientation is reported to the source-side wrapper, so public crops use upright coordinates. Malformed EXIF and unsupported orientation values fail closed.
 
-The adapter requests a decoder crop into an engine-budgeted buffer. Lossless crops expand odd origins to the preceding even coordinate. Lossy output keeps the full width and up to eight rows after the requested bottom for filtering and fancy chroma upsampling. For opaque VP8, the output starts eight rows before the requested top, rounded down to a macroblock boundary and clamped to the image. This keeps the leading context out of the delivered crop and avoids retaining the earlier RGB rows. VP8 with alpha keeps the output origin at the top because libwebp's paletted alpha filtering uses the crop origin to decide which rows to reconstruct. `Config::output_size` validates the expanded request before allocation. The source lends each requested row to the sink; cancellation stops subsequent delivery. Lossy input reports `CodecRegionRequest` because it can avoid rows below the expanded bottom. It still reconstructs full-width rows from the top. Lossless input reports `FullFrameFallback` because its internal decoder builds a full ARGB image. A caller-owned buffer equal to the entire frame is counted as a known full-frame buffer. The budget covers the decoded output buffer, including expansion. Libwebp's scratch and lossless full-frame allocation remain outside it.
+When it reduces the total managed output storage, the lossy source calls libwebp's [packed-row callback](../../codecs/libwebp-rs/docs/adr/0007-safe-decoder-api.md#2026-11-30-packed-rows-for-still-vp8) from the top of the frame through the requested bottom, with up to eight trailing rows for filter context. The codec reconstructs and converts full-width RGB or straight RGBA rows so horizontal filtering, fancy chroma upsampling, and alpha prediction preserve their reference output. The engine budgets both the requested pixel buffer and the 26-row scratch, then releases the scratch before lending rows to its sink. Holding the requested pixels until the codec succeeds prevents an error from delivering a partial image to the engine sink. A full request and a crop whose contiguous window is no larger use `decode_into` to avoid extra copying or a higher peak. Lossless still requests an even-expanded decoder crop directly into a budgeted buffer and reports `FullFrameFallback` because VP8L builds a full ARGB image internally. For both paths, the report counts a caller-owned buffer equal to the entire frame as a known full-frame buffer. The codec's own allocations, including the lossy alpha plane, remain outside the engine budget.
 
 ## Consequences
 
@@ -42,14 +42,16 @@ Review if the port changes crop memory or row-work behavior, its color conversio
 
 ## Open questions
 
-- [Issue #198](https://github.com/sebastian-software/ferrisma/issues/198) tracks whether a row callback can shrink the buffer further, including for VP8 with alpha. Incremental compressed-input streaming is also open.
+- Incremental compressed-input streaming remains open.
 
 ## Amendment log
 
 - 2026-11-11 — Adopted still-image input through the safe, local `libwebp-rs` API under the existing private source contract; retained explicit color, orientation, budget and opaque-memory gates.
 - 2026-11-12 — Recorded the measured row work of lossy and lossless crops (issue #19).
 - 2026-11-30 — Bound the managed RGB output for low opaque VP8 crops with the
-  existing libwebp crop API. See [the measurement](#2026-11-30-opaque-vp8-crop-memory-198).
+  existing libwebp crop API. See [the intermediate measurement](#2026-11-30-opaque-vp8-crop-memory-198).
+- 2026-11-30 — Adopted the packed-row callback for RGB and RGBA. The callback
+  replaces the intermediate opaque-only output window.
 
 
 ## 2026-11-12: measured crop row work
@@ -163,3 +165,35 @@ The candidate produced the same output with `--budget-mb=60`. The baseline
 reported `ResourceExhausted` with that budget. The focused adapter test also
 checks exact samples against a full decode with no filter, the simple filter,
 and the strong filter on one and two decoder threads.
+
+## 2026-11-30: RGB and RGBA packed-row measurement (#198)
+
+The packed callback used the same CLI and baseline as the opaque-window
+measurement above. For the alpha case, resize the same dog photograph to
+1600×1200 with Pillow Lanczos, attach an 8-bit vertical alpha gradient with
+`Image.linear_gradient("L").resize(image.size)`, and encode it as WebP with
+Pillow and C libwebp 1.6.0 at quality 80, method 4. The alpha command used a
+700×400 crop at (300, 500) and a 350×200 lossless output:
+
+```sh
+for version in baseline packed; do
+  "/tmp/$version" /tmp/dog-1600x1200-rgba.webp "/tmp/$version-alpha.webp" 350 200 \
+    --crop=300,500,700,400 --assume-srgb --webp-lossless \
+    --budget-mb=512 --transform-threads=1
+done
+cmp /tmp/baseline-alpha.webp /tmp/packed-alpha.webp
+```
+
+| Workload | Baseline peak managed bytes | Packed peak managed bytes | Packed crop + scratch bytes |
+| --- | ---: | ---: | ---: |
+| 24 MP RGB, orientation 6 | 74,886,112 | 30,210,112 | 9,000,000 + 468,000 |
+| 1600×1200 RGBA | 8,847,512 | 4,322,712 | 1,120,000 + 166,400 |
+
+Both encoded outputs are byte-identical to their baselines. The RGB output
+also fits with `--budget-mb=32`. The RGBA output SHA-256 is
+`ab8a28751b158c6455cdc87089521dd567ccf03ce9d67cbf4c224ff11ea44e53`.
+The decoder work lower bounds and access class are the same as the original
+baseline for these two requests. The callback also matched all 72,000,000
+RGB and 7,680,000 RGBA full-frame output bytes against the independent C
+libwebp 1.6.0 decoder used by Pillow. The engine includes callback scratch
+in its budget and reports the separate opaque codec allocations as before.
