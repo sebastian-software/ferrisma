@@ -5718,7 +5718,8 @@ fn parallel_deferred_horizontal_enforces_max_h_rows_cap() {
 }
 
 /// Regression for Codex PR #295 Round-6 finding 1 [P2] with the exact WebP
-/// `16x128` crop -> `4096x128` 2-worker reproducer at `6,817,392` bytes.
+/// `16x128` crop -> `4096x128` 2-worker reproducer, with the budget adjusted
+/// for the smaller RGB buffer retained by the packed WebP decoder.
 #[cfg(feature = "webp-read")]
 #[test]
 fn parallel_webp_crop_deferred_horizontal_refuses_past_max_h_rows() {
@@ -5750,7 +5751,10 @@ fn parallel_webp_crop_deferred_horizontal_refuses_past_max_h_rows() {
     let out_size = Size::new(4096, 128).unwrap();
     let request = Rect::new(0, 0, 4096, 128).unwrap();
     let (graph, input, target) = graph_for_info(src.info(), Some(crop), out_size, Filter::Area);
-    let budget = MemoryBudget::new(6_817_392);
+    // Keep the executor's original headroom after retaining 16 instead of
+    // 128 decoded columns. The horizontal row limit must still fail closed.
+    let retained_saving = (128 - crop.width as usize) * crop.height as usize * 3;
+    let budget = MemoryBudget::new(6_817_392 - retained_saving);
     let result = execute_fast_srgb8(
         &graph,
         target,

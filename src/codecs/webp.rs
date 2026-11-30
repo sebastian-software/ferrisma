@@ -96,15 +96,60 @@ impl<'a> WebpSource<'a> {
         })
     }
 
-    fn decode_config(&self, left: u32, top: u32, width: u32, height: u32) -> Config {
-        let mode = if self.features.has_alpha {
+    fn color_mode(&self) -> ColorMode {
+        if self.features.has_alpha {
             ColorMode::Rgba
         } else {
             ColorMode::Rgb
-        };
-        Config::new(mode)
+        }
+    }
+
+    fn decode_config(&self, left: u32, top: u32, width: u32, height: u32) -> Config {
+        Config::new(self.color_mode())
             .crop(left, top, width, height)
             .multithreaded(self.multithreaded)
+    }
+
+    fn decode_contiguous(
+        &self,
+        window: Rect,
+        stride: usize,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        let config = self.decode_config(window.x, window.y, window.width, window.height);
+        let output_size = config.output_size(&self.features).map_err(decode_error)?;
+        if output_size != (window.width, window.height) {
+            return Err(Error::UnsupportedCodecLayout);
+        }
+        decode::decode_into(
+            self.bytes,
+            &config,
+            Output::Rows {
+                data: output,
+                stride,
+            },
+        )
+        .map_err(decode_error)?;
+        Ok(())
+    }
+
+    fn output_window(&self, region: Rect, lossy: bool) -> Result<Rect, Error> {
+        if lossy {
+            let bottom = region
+                .bottom()
+                .saturating_add(VP8_FILTER_CONTEXT)
+                .min(self.info.size.height);
+            let mut top = 0;
+            if !self.features.has_alpha {
+                let start = region.y.saturating_sub(VP8_FILTER_CONTEXT);
+                top = start - start % VP8_MACROBLOCK_ROWS;
+            }
+            Rect::new(0, top, self.info.size.width, bottom - top)
+        } else {
+            let left = region.x & !1;
+            let top = region.y & !1;
+            Rect::new(left, top, region.right() - left, region.bottom() - top)
+        }
     }
 }
 
@@ -137,78 +182,69 @@ impl DecodeSource for WebpSource<'_> {
         if !region.fits(self.info.size) {
             return Err(Error::OutOfBounds);
         }
-        // Lossless can use an even-expanded output crop. Keep VP8 output
-        // full-width for horizontal filtering and fancy chroma upsampling.
         let lossy = self.features.format == Some(Format::Lossy);
-        let left = if lossy { 0 } else { region.x & !1 };
-        let top = if !lossy {
-            region.y & !1
-        } else if self.features.has_alpha {
-            // Some VP8 alpha filters depend on preceding rows. Leave the
-            // decoder's alpha crop origin at the top of the frame.
-            0
-        } else {
-            // Leave enough leading rows for filtering and for the fancy
-            // upsampler's special first row. Align to a VP8 macroblock so
-            // libwebp retains its usual chroma phase and filter boundaries.
-            let start = region.y.saturating_sub(VP8_FILTER_CONTEXT);
-            start - start % VP8_MACROBLOCK_ROWS
-        };
-        let skip_x = region.x - left;
-        let skip_y = region.y - top;
-        let width = if lossy {
-            self.info.size.width
-        } else {
-            region
-                .width
-                .checked_add(skip_x)
-                .ok_or(Error::GeometryOverflow)?
-        };
-        let mut height = region
-            .height
-            .checked_add(skip_y)
-            .ok_or(Error::GeometryOverflow)?;
-        if lossy {
-            // Keep the decoder's documented maximum filter-row context.
-            height = height
-                .saturating_add(VP8_FILTER_CONTEXT)
-                .min(self.info.size.height - top);
-        }
+        let window = self.output_window(region, lossy)?;
         let channels = usize::from(self.info.layout.channels());
-        let config = self.decode_config(left, top, width, height);
-        let (decoded_width, decoded_height) =
-            config.output_size(&self.features).map_err(decode_error)?;
-        if (decoded_width, decoded_height) != (width, height) {
-            return Err(Error::UnsupportedCodecLayout);
+        let mut scratch_len = None;
+        if lossy {
+            let scratch = decode::lossy_rows_scratch_size(self.info.size.width, self.color_mode())
+                .map_err(decode_error)?;
+            // The complete frame and small crops can use less memory without
+            // a callback. VP8 dimensions are at most 16383 in either axis.
+            let retained = (region.width as usize) * (region.height as usize) * channels;
+            let contiguous = (window.width as usize) * (window.height as usize) * channels;
+            if retained + scratch < contiguous {
+                scratch_len = Some(scratch);
+            }
         }
-        let stride = usize::try_from(width)
+        let retained = if scratch_len.is_some() {
+            region
+        } else {
+            window
+        };
+        let stride = usize::try_from(retained.width)
             .map_err(|_| Error::GeometryOverflow)?
             .checked_mul(channels)
             .ok_or(Error::GeometryOverflow)?;
         let bytes = stride
-            .checked_mul(usize::try_from(height).map_err(|_| Error::GeometryOverflow)?)
+            .checked_mul(usize::try_from(retained.height).map_err(|_| Error::GeometryOverflow)?)
             .ok_or(Error::GeometryOverflow)?;
         let row_bytes = usize::try_from(region.width)
             .map_err(|_| Error::GeometryOverflow)?
             .checked_mul(channels)
             .ok_or(Error::GeometryOverflow)?;
-        let skip_bytes = usize::try_from(skip_x)
+        let skip_bytes = usize::try_from(region.x - retained.x)
             .map_err(|_| Error::GeometryOverflow)?
             .checked_mul(channels)
             .ok_or(Error::GeometryOverflow)?;
         let mut decoded = budget.allocate(bytes)?;
-        decode::decode_into(
-            self.bytes,
-            &config,
-            Output::Rows {
-                data: decoded.as_mut_slice(),
-                stride,
-            },
-        )
-        .map_err(decode_error)?;
+        let codec_output = if let Some(scratch_len) = scratch_len {
+            let x = usize::try_from(region.x).map_err(|_| Error::GeometryOverflow)? * channels;
+            let mut scratch = budget.allocate(scratch_len)?;
+            decode::decode_lossy_rows(
+                self.bytes,
+                self.color_mode(),
+                window.bottom(),
+                self.multithreaded,
+                scratch.as_mut_slice(),
+                |y, row| {
+                    if (region.y..region.bottom()).contains(&y) {
+                        let start = (y - region.y) as usize * stride;
+                        decoded.as_mut_slice()[start..start + row_bytes]
+                            .copy_from_slice(&row[x..x + row_bytes]);
+                    }
+                    true
+                },
+            )
+            .map_err(decode_error)?;
+            Rect::new(0, 0, self.info.size.width, window.bottom())?
+        } else {
+            self.decode_contiguous(window, stride, decoded.as_mut_slice())?;
+            window
+        };
         let mut rows = 0_u64;
         for y in region.y..region.bottom() {
-            let local_y = usize::try_from(y - top).map_err(|_| Error::GeometryOverflow)?;
+            let local_y = usize::try_from(y - retained.y).map_err(|_| Error::GeometryOverflow)?;
             let start = local_y
                 .checked_mul(stride)
                 .and_then(|n| n.checked_add(skip_bytes))
@@ -227,13 +263,13 @@ impl DecodeSource for WebpSource<'_> {
                 .checked_mul(u64::try_from(row_bytes).map_err(|_| Error::GeometryOverflow)?)
                 .ok_or(Error::GeometryOverflow)?,
             known_full_frame_buffers: u32::from(
-                width == self.info.size.width && height == self.info.size.height,
+                retained.width == self.info.size.width && retained.height == self.info.size.height,
             ),
             peak_engine_managed_bytes: budget.snapshot().peak,
             opaque_codec_memory_unbounded: true,
             engine_buffer_bytes: 0,
             engine_copied_bytes: 0,
-            work: webp_work(region, self.info.size, Rect::new(left, top, width, height)?),
+            work: webp_work(region, self.info.size, codec_output),
         })
     }
 }
@@ -379,7 +415,7 @@ mod tests {
             let budget = MemoryBudget::new(7 * 5 * channels);
             let full = Rect::new(0, 0, 7, 5).unwrap();
             let mut rows = Vec::new();
-            source
+            let full_report = source
                 .read_region(full, &budget, &mut |_, row| {
                     let DecodedRow::U8(row) = row else {
                         panic!("unexpected sample type")
@@ -388,6 +424,7 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+            assert_eq!(full_report.known_full_frame_buffers, 1);
             let crop = Rect::new(1, 1, 4, 3).unwrap();
             let mut actual = Vec::new();
             let report = source
@@ -512,9 +549,9 @@ mod tests {
         }
         let full = Rect::new(0, 0, width, height).unwrap();
         let crops = [
-            (Rect::new(17, 33, 257, 21).unwrap(), 16),
-            (Rect::new(23, 55, 181, 24).unwrap(), 32),
-            (Rect::new(513, 82, 32, 17).unwrap(), 64),
+            Rect::new(17, 33, 257, 21).unwrap(),
+            Rect::new(23, 55, 181, 24).unwrap(),
+            Rect::new(513, 82, 32, 17).unwrap(),
         ];
         for (filter_type, strength) in [(0, 0), (0, 60), (1, 60)] {
             let mut raw = *EncodeConfig::new().as_raw();
@@ -534,9 +571,11 @@ mod tests {
             .unwrap();
             let image = Encoder::new(&config).encode(&mut picture).unwrap();
             let reference = decode_region_with_threads(&image, full, 1);
-            for (crop, top) in crops {
+            for crop in crops {
                 let bottom = (crop.bottom() + 8).min(height);
-                let budget_bytes = (width * (bottom - top) * 3) as usize;
+                let retained = (crop.width * crop.height * 3) as usize;
+                let scratch = decode::lossy_rows_scratch_size(width, ColorMode::Rgb).unwrap();
+                let budget_bytes = retained + scratch;
                 for threads in [1, 2] {
                     let budget = MemoryBudget::new(budget_bytes);
                     let mut source =
@@ -544,6 +583,7 @@ mod tests {
                     source.set_decode_threads(threads);
                     let report = source
                         .read_region(crop, &budget, &mut |y, row| {
+                            assert_eq!(budget.snapshot().live, retained);
                             let DecodedRow::U8(row) = row else {
                                 panic!("expected RGB bytes");
                             };
@@ -556,7 +596,7 @@ mod tests {
                     assert_eq!(report.rows, u64::from(crop.height));
                     assert_eq!(
                         report.work.codec_output,
-                        Rect::new(0, top, width, bottom - top).unwrap()
+                        Rect::new(0, 0, width, bottom).unwrap()
                     );
                     assert_eq!(
                         report.work.entropy_rows,
@@ -571,6 +611,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lossy_alpha_crop_fits_its_pixel_budget_and_releases_it_after_cancellation() {
+        let (width, height) = (545, 81);
+        let file = wide_image(width, height, true, true);
+        let full = Rect::new(0, 0, width, height).unwrap();
+        let reference = decode_region_with_threads(&file, full, 1);
+        let crop = Rect::new(31, 51, 125, 19).unwrap();
+        let bytes = (crop.width * crop.height * 4) as usize;
+        let scratch = decode::lossy_rows_scratch_size(width, ColorMode::Rgba).unwrap();
+        let budget = MemoryBudget::new(bytes + scratch);
+        let mut source = WebpSource::new_bounded(&file, u64::from(width * height)).unwrap();
+        source.set_decode_threads(2);
+        let mut seen = 0;
+        let cancelled = source.read_region(crop, &budget, &mut |_, _| {
+            assert_eq!(budget.snapshot().live, bytes);
+            seen += 1;
+            Err(Error::Cancelled)
+        });
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        assert_eq!(seen, 1);
+        assert_eq!(budget.snapshot().live, 0);
+        let report = source
+            .read_region(crop, &budget, &mut |y, row| {
+                let DecodedRow::U8(row) = row else {
+                    panic!("expected RGBA bytes");
+                };
+                let start = ((y * width + crop.x) * 4) as usize;
+                assert_eq!(row, &reference[start..start + crop.width as usize * 4]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.rows, u64::from(crop.height));
+        assert_eq!(budget.snapshot().peak, bytes + scratch);
+        assert_eq!(budget.snapshot().live, 0);
     }
 
     #[test]
