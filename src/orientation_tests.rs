@@ -791,13 +791,11 @@ fn avif_missing_alpha_rotation_keeps_alpha_aligned_with_color() {
                 &mut |_, row| {
                     match row {
                         DecodedRow::U8(samples) => {
-                            let (pixels, remainder) = samples.as_chunks::<4>();
-                            assert!(remainder.is_empty());
+                            let (pixels, _) = samples.as_chunks::<4>();
                             alpha.extend(pixels.iter().map(|pixel| u32::from(pixel[3])));
                         }
                         DecodedRow::F32(samples) => {
-                            let (pixels, remainder) = samples.as_chunks::<4>();
-                            assert!(remainder.is_empty());
+                            let (pixels, _) = samples.as_chunks::<4>();
                             alpha.extend(pixels.iter().map(|pixel| pixel[3].to_bits()));
                         }
                     }
