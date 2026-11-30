@@ -4,7 +4,9 @@ On November 12, 2026, product labels, recipe names, and asset paths were renamed
 from Ferrixel to Ferrisma. Exported pixel files and geometry are unchanged.
 Each provenance sidecar's `identityRename` field retains the original rendered
 construction hash, commit, and path; `constructionSha256` tracks the renamed
-recipe. Master and export hashes continue to identify the original renders.
+recipe. Master and export hashes continue to identify the original renders. The site
+now uses the registry assets exported by Ferramenta. The original renders and
+recipes here record their provenance.
 
 ## Instrument
 
@@ -57,8 +59,7 @@ helpers (`studio.py` and `family_marks.py`, pinned to the same commit and
 checked by hash). A polished steel picture plate has a stepped pixel mountain
 cut through into a dark graphite bed; a crowned copper sun, as on the
 instrument's picture samples, sits in its sky; a graphite registration corner
-holds the plate. It stays site-local until the family registry includes
-Ferrisma.
+holds the plate.
 
 ```sh
 blender --background --python homepage/artwork/ferrisma-mark.py -- \

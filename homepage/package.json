@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "ardo": "^6.4.1",
-    "ferramenta-family": "github:sebastian-software/ferramenta#70d696962356af5a100c970f0f4b0187fdafcccf&path:/packages/family"
+    "ferramenta-family": "github:sebastian-software/ferramenta#f8f48f77283573754933d4f318fd2880b9c57aa4&path:/packages/family"
   },
   "devDependencies": {
     "typescript": "npm:@typescript/typescript6@^6.0.2",
