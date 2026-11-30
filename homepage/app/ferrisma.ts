@@ -3,15 +3,16 @@
  * ports, their originals, the gate and the measurements comes from here, and
  * every entry names the repository document it was copied from. Update the
  * document first, then this file.
- *
- * Until Ferrisma has an entry in the Ferramenta registry
- * (`ferramenta-family/registry`), its name, links and status live here too;
- * see DESIGN-NOTES.md for what moves to the registry then.
  */
 
-export const NAME = "Ferrisma";
-export const REPOSITORY = "https://github.com/sebastian-software/ferrisma";
-export const FAMILY_SITE = "https://ferramenta.dev";
+import { displayName, family } from "ferramenta-family/registry";
+
+export const PRODUCT = "ferrisma";
+const member = family.find(({ name }) => name === PRODUCT);
+if (member === undefined) throw new Error("Ferrisma is missing from the Ferramenta registry");
+
+export const NAME = displayName(member);
+export const { repo: REPOSITORY, version: RELEASE } = member;
 
 /**
  * A path inside the site, below Vite's base. Pages end with a slash, as GitHub

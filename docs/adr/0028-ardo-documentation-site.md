@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-11-15
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** None
 - **Related:** [0026](0026-codecs-in-one-repository-and-workspace.md), [0027](0027-tiered-validation-and-rust-test-orchestration.md)
 
@@ -117,3 +117,10 @@ Ferrisma's rendered result; build and browser evidence are recorded separately.
   now (a draft of the registry text, the member icon); nothing is enabled
   before that publication. Until then the homepage keeps its site-local
   header, footer and mark.
+- 2026-11-30 — Ferrisma published its first Rust preview and joined the
+  [Ferramenta registry](https://github.com/sebastian-software/ferramenta/pull/172).
+  The website uses the shared Ardo shell and registered identity assets. The
+  README uses the generated Ferrisma family frame. Both use the reviewed Git
+  revision until a published family package carries the new entry. Website
+  checks validate the generated README, type-check the site, test Markdown
+  link translation, and build the static routes.

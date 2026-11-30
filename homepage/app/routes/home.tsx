@@ -7,6 +7,7 @@
  * sources; the arc and the open questions are in DESIGN-NOTES.md.
  */
 import type { ArdoMetaFunction } from "ardo/runtime";
+import { FAMILY_SITE } from "ferramenta-family/registry";
 import {
   MonoAction,
   MonoCode,
@@ -21,7 +22,7 @@ import {
 
 import { OneBuildDrawing } from "../drawings/OneBuild";
 import { PipelineDrawing } from "../drawings/Pipeline";
-import { FAMILY_SITE, REPOSITORY, SPEED_RECORD, SPEED_SUMMARY, blob, path } from "../ferrisma";
+import { PRODUCT, REPOSITORY, SPEED_RECORD, SPEED_SUMMARY, blob, path } from "../ferrisma";
 
 export const handle = { layout: "bare" };
 export const meta: ArdoMetaFunction = () => [
@@ -70,13 +71,12 @@ const CLI_EXAMPLE =
 function Opening() {
   return (
     <section className="mono-opening fx-opening" aria-labelledby="fx-title">
-      <figure className="mono-plate fx-instrument">
-        <img
-          src={path("ferrisma-instrument.webp")}
-          width="2400"
-          height="1200"
-          fetchPriority="high"
-          alt="Ferrisma's instrument: a gently curved steel railway whose wagons carry a mountain picture under a guillotine, a smaller copy under a spindle press, and the same picture as square pixels under a loupe."
+      <figure className="mono-plate">
+        <span
+          className="ferra-instrument"
+          data-product={PRODUCT}
+          role="img"
+          aria-label="Ferrisma's instrument: a gently curved steel railway whose wagons carry a mountain picture under a guillotine, a smaller copy under a spindle press, and the same picture as square pixels under a loupe."
         />
       </figure>
       <p className="mono-kicker">Ferrisma · An image pipeline for Rust</p>
