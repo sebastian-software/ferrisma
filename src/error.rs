@@ -56,6 +56,10 @@ pub(crate) enum Error {
         pixels: u64,
         limit: u64,
     },
+    #[cfg(feature = "jpeg-read")]
+    JpegScanLimitExceeded {
+        limit: u32,
+    },
     #[cfg(feature = "avif-read")]
     ContradictoryColorSignals,
     /// The primary AVIF item cites a property marked essential that the
@@ -200,6 +204,10 @@ impl fmt::Display for Error {
                     f,
                     "input has {pixels} pixels, exceeding the configured {limit} pixel limit"
                 )
+            }
+            #[cfg(feature = "jpeg-read")]
+            Self::JpegScanLimitExceeded { limit } => {
+                write!(f, "JPEG input exceeds the {limit}-scan limit")
             }
             #[cfg(feature = "avif-read")]
             Self::ContradictoryColorSignals => write!(

@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-08
-- Updated: 2026-11-10
+- Updated: 2026-11-30
 
 ## Context
 
@@ -68,6 +68,16 @@ needs libjpeg's scaled IDCT
    `jpeg_read_icc_profile`. `exif` returns the TIFF data of the first APP1
    segment that starts with `Exif\0\0`. Parsing EXIF, the orientation for
    example, is the caller's job: it is not part of libjpeg.
+6. **Optional scan budget (#202).** `Decoder::start_with_scan_limit` takes a
+   positive scan count including the first scan. For multiscan images it
+   installs libjpeg's progress callback, using the same checkpoint as
+   TurboJPEG's `TJPARAM_SCANLIMIT`. The callback stops after the first
+   over-budget scan header and before decoding that scan's entropy data.
+   `StartError::ScanLimitExceeded` names the limit. Other startup failures
+   retain their `Error` in `StartError::Decode`. `Decoder::start` and the
+   header APIs keep their existing signatures and behavior. `JpegSource`
+   uses a budget of 100 during pixel decoding and maps a refusal to
+   `InputLimitExceeded`. `inspect` reads JPEG headers without decoding scans.
 
 ## Consequences
 
@@ -110,7 +120,8 @@ needs libjpeg's scaled IDCT
 oracle's WP6 probe, with the same options and plan, and compares output
 dimensions, crops, a hash of every row, warnings and errors. It compares
 metadata with the WP2 probe, and the memory limit with the oracle's
-`JPEGMEM`. The record is falsified if the safe API decodes any in-scope input
+`JPEGMEM`. The bounded start checks exact and lower budgets on ordinary JPEG
+fixtures and compares in-budget samples against the C oracle. The record is falsified if the safe API decodes any in-scope input
 differently from the oracle under the same parameters, or if Ferrisma's
 adapter needs a libjpeg call that the safe API does not offer.
 

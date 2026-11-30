@@ -38,6 +38,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use crate::jdapimin::{
@@ -55,7 +56,7 @@ use crate::jerror::{
 };
 use crate::jpeglib::{
     J_COLOR_SPACE, J_DCT_METHOD, JMSG_LENGTH_MAX, JPEG_APP0, RowListMut, jpeg_decompress_struct,
-    jpeg_error_mgr,
+    jpeg_error_mgr, jpeg_progress_methods, jpeg_progress_mgr,
 };
 
 /// The most warnings a decoder keeps; [`Report::warning_count`] counts all.
@@ -107,6 +108,39 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Why starting a decode with [`Decoder::start_with_scan_limit`] failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StartError {
+    /// A decoder error or warning from [`Decoder::start`].
+    Decode(Error),
+    /// The decoder reached another scan after the permitted number of scans.
+    ScanLimitExceeded {
+        /// The configured maximum number of scans, including the first.
+        max_scans: NonZeroU32,
+    },
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(error) => error.fmt(f),
+            Self::ScanLimitExceeded { max_scans } => {
+                write!(f, "JPEG input exceeds the {max_scans}-scan limit")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            Self::ScanLimitExceeded { .. } => None,
+        }
+    }
+}
 
 /// Options that apply from the start of decoding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -361,6 +395,7 @@ pub struct Report {
 struct Log {
     error: Option<Error>,
     warnings: Vec<Message>,
+    scan_limit_exceeded: bool,
 }
 
 /// The error manager of this API (ADR 0005, decision 4): records errors and
@@ -415,6 +450,27 @@ impl jpeg_error_methods for Recorder {
     }
 
     fn output_message(&mut self, _cinfo: &mut jpeg_decompress_struct<'_>) {}
+}
+
+/// Uses the progress checkpoint of `TurboJPEG`'s `TJPARAM_SCANLIMIT`
+/// (upstream: `src/turbojpeg.c` `my_progress_monitor`). The preload loop calls
+/// this after the scan header and before consuming the scan's entropy data.
+struct ScanLimiter {
+    max_scans: NonZeroU32,
+    log: Rc<RefCell<Log>>,
+}
+
+impl jpeg_progress_methods for ScanLimiter {
+    fn progress_monitor(
+        &mut self,
+        cinfo: &mut jpeg_decompress_struct<'_>,
+    ) -> Result<(), ErrorExit> {
+        if i64::from(cinfo.input_scan_number) > i64::from(self.max_scans.get()) {
+            self.log.borrow_mut().scan_limit_exceeded = true;
+            return Err(ErrorExit);
+        }
+        Ok(())
+    }
 }
 
 /// A decompression object that `jpeg_destroy_decompress` releases on drop.
@@ -623,9 +679,55 @@ impl<'a> Decoder<'a> {
     /// precision than 8. For a progressive file this decodes every scan, so
     /// the errors and warnings of the image data can come here.
     pub fn start(mut self, options: &OutputOptions) -> Result<Scanlines<'a>, Error> {
+        let result = self.start_decompress(options);
+        self.finish_start(result)
+    }
+
+    /// Starts decompression with a maximum number of JPEG scans.
+    ///
+    /// The budget includes the first scan. For multiscan JPEG, decompression
+    /// stops before reading the entropy data of the first scan over the
+    /// budget. A single-scan JPEG fits every positive limit. Header reads
+    /// and [`Decoder::start`] retain their usual behavior.
+    ///
+    /// # Errors
+    /// Returns [`StartError::ScanLimitExceeded`] when the scan budget is
+    /// exceeded and [`StartError::Decode`] for ordinary decode failures.
+    pub fn start_with_scan_limit(
+        mut self,
+        options: &OutputOptions,
+        max_scans: NonZeroU32,
+    ) -> Result<Scanlines<'a>, StartError> {
+        if !self.object.cinfo.inputctl().pub_.has_multiple_scans {
+            return self.start(options).map_err(StartError::Decode);
+        }
+        self.object.cinfo.progress = Some(Box::new(jpeg_progress_mgr {
+            methods: Some(Box::new(ScanLimiter {
+                max_scans,
+                log: Rc::clone(&self.object.log),
+            })),
+            pass_counter: 0,
+            pass_limit: 0,
+            completed_passes: 0,
+            total_passes: 0,
+        }));
+        let result = self.start_decompress(options);
+        // The safe API is unbuffered: all multiscan input was consumed during
+        // start, so subsequent row reads do not need a progress callback.
+        self.object.cinfo.progress = None;
+        if self.object.log.borrow().scan_limit_exceeded {
+            return Err(StartError::ScanLimitExceeded { max_scans });
+        }
+        self.finish_start(result).map_err(StartError::Decode)
+    }
+
+    fn start_decompress(&mut self, options: &OutputOptions) -> Result<bool, ErrorExit> {
         self.object.apply(options, self.default_color_space);
         // The memory source never suspends, so the start completes.
-        let result = jpeg_start_decompress(&mut self.object.cinfo);
+        jpeg_start_decompress(&mut self.object.cinfo)
+    }
+
+    fn finish_start(mut self, result: Result<bool, ErrorExit>) -> Result<Scanlines<'a>, Error> {
         self.object.check(result)?;
         let info = self.object.output_info()?;
         Ok(Scanlines {

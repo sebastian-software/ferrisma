@@ -1,8 +1,12 @@
 //! Read-only JPEG source through the workspace codec's safe scanline API.
 //! No JPEG encoder or JPEG-first core assumptions.
+use std::num::NonZeroU32;
+
 use crate::color::AlphaMode;
 use crate::discarded::{Discarded, DiscardedSet};
-use jpeg::decode::{ColorSpace, Decoder, DecoderOptions, OutputOptions, PixelFormat};
+use jpeg::decode::{
+    ColorSpace, Decoder, DecoderOptions, OutputOptions, PixelFormat, Scanlines, StartError,
+};
 
 use crate::decoder::{
     ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo,
@@ -12,6 +16,10 @@ use crate::error::Error;
 use crate::geometry::{Rect, Size};
 use crate::memory::MemoryBudget;
 use crate::orientation::Orientation;
+
+// The 100-scan budget used by libjpeg-turbo's fuzz decoder. Header inspection does
+// not read the entropy-coded scans and therefore does not apply the budget.
+const MAX_JPEG_SCANS: NonZeroU32 = NonZeroU32::new(100).unwrap();
 
 pub(crate) struct JpegSource<'a> {
     bytes: &'a [u8],
@@ -54,6 +62,21 @@ fn decoder(bytes: &[u8]) -> Result<Decoder<'_>, Error> {
     )
     .map_err(|_| Error::DecodeFailed)
 }
+fn start_scanlines<'a>(
+    decoder: Decoder<'a>,
+    layout: ChannelLayout,
+    max_scans: NonZeroU32,
+) -> Result<Scanlines<'a>, Error> {
+    decoder
+        .start_with_scan_limit(&output_options(layout), max_scans)
+        .map_err(|error| match error {
+            StartError::ScanLimitExceeded { max_scans } => Error::JpegScanLimitExceeded {
+                limit: max_scans.get(),
+            },
+            _ => Error::DecodeFailed,
+        })
+}
+
 impl<'a> JpegSource<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
         let mut decoder = decoder(bytes)?;
@@ -223,9 +246,7 @@ impl DecodeSource for JpegSource<'_> {
             return Err(Error::OutOfBounds);
         }
         let decoder = decoder(self.bytes)?;
-        let mut scanlines = decoder
-            .start(&output_options(self.info.layout))
-            .map_err(|_| Error::DecodeFailed)?;
+        let mut scanlines = start_scanlines(decoder, self.info.layout, MAX_JPEG_SCANS)?;
         let channels = usize::from(self.info.layout.channels());
         if scanlines.info().width != self.info.size.width
             || scanlines.info().height != self.info.size.height
@@ -425,6 +446,49 @@ mod tests {
             JpegSource::new(include_bytes!("../../tests/fixtures/cmyk.jpg")).err(),
             Some(Error::UnsupportedLayout)
         );
+    }
+
+    #[test]
+    fn jpeg_scan_limit_maps_to_input_limit_and_leaves_headers_inspectable() {
+        use std::num::NonZeroU32;
+
+        use crate::decoder::DecodeSource;
+        use crate::geometry::Rect;
+        use crate::memory::MemoryBudget;
+        use crate::pipeline::{
+            ImageFormat, InspectionLimits, ProcessingError, ProcessingErrorKind, inspect,
+        };
+
+        let bytes = include_bytes!(
+            "../../codecs/libjxl-rs/tests/data/jpeg-reconstruction/rgb-progressive.jpg"
+        );
+        let metadata = inspect(bytes, ImageFormat::Jpeg, &InspectionLimits::default()).unwrap();
+        assert_eq!((metadata.width, metadata.height), (31, 19));
+        let mut source = JpegSource::new(bytes).unwrap();
+        let error = super::start_scanlines(
+            super::decoder(bytes).unwrap(),
+            source.info().layout,
+            NonZeroU32::MIN,
+        )
+        .err()
+        .expect("a progressive JPEG exceeds one scan");
+        let error = ProcessingError::from(error);
+        assert_eq!(error.kind(), ProcessingErrorKind::InputLimitExceeded);
+        assert_eq!(error.refusal_reason(), None);
+        assert_eq!(error.to_string(), "JPEG input exceeds the 1-scan limit");
+
+        let mut rows = 0;
+        source
+            .read_region(
+                Rect::new(0, 0, metadata.width, metadata.height).unwrap(),
+                &MemoryBudget::new(4096),
+                &mut |_, _| {
+                    rows += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(rows, metadata.height);
     }
 
     #[test]

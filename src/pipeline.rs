@@ -1274,7 +1274,7 @@ pub enum ProcessingErrorKind {
     /// another output, zero limits, output geometry, a crop outside the
     /// image, or a geometry calculation that overflows.
     InvalidOptions,
-    /// The compressed size or decoded pixel count exceeds a configured limit.
+    /// The input exceeds a size, pixel count, or codec work limit.
     InputLimitExceeded,
     /// The codec or color-management Cargo feature is not compiled in.
     FeatureDisabled,
@@ -1459,6 +1459,8 @@ impl From<Error> for ProcessingError {
             Error::InvalidEncodeOptions => Kind::InvalidOptions,
             #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
             Error::InputPixelLimitExceeded { .. } => Kind::InputLimitExceeded,
+            #[cfg(feature = "jpeg-read")]
+            Error::JpegScanLimitExceeded { .. } => Kind::InputLimitExceeded,
             Error::DecodeFailed
             | Error::IncompleteDecoderOutput
             | Error::NonFinitePixelSample
@@ -1759,7 +1761,8 @@ impl Cicp {
 
 /// Inspect JPEG or WebP headers without requesting pixel decoding. Limits do
 /// not bound opaque codec allocations, and a valid header does not guarantee
-/// a complete decodable image or a supported output color.
+/// a complete decodable image or a supported output color. The JPEG scan
+/// budget is enforced during pixel decoding.
 ///
 /// # Errors
 /// Returns an error for invalid limits, unsupported formats, missing codec
@@ -1850,7 +1853,8 @@ fn inspect_headers(
 ///
 /// # Errors
 /// Returns an error for unsupported codec features, ambiguous profiles,
-/// invalid geometry/options, memory exhaustion or encoder failures. A panic
+/// invalid geometry/options, an exceeded input limit, memory exhaustion, or
+/// encoder failures. JPEG pixel decoding permits up to 100 scans. A panic
 /// inside the engine, a codec or an encoder backend does not unwind out of
 /// this function or any other entry point: it is returned as
 /// [`ProcessingErrorKind::Internal`] (since 2026-11-16; with
