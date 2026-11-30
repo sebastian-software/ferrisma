@@ -61,7 +61,7 @@ still WebP output, and ICC support. The AVIF encoder is the workspace
 libavif/AOM writer (`avif-write`; `AvifOptions` in Rust, `--avif-*` on
 the command line), the only one since 2026-11-15:
 `rav1e`, `--avif-encoder=` and `AvifEncoder` were removed. The separate
-[`ferrisma-libavif` adapter](../crates/ferrisma-libavif/README.md) delegates
+[`ferrisma-avif-adapter`](../crates/ferrisma-libavif/README.md) delegates
 to the same implementation. `--avif-quality`, `--avif-alpha-quality`,
 `--avif-speed`, `--avif-depth` and `--avif-chroma` go unchanged to it on
 libavif's scales (quality 0–100 in 64 quantizer steps, speed 0–10, depth 8
