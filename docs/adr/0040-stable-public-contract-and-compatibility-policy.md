@@ -64,6 +64,7 @@ every report type is `#[non_exhaustive]` with public fields.
 | `OutputSettings` (`Avif`, `WebP`, `JpegXl`), `OutputSettings::format`, `default_for` | enum, methods | Stable; the `Avif` and `JpegXl` payloads keep their own tiers | Non-exhaustive; replaces `output_format` and the per-format fields in `TransformOptions` and `EncodeRequest` (problem 2) |
 | `Crop` | struct, `Copy`, `new`, getters | Stable | Non-exhaustive since 2026-11-16 (was a deliberately exhaustive plain rectangle) |
 | `ResizeOptions`, `ResizeFit` | struct, enum | Stable | Construction style; `ResizeFit` non-exhaustive |
+| `CoverAnchor`, `ResizeOptions::cover_anchor`, `with_cover_anchor` | enum, methods | Experimental | Non-exhaustive named positions for cover. Default `Center` preserves prior rounding. |
 | `ResizeFilter` (`Area`, `Lanczos3`) | enum | Stable | Non-exhaustive |
 | `InputProfilePolicy` | enum | Stable | Non-exhaustive; `Strict` default |
 | `ImageFormat`, `OutputFormat` | enum | Stable | Non-exhaustive |

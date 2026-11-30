@@ -208,8 +208,9 @@ presentation boundary. It adds no engine API or codec capability.
 
 [ADR-0034](adr/0034-thumbnail-geometry.md) adds a narrow thumbnail request to
 that same pipeline: orient the source, apply an explicit upright crop, resolve
-inside/centered-cover/fill geometry with integer rounding, then construct the
-existing private graph. One supplied dimension preserves aspect ratio;
+inside, cover, or fill geometry with integer rounding, then construct the
+existing private graph. Cover is centered by default, with named edge and corner
+anchors available. One supplied dimension preserves aspect ratio;
 no-enlargement behavior is explicit, and the result reports actual dimensions.
 The old exact-size calls retain their pixel behavior. This unpublished API adds
 fields to `Output`; it does not promise exhaustive-struct source compatibility.

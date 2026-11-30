@@ -29,7 +29,7 @@ pub use crate::encoder_backend::{
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
-pub use crate::resize_geometry::{ResizeFit, ResizeOptions};
+pub use crate::resize_geometry::{CoverAnchor, ResizeFit, ResizeOptions};
 
 /// One setting of an option type in the construction style of the facade
 /// (ADR-0040 amendment of 2026-11-16): a private field, a `with_*` method
@@ -1453,9 +1453,10 @@ impl From<Error> for ProcessingError {
     fn from(value: Error) -> Self {
         use ProcessingErrorKind as Kind;
         let kind = match &value {
-            Error::InvalidDimensions | Error::GeometryOverflow | Error::OutOfBounds => {
-                Kind::InvalidOptions
-            }
+            Error::InvalidDimensions
+            | Error::CoverAnchorRequiresCover
+            | Error::GeometryOverflow
+            | Error::OutOfBounds => Kind::InvalidOptions,
             Error::InvalidEncodeOptions => Kind::InvalidOptions,
             #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
             Error::InputPixelLimitExceeded { .. } => Kind::InputLimitExceeded,

@@ -2,8 +2,9 @@
 
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
-    Crop, ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat, ProcessingErrorKind,
-    ResizeFit, ResizeOptions, TransformOptions, WebpOptions, inspect, transcode, transcode_with,
+    CoverAnchor, Crop, ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat,
+    ProcessingErrorKind, ResizeFit, ResizeOptions, TransformOptions, WebpOptions, inspect,
+    transcode, transcode_with,
 };
 use ferrisma::pipeline::{OutputGeometry, OutputSettings, WebpLossless};
 
@@ -114,6 +115,98 @@ fn upright_inspection_and_crop_before_cover_match_exact_pipeline() {
         again.unwrap_err().kind(),
         ProcessingErrorKind::FeatureDisabled
     );
+}
+
+#[test]
+fn cover_anchors_select_upright_pixels_with_odd_crop_remainders() {
+    let cover = ResizeOptions::default()
+        .with_width(6)
+        .with_height(6)
+        .with_fit(ResizeFit::Cover);
+    assert_eq!(cover.cover_anchor(), CoverAnchor::Center);
+
+    // Both selected regions have three pixels of excess. JPEG orientation 6
+    // puts that excess on the vertical axis in the upright portrait.
+    let portrait = include_bytes!("fixtures/orientation/jpeg-6.jpg").as_slice();
+    let landscape = include_bytes!("fixtures/orientation/jpeg-1.jpg").as_slice();
+    for (jpeg, selected, cases) in [
+        (
+            portrait,
+            Crop::new(2, 5, 12, 15),
+            [
+                (CoverAnchor::Top, 2, 5),
+                (CoverAnchor::Center, 2, 6),
+                (CoverAnchor::Bottom, 2, 8),
+                (CoverAnchor::TopRight, 2, 5),
+                (CoverAnchor::BottomLeft, 2, 8),
+            ],
+        ),
+        (
+            landscape,
+            Crop::new(3, 2, 15, 12),
+            [
+                (CoverAnchor::Left, 3, 2),
+                (CoverAnchor::Center, 4, 2),
+                (CoverAnchor::Right, 6, 2),
+                (CoverAnchor::TopRight, 6, 2),
+                (CoverAnchor::BottomLeft, 3, 2),
+            ],
+        ),
+    ] {
+        let run = |geometry, crop| {
+            transcode_with(
+                jpeg,
+                ImageFormat::Jpeg,
+                &options().with_geometry(geometry).with_crop(Some(crop)),
+                &RowCapture,
+            )
+            .unwrap()
+        };
+        let centered = run(OutputGeometry::Resize(cover.clone()), selected);
+        for (anchor, x, y) in cases {
+            let expected_crop = Crop::new(x, y, 12, 12);
+            let expected = run(
+                OutputGeometry::Exact {
+                    width: 6,
+                    height: 6,
+                },
+                expected_crop,
+            );
+            let actual = run(
+                OutputGeometry::Resize(cover.clone().with_cover_anchor(anchor)),
+                selected,
+            );
+            assert_eq!(actual.report.decoder_work.crop, expected_crop);
+            assert_eq!(actual.bytes, expected.bytes, "{anchor:?}");
+            if anchor != CoverAnchor::Center {
+                assert_ne!(actual.bytes, centered.bytes, "{anchor:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn noncenter_anchors_require_cover_with_two_dimensions() {
+    let resize = ResizeOptions::default()
+        .with_width(6)
+        .with_cover_anchor(CoverAnchor::Top);
+    for unused in [
+        resize.clone().with_height(6).with_fit(ResizeFit::Inside),
+        resize.clone().with_height(6).with_fit(ResizeFit::Fill),
+        resize.with_fit(ResizeFit::Cover),
+    ] {
+        let error = transcode(
+            b"",
+            ImageFormat::Jpeg,
+            &options().with_geometry(OutputGeometry::Resize(unused)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ProcessingErrorKind::InvalidOptions);
+        assert_eq!(
+            error.to_string(),
+            "a noncenter cover anchor requires cover fit and both dimensions"
+        );
+    }
 }
 
 #[test]

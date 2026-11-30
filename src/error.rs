@@ -5,6 +5,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Error {
     InvalidDimensions,
+    CoverAnchorRequiresCover,
     GeometryOverflow,
     OutOfBounds,
     UnknownNode,
@@ -144,6 +145,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDimensions => write!(f, "image dimensions must be nonzero"),
+            Self::CoverAnchorRequiresCover => {
+                write!(
+                    f,
+                    "a noncenter cover anchor requires cover fit and both dimensions"
+                )
+            }
             Self::GeometryOverflow => write!(f, "image geometry or byte count overflow"),
             Self::OutOfBounds => write!(f, "requested region is outside image bounds"),
             Self::UnknownNode => write!(f, "graph node does not exist"),

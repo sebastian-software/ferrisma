@@ -9,10 +9,55 @@ pub enum ResizeFit {
     /// Preserve aspect ratio and fit within the requested bounds.
     #[default]
     Inside,
-    /// Center-crop to the requested aspect ratio and fill the bounds.
+    /// Crop to the requested aspect ratio and fill the bounds.
     Cover,
     /// Stretch independently to each requested dimension.
     Fill,
+}
+
+/// Position of a cover crop within the selected upright source region.
+/// Each position applies along the axis that has excess pixels. When the
+/// source already matches the requested aspect ratio, it keeps the whole region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CoverAnchor {
+    /// Center the crop, with an odd excess pixel on the right or bottom.
+    #[default]
+    Center,
+    /// Keep the top edge and center horizontally.
+    Top,
+    /// Keep the top and right edges.
+    TopRight,
+    /// Keep the right edge and center vertically.
+    Right,
+    /// Keep the bottom and right edges.
+    BottomRight,
+    /// Keep the bottom edge and center horizontally.
+    Bottom,
+    /// Keep the bottom and left edges.
+    BottomLeft,
+    /// Keep the left edge and center vertically.
+    Left,
+    /// Keep the top and left edges.
+    TopLeft,
+}
+
+impl CoverAnchor {
+    fn horizontal_offset(self, excess: u32) -> u32 {
+        match self {
+            Self::Left | Self::TopLeft | Self::BottomLeft => 0,
+            Self::Right | Self::TopRight | Self::BottomRight => excess,
+            Self::Center | Self::Top | Self::Bottom => excess / 2,
+        }
+    }
+
+    fn vertical_offset(self, excess: u32) -> u32 {
+        match self {
+            Self::Top | Self::TopLeft | Self::TopRight => 0,
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => excess,
+            Self::Center | Self::Left | Self::Right => excess / 2,
+        }
+    }
 }
 
 /// Thumbnail geometry, the [`OutputGeometry::Resize`] variant. At least one
@@ -21,21 +66,22 @@ pub enum ResizeFit {
 /// explicit [`TransformOptions::crop`] is applied first in upright display
 /// coordinates. Derived dimensions round to nearest, with ties up and a
 /// minimum of one pixel. Cover floors the derived source crop extent
-/// (minimum one), and floors its center origin, leaving an odd excess pixel
-/// on the right or bottom. Integer crop rounding can slightly alter the
-/// aspect ratio, especially for tiny images.
+/// (minimum one) and places it using the [`CoverAnchor`]. Centering floors
+/// the origin, leaving an odd excess pixel on the right or bottom. Integer
+/// crop rounding can slightly alter the aspect ratio, especially for tiny images.
 ///
 /// Constructed from [`Default`] (no dimension yet) and the `with_*`
 /// methods, read through the getters (since 2026-11-16; public fields
 /// before).
 ///
 /// ```
-/// use ferrisma::pipeline::{ResizeFit, ResizeOptions};
+/// use ferrisma::pipeline::{CoverAnchor, ResizeFit, ResizeOptions};
 ///
 /// let cover = ResizeOptions::default()
 ///     .with_width(320)
 ///     .with_height(200)
 ///     .with_fit(ResizeFit::Cover)
+///     .with_cover_anchor(CoverAnchor::Top)
 ///     .with_without_enlargement(true);
 /// assert_eq!((cover.width(), cover.height()), (Some(320), Some(200)));
 /// ```
@@ -48,6 +94,7 @@ pub struct ResizeOptions {
     width: Option<u32>,
     height: Option<u32>,
     fit: ResizeFit,
+    cover_anchor: CoverAnchor,
     without_enlargement: bool,
 }
 
@@ -94,6 +141,21 @@ impl ResizeOptions {
         self
     }
 
+    /// Position of a two-dimensional cover crop. Default [`CoverAnchor::Center`].
+    #[must_use]
+    pub fn cover_anchor(&self) -> CoverAnchor {
+        self.cover_anchor
+    }
+
+    /// The same geometry with another cover anchor. A noncenter anchor with
+    /// any fit other than [`ResizeFit::Cover`], or with a single dimension,
+    /// fails with [`InvalidOptions`](crate::pipeline::ProcessingErrorKind::InvalidOptions).
+    #[must_use]
+    pub fn with_cover_anchor(mut self, anchor: CoverAnchor) -> Self {
+        self.cover_anchor = anchor;
+        self
+    }
+
     /// Clamp aspect-preserving scale to one; for fill clamp each axis
     /// independently. Cover may consequently return a smaller output.
     /// Default `false`.
@@ -128,6 +190,11 @@ pub(crate) fn validate(options: &ResizeOptions) -> Result<(), Error> {
         || options.height == Some(0)
     {
         return Err(Error::InvalidDimensions);
+    }
+    if options.cover_anchor != CoverAnchor::Center
+        && (options.fit != ResizeFit::Cover || options.width.is_none() || options.height.is_none())
+    {
+        return Err(Error::CoverAnchorRequiresCover);
     }
     Ok(())
 }
@@ -178,11 +245,11 @@ pub(crate) fn resolve(mut crop: Rect, options: &ResizeOptions) -> Result<(Rect, 
             ResizeFit::Cover => {
                 if u64::from(w) * u64::from(height) > u64::from(h) * u64::from(width) {
                     let new_width = ratio(h, width, height, false)?.min(w);
-                    crop.x += (w - new_width) / 2;
+                    crop.x += options.cover_anchor.horizontal_offset(w - new_width);
                     crop.width = new_width;
                 } else {
                     let new_height = ratio(w, height, width, false)?.min(h);
-                    crop.y += (h - new_height) / 2;
+                    crop.y += options.cover_anchor.vertical_offset(h - new_height);
                     crop.height = new_height;
                 }
                 if options.without_enlargement && (width > crop.width || height > crop.height) {
