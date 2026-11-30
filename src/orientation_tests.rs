@@ -840,6 +840,82 @@ fn avif_mismatched_alpha_orientation_fails_before_pixel_decode() {
 
 #[cfg(feature = "avif-read")]
 #[test]
+fn avif_unequal_alpha_orientation_values_and_order_are_rejected() {
+    use crate::codecs::avif::AvifSource;
+    use crate::error::Error;
+    use crate::pipeline::AvifDecoder;
+
+    fn with_transforms(
+        primary_tag: &[u8; 4],
+        second_tag: &[u8; 4],
+        second_value: u8,
+        associations: &[u8; 17],
+    ) -> Vec<u8> {
+        let mut bytes = avif_orientation_fixture("clop_irot_imor.avif");
+        for (old, tag, value) in [
+            (b"irot", primary_tag, 1),
+            (b"imor", second_tag, second_value),
+        ] {
+            let at = bytes.windows(4).position(|bytes| bytes == old).unwrap();
+            assert_eq!(bytes[at + 4], 1);
+            bytes[at..at + 4].copy_from_slice(tag);
+            bytes[at + 4] = value;
+        }
+        let at = bytes.windows(4).position(|bytes| bytes == b"ipma").unwrap() + 12;
+        let entries = &mut bytes[at..at + associations.len()];
+        assert_eq!(
+            entries,
+            &[
+                0, 1, 7, 1, 2, 0x83, 4, 5, 0x86, 7, 0, 2, 4, 1, 8, 0x89, 0x0a
+            ]
+        );
+        entries.copy_from_slice(associations);
+        bytes
+    }
+
+    // Both items carry one property of the same type. Color uses index 6,
+    // and alpha uses the rewritten index 7.
+    let separate_properties = [
+        0, 1, 6, 1, 2, 0x83, 4, 5, 0x86, 0, 2, 5, 1, 8, 0x89, 0x0a, 0x87,
+    ];
+    // Both items carry the same rotation and mirror. Drop the redundant
+    // colr and the unknown clop associations to fit both transforms in the
+    // existing ipma box while retaining its size and the data offsets.
+    let ordered = [
+        0, 1, 5, 1, 2, 0x83, 0x86, 0x87, 0, 2, 6, 1, 8, 0x89, 0x0a, 0x86, 0x87,
+    ];
+    let mut reversed = ordered;
+    reversed.swap(15, 16);
+
+    for (matching, mismatched) in [
+        (
+            with_transforms(b"irot", b"irot", 1, &separate_properties),
+            with_transforms(b"irot", b"irot", 2, &separate_properties),
+        ),
+        (
+            with_transforms(b"imir", b"imir", 1, &separate_properties),
+            with_transforms(b"imir", b"imir", 0, &separate_properties),
+        ),
+        (
+            with_transforms(b"irot", b"imir", 1, &ordered),
+            with_transforms(b"irot", b"imir", 1, &reversed),
+        ),
+    ] {
+        for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+            assert!(AvifSource::new_bounded(&matching, 512 * 256, decoder).is_ok());
+            assert!(
+                matches!(
+                    AvifSource::new_bounded(&mismatched, 512 * 256, decoder),
+                    Err(Error::AvifAlphaOrientationMismatch)
+                ),
+                "{decoder:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "avif-read")]
+#[test]
 fn avif_matching_alpha_orientation_is_applied_to_pixels() {
     use crate::codecs::avif::AvifSource;
     use crate::pipeline::AvifDecoder;

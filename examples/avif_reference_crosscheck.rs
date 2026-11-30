@@ -132,11 +132,17 @@ fn engine(bytes: &[u8], prefix: &str) -> String {
                 out.report.opaque_decoder_memory
             )
         }
-        Err(error) => format!(
-            "{{\"error\":{},\"kind\":{}}}",
-            json_string(&error.to_string()),
-            json_string(&format!("{:?}", error.kind()))
-        ),
+        Err(error) => {
+            let reason = error.refusal_reason().map_or_else(
+                || "null".to_owned(),
+                |reason| json_string(&format!("{reason:?}")),
+            );
+            format!(
+                "{{\"error\":{},\"kind\":{},\"refusal_reason\":{reason}}}",
+                json_string(&error.to_string()),
+                json_string(&format!("{:?}", error.kind())),
+            )
+        }
     }
 }
 

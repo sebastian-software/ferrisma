@@ -203,9 +203,11 @@ Also verified on this host:
 - Scoped tests pass with `avif-read`, `avif-read` + `avif-write` +
   `avif-own-write`, and `cli` (167 library tests and the CLI integration tests).
 
-Reproduce the historical comparison from the repository root at
-`2b86d7c3`, which added the harness to the measured reader, with the
-tools on `PATH`:
+Run the comparison from the repository root with the tools on `PATH`.
+Use revision `2b86d7c3` to reproduce the historical result. The current
+verifier checks that the two legacy files decode through the standalone
+libavif reader and libheif and that the engine refuses them with
+`GeometricTransform` before emitting rows.
 
 ```sh
 cargo build --release --features avif-read --example avif_reference_crosscheck

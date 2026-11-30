@@ -34,7 +34,10 @@ ANDROID = LIBAVIF / 'android_jni/avifandroidjni/src/androidTest/assets/avif'
 DATA = LIBAVIF / 'tests/data'
 ORIENTATION = ROOT / 'tests/fixtures/orientation'
 
-# Fixture, expected engine outcome ('ok' or an error kind substring), purpose.
+LEGACY_ALPHA_REFUSAL = 'UnsupportedInput/GeometricTransform'
+
+# Fixture, expected engine outcome ('ok', 'any', or an error kind and optional
+# refusal reason), purpose.
 FIXTURES = [
     (DATA / 'white_1x1.avif', 'ok', '1x1 still'),
     (DATA / 'colors_sdr_srgb.avif', 'ok', '8-bit sRGB nclx'),
@@ -46,9 +49,10 @@ FIXTURES = [
     (DATA / 'color_grid_alpha_nogrid.avif', 'ok', 'color grid, alpha item'),
     (DATA / 'color_grid_alpha_grid_shared_tiles.avif', 'any', 'shared grid tiles'),
     (DATA / 'abc_color_irot_alpha_irot.avif', 'ok', 'irot on color and alpha'),
-    (DATA / 'abc_color_irot_alpha_NOirot.avif', 'ok', 'irot on color only; ALPHA_TRANSFORM'),
+    (DATA / 'abc_color_irot_alpha_NOirot.avif', LEGACY_ALPHA_REFUSAL, 'irot on color only'),
     (DATA / 'clap_irot_imir_non_essential.avif', 'UnsupportedInput', 'clap rejection'),
-    (DATA / 'clop_irot_imor.avif', 'ok', 'unknown non-essential clop/imor; ALPHA_TRANSFORM'),
+    (DATA / 'clop_irot_imor.avif', LEGACY_ALPHA_REFUSAL,
+     'irot on color only with unknown non-essential clop/imor'),
     (DATA / 'extended_pixi.avif', 'any', 'extended pixi'),
     (DATA / 'draw_points_idat.avif', 'any', 'item data in idat'),
     (DATA / 'weld_sato_12B_8B_q0.avif', 'any', '12-bit color, 8-bit alpha'),
@@ -69,7 +73,7 @@ FIXTURES = [
     (ANDROID / 'fox.profile2.12bpc.yuv420.avif', 'ok', '12-bit 4:2:0'),
     (ANDROID / 'fox.profile2.12bpc.yuv422.avif', 'ok', '12-bit 4:2:2'),
     (ANDROID / 'fox.profile2.12bpc.yuv444.avif', 'ok', '12-bit 4:4:4'),
-    (ANDROID / 'fox.profile0.8bpc.yuv420.monochrome.avif', 'UnsupportedInput', 'monochrome rejection'),
+    (ANDROID / 'fox.profile0.8bpc.yuv420.monochrome.avif', 'ok', 'monochrome expanded to RGB'),
     (ANDROID / 'blue-and-magenta-crop.avif', 'UnsupportedInput', 'clap rejection'),
 ] + [(ORIENTATION / f'avif-{n}.avif', 'any', f'irot/imir orientation {n}') for n in range(1, 9)]
 
@@ -80,9 +84,6 @@ WRAPPER_MAX = 1.0       # wrapper 8-bit samples against libheif
 # libavif converts 10/12-bit YUV straight to 16-bit RGB; libheif rounds RGB to
 # the source depth first. Their difference reaches 1.4 source codes.
 WRAPPER_MAX_HIGH = 1.5
-# libavif keeps decoding files whose alpha item lacks the color item's irot
-# (aviftransformtest.cc AlphaIrotNoIrot); libheif leaves that alpha untransformed.
-# Fixtures marked ALPHA_TRANSFORM must match in color and differ only in alpha.
 FFMPEG_MEAN = 3.0       # advisory only: FFmpeg's scaler differs in rounding
 
 
@@ -198,9 +199,32 @@ def check(binary, path, expected, purpose, work):
                   wrapper=wrapper, engine=engine, libheif=heif, ffprobe=probe, notes=[])
     notes, failed = result['notes'], False
     outcome = 'ok' if 'error' not in engine else engine['kind']
-    if expected not in ('any', outcome):
+    kind, _, reason = expected.partition('/')
+    if kind not in ('any', outcome):
         failed = True
-        notes.append(f'expected engine outcome {expected}, got {outcome}')
+        notes.append(f'expected engine outcome {kind}, got {outcome}')
+    if reason and engine.get('refusal_reason') != reason:
+        failed = True
+        notes.append(f'expected refusal reason {reason}, got {engine.get("refusal_reason")}')
+
+    # Libavif's existing entry point and libheif both decode these legacy
+    # files. The engine now refuses to render them, so there is no engine
+    # alpha plane to compare with the historical reference.
+    if expected == LEGACY_ALPHA_REFUSAL:
+        if wrapper.get('decode') != 'ok' or not wrapper.get('alpha'):
+            failed = True
+            notes.append(f'expected libavif wrapper to decode legacy alpha: {wrapper}')
+        if not heif.get('alpha'):
+            failed = True
+            notes.append(f'expected libheif to recognize legacy alpha: {heif}')
+        else:
+            heif_pixels, error = heif_rgba16(path, work, heif)
+            if heif_pixels is None:
+                failed = True
+                notes.append(f'libheif failed to decode legacy alpha: {error}')
+        if Path(f'{prefix}.engine.rgba').exists():
+            failed = True
+            notes.append('engine wrote pixel rows for the refused file')
 
     # Metadata against libheif's independent parser.
     if 'error' not in wrapper and 'width' in heif:
@@ -248,14 +272,7 @@ def check(binary, path, expected, purpose, work):
             rgb = diff(rows, heif_pixels, 1, 255 / 65535, (4, 4), (0, 1, 2), visible=True)
             alpha = diff(rows, heif_pixels, 1, 255 / 65535, (4, 4), (3,))
             result['engine_vs_libheif'] = dict(rgb_max_mean=rgb, alpha_max_mean=alpha)
-            known_alpha = 'ALPHA_TRANSFORM' in purpose
-            if known_alpha:
-                if alpha[0] <= 1:
-                    failed = True
-                    notes.append('expected the documented alpha-transform divergence')
-                else:
-                    notes.append(f'documented alpha-transform divergence: alpha {alpha}')
-            if rgb[0] > ENGINE_MAX or rgb[1] > ENGINE_MEAN or alpha[0] > 1 and not known_alpha:
+            if rgb[0] > ENGINE_MAX or rgb[1] > ENGINE_MEAN or alpha[0] > 1:
                 failed = True
                 notes.append(f'engine pixels differ from libheif: rgb {rgb}, alpha {alpha}')
             if not heif['transforms'] and wrapper.get('decode') == 'ok':

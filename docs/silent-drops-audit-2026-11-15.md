@@ -158,7 +158,7 @@ reports the float layout of `modular-rgb-alpha-float24e7.jxl` as
 | V15 | Limited range | expanded to full range by libavif (value-preserving) | libavif | `avif.rs` module doc | — | D |
 | V16 | Chroma upsampling | nearest neighbor, forced by the wrapper | `ferrisma-avif-read` `rgb` | `avif.rs` module doc only | — | B |
 | V17 | Truncation, corrupted payload | `MalformedInput` | `bridge_error` | matrix | `silent_drops::truncated_avif_is_malformed`; 16 inverted bytes in `paris_icc_exif_xmp.avif` (probe) | C |
-| V18 | Selected alpha's `irot` or `imir` differs from the primary color item's | previously followed libavif's compatibility behavior on legacy files by applying the color orientation to both items. **Since 2026-11-30: refused with `UnsupportedInput` and `GeometricTransform` before pixel decode ([ADR-0031](adr/0031-workspace-libavif-input-experiment.md#amendment-log))** | `avif.rs`, `ferrisma-avif-read` | matrix, AVIF transforms | `supported_matrix::avif_mismatched_alpha_orientation_is_rejected`; `orientation_tests::avif_mismatched_alpha_orientation_fails_before_pixel_decode` | C |
+| V18 | Selected alpha's `irot` or `imir` differs from the primary color item's | previously applied the color orientation to both items on legacy files, following libavif's compatibility behavior. **Since 2026-11-30 the reader refuses these files with `UnsupportedInput` and `GeometricTransform` before pixel decode.** [ADR-0031](adr/0031-workspace-libavif-input-experiment.md#amendment-log) | `avif.rs`, `ferrisma-avif-read` | matrix, AVIF transforms | `supported_matrix::avif_mismatched_alpha_orientation_is_rejected` and `orientation_tests::avif_mismatched_alpha_orientation_fails_before_pixel_decode` | C |
 
 ## Outputs
 
