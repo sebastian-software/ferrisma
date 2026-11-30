@@ -124,5 +124,5 @@ pub mod x86;
 
 pub use decode::{
     ColorSpace, DctMethod, Decoder, DecoderOptions, Error, Header, MAX_KEPT_WARNINGS, Message,
-    OutputInfo, OutputOptions, PixelFormat, Report, Scale, Scanlines,
+    OutputInfo, OutputOptions, PixelFormat, Report, Scale, Scanlines, StartError,
 };

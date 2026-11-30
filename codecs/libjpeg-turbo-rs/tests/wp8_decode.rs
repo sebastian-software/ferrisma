@@ -19,11 +19,13 @@ mod inputs;
 #[path = "support/oracle.rs"]
 mod oracle;
 
+use std::num::NonZeroU32;
+
 use inputs::{eight_bit_variants, encode, entropy_positions, four_component, image, join, parts};
 use jpeg::jerror::J_MESSAGE_CODE;
 use jpeg::{
     DctMethod, Decoder, DecoderOptions, Error, MAX_KEPT_WARNINGS, Message, OutputOptions,
-    PixelFormat, Scale,
+    PixelFormat, Scale, Scanlines, StartError,
 };
 use oracle::{Fields, Oracle};
 
@@ -624,6 +626,66 @@ fn fail_on_warning_stops_at_the_first_warning() {
         }
     }
     assert!(stopped > 0);
+}
+
+/// Ordinary baseline and progressive files fit an exact scan budget and
+/// decode to the same samples. A lower budget rejects the progressive file
+/// during startup, before a caller can request pixels.
+#[test]
+fn scan_limit_accepts_exact_count_and_preserves_samples() {
+    fn read_all(mut scanlines: Scanlines<'_>) -> (Vec<u8>, jpeg::Report) {
+        let info = scanlines.info();
+        let height = info.height;
+        let mut pixels = vec![0; info.row_bytes() * height as usize];
+        assert_eq!(scanlines.read_rows(&mut pixels).unwrap(), height);
+        (pixels, scanlines.finish().unwrap())
+    }
+
+    let Some(oracle) = Oracle::locate("scan_limit_accepts_exact_count_and_preserves_samples")
+    else {
+        return;
+    };
+    let baseline = image("testorig.jpg");
+    let progressive = encode(&oracle, &["-progressive"]);
+    let output = OutputOptions::default();
+    for (input, progressive) in [(baseline.as_slice(), false), (progressive.as_slice(), true)] {
+        let scans = parts(input)
+            .iter()
+            .filter(|part| matches!(part, inputs::Part::Segment(0xda, _)))
+            .count();
+        assert_eq!(scans > 1, progressive);
+        let exact = NonZeroU32::new(u32::try_from(scans).unwrap()).unwrap();
+        let unbounded = Decoder::new(input).unwrap().start(&output).unwrap();
+        let bounded = Decoder::new(input)
+            .unwrap()
+            .start_with_scan_limit(&output, exact)
+            .unwrap();
+        assert_eq!(bounded.info(), unbounded.info());
+        let row_bytes = bounded.info().row_bytes();
+        let (pixels, report) = read_all(bounded);
+        let (unbounded_pixels, unbounded_report) = read_all(unbounded);
+        assert_eq!(pixels, unbounded_pixels);
+        assert_eq!(report.warnings, unbounded_report.warnings);
+        assert_eq!(report.warning_count, unbounded_report.warning_count);
+        let expected = run_oracle(&oracle, &output, &[], None, input);
+        assert_eq!(expected.error, None);
+        assert_eq!(
+            pixels
+                .chunks_exact(row_bytes)
+                .map(row_hash)
+                .collect::<Vec<_>>(),
+            expected.rows,
+        );
+        if let Some(max_scans) = NonZeroU32::new(exact.get() - 1) {
+            let rejected = Decoder::new(input)
+                .unwrap()
+                .start_with_scan_limit(&output, max_scans);
+            assert_eq!(
+                rejected.err(),
+                Some(StartError::ScanLimitExceeded { max_scans })
+            );
+        }
+    }
 }
 
 /// `DecoderOptions::max_memory` limits the whole-image buffer of a
