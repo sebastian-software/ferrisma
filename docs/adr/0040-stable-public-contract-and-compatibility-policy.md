@@ -2,9 +2,9 @@
 
 - **Status:** Accepted (the tiers bind from 1.0.0; items marked "Tier not decided" are experimental)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-11-30
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
-- **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when the version 1.0 may be used, and the release tooling)
+- **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when version 1.0 may be used and release tooling); [0045](0045-recipe-api.md) (the planned recipe call shape and configuration)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
 
 ## Context
@@ -12,12 +12,12 @@
 The v1.0 tracker (#196) asks for a reviewed public API and CLI contract,
 feature stability boundaries, error semantics, a compatibility and
 versioning policy, and upgrade guidance before stability is promised.
-ADR-0017 records a deliberately small facade, but its decision 6 says any
-part may change without deprecation. Nothing functional is published yet:
-crates.io and npm hold only `ferrisma` 0.0.0 placeholders (ADR-0038), and the
-workspace members are at 0.1.0 except `ferrisma-avif-read`,
-`ferrisma-avif-write` and `ferrisma-libavif` (0.0.0), with `publish = false`
-everywhere.
+[ADR-0017](0017-minimal-public-facade-and-cli.md) records the first facade.
+Ferrisma 0.1.0 is a functional [Rust preview](../getting-started.md#install-the-cli)
+with a published engine and CLI. The owner accepted this policy on 2026-11-26.
+[#271](https://github.com/sebastian-software/ferrisma/issues/271) tracks the
+remaining review of what 1.0 will freeze. [ADR-0045](0045-recipe-api.md) defines
+the planned recipe interface, which the current facade and CLI do not expose.
 
 Verified facts on 2026-11-12 (branch on top of `90b638dd`):
 
@@ -49,10 +49,10 @@ Verified facts on 2026-11-12 (branch on top of `90b638dd`):
 
 ### Rust API (`ferrisma::pipeline`)
 
-Updated 2026-11-16 to the surface after the API reshaping of that date
-(amendment log, "API shape before the freeze"). Every option type is built
-with a constructor or `Default` and `with_*` methods and read with getters;
-every report type is `#[non_exhaustive]` with public fields.
+This inventory describes the current `pipeline` facade. The amendment log
+records the 2026-11-16 reshaping. Options use constructors or `Default`,
+`with_*` methods, and getters. Report structs are `#[non_exhaustive]` with
+public fields. The owner review below covers the transition to ADR-0045.
 
 | Item | Kind | Tier (binds from 1.0.0) | Notes |
 | --- | --- | --- | --- |
@@ -75,10 +75,11 @@ every report type is `#[non_exhaustive]` with public fields.
 | `BitDepth` (`FollowInput`, `Exact(u8)`) | enum | Tier not decided (with the depth settings) | Non-exhaustive; replaces `Option<u8>` (room for float and "at most N") |
 | `ChromaSubsampling` | enum | Stable | Non-exhaustive |
 | `AvifOptions` | struct, construction style | Experimental (owner decision 2026-11-15, ADR-0037) | libavif's scales; `avifenc` defaults 60, 60, 6, depth follows the input, 4:4:4 |
+| `AvifDecoder`, `TransformOptions::avif_decoder`, `with_avif_decoder` | enum, methods | Tier not decided | `Dav1d` is the default and `Libaom` is the reference selector. A nondefault selector for non-AVIF input is refused. |
 | `LibavifBackend`, `LibavifBackend::new` | unit struct | Experimental (`avif-write`) | Non-exhaustive since 2026-11-16, built with `new()` or `Default`; ADR-0037 |
 | `WorkingPrecision` | enum | `F32` stable; `F64Reference` experimental (verification only) | Non-exhaustive |
 | `Output` | struct | Stable | Non-exhaustive; `format`, `bytes`, `width`, `height`, `report` |
-| `ProcessingReport`, `SourceAccess` | struct, enum | Stable field names; values are observations | Non-exhaustive, `Clone` not `Copy` since 2026-11-16; new fields are additive. `decoder_backend` and `encoder_backend` name the ported originals since 2026-11-16 (experimental values) |
+| `ProcessingReport`, `SourceAccess` | struct, enum | Stable field names for the covered items; values are observations | Non-exhaustive, `Clone` not `Copy` since 2026-11-16; new fields are additive. `decoder_backend` and `encoder_backend` name the ported originals since 2026-11-16 (experimental values) |
 | `StageTimings` | struct | Experimental values | Wall-clock observations, never a contract; not `Copy` since 2026-11-16; "`total` is at least the sum of the stages" is this release's behavior (problem 16) |
 | `ProcessingReport::decoder_work`, `DecoderWork` | field, struct | Tier not decided | Non-exhaustive, not `Copy` since 2026-11-16; ADR-0012; "`requested` equals `crop`" is this release's behavior (problem 16) |
 | `WorkCount` (`Exact`, `AtLeast`), `WorkCount::at_least` | enum, method | Tier not decided | Non-exhaustive; only `Exact` bounds the work from above |
@@ -88,7 +89,8 @@ every report type is `#[non_exhaustive]` with public fields.
 | `ProcessingError`, `ProcessingErrorKind` | struct, enum | Stable | Kind is non-exhaustive (`OutputLimitExceeded` since 2026-11-16, problem 5); message text is not stable |
 | `RefusalReason`, `ProcessingError::refusal_reason` | enum, method | Experimental (working decisions 2026-11-14 and 2026-11-15, #212) | Non-exhaustive closed vocabulary by refusal class (thirteen variants); `None` outside it |
 | `ProcessingReport::discarded`, `Discarded`, `DiscardedSet` | field, enum, set | Experimental (working decision 2026-11-15, ADR-0042 D2) | Non-exhaustive classes of information left out of a correct picture; CLI `discarded=` |
-| `Engine`, `Engine::new(Threads) -> Result`, `BatchItem` | struct, struct | Stable | ADR-0022; `Engine` `Clone` not `Copy`; `BatchItem` in the construction style (`new`, getters) |
+| `Engine` (`new`, `threads`, `transcode_batch`), `BatchItem` | structs, methods | Stable | ADR-0022; `Engine` implements `Clone`; `BatchItem` uses `new` and getters |
+| `Engine::with_icc_cache_bytes`, `Engine::icc_cache_bytes`, `ProcessingReport::batch_icc_cache_peak_bytes` | methods, field | Tier not decided | Batch-scoped cache control and observation (ADR-0022); the cache has a separate allowance. |
 | `transcode_with`, `Engine::transcode_batch_with` | fn | Experimental | ADR-0024 backend extension point (`transcode_resized_with` removed 2026-11-16) |
 | `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; every new row axis is an opt-in with a conservative default (ADR-0024) |
 
@@ -101,7 +103,7 @@ foreign path).
 `cli::run(args, backend)` is public so adapter crates can ship the same
 command, and since 2026-11-16 `cli::main(args, backend) -> ExitCode` runs it
 and prints the error and chooses the exit status as the binary does (the
-binary and `ferrisma-libavif` call it). Tier for both:
+binary and the internal `ferrisma-avif-adapter` package call it). Tier for both:
 experimental and `#[doc(hidden)]` candidates (problem 12); the binary's
 command line, not these functions, is the stable CLI contract.
 
@@ -113,7 +115,7 @@ command line, not these functions, is the stable CLI contract.
 | `jpeg-xl-read` | Stable as "JPEG XL input"; since 2026-11-15 the workspace libjxl-rs reader, the only one (ADR-0032) | Stable 1.99 (1.98 before 2026-11-15) |
 | `jpeg-xl-write` (in `cli` since 2026-11-12, ADR-0039) | Experimental | Stable 1.99 (1.98 before 2026-11-15) |
 | `avif-read`, `avif-write` | Experimental; tier not decided (`avif-write` was the stable rav1e capability until 2026-11-15; the "until they build on stable" condition is met since 2026-11-15, so only the owner's choice remains) | Stable 1.99 (pinned nightly before 2026-11-15), native targets only |
-| `cli` | Stable command line; inherits the 1.99 floor through `avif-read`/`avif-write` (the nightly requirement until 2026-11-15) | Stable 1.99 |
+| `cli` | The command line has the tiers below. The bundled capability guarantee for the Cargo feature is open. | Stable 1.99, supported AVIF targets |
 
 ### Command line (`ferrisma` binary, `cli` feature)
 
@@ -129,6 +131,7 @@ command line, not these functions, is the stable CLI contract.
 | `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=8\|10\|12` (12 and "omitted follows the input" since 2026-11-15), `--avif-chroma=444\|420` | Experimental, as `AvifOptions` |
 | `--reference`, `--kernel-level=scalar\|neon\|avx2\|avx512` | Experimental (verification and diagnostics) |
 | `.jxl` output, `--jxl-distance=`, `--jxl-lossless` (ADR-0039) | Experimental |
+| `--avif-decoder=dav1d\|libaom` | Tier not decided with `AvifDecoder` |
 | `--jxl-depth=8..16` (since 2026-11-15; omitted follows the input) | Tier not decided |
 | Exit status 0 success, 2 usage error (missing positionals, unknown, repeated or contradictory flag, unsupported extension, a value that does not parse, `InvalidOptions`), 1 processing error (since 2026-11-16; before: 2 only for fewer than four positionals, 1 for everything else) | Stable |
 | Standard error: one line `error: <message>` (message text not stable); for an error the engine returned, a second line `failure: kind=<kind> reason=<reason or none>` with lower-case hyphenated names owned by the CLI (since 2026-11-16; before, Rust's `Error: ` and the derived `Debug`) | Tier not decided |
@@ -141,7 +144,7 @@ command line, not these functions, is the stable CLI contract.
 
 ## Decision
 
-Accepted as the working policy (owner, 2026-11-26). 0.x pre-releases come first (owner, 2026-11-24); the tiers below bind from 1.0.0 on, and every item marked "Tier not decided" is treated as experimental until the owner decides it (the open questions list them):
+Accepted as the working policy (owner, 2026-11-26). 0.x pre-releases come first (owner, 2026-11-24); the stable tiers bind from 1.0.0 on, and every item marked "Tier not decided" is treated as experimental until the owner decides it (the open questions list them):
 
 1. **Tiers.** Items marked stable above are covered by SemVer from 1.0.0 on.
    Experimental items are documented as such in rustdoc and in the
@@ -196,10 +199,9 @@ Accepted as the working policy (owner, 2026-11-26). 0.x pre-releases come first 
 
 ## Problems to resolve before 1.0 (recommendations; each is marked Done or Not implemented)
 
-These change signatures or behavior and therefore need a maintainer
-decision. Items 1, 2, 7, and 10 should be settled before 1.0.0 because they
-cannot be fixed later without a major release. Item 16 is a check the
-owner requires of the API review before 1.0.
+The numbered recommendations record the pre-1.0 review and the changes it
+produced. See the [owner review](#open-questions) for the decisions that remain,
+including the streaming compatibility check in item 16.
 
 1. **Input option structs cannot grow.** `TransformOptions`,
    `ResizeOptions`, `InspectionLimits`, `BatchItem`, and `LibavifBackend` have
@@ -278,9 +280,9 @@ owner requires of the API review before 1.0.
     duplicate the same configuration.** Recommendation: one type. _Done on
     2026-11-15:_ the depth is `AvifOptions::depth` only; `LibavifBackend`
     reads it from the request.
-12. **`cli::run` is a public library function (still public; not implemented)** returning
-    `Box<dyn Error>`. Recommendation: `#[doc(hidden)]` or move it to the
-    binary's crate if adapters no longer need it.
+12. **The shared command is available to library callers.** `cli::run` and
+    `cli::main` are public and experimental. The owner still needs to decide
+    whether to keep them documented, hide them, or relocate the shared code.
 13. **CLI help.** _Since 2026-11-16 (amendment of that date):_ `--help`
     and `-h` print the usage on standard output and exit 0, and an unknown
     flag exits 2. Before, there was no `--help`; usage was printed only for
@@ -344,8 +346,8 @@ owner requires of the API review before 1.0.
 - Until problems 1, 2, 7, and 10 were decided (2026-11-16), a 1.0.0
   release would have frozen shapes that the review identified as hard to
   evolve.
-- Nightly-only features stay experimental, so the stable promise covers
-  fewer formats than the full CLI.
+- The current CLI builds with the same stable Rust floor as the library.
+  The tiers for AVIF and JPEG XL output capabilities are tracked separately.
 
 ## Alternatives considered
 
@@ -365,23 +367,37 @@ owner requires of the API review before 1.0.
   (`#![warn(missing_docs)]`, denied in CI through `-D warnings`).
 - `examples/consumer.rs --self-check` in CI asserts the stable failure
   categories and limits through the public API.
-- Before acceptance: build a consumer against the packaged crates outside
-  the workspace (see [publishing](../publishing.md)), and run a SemVer checker
-  such as `cargo-semver-checks` against the previous release for every
-  release after 1.0.0.
+- A consumer of the published 0.1.0 crates exercised the current facade from
+  a separate workspace. See the [publication evidence](../publishing.md).
+- Before 1.0, exercise the agreed Rust and CLI surfaces from an external
+  consumer. For releases after 1.0.0, check against the previous public
+  contract with a tool such as `cargo-semver-checks` and the CLI contract tests.
 
 ## Review when
 
-The maintainer accepts or rejects the recommendations above; the AVIF
-features build on stable Rust (met since 2026-11-15; their tier is still
-open); a new output format, color policy, or backend
-is added; the first functional crates.io release is prepared; or a consumer
-reports that a stable item cannot express its use case.
+Review when the owner approves the 1.0 surface or updates the recipe migration,
+a new output format, color policy, or backend is added, or a consumer reports
+that a stable item cannot express its use case.
 
 ## Open questions
 
-- Tiers not decided (treated as experimental until the owner decides): `WebpOptions::DEFAULT_METHOD`/`MAX_METHOD`; `JpegXlOptions` distance constants, `depth()`, `with_depth()`; `BitDepth`; `DecoderWork`; `WorkCount`; `input_depth`/`output_depth`; the `avif-read`, `avif-write` and `cli` features; `--jxl-depth`; the error lines; `--help`; `--version`; the `decoder_work:` line.
-- Problem 4 (the `_with` twins), problem 6 (additive accessors), units in the compatibility guide, `cli::run` visibility (problem 12), `--filter`/`--fit` (problem 15), streaming entry points and CLI output atomicity (problem 16). The public API review is tracked in #271.
+The owner can record one decision per row in
+[#271](https://github.com/sebastian-software/ferrisma/issues/271). The rows
+cover the published `pipeline` and `cli` surfaces and the 1.0 handoff to
+[ADR-0045](0045-recipe-api.md). Undecided items remain experimental.
+
+| Decision for 1.0 | Current surface and evidence to review |
+| --- | --- |
+| Rust entry points and migration | Confirm which of `transcode`, `inspect`, `Engine::transcode_batch`, `BatchItem`, and their option types remain public alongside the recipe. Decide the migration and deprecation treatment for each signature the recipe replaces. Keep future reader, writer, and multi-target execution possible. |
+| Backend and diagnostic API | Choose the scope of `transcode_with`, `Engine::transcode_batch_with`, `EncoderBackend`, `RowEncoder`, and `LibavifBackend`, and the visibility of `cli::run` and `cli::main`. Decide whether the AVIF reference decoder selector, kernel override, or batch ICC cache controls and report field gain a stable contract. |
+| Cargo features and codec controls | Confirm tiers for `avif-read`, `avif-write`, `jpeg-xl-write`, and the `cli` feature's bundled capabilities. Decide which WebP method constants, JPEG XL distance/depth controls, `BitDepth`, and format-specific options stay supported as the recipe moves native encoder settings into configuration. |
+| Error categories, resource limits, and reports | Confirm `ProcessingErrorKind`, which structured details and refusal reasons callers may rely on, and whether `DecoderWork`, `WorkCount`, input/output depths, discarded information, and backend strings gain a stable meaning. Review cancellation and the incremental output cap with [#201](https://github.com/sebastian-software/ferrisma/issues/201). `OutputLimitExceeded` already identifies the cap, and enforcement timing currently varies by encoder. |
+| CLI invocation and machine-readable output | Review positional arguments and existing flag spellings against the recipe CLI. Decide the treatment of `--area`, the proposed filter and fit flags, `--avif-decoder`, and JPEG XL depth. Decide which consumers may rely on exit codes, the `failure:`, `report:` and `decoder_work:` formats and values, and the behavior and output of `--help` and `--version`. MiB and megapixel units are already documented. |
+| CLI destination and geometry behavior | Resolve the failed-write and replacement guarantee with [#255](https://github.com/sebastian-software/ferrisma/issues/255). Review crop positioning and centered defaults with [#256](https://github.com/sebastian-software/ferrisma/issues/256) alongside ADR-0045 focus rules. |
+
+Record the final tiers and compatibility guarantees here, carry approved changes
+into the compatibility guide, and verify them from an external Rust consumer and
+the CLI before declaring the 1.0 surface complete.
 
 ## Amendment log
 
@@ -894,3 +910,8 @@ reports that a stable item cannot express its use case.
   (were `libavif/aom` for every AVIF read); `libavif/aom` names the libaom
   reference when selected. Tiers unchanged.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+
+- 2026-11-30 — Reconciled the current 0.1.0 public surface with the accepted
+  compatibility policy and the planned recipe API. Made the remaining owner
+  decisions in #271 explicit and linked the separate cancellation, destination
+  write, and cover-position work.
