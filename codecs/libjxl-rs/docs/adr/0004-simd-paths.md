@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-13
-- Updated: 2026-11-20 (the AQ SIMD gate under rule O1)
+- Updated: 2026-11-30 (x86-64 DCT stack frames in unoptimized builds)
 
 ## Context
 
@@ -1948,6 +1948,34 @@ shape for the same reason (794 calls: `exec_stages::<8>`, `clut::<8>`,
 the transfer-function helpers): its `#[target_feature]` entry
 `run_program_hsw` calls helpers that are not `#[inline(always)]`.
 <!-- end codegen -->
+
+### x86-64 DCT stack frames in unoptimized builds (2026-11-30)
+
+Forcing every recursive level through 32 points into each AVX2 transform
+body multiplies the stack slots for intermediates in unoptimized builds.
+The 16-point methods now use compiler-selected inlining, entering the
+AVX2 attribute context for out-of-line calls. The methods still perform
+the original arithmetic on the supplied scratch slices.
+
+The pinned Rust nightly (2026-09-07) compiled the AVX2 scaled DCT and IDCT
+entry points across their 81 shape instantiations with
+`--target x86_64-unknown-linux-gnu -Z emit-stack-sizes --emit=asm`.
+The maxima below are per entry point family. Call path totals sum the
+compiler-reported frames along statically named calls within that
+compilation unit.
+
+| Optimization | Transform | Largest entry point frame (bytes) | Largest local call path (bytes) |
+| --- | --- | ---: | ---: |
+| 0 | DCT | 160,472 → 41,816 | 256,424 → 90,704 |
+| 0 | IDCT | 130,872 → 34,488 | 210,456 → 75,432 |
+| 3 | DCT | 984 → 888 | 1,424 → 1,160 |
+| 3 | IDCT | 968 → 472 | 1,808 → 736 |
+
+The optimized assembly contains zero direct calls to out-of-line x86
+intrinsics or `fmaf` in both builds. The branch uses the existing code
+generation and numerical gates for runtime validation. The hosted
+ThreadSanitizer result is tracked in #301.
+
 <!-- encoder aq -->
 ### Encoder path: `enc_adaptive_quantization` (2026-11-14, branch `v1/jxl-enc-aq`)
 
