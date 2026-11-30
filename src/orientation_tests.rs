@@ -774,6 +774,74 @@ fn avif_irot_imir_match_libheif() {
     }
 }
 
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_missing_alpha_rotation_keeps_alpha_aligned_with_color() {
+    use crate::codecs::avif::AvifSource;
+    use crate::pipeline::AvifDecoder;
+
+    fn alpha(mut source: impl DecodeSource) -> (Size, Vec<u32>) {
+        let size = source.info().size;
+        assert_eq!(source.info().layout, ChannelLayout::Rgba);
+        let mut alpha = Vec::new();
+        source
+            .read_region(
+                Rect::new(0, 0, size.width, size.height).unwrap(),
+                &MemoryBudget::new(8 << 20),
+                &mut |_, row| {
+                    match row {
+                        DecodedRow::U8(samples) => {
+                            alpha.extend(samples.chunks_exact(4).map(|p| u32::from(p[3])));
+                        }
+                        DecodedRow::F32(samples) => {
+                            alpha.extend(samples.chunks_exact(4).map(|p| p[3].to_bits()));
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(alpha.len(), (size.width * size.height) as usize);
+        (size, alpha)
+    }
+
+    fn open(bytes: &[u8], decoder: AvifDecoder) -> AvifSource<'_> {
+        AvifSource::new_bounded(bytes, 512 * 256, decoder).unwrap()
+    }
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("codecs/libavif-rs/upstream/libavif/tests/data");
+    let read = |name| std::fs::read(fixtures.join(name)).unwrap();
+    let conforming = read("abc_color_irot_alpha_irot.avif");
+    let missing = read("abc_color_irot_alpha_NOirot.avif");
+    let unknown = read("clop_irot_imor.avif");
+
+    for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+        let upright = |bytes| alpha(OrientedSource::new(Box::new(open(bytes, decoder))).unwrap());
+        // libavif's AlphaIrotNoIrot fixture pair differs in the alpha item's
+        // irot association. Both produce the same upright alpha plane.
+        assert_eq!(upright(&missing), upright(&conforming), "{decoder:?}");
+
+        for bytes in [&missing, &unknown] {
+            let (stored_size, stored) = alpha(open(bytes, decoder));
+            let (display_size, display) = upright(bytes);
+            assert_eq!(display_size.width, stored_size.height);
+            assert_eq!(display_size.height, stored_size.width);
+            assert!(stored.iter().any(|&value| value != stored[0]));
+
+            // Both fixtures signal one anticlockwise quarter turn on color.
+            // Compare every alpha sample against that coordinate mapping.
+            for y in 0..stored_size.height {
+                for x in 0..stored_size.width {
+                    let from = (y * stored_size.width + x) as usize;
+                    let to = ((stored_size.width - 1 - x) * display_size.width + y) as usize;
+                    assert_eq!(display[to], stored[from], "{decoder:?} at ({x}, {y})");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "jpeg-xl-read")]
 #[test]
 fn jpeg_xl_orientations_are_rendered_upright_for_every_crop() {
