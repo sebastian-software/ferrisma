@@ -52,6 +52,8 @@ int main(void) {
         "tests/fixtures/icc/paris-crop-srgb-icc.f32");
     run("tests/fixtures/icc/DisplayP3-v4.icc", linear_srgb,
         "tests/fixtures/icc/paris-crop-as-p3.f32");
+    run("tests/fixtures/icc/sRGB_v4_ICC_preference_displayclass.icc", linear_srgb,
+        "tests/fixtures/icc/paris-crop-v4-preference.f32");
     cmsCloseProfile(linear_srgb);
     return 0;
 }
