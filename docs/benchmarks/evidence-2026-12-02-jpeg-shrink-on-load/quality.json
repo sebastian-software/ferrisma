@@ -1,0 +1,164 @@
+{
+  "dog-144x192-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-144x192-d1.png",
+      "jpeg-scaling/dog-144x192-d1.png"
+    ]
+  },
+  "dog-144x192-d2": {
+    "ssimulacra2": 96.15,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-144x192-d1.png",
+      "jpeg-scaling/dog-144x192-d2.png"
+    ]
+  },
+  "dog-144x192-d4": {
+    "ssimulacra2": 92.702,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-144x192-d1.png",
+      "jpeg-scaling/dog-144x192-d4.png"
+    ]
+  },
+  "dog-144x192-d8": {
+    "ssimulacra2": 88.609,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-144x192-d1.png",
+      "jpeg-scaling/dog-144x192-d8.png"
+    ]
+  },
+  "dog-288x384-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-288x384-d1.png",
+      "jpeg-scaling/dog-288x384-d1.png"
+    ]
+  },
+  "dog-288x384-d2": {
+    "ssimulacra2": 95.145,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-288x384-d1.png",
+      "jpeg-scaling/dog-288x384-d2.png"
+    ]
+  },
+  "dog-288x384-d4": {
+    "ssimulacra2": 90.186,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-288x384-d1.png",
+      "jpeg-scaling/dog-288x384-d4.png"
+    ]
+  },
+  "dog-576x768-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-576x768-d1.png",
+      "jpeg-scaling/dog-576x768-d1.png"
+    ]
+  },
+  "dog-576x768-d2": {
+    "ssimulacra2": 93.017,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/dog-576x768-d1.png",
+      "jpeg-scaling/dog-576x768-d2.png"
+    ]
+  },
+  "mountain-240x160-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-240x160-d1.png",
+      "jpeg-scaling/mountain-240x160-d1.png"
+    ]
+  },
+  "mountain-240x160-d2": {
+    "ssimulacra2": 95.169,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-240x160-d1.png",
+      "jpeg-scaling/mountain-240x160-d2.png"
+    ]
+  },
+  "mountain-240x160-d4": {
+    "ssimulacra2": 88.509,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-240x160-d1.png",
+      "jpeg-scaling/mountain-240x160-d4.png"
+    ]
+  },
+  "mountain-240x160-d8": {
+    "ssimulacra2": 80.865,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-240x160-d1.png",
+      "jpeg-scaling/mountain-240x160-d8.png"
+    ]
+  },
+  "mountain-480x320-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-480x320-d1.png",
+      "jpeg-scaling/mountain-480x320-d1.png"
+    ]
+  },
+  "mountain-480x320-d2": {
+    "ssimulacra2": 94.372,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-480x320-d1.png",
+      "jpeg-scaling/mountain-480x320-d2.png"
+    ]
+  },
+  "mountain-480x320-d4": {
+    "ssimulacra2": 87.03,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-480x320-d1.png",
+      "jpeg-scaling/mountain-480x320-d4.png"
+    ]
+  },
+  "mountain-960x640-d1": {
+    "ssimulacra2": 100.0,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-960x640-d1.png",
+      "jpeg-scaling/mountain-960x640-d1.png"
+    ]
+  },
+  "mountain-960x640-d2": {
+    "ssimulacra2": 92.562,
+    "command": [
+      "./target/release/ferrisma-quality-match",
+      "score",
+      "jpeg-scaling/mountain-960x640-d1.png",
+      "jpeg-scaling/mountain-960x640-d2.png"
+    ]
+  }
+}
