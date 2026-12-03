@@ -13,8 +13,12 @@
 //! PixelStatsForChromacityAdjustment, the reached ComputeNoiseParams and
 //! DownsampleColorChannels branches, ComputeVarDCTEncodingData,
 //! ComputeAllCoeffOrders, TokenizeAllCoefficients, EncodeGlobalDCInfo,
-//! EncodeGlobalACInfo and EncodeGroups, with their streaming branches. Serial: RunOnPool
-//! without a runner runs one thread in index order. The fixed lossless
+//! EncodeGlobalACInfo and EncodeGroups, with their streaming branches. The
+//! caller's pool (JxlEncoderSetParallelRunner) reaches every RunOnPool
+//! schedule of these functions and of the units they call; a task body runs
+//! in index order without a runner and under `run_on_pool_exclusive`'s lock
+//! with one, on the runner's threads, in its order and with its thread ids
+//! (port ADR 0003, "Encoder schedules under a runner"). The fixed lossless
 //! Thunder configuration in `enc_frame.rs` remains a separate internal entry.
 //! Encoder lossless streaming (issue #223): the same functions also encode
 //! the admitted lossless Modular profile at effort 2 (see
@@ -39,6 +43,7 @@
 
 use super::ac_strategy::AcStrategyImage;
 use super::base::bits::ceil_log2_nonzero;
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
 use super::base::float::{max_f32, mul_add_f32, mul_add_f64};
 use super::base::override_option::{Override, apply_override};
 use super::base::rect::Rect;
@@ -136,7 +141,8 @@ fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
 /// effort 7 (kSquirrel) lossy VarDCT with XYB at distances below
 /// kMinButteraugliForDots, gray or RGB enum sRGB or linear sRGB with the
 /// extra channels of [`admitted_extra_channels`], a single displayed full-size frame without blending or
-/// names (a reference slot only on the last frame), the default memory manager, serial, raw codestream output and
+/// names (a reference slot only on the last frame), the default memory manager, with or without a parallel
+/// runner (encoder step 13: the runner changes no byte), raw codestream output and
 /// default perceptual and progressive options; the patches option at its
 /// default or off.
 pub fn admitted_frame_profile(
@@ -244,7 +250,7 @@ fn admitted_extra_channels(m: &ImageMetadata) -> bool {
 /// profile, default Modular options (predictor, group size, palette, RCT,
 /// tree learning and responsive settings) and the frame conditions of the
 /// lossy profile: a single displayed full-size frame, the default memory
-/// manager, serial, output modes 0, 1 and 2.
+/// manager, with or without a parallel runner, output modes 0, 1 and 2.
 fn admitted_lossless_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
@@ -340,11 +346,16 @@ pub fn get_bit_depth(bit_depth: JxlBitDepth, metadata_bits: u32, format: JxlPixe
 
 /// CopyColorChannels, with the input source of `frame_data`
 /// (GetInputSource).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's CopyColorChannels parameters"
+)]
 pub fn copy_color_channels(
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
     rect: Rect,
     frame_info: &FrameInfo,
     metadata: &ImageMetadata,
+    pool: Option<&ThreadPool>,
     color: &mut Image3F,
     alpha: Option<&mut Plane<f32>>,
     has_interleaved_alpha: &mut bool,
@@ -397,6 +408,7 @@ pub fn copy_color_channels(
             bits_per_sample,
             format,
             c,
+            pool,
             color.plane_mut(c),
         )?;
     }
@@ -415,6 +427,7 @@ pub fn copy_color_channels(
                 bits_per_sample,
                 format,
                 format.num_channels as usize - 1,
+                pool,
                 alpha,
             )?;
         } else {
@@ -435,6 +448,7 @@ fn copy_extra_channels(
     frame_info: &FrameInfo,
     metadata: &ImageMetadata,
     mut has_interleaved_alpha: bool,
+    pool: Option<&ThreadPool>,
     extra_channels: &mut [Plane<f32>],
 ) -> Status {
     let input = frame_data.get_input_source();
@@ -485,6 +499,7 @@ fn copy_extra_channels(
             bits_per_sample,
             ec_format,
             0,
+            pool,
             &mut extra_channels[ec],
         )
         .map_err(|_| StatusCode::GenericError)?;
@@ -733,8 +748,9 @@ pub fn compute_ar_heuristics_entry(
     enc_state: &mut PassesEncoderState<'_>,
     orig_opsin: &Image3F,
     rect: Rect,
+    pool: Option<&ThreadPool>,
 ) -> FrameResult {
-    match compute_ar_heuristics(frame_header, enc_state, orig_opsin, rect) {
+    match compute_ar_heuristics(frame_header, enc_state, orig_opsin, rect, pool) {
         Ok(()) => Ok(()),
         Err(StatusCode::Unsupported) if frame_header.dc_level != 0 => {
             admission(FrameAdmission::FrameProfile)
@@ -753,6 +769,7 @@ fn compute_var_dct_encoding_data(
     linear: Option<&Image3F>,
     opsin: &mut Image3F,
     rect: Rect,
+    pool: Option<&ThreadPool>,
     enc_modular: &mut ModularFrameEncoder<'_>,
     enc_state: &mut PassesEncoderState<'_>,
 ) -> FrameResult {
@@ -769,7 +786,7 @@ fn compute_var_dct_encoding_data(
         enc_state.shared.frame_dim.ysize,
     )?;
 
-    lossy_frame_heuristics(frame_header, enc_state, linear, opsin, rect)?;
+    lossy_frame_heuristics(frame_header, enc_state, linear, opsin, rect, pool)?;
     observe(
         Checkpoint::LossyFrameHeuristics,
         frame_header,
@@ -777,7 +794,7 @@ fn compute_var_dct_encoding_data(
         opsin,
     );
 
-    match initialize_passes_encoder(frame_header, opsin, rect, enc_state, enc_modular) {
+    match initialize_passes_encoder(frame_header, opsin, rect, pool, enc_state, enc_modular) {
         // The recursive DC frame of InitializePassesEncoder is step 9.
         Err(StatusCode::Unsupported) if frame_header.flags & FLAG_USE_DC_FRAME != 0 => {
             return admission(FrameAdmission::FrameProfile);
@@ -791,7 +808,7 @@ fn compute_var_dct_encoding_data(
         opsin,
     );
 
-    compute_ar_heuristics_entry(frame_header, enc_state, &orig_opsin, rect)?;
+    compute_ar_heuristics_entry(frame_header, enc_state, &orig_opsin, rect, pool)?;
     observe(
         Checkpoint::ArHeuristics,
         frame_header,
@@ -799,7 +816,7 @@ fn compute_var_dct_encoding_data(
         &orig_opsin,
     );
 
-    compute_ac_metadata(enc_state, enc_modular)?;
+    compute_ac_metadata(pool, enc_state, enc_modular)?;
     Ok(())
 }
 
@@ -840,14 +857,25 @@ fn compute_all_coeff_orders(
 /// TokenizeAllCoefficients with its per-thread EncCache.
 fn tokenize_all_coefficients(
     frame_header: &FrameHeader<'_>,
+    pool: Option<&ThreadPool>,
     enc_state: &mut PassesEncoderState<'_>,
 ) -> Status {
     let memory_manager = enc_state.shared.memory_manager();
     let num_groups = enc_state.shared.frame_dim.num_groups;
-    // RunOnPool's init allocates one EncCache; InitOnce allocates its
-    // num_nzeroes on first use.
-    let mut num_nzeroes: Option<Image3<i32>> = None;
-    for group_index in 0..num_groups as u32 {
+    // std::vector<EncCache> group_caches: one per thread, sized by the
+    // init function; InitOnce allocates a cache's num_nzeroes on first use.
+    type State<'s, 'e> = (
+        &'s mut PassesEncoderState<'e>,
+        &'s mut Vec<Option<Image3<i32>>>,
+    );
+    let mut group_caches: Vec<Option<Image3<i32>>> = Vec::new();
+    let tokenize_group_init = |state: &mut State<'_, '_>, num_threads: usize| -> Status {
+        state.1.resize_with(num_threads, || None);
+        Ok(())
+    };
+    let tokenize_group = |state: &mut State<'_, '_>, group_index: u32, thread: usize| -> Status {
+        let enc_state = &mut *state.0;
+        let num_nzeroes = &mut state.1[thread];
         let group_index = group_index as usize;
         let rect = enc_state.shared.frame_dim.block_group_rect(group_index);
         for idx_pass in 0..enc_state.passes.len() {
@@ -862,8 +890,9 @@ fn tokenize_all_coefficients(
                     ConstAcPtr::I32(row) => row,
                     ConstAcPtr::I16(_) => unreachable!("checked I32 above"),
                 });
+            // Ensure group cache is initialized.
             if num_nzeroes.is_none() {
-                num_nzeroes = Some(Image3::create_in(
+                *num_nzeroes = Some(Image3::create_in(
                     GROUP_DIM_IN_BLOCKS,
                     GROUP_DIM_IN_BLOCKS,
                     memory_manager,
@@ -886,8 +915,22 @@ fn tokenize_all_coefficients(
             enc_state.passes[idx_pass].ac_tokens[group_index] = tokens;
             result?;
         }
+        Ok(())
+    };
+    let mut state: State<'_, '_> = (enc_state, &mut group_caches);
+    // SAFETY: The tasks use only the exclusively borrowed encoder state and
+    // the per-thread caches; neither holds a thread-affine value, and nothing
+    // else uses them until the call returns.
+    unsafe {
+        run_on_pool_exclusive(
+            pool,
+            0,
+            num_groups as u32,
+            &mut state,
+            tokenize_group_init,
+            tokenize_group,
+        )
     }
-    Ok(())
 }
 
 /// EncodeGlobalDCInfo.
@@ -996,6 +1039,7 @@ fn encode_groups(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
     enc_modular: &mut ModularFrameEncoder<'_>,
+    pool: Option<&ThreadPool>,
     group_codes: &mut Vec<BitWriter>,
 ) -> FrameResult {
     let frame_dim = enc_state.shared.frame_dim;
@@ -1037,118 +1081,167 @@ fn encode_groups(
         )?;
     }
 
-    // RunOnPool over the DC groups: one thread, groups in index order. The
-    // AuxOut array is null without an aux_out. Streaming encodes only the
-    // current DC group.
-    let dc_groups: Vec<usize> = if enc_state.streaming_mode {
-        if frame_dim.num_dc_groups != 1 {
-            return Err(StatusCode::GenericError.into());
-        }
-        vec![enc_state.dc_group_index]
-    } else {
-        (0..frame_dim.num_dc_groups as u32)
-            .map(|g| g as usize)
-            .collect()
-    };
-    for group_index in dc_groups {
-        let input_index = if enc_state.streaming_mode {
-            0
-        } else {
-            group_index
-        };
-        let output = &mut group_codes[output_index(input_index + 1)];
-        if frame_header.encoding == FrameEncoding::VAR_DCT
-            && frame_header.flags & FLAG_USE_DC_FRAME == 0
-        {
-            let precision = enc_modular.extra_dc_precision[group_index];
-            output.with_max_bits(
-                2,
-                LayerType::Dc,
-                None,
-                |w, _| {
-                    w.write(2, u64::from(precision));
-                    Ok(())
-                },
-                false,
-            )?;
-            enc_modular.encode_stream(
-                output,
-                None,
-                LayerType::Dc,
-                &ModularStreamId::var_dct_dc(group_index),
-            )?;
-        }
-        enc_modular.encode_stream(
-            output,
-            None,
-            LayerType::ModularDcGroup,
-            &ModularStreamId::modular_dc(group_index),
-        )?;
-        if frame_header.encoding == FrameEncoding::VAR_DCT {
-            let rect = enc_state.shared.frame_dim.dc_group_rect(input_index);
-            let nb_bits = ceil_log2_nonzero(rect.xsize() * rect.ysize());
-            if nb_bits != 0 {
-                let size = enc_modular.ac_metadata_size[group_index];
+    // The section writers, the frame encoder and the encoder state of one
+    // group task.
+    type State<'s, 'm, 'e> = (
+        &'s mut Vec<BitWriter>,
+        &'s mut ModularFrameEncoder<'m>,
+        &'s PassesEncoderState<'e>,
+    );
+    // resize_aux_outs: without an aux_out, which the public encoder never
+    // has, the per-thread AuxOut array holds null pointers, so there is
+    // nothing to size or to assimilate.
+    let resize_aux_outs =
+        |_state: &mut State<'_, '_, '_>, _num_threads: usize| -> Status { Ok(()) };
+    let process_dc_group =
+        |state: &mut State<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+            let group_codes = &mut *state.0;
+            let enc_modular = &mut *state.1;
+            let enc_state = state.2;
+            let group_index = group_index as usize;
+            let input_index = if enc_state.streaming_mode {
+                0
+            } else {
+                group_index
+            };
+            let output = &mut group_codes[output_index(input_index + 1)];
+            if frame_header.encoding == FrameEncoding::VAR_DCT
+                && frame_header.flags & FLAG_USE_DC_FRAME == 0
+            {
+                let precision = enc_modular.extra_dc_precision[group_index];
                 output.with_max_bits(
-                    nb_bits,
-                    LayerType::ControlFields,
+                    2,
+                    LayerType::Dc,
                     None,
                     |w, _| {
-                        w.write(nb_bits, size as u64 - 1);
+                        w.write(2, u64::from(precision));
                         Ok(())
                     },
                     false,
+                )?;
+                enc_modular.encode_stream(
+                    output,
+                    None,
+                    LayerType::Dc,
+                    &ModularStreamId::var_dct_dc(group_index),
                 )?;
             }
             enc_modular.encode_stream(
                 output,
                 None,
-                LayerType::ControlFields,
-                &ModularStreamId::ac_metadata(group_index),
+                LayerType::ModularDcGroup,
+                &ModularStreamId::modular_dc(group_index),
             )?;
+            if frame_header.encoding == FrameEncoding::VAR_DCT {
+                let rect = enc_state.shared.frame_dim.dc_group_rect(input_index);
+                let nb_bits = ceil_log2_nonzero(rect.xsize() * rect.ysize());
+                if nb_bits != 0 {
+                    let size = enc_modular.ac_metadata_size[group_index];
+                    output.with_max_bits(
+                        nb_bits,
+                        LayerType::ControlFields,
+                        None,
+                        |w, _| {
+                            w.write(nb_bits, size as u64 - 1);
+                            Ok(())
+                        },
+                        false,
+                    )?;
+                }
+                enc_modular.encode_stream(
+                    output,
+                    None,
+                    LayerType::ControlFields,
+                    &ModularStreamId::ac_metadata(group_index),
+                )?;
+            }
+            Ok(())
+        };
+    if enc_state.streaming_mode {
+        if frame_dim.num_dc_groups != 1 {
+            return Err(StatusCode::GenericError.into());
         }
+        // resize_aux_outs(1), then the current DC group on the calling thread.
+        let dc_group_index = enc_state.dc_group_index as u32;
+        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        process_dc_group(&mut state, dc_group_index, 0)?;
+    } else {
+        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        // SAFETY: The tasks write only the exclusively borrowed section
+        // writers and frame encoder and read the encoder state through a
+        // shared borrow; none of them holds a thread-affine value, and
+        // nothing else uses these owners until the call returns.
+        unsafe {
+            run_on_pool_exclusive(
+                pool,
+                0,
+                frame_dim.num_dc_groups as u32,
+                &mut state,
+                resize_aux_outs,
+                process_dc_group,
+            )
+        }?;
     }
     if frame_header.encoding == FrameEncoding::VAR_DCT {
         let output = &mut group_codes[output_index(global_ac_index)];
         encode_global_ac_info(enc_state, output)?;
     }
 
-    for group_index in 0..num_groups as u32 {
-        let group_index = group_index as usize;
-        let ac_group_id = if enc_state.streaming_mode {
-            enc_modular.compute_streaming_absolute_ac_group_id(
-                enc_state.dc_group_index,
-                group_index,
-                &enc_state.shared.frame_dim,
-            )
-        } else {
-            group_index
-        };
-        for i in 0..num_passes {
-            let output = &mut group_codes[output_index(ac_group_index(
-                i,
-                group_index,
-                frame_dim.num_groups,
-                frame_dim.num_dc_groups,
-            ))];
-            if frame_header.encoding == FrameEncoding::VAR_DCT {
-                encode_group_tokenized_coefficients(
+    let process_group =
+        |state: &mut State<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+            let group_codes = &mut *state.0;
+            let enc_modular = &mut *state.1;
+            let enc_state = state.2;
+            let group_index = group_index as usize;
+            let ac_group_id = if enc_state.streaming_mode {
+                enc_modular.compute_streaming_absolute_ac_group_id(
+                    enc_state.dc_group_index,
                     group_index,
+                    &enc_state.shared.frame_dim,
+                )
+            } else {
+                group_index
+            };
+            for i in 0..num_passes {
+                let output = &mut group_codes[output_index(ac_group_index(
                     i,
-                    enc_state.histogram_idx[group_index],
-                    enc_state,
+                    group_index,
+                    frame_dim.num_groups,
+                    frame_dim.num_dc_groups,
+                ))];
+                if frame_header.encoding == FrameEncoding::VAR_DCT {
+                    encode_group_tokenized_coefficients(
+                        group_index,
+                        i,
+                        enc_state.histogram_idx[group_index],
+                        enc_state,
+                        output,
+                        None,
+                    )?;
+                }
+                // Write all modular encoded data (color?, alpha, depth, extra channels)
+                enc_modular.encode_stream(
                     output,
                     None,
+                    LayerType::ModularAcGroup,
+                    &ModularStreamId::modular_ac(ac_group_id, i),
                 )?;
             }
-            // Write all modular encoded data (color?, alpha, depth, extra channels)
-            enc_modular.encode_stream(
-                output,
-                None,
-                LayerType::ModularAcGroup,
-                &ModularStreamId::modular_ac(ac_group_id, i),
-            )?;
-        }
+            Ok(())
+        };
+    {
+        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        // SAFETY: As for the DC groups above.
+        unsafe {
+            run_on_pool_exclusive(
+                pool,
+                0,
+                num_groups as u32,
+                &mut state,
+                resize_aux_outs,
+                process_group,
+            )
+        }?;
     }
 
     for bw in group_codes.iter_mut() {
@@ -1184,6 +1277,7 @@ fn compute_encoding_data<'m>(
     y0: usize,
     xsize: usize,
     ysize: usize,
+    pool: Option<&ThreadPool>,
     mutable_frame_header: &mut FrameHeader<'m>,
     enc_modular: &mut ModularFrameEncoder<'_>,
     enc_state: &mut PassesEncoderState<'m>,
@@ -1286,6 +1380,7 @@ fn compute_encoding_data<'m>(
         patch_rect,
         frame_info,
         &metadata.m,
+        pool,
         &mut color,
         alpha_idx.map(|i| &mut extra_channels[i]),
         &mut has_interleaved_alpha,
@@ -1296,6 +1391,7 @@ fn compute_encoding_data<'m>(
         frame_info,
         &metadata.m,
         has_interleaved_alpha,
+        pool,
         &mut extra_channels,
     )?;
 
@@ -1319,7 +1415,7 @@ fn compute_encoding_data<'m>(
             encoding,
             metadata.m.intensity_target(),
             None,
-            None,
+            pool,
             &mut color,
             None,
         )?;
@@ -1392,6 +1488,7 @@ fn compute_encoding_data<'m>(
             linear,
             &mut color,
             group_rect,
+            pool,
             enc_modular,
             enc_state,
         )?;
@@ -1400,7 +1497,7 @@ fn compute_encoding_data<'m>(
             enc_state.shared.num_histograms = 1;
             enc_state.histogram_idx.resize(frame_dim.num_groups, 0);
         }
-        tokenize_all_coefficients(frame_header, enc_state)?;
+        tokenize_all_coefficients(frame_header, pool, enc_state)?;
     }
 
     // encoder lossless streaming: ComputeEncodingData with do_color =
@@ -1416,6 +1513,7 @@ fn compute_encoding_data<'m>(
             frame_area_rect,
             num_passes,
             enc_state.streaming_mode,
+            pool,
         )?;
     } else if !extra_channels.is_empty() {
         enc_modular.compute_encoding_data_extra_channels(
@@ -1427,6 +1525,7 @@ fn compute_encoding_data<'m>(
             frame_area_rect,
             num_passes,
             enc_state.streaming_mode,
+            pool,
         )?;
     }
 
@@ -1439,8 +1538,8 @@ fn compute_encoding_data<'m>(
             || (!(cparams.responsive == 1 && cparams.is_lossless()) && cparams.buffering < 3)
             || !cparams.custom_fixed_tree.is_empty()
         {
-            enc_modular.compute_tree()?;
-            enc_modular.compute_tokens()?;
+            enc_modular.compute_tree(pool)?;
+            enc_modular.compute_tokens(pool)?;
         }
         let has_patches = enc_state.shared.image_features.patches.borrow().has_any();
         let has_splines = enc_state.shared.image_features.splines.borrow().has_any();
@@ -1448,7 +1547,13 @@ fn compute_encoding_data<'m>(
         mutable_frame_header.update_flag(has_splines, FLAG_SPLINES);
     }
 
-    encode_groups(mutable_frame_header, enc_state, enc_modular, group_codes)?;
+    encode_groups(
+        mutable_frame_header,
+        enc_state,
+        enc_modular,
+        pool,
+        group_codes,
+    )?;
     if enc_state.streaming_mode {
         let group_index = enc_state.dc_group_index;
         enc_modular.clear_stream_data(&ModularStreamId::var_dct_dc(group_index));
@@ -1478,6 +1583,7 @@ fn encode_frame_one_shot(
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
 ) -> FrameResult {
     let mut enc_state = Box::new(PassesEncoderState::new());
@@ -1505,6 +1611,7 @@ fn encode_frame_one_shot(
         0,
         frame_data.xsize(),
         frame_data.ysize(),
+        pool,
         &mut frame_header,
         &mut enc_modular,
         &mut enc_state,
@@ -1840,6 +1947,7 @@ fn encode_frame_streaming(
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
     jxlp_counter: Option<&mut u32>,
 ) -> FrameResult {
@@ -1942,6 +2050,7 @@ fn encode_frame_streaming(
             y0,
             xsize,
             ysize,
+            pool,
             &mut frame_header,
             &mut enc_modular,
             &mut enc_state,
@@ -2222,11 +2331,16 @@ pub fn can_do_streaming_encoding(
 /// whether the encoder uses the default manager, which the admitted profile
 /// requires: the original routes every image allocation of the frame encoder
 /// through the caller's manager.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's EncodeFrame parameters"
+)]
 pub fn encode_frame(
     cparams_orig: &CompressParams<'static>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
     default_memory_manager: bool,
     jxlp_counter: Option<&mut u32>, // encoder container
@@ -2304,6 +2418,7 @@ pub fn encode_frame(
             frame_info,
             metadata,
             frame_data,
+            pool,
             output_processor,
             jxlp_counter,
         );
@@ -2314,7 +2429,14 @@ pub fn encode_frame(
         output_processor.seek(output_processor.current_position() + 12)?;
     }
     // end encoder container
-    encode_frame_one_shot(&cparams, frame_info, metadata, frame_data, output_processor)
+    encode_frame_one_shot(
+        &cparams,
+        frame_info,
+        metadata,
+        frame_data,
+        pool,
+        output_processor,
+    )
 }
 
 #[cfg(test)]
@@ -2330,7 +2452,7 @@ mod tests {
         state.shared.epf_sharpness = Plane::create(3, 2).unwrap();
         let orig = Image3F::default();
         assert_eq!(
-            compute_ar_heuristics_entry(&header, &mut state, &orig, Rect::new(0, 0, 0, 0)),
+            compute_ar_heuristics_entry(&header, &mut state, &orig, Rect::new(0, 0, 0, 0), None),
             Ok(())
         );
         assert!((0..2).all(|y| state.shared.epf_sharpness.row(y)[..3] == [4, 4, 4]));

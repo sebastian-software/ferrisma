@@ -1,12 +1,15 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Plane input conversion from lib/jxl/enc_external_image.cc, with the original
-//! null-pool row schedule. ImageBundle/BufferToImage wrappers remain unported.
+//! Plane input conversion from lib/jxl/enc_external_image.cc. The rows run
+//! through RunOnPool: in index order without a runner, and serialized by
+//! `run_on_pool_exclusive` under one (port ADR 0003, "Encoder schedules under
+//! a runner"). ImageBundle/BufferToImage wrappers remain unported.
 //! Byte slices retain the source buffer validity precondition; the explicit
 //! size argument preserves the original size=0 validation behavior.
 
 use super::base::byte_order::is_little_endian;
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::load_float_row;
 use super::base::status::{Status, StatusCode};
 use super::image::Plane;
@@ -31,6 +34,7 @@ pub fn convert_from_external_plane_no_size_check(
     bits_per_sample: usize,
     format: JxlPixelFormat,
     c: usize,
+    pool: Option<&ThreadPool>,
     channel: &mut Plane<f32>,
 ) -> Status {
     if format.data_type == JxlDataType::UINT8 {
@@ -60,7 +64,7 @@ pub fn convert_from_external_plane_no_size_check(
     let scale = 1.0f32 / ((1u64 << bits_per_sample) - 1) as f32;
     let little_endian = format.endianness == JxlEndianness::LITTLE
         || (format.endianness == JxlEndianness::NATIVE && is_little_endian());
-    for task in 0..ysize as u32 {
+    let convert_row = |channel: &mut Plane<f32>, task: u32, _thread: usize| -> Status {
         let y = task as usize;
         let offset = y.wrapping_mul(stride).wrapping_add(pixel_offset);
         let row_out = channel.row_mut(y);
@@ -73,8 +77,12 @@ pub fn convert_from_external_plane_no_size_check(
             scale,
             |index, value| row_out[index] = value,
         )
-        .map_err(|_| StatusCode::GenericError)?;
-    }
+        .map_err(|_| StatusCode::GenericError)
+    };
+    // SAFETY: The rows write only the exclusively borrowed plane and read the
+    // caller's bytes through a shared borrow; neither holds a thread-affine
+    // value, and nothing else uses the plane until the call returns.
+    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, channel, convert_row) }?;
     Ok(())
 }
 
@@ -88,6 +96,7 @@ pub fn convert_from_external(
     bits_per_sample: usize,
     format: JxlPixelFormat,
     c: usize,
+    pool: Option<&ThreadPool>,
     channel: &mut Plane<f32>,
 ) -> Status {
     let bytes_per_channel = jxl_data_type_bytes(format.data_type);
@@ -128,6 +137,7 @@ pub fn convert_from_external(
         bits_per_sample,
         format,
         c,
+        pool,
         channel,
     )
 }

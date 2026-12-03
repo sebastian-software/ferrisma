@@ -253,6 +253,7 @@ impl LosslessThunderConfig {
                 bits_per_sample,
                 format,
                 c,
+                None,
                 color.plane_mut(c),
             )?;
         }
@@ -271,6 +272,7 @@ impl LosslessThunderConfig {
                     bits_per_sample,
                     format,
                     format.num_channels as usize - 1,
+                    None,
                     alpha,
                 )?;
             } else {
@@ -316,6 +318,7 @@ impl LosslessThunderConfig {
                 bits_per_channel(format.data_type),
                 format,
                 0,
+                None,
                 extra,
             )
             .map_err(|_| StatusCode::GenericError)?;
@@ -539,8 +542,8 @@ impl<'a> LosslessThunderFrame<'a> {
     /// ComputeEncodingData's reached shared-tree/token branch for this profile.
     /// Caller lifecycle: prepare pixels, compute tokens, encode groups once.
     pub fn compute_modular_tokens(&mut self) -> Status {
-        self.modular.compute_tree()?;
-        self.modular.compute_tokens()
+        self.modular.compute_tree(None)?;
+        self.modular.compute_tokens(None)
     }
     /// EncodeGroups for this fixed non-streaming modular configuration. Its
     /// private header has no patch/spline/noise data and global state is always

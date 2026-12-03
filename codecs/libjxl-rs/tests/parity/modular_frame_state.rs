@@ -289,8 +289,8 @@ pub(super) fn observe(kind: &str, args: &mut std::str::SplitWhitespace<'_>) -> S
                         }
                         e.prepare_stream_params(&rect, min, max, &id, color, groupwise)
                     }
-                    1 => e.compute_tree(),
-                    2 => e.compute_tokens(),
+                    1 => e.compute_tree(None),
+                    2 => e.compute_tokens(None),
                     3 => {
                         let streaming = number::<u32>(args) != 0;
                         let use_aux = number::<u32>(args) != 0;

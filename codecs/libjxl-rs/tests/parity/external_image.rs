@@ -70,9 +70,11 @@ pub(super) fn observe(kind: &str, args: &mut std::str::SplitWhitespace<'_>) -> S
         plane.row_mut(y).fill(f32::from_bits(0x7fa12345));
     }
     let status = if checked {
-        convert_from_external(&data, size, w, h, bits, format, c, &mut plane)
+        convert_from_external(&data, size, w, h, bits, format, c, None, &mut plane)
     } else {
-        convert_from_external_plane_no_size_check(&data, w, h, stride, bits, format, c, &mut plane)
+        convert_from_external_plane_no_size_check(
+            &data, w, h, stride, bits, format, c, None, &mut plane,
+        )
     };
     let mut out = format!(
         "{} {} {} {}",

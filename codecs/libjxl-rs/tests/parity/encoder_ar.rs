@@ -309,7 +309,8 @@ pub(super) fn observe(_kind: &str, args: Args<'_, '_>) -> String {
             &mut shared.block_ctx_map,
         );
     }
-    status = initialize_passes_encoder(&frame_header, &opsin, r, &mut enc_state, &mut modular);
+    status =
+        initialize_passes_encoder(&frame_header, &opsin, r, None, &mut enc_state, &mut modular);
     write!(out, " I {}", status_code(&status)).unwrap();
     if status.is_err() {
         return out;
@@ -324,7 +325,12 @@ pub(super) fn observe(_kind: &str, args: Args<'_, '_>) -> String {
     for &val in epf_steps {
         let rect = full(&enc_state.shared.epf_sharpness);
         fill_plane(val, &mut enc_state.shared.epf_sharpness, rect);
-        let decoded = reconstruct_image(&frame_header, &mut enc_state.shared, &enc_state.coeffs);
+        let decoded = reconstruct_image(
+            &frame_header,
+            &mut enc_state.shared,
+            &enc_state.coeffs,
+            None,
+        );
         let decoded_status = decoded.as_ref().map(|_| ()).map_err(|e| *e);
         write!(out, " V {val} {}", status_code(&decoded_status)).unwrap();
         let Ok(decoded) = decoded else {
@@ -353,7 +359,7 @@ pub(super) fn observe(_kind: &str, args: Args<'_, '_>) -> String {
         let rect = full(&enc_state.shared.epf_sharpness);
         fill_plane(4u8, &mut enc_state.shared.epf_sharpness, rect);
     }
-    status = compute_ar_heuristics(&frame_header, &mut enc_state, &orig_opsin, r);
+    status = compute_ar_heuristics(&frame_header, &mut enc_state, &orig_opsin, r, None);
     write!(out, " A {}", status_code(&status)).unwrap();
     if status.is_err() {
         return out;
@@ -367,7 +373,7 @@ pub(super) fn observe(_kind: &str, args: Args<'_, '_>) -> String {
             }
         }
     }
-    status = compute_ac_metadata(&mut enc_state, &mut modular);
+    status = compute_ac_metadata(None, &mut enc_state, &mut modular);
     write!(out, " C {}", status_code(&status)).unwrap();
     if status.is_err() {
         return out;

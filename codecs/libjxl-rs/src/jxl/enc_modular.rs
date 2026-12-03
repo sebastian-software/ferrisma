@@ -2,7 +2,12 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Sample conversion and transform/tree helpers from lib/jxl/enc_modular.cc.
-//! Frame stream state uses the null-pool configuration. Pixel preparation is
+//! The general entries (ComputeEncodingData for extra channels and for the
+//! lossless Modular frame, ComputeTree, ComputeTokens) take the caller's
+//! pool: their RunOnPool schedules run in index order without a runner and
+//! serialized by `run_on_pool_exclusive` under one (port ADR 0003, "Encoder
+//! schedules under a runner"). The fixed Thunder entry keeps the null-pool
+//! configuration. Pixel preparation is
 //! translated for enc_frame::LosslessThunderConfig's fixed source path and for
 //! the extra channels of VarDCT frames (`do_color = false`), and for the
 //! lossless Modular frames of the public encoder at effort 2, one-shot and
@@ -17,6 +22,7 @@
 //! A failed custom-float conversion retains its already written output prefix.
 
 use super::base::bits::ceil_log2_nonzero;
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::{min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
@@ -544,8 +550,7 @@ impl<'a> ModularFrameEncoder<'a> {
     /// and `modular_mode` is off). The color branches (Gaborish, patches,
     /// XYB and RCT selection) need `do_color` and are not reached; custom
     /// splines are outside the admitted profile. `groupwise` is the streaming
-    /// mode. RunOnPool without a runner: rows and stream parameters in index
-    /// order.
+    /// mode. The rows and the stream parameters run through RunOnPool.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserve the source's ComputeEncodingData parameters"
@@ -560,6 +565,7 @@ impl<'a> ModularFrameEncoder<'a> {
         frame_area_rect: Rect,
         num_passes: usize,
         groupwise: bool,
+        pool: Option<&ThreadPool>,
     ) -> Status {
         // Convert ImageBundle to modular Image object
         let xsize = patch_dim.xsize;
@@ -603,11 +609,18 @@ impl<'a> ModularFrameEncoder<'a> {
             if bits as i32 + i32::from(!ec_fp) > max_bitdepth {
                 max_bitdepth = bits as i32 + i32::from(!ec_fp);
             }
-            for y in 0..ch.plane.ysize() {
+            let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+                let y = task as usize;
                 let row_in = &extra.row(y + group_rect.y0())[group_rect.x0()..];
                 let width = ch.plane.xsize();
-                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)?;
-            }
+                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)
+            };
+            let rows = ch.plane.ysize() as u32;
+            // SAFETY: The rows write only the exclusively borrowed channel and
+            // read the extra channel through a shared borrow; neither holds a
+            // thread-affine value, and nothing else uses the channel until
+            // the call returns.
+            unsafe { run_on_pool_exclusive_no_init(pool, 0, rows, ch, process_row) }?;
             c += 1;
         }
         if c != nb_chans {
@@ -837,21 +850,26 @@ impl<'a> ModularFrameEncoder<'a> {
         self.gi_channel
             .resize_with(self.stream_images.len(), Vec::new);
 
-        for i in 0..self.stream_params.len() {
-            let group = self.stream_params[i];
-            let stream = group.id.id(&self.frame_dim);
+        let process_row = |this: &mut Self, i: u32, _thread: usize| -> Status {
+            let group = this.stream_params[i as usize];
+            let stream = group.id.id(&this.frame_dim);
             if stream != 0 {
-                self.stream_options[stream] = self.stream_options[0].clone();
+                this.stream_options[stream] = this.stream_options[0].clone();
             }
-            self.prepare_stream_params(
+            this.prepare_stream_params(
                 &group.rect,
                 group.min_shift,
                 group.max_shift,
                 &group.id,
                 false,
                 groupwise,
-            )?;
-        }
+            )
+        };
+        let num_stream_params = self.stream_params.len() as u32;
+        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
+        // which holds no thread-affine value; nothing else uses it until the
+        // call returns.
+        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stream_params, self, process_row) }?;
         {
             // Clear out channels that have been copied to groups.
             let full_image = &mut self.stream_images[0];
@@ -1051,7 +1069,7 @@ impl<'a> ModularFrameEncoder<'a> {
     }
 
     #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
-    pub fn compute_tree(&mut self) -> Status {
+    pub fn compute_tree(&mut self, pool: Option<&ThreadPool>) -> Status {
         let mut multiplier_info: Vec<ModularMultiplierInfo> = Vec::new();
         if !self.quants.is_empty() {
             for stream_id in 0..self.stream_images.len() as u32 {
@@ -1132,40 +1150,46 @@ impl<'a> ModularFrameEncoder<'a> {
             }
             useful_splits.push(*self.tree_splits.last().unwrap());
             let mut trees = vec![Tree::new(); useful_splits.len() - 1];
-            for chunk in 0..(useful_splits.len() - 1) as u32 {
+            let stream_images = &self.stream_images;
+            let stream_options = &self.stream_options;
+            let process_chunk = |trees: &mut Vec<Tree>, chunk: u32, _thread: usize| -> Status {
                 let chunk = chunk as usize;
                 let mut start = useful_splits[chunk] as u32;
                 let mut stop = useful_splits[chunk + 1] as u32;
-                while start < stop && self.stream_images[start as usize].empty() {
+                while start < stop && stream_images[start as usize].empty() {
                     start += 1;
                 }
-                while start < stop && self.stream_images[(stop - 1) as usize].empty() {
+                while start < stop && stream_images[(stop - 1) as usize].empty() {
                     stop -= 1;
                 }
-                if self.stream_options[start as usize].tree_kind == TreeKind::Learn {
-                    trees[chunk] = learn_tree(
-                        &self.stream_images,
-                        &self.stream_options,
-                        start,
-                        stop,
-                        &multiplier_info,
-                    )?;
+                if stream_options[start as usize].tree_kind == TreeKind::Learn {
+                    trees[chunk] =
+                        learn_tree(stream_images, stream_options, start, stop, &multiplier_info)?;
                 } else {
                     let mut total_pixels = 0usize;
                     for i in start..stop {
-                        for ch in &self.stream_images[i as usize].channel {
+                        for ch in &stream_images[i as usize].channel {
                             total_pixels = total_pixels.wrapping_add(ch.w.wrapping_mul(ch.h));
                         }
                     }
                     total_pixels = total_pixels.max(1);
                     trees[chunk] = predefined_tree(
-                        self.stream_options[start as usize].tree_kind,
+                        stream_options[start as usize].tree_kind,
                         total_pixels,
                         8,
                         0,
                     );
                 }
-            }
+                Ok(())
+            };
+            let num_chunks = (useful_splits.len() - 1) as u32;
+            // SAFETY: The tasks write only the exclusively borrowed trees and
+            // read the stream images and options through shared borrows; none
+            // of them holds a thread-affine value, and nothing else uses the
+            // trees until the call returns.
+            unsafe {
+                run_on_pool_exclusive_no_init(pool, 0, num_chunks, &mut trees, process_chunk)
+            }?;
             self.tree.clear();
             merge_trees(
                 &trees,
@@ -1212,25 +1236,31 @@ impl<'a> ModularFrameEncoder<'a> {
         Ok(())
     }
 
-    pub fn compute_tokens(&mut self) -> Status {
+    pub fn compute_tokens(&mut self, pool: Option<&ThreadPool>) -> Status {
         let num_streams = self.stream_images.len();
         self.stream_headers
             .resize_with(num_streams, GroupHeader::default);
         self.tokens.resize_with(num_streams, Vec::new);
         self.image_widths.resize(num_streams, 0);
-        for stream_id in 0..num_streams as u32 {
+        let process_stream = |this: &mut Self, stream_id: u32, _thread: usize| -> Status {
             let s = stream_id as usize;
-            self.tokens[s].clear();
+            this.tokens[s].clear();
             modular_compress(
-                &self.stream_images[s],
-                &self.stream_options[s],
+                &this.stream_images[s],
+                &this.stream_options[s],
                 s,
-                &self.tree,
-                &mut self.stream_headers[s],
-                &mut self.tokens[s],
-                &mut self.image_widths[s],
-            )?;
-        }
+                &this.tree,
+                &mut this.stream_headers[s],
+                &mut this.tokens[s],
+                &mut this.image_widths[s],
+            )
+        };
+        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
+        // which holds no thread-affine value; nothing else uses it until the
+        // call returns.
+        unsafe {
+            run_on_pool_exclusive_no_init(pool, 0, num_streams as u32, self, process_stream)
+        }?;
         Ok(())
     }
 
@@ -2182,7 +2212,7 @@ impl ModularFrameEncoder<'_> {
     /// profile cannot reach (GaborishInverse, FindBestPatchDictionary, custom
     /// splines, float samples, the XYB factors and the lossy quantization)
     /// return `Unsupported` at their checkpoints instead of being translated.
-    /// RunOnPool without a runner: rows and stream parameters in index order.
+    /// The rows and the stream parameters run through RunOnPool.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserve the source's ComputeEncodingData parameters"
@@ -2198,6 +2228,7 @@ impl ModularFrameEncoder<'_> {
         frame_area_rect: Rect,
         num_passes: usize,
         groupwise: bool,
+        pool: Option<&ThreadPool>,
     ) -> Status {
         let do_color = true;
         if do_color && frame_header.loop_filter.gab && !groupwise {
@@ -2285,7 +2316,8 @@ impl ModularFrameEncoder<'_> {
                 let xsize_shifted = xsize.div_ceil(1 << ch.hshift);
                 let ysize_shifted = ysize.div_ceil(1 << ch.vshift);
                 ch.shrink_to(xsize_shifted as i32, ysize_shifted as i32)?;
-                for y in 0..ysize_shifted {
+                let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+                    let y = task as usize;
                     let row_in = &color.plane_row(c, y + group_rect.y0())[group_rect.x0()..];
                     float_to_int(
                         row_in,
@@ -2295,8 +2327,14 @@ impl ModularFrameEncoder<'_> {
                         exp_bits,
                         fp,
                         factor,
-                    )?;
-                }
+                    )
+                };
+                // SAFETY: As for the extra-channel rows below: the rows write
+                // only the exclusively borrowed channel and read the color
+                // image through a shared borrow.
+                unsafe {
+                    run_on_pool_exclusive_no_init(pool, 0, ysize_shifted as u32, ch, process_row)
+                }?;
                 c += 1;
             }
             if gray_none {
@@ -2326,11 +2364,18 @@ impl ModularFrameEncoder<'_> {
             if bits as i32 + i32::from(!ec_fp) > max_bitdepth {
                 max_bitdepth = bits as i32 + i32::from(!ec_fp);
             }
-            for y in 0..ch.plane.ysize() {
+            let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+                let y = task as usize;
                 let row_in = &extra.row(y + group_rect.y0())[group_rect.x0()..];
                 let width = ch.plane.xsize();
-                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)?;
-            }
+                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)
+            };
+            let rows = ch.plane.ysize() as u32;
+            // SAFETY: The rows write only the exclusively borrowed channel and
+            // read the extra channel through a shared borrow; neither holds a
+            // thread-affine value, and nothing else uses the channel until
+            // the call returns.
+            unsafe { run_on_pool_exclusive_no_init(pool, 0, rows, ch, process_row) }?;
             c += 1;
         }
         if c != nb_chans {
@@ -2498,21 +2543,26 @@ impl ModularFrameEncoder<'_> {
         self.gi_channel
             .resize_with(self.stream_images.len(), Vec::new);
 
-        for i in 0..self.stream_params.len() {
-            let group = self.stream_params[i];
-            let stream = group.id.id(&self.frame_dim);
+        let process_row = |this: &mut Self, i: u32, _thread: usize| -> Status {
+            let group = this.stream_params[i as usize];
+            let stream = group.id.id(&this.frame_dim);
             if stream != 0 {
-                self.stream_options[stream] = self.stream_options[0].clone();
+                this.stream_options[stream] = this.stream_options[0].clone();
             }
-            self.prepare_stream_params(
+            this.prepare_stream_params(
                 &group.rect,
                 group.min_shift,
                 group.max_shift,
                 &group.id,
                 do_color,
                 groupwise,
-            )?;
-        }
+            )
+        };
+        let num_stream_params = self.stream_params.len() as u32;
+        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
+        // which holds no thread-affine value; nothing else uses it until the
+        // call returns.
+        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stream_params, self, process_row) }?;
         {
             // Clear out channels that have been copied to groups.
             let full_image = &mut self.stream_images[0];

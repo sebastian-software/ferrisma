@@ -1,7 +1,8 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! FindTextLikePatches from lib/jxl/enc_patch_dictionary.cc, serial, without
+//! FindTextLikePatches from lib/jxl/enc_patch_dictionary.cc (its row schedule
+//! runs through RunOnPool, serialized under a runner), without
 //! the debug-image dumps (WantDebugOutput is false without a debug callback).
 //!
 //! The admitted encoder profile uses only whether detection returns patches:
@@ -16,14 +17,16 @@
 //! kChannelWeights[c]` is one front-end fmuladd site, fused on AArch64 and
 //! separate on x86-64.
 
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::mul_add_f32;
 use super::base::override_option::{Override, apply_override};
-use super::base::status::StatusOr;
+use super::base::status::{Status, StatusOr};
 use super::enc_params::CompressParams;
 use super::frame_dimensions::FrameDimensions;
 use super::image::{Image3, Plane};
 use super::image_ops::{zero_fill_image, zero_fill_image3};
 use std::cmp::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 /// kMaxPatchSize from enc_patch_dictionary.h.
 pub const MAX_PATCH_SIZE: usize = 32;
@@ -112,6 +115,7 @@ pub fn find_text_like_patches(
     cparams: &CompressParams<'_>,
     opsin: &Image3<f32>,
     frame_dim: &FrameDimensions,
+    pool: Option<&ThreadPool>,
     is_xyb: bool,
 ) -> StatusOr<Vec<PatchInfo>> {
     let mut info: Vec<PatchInfo> = Vec::new();
@@ -163,11 +167,12 @@ pub fn find_text_like_patches(
         true
     };
 
-    let mut screenshot_area_seeds = 0u32;
-    let can_have_seeds = pw >= 3 && ph >= 3;
-    if can_have_seeds {
-        // RunOnPool(pool, 1, ph - 2): rows 1 .. ph - 3.
-        for py in 1..ph - 2 {
+    // std::atomic<uint32_t> screenshot_area_seeds: each row task adds its
+    // count once.
+    let screenshot_area_seeds = AtomicU32::new(0);
+    let process_row = |is_screenshot_like: &mut Plane<u8>, py: u32, _thread: usize| -> Status {
+        {
+            let py = py as usize;
             let mut found = 0u32;
             for px in 1..=pw - 2 {
                 let (ox, oy) = (px * PATCH_SIDE, py * PATCH_SIDE);
@@ -192,13 +197,31 @@ pub fn find_text_like_patches(
                 is_screenshot_like.row_mut(py)[px] = 1;
                 found += 1;
             }
-            screenshot_area_seeds = screenshot_area_seeds.wrapping_add(found);
+            screenshot_area_seeds.fetch_add(found, AtomicOrdering::SeqCst);
         }
+        Ok(())
+    };
+    let can_have_seeds = pw >= 3 && ph >= 3;
+    if can_have_seeds {
+        // RunOnPool(pool, 1, ph - 2): rows 1 .. ph - 3.
+        // SAFETY: The rows write only the exclusively borrowed plane and read
+        // the opsin image through shared borrows; neither holds a
+        // thread-affine value, and nothing else uses the plane until the
+        // call returns.
+        unsafe {
+            run_on_pool_exclusive_no_init(
+                pool,
+                1,
+                (ph - 2) as u32,
+                &mut is_screenshot_like,
+                process_row,
+            )
+        }?;
     }
 
     const SEARCH_RADIUS: i32 = 1;
 
-    let num_seeds = screenshot_area_seeds as usize;
+    let num_seeds = screenshot_area_seeds.load(AtomicOrdering::SeqCst) as usize;
     if !apply_override(cparams.patches, num_seeds > 0) {
         return Ok(info);
     }

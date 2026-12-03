@@ -4,6 +4,7 @@
 //! PassesEncoderState storage and constructor from lib/jxl/enc_cache.h, and
 //! ComputeACMetadata and InitializePassesEncoder (without progressive DC)
 //! from enc_cache.cc. `std::pow(1.25f, scale - 2.0f)` is the host powf.
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::common::SpeedTier;
@@ -74,36 +75,54 @@ impl<'a> PassesEncoderState<'a> {
     }
 }
 
-/// ComputeACMetadata from enc_cache.cc, serial (RunOnPool without a runner
-/// runs the DC groups in index order).
+/// The encoder state and the modular frame encoder of one DC group task.
+type DcGroupState<'s, 'e, 'm> = (
+    &'s mut PassesEncoderState<'e>,
+    &'s mut ModularFrameEncoder<'m>,
+);
+
+/// ComputeACMetadata from enc_cache.cc. The DC groups run through RunOnPool:
+/// in index order without a runner, serialized under one (port ADR 0003,
+/// "Encoder schedules under a runner").
 pub fn compute_ac_metadata(
+    pool: Option<&ThreadPool>,
     enc_state: &mut PassesEncoderState<'_>,
     modular_frame_encoder: &mut ModularFrameEncoder<'_>,
 ) -> Status {
     let num_dc_groups = enc_state.shared.frame_dim.num_dc_groups;
-    for group_index in 0..num_dc_groups as u32 {
-        let group_index = group_index as usize;
-        let r = enc_state.shared.frame_dim.dc_group_rect(group_index);
-        let mut modular_group_index = group_index;
-        if enc_state.streaming_mode {
-            if group_index != 0 {
-                return Err(StatusCode::GenericError);
+    let compute_ac_meta =
+        |state: &mut DcGroupState<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+            let enc_state = &mut *state.0;
+            let modular_frame_encoder = &mut *state.1;
+            let group_index = group_index as usize;
+            let r = enc_state.shared.frame_dim.dc_group_rect(group_index);
+            let mut modular_group_index = group_index;
+            if enc_state.streaming_mode {
+                if group_index != 0 {
+                    return Err(StatusCode::GenericError);
+                }
+                modular_group_index = enc_state.dc_group_index;
             }
-            modular_group_index = enc_state.dc_group_index;
-        }
-        modular_frame_encoder.add_ac_metadata(r, modular_group_index, false, enc_state)?;
+            modular_frame_encoder.add_ac_metadata(r, modular_group_index, false, enc_state)
+        };
+    let mut state: DcGroupState<'_, '_, '_> = (enc_state, modular_frame_encoder);
+    // SAFETY: The tasks use only the exclusively borrowed encoder state and
+    // modular frame encoder; neither holds a thread-affine value, and nothing
+    // else uses them until the call returns.
+    unsafe {
+        run_on_pool_exclusive_no_init(pool, 0, num_dc_groups as u32, &mut state, compute_ac_meta)
     }
-    Ok(())
 }
 
 /// InitializePassesEncoder from enc_cache.cc without the progressive-DC
 /// branch: a frame header with kUseDcFrame is outside the translated path and
-/// returns an error before any state changes. Serial schedules run in index
-/// order, as RunOnPool does without a runner.
+/// returns an error before any state changes. Its schedules run through
+/// RunOnPool: in index order without a runner, serialized under one.
 pub fn initialize_passes_encoder(
     frame_header: &FrameHeader<'_>,
     opsin: &Image3<f32>,
     rect: Rect,
+    pool: Option<&ThreadPool>,
     enc_state: &mut PassesEncoderState<'_>,
     modular_frame_encoder: &mut ModularFrameEncoder<'_>,
 ) -> Status {
@@ -150,31 +169,65 @@ pub fn initialize_passes_encoder(
         enc_state.shared.frame_dim.ysize_blocks,
         memory_manager,
     )?;
-    for group_idx in 0..enc_state.shared.frame_dim.num_groups as u32 {
-        compute_coefficients(group_idx as usize, enc_state, opsin, rect, &mut dc)?;
+    {
+        type State<'s, 'e> = (&'s mut PassesEncoderState<'e>, &'s mut Image3<f32>);
+        let process_group = |state: &mut State<'_, '_>, group_idx: u32, _thread: usize| -> Status {
+            compute_coefficients(
+                group_idx as usize,
+                &mut *state.0,
+                opsin,
+                rect,
+                &mut *state.1,
+            )
+        };
+        let num_groups = enc_state.shared.frame_dim.num_groups as u32;
+        let mut state: State<'_, '_> = (&mut *enc_state, &mut dc);
+        // SAFETY: The tasks write only the exclusively borrowed encoder state
+        // and DC image and read the opsin image through a shared borrow; none
+        // of them holds a thread-affine value, and nothing else uses these
+        // owners until the call returns.
+        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_groups, &mut state, process_group) }?;
     }
 
     let num_dc_groups = enc_state.shared.frame_dim.num_dc_groups;
-    for group_index in 0..num_dc_groups as u32 {
-        let group_index = group_index as usize;
-        let r = enc_state.shared.frame_dim.dc_group_rect(group_index);
-        let mut modular_group_index = group_index;
-        if enc_state.streaming_mode {
-            if group_index != 0 {
-                return Err(StatusCode::GenericError);
-            }
-            modular_group_index = enc_state.dc_group_index;
-        }
-        let nl_dc = enc_state.cparams.speed_tier < SpeedTier::Falcon;
-        modular_frame_encoder.add_var_dct_dc(
-            frame_header,
-            &dc,
-            r,
-            modular_group_index,
-            nl_dc,
-            enc_state,
-            false,
-        )?;
+    {
+        let dc = &dc;
+        let compute_dc_coeffs =
+            |state: &mut DcGroupState<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+                let enc_state = &mut *state.0;
+                let modular_frame_encoder = &mut *state.1;
+                let group_index = group_index as usize;
+                let r = enc_state.shared.frame_dim.dc_group_rect(group_index);
+                let mut modular_group_index = group_index;
+                if enc_state.streaming_mode {
+                    if group_index != 0 {
+                        return Err(StatusCode::GenericError);
+                    }
+                    modular_group_index = enc_state.dc_group_index;
+                }
+                let nl_dc = enc_state.cparams.speed_tier < SpeedTier::Falcon;
+                modular_frame_encoder.add_var_dct_dc(
+                    frame_header,
+                    dc,
+                    r,
+                    modular_group_index,
+                    nl_dc,
+                    enc_state,
+                    false,
+                )
+            };
+        let mut state: DcGroupState<'_, '_, '_> = (&mut *enc_state, &mut *modular_frame_encoder);
+        // SAFETY: As for ComputeACMetadata; the DC image is read through a
+        // shared borrow.
+        unsafe {
+            run_on_pool_exclusive_no_init(
+                pool,
+                0,
+                num_dc_groups as u32,
+                &mut state,
+                compute_dc_coeffs,
+            )
+        }?;
     }
     // TODO(veluca): this is only useful in tests and if inspection is enabled.
     if frame_header.flags & FLAG_SKIP_ADAPTIVE_DC_SMOOTHING == 0 {
@@ -189,14 +242,14 @@ pub fn initialize_passes_encoder(
                 &mul_dc,
                 &mut enc_state.shared.dc_storage,
                 &frame_header.chroma_subsampling,
-                None,
+                pool,
             )?,
             None => adaptive_dc_smoothing_in(
                 memory_manager,
                 &mul_dc,
                 &mut enc_state.shared.dc_storage,
                 &frame_header.chroma_subsampling,
-                None,
+                pool,
             )?,
         }
     }

@@ -438,8 +438,8 @@ fn frame_token_error_retains_written_prefix_header_and_previous_width() {
     e.stream_images[0] = Image::create(3, 1, 32, 1).unwrap();
     e.stream_images[0].channel[0].row_mut(0)[..3].copy_from_slice(&[i32::MIN, i32::MAX, i32::MIN]);
     e.image_widths = vec![99; e.stream_images.len()];
-    e.compute_tree().unwrap();
-    assert_eq!(e.compute_tokens(), Err(StatusCode::GenericError));
+    e.compute_tree(None).unwrap();
+    assert_eq!(e.compute_tokens(None), Err(StatusCode::GenericError));
     assert_eq!(e.tokens[0].len(), 3);
     assert_eq!(e.tokens[0][0].value, u32::MAX);
     assert_eq!(e.image_widths[0], 99);
@@ -474,8 +474,8 @@ fn frame_global_modular_sections_reproduce_independently_captured_cpp_zero_gray_
     e.prepare_stream_params(&rect, -1, 30, &ac, true, false)
         .unwrap();
     for _ in 0..2 {
-        e.compute_tree().unwrap();
-        e.compute_tokens().unwrap();
+        e.compute_tree(None).unwrap();
+        e.compute_tokens(None).unwrap();
     }
     let mut writer = BitWriter::new();
     e.encode_global_info(false, &mut writer, None).unwrap();

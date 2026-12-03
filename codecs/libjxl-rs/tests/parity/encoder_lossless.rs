@@ -536,3 +536,41 @@ fn public_encoder_lossless_streaming_takes_the_original_streaming_path() {
     }
     compare_lossless("lossless-streaming-evidence", requests);
 }
+
+// encoder runners (encoder step 13)
+/// The lossless part of the runner gate's smoke sample, with every runner
+/// configuration: a multi-group one-shot frame with a learned global tree
+/// (several tree chunks and streams) and with alpha, and a streaming frame.
+#[test]
+fn public_encoder_lossless_runners_multi_group_smoke_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let requests = vec![
+        lossless_history("", 520, 300, false, 8, false, 4, 0, "", None),
+        lossless_history("", 300, 520, true, 16, true, 3, 1, "", None),
+        lossless_history("", 1031, 517, false, 8, true, 4, 2, "", None),
+    ];
+    super::runner_gate(&super::RUNNERS, || {
+        compare_lossless("lossless-runners-smoke", requests)
+    });
+}
+
+/// The runner gates of this file's encoding families: each test repeats the
+/// family test of the same name under `runner_gate`.
+mod runners {
+    runner_gates! {
+        public_encoder_lossless_one_shot_matches_original;
+        public_encoder_lossless_streaming_matches_original;
+        public_encoder_lossless_gate_sizes_match_original;
+        public_encoder_lossless_gate_2049_matches_original;
+        public_encoder_lossless_gate_4000x3000_matches_original;
+        public_encoder_lossless_gate_2049x257_matches_original;
+        public_encoder_lossless_gate_257x2049_matches_original;
+        public_encoder_lossless_gate_4097x9_matches_original;
+        public_encoder_lossless_gate_9x4097_matches_original;
+        public_encoder_lossless_chunked_frame_matches_original;
+        public_encoder_lossless_container_matches_original;
+        public_encoder_lossless_streaming_takes_the_original_streaming_path;
+    }
+}
+// end encoder runners

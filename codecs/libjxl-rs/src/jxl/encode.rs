@@ -47,8 +47,12 @@
 //! frame profile and patches), see
 //! `enc_frame_vardct.rs`.
 //! JxlEncoderAddChunkedFrame is translated with them.
+//! JxlEncoderSetParallelRunner (encoder step 13) stores the caller's runner
+//! in a ThreadPool that every RunOnPool schedule of the frame encoder
+//! receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder schedules
+//! under a runner".
 //! Untranslated public functions are absent: AddJPEGFrame,
-//! SetParallelRunner, SetDebugImageCallback and the statistics functions.
+//! SetDebugImageCallback and the statistics functions.
 //! The C ABI is not exported (ADR 0001).
 //!
 //! Language-required deviations, each local to its representation:
@@ -61,9 +65,10 @@
 //! - Destruction and Reset release the queued inputs and then the frame
 //!   settings, each vector from its last element, as the source's reverse
 //!   member order and libc++'s vector clear do.
-//! - Owners that only untranslated functions install (thread pool,
-//!   fast-lossless frame, statistics) are uninhabited `Option<Infallible>`
-//!   fields at their source positions.
+//! - The thread pool is a MemoryManagerUniquePtr owner, allocated through the
+//!   encoder's manager as in JxlEncoderSetParallelRunner. The fast-lossless
+//!   frame and the statistics owner, which only untranslated functions
+//!   install, have no field yet.
 //! - The output processor of encode.h is a `repr(C)` struct of optional C
 //!   function pointers with its opaque value, as in the source.
 //! - JXL_API_ERROR and JXL_API_ERROR_NOSET return JXL_ENC_ERROR; the release
@@ -77,6 +82,7 @@
 //!   stay raw because the output wrapper retains them.
 
 use super::base::byte_order::swap_endianness;
+use super::base::data_parallel::{JxlParallelRunner, ThreadPool};
 use super::base::status::StatusCode;
 use super::cms::jxl_cms::get_default_cms;
 use super::cms_interface::JxlCmsInterface;
@@ -119,7 +125,6 @@ use super::memory_manager_internal::{MemoryManagerPtr, MemoryManagerUniquePtr};
 use super::modular::options::Predictor;
 use super::padded_bytes::PaddedBytes;
 use super::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlPixelFormat};
-use std::convert::Infallible;
 use std::ffi::{CStr, c_void};
 use std::ptr;
 
@@ -290,7 +295,7 @@ pub fn jxl_encoder_version() -> u32 {
 /// The original JxlEncoder object, with every field in declaration order.
 pub struct JxlEncoder {
     memory_manager: Aliased<JxlMemoryManager>,
-    thread_pool: Option<Infallible>,
+    thread_pool: Option<MemoryManagerUniquePtr<ThreadPool>>,
     encoder_options: Vec<MemoryManagerUniquePtr<JxlEncoderFrameSettings>>,
     num_queued_frames: usize,
     num_queued_boxes: usize,
@@ -487,6 +492,9 @@ impl Drop for JxlEncoder {
             JxlEncoderOutputProcessorWrapper::new(self.memory_manager.as_ptr())
         }));
         destroy_from_back(&mut self.encoder_options);
+        // The pool is released through the manager cell, which is the first
+        // member and therefore destroyed last in the source.
+        self.thread_pool = None;
     }
 }
 
@@ -1539,6 +1547,38 @@ pub unsafe fn jxl_encoder_destroy(enc: *mut JxlEncoder) {
             memory_manager_free(&local_memory_manager, enc.cast());
         }
     }
+}
+
+/// JxlEncoderSetParallelRunner. A null runner is the default,
+/// single-threaded one, as in the source. A second call fails with
+/// JXL_ENC_ERR_API_USAGE and keeps the first runner; Reset removes it.
+///
+/// # Safety
+/// A present runner and its opaque value obey parallel_runner.h until the
+/// encoder is reset or destroyed: they call the supplied init and data
+/// functions only with the supplied opaque value, only during that runner
+/// call, and never unwind.
+pub unsafe fn jxl_encoder_set_parallel_runner(
+    enc: &mut JxlEncoder,
+    parallel_runner: Option<JxlParallelRunner>,
+    parallel_runner_opaque: *mut c_void,
+) -> JxlEncoderStatus {
+    if enc.thread_pool.is_some() {
+        return api_error(enc, JxlEncoderError::API_USAGE);
+    }
+    // SAFETY: The caller's runner contract; the encoder's manager cell is
+    // initialized and outlives the pool, which Reset and the destructor
+    // release before it.
+    let Some(thread_pool) = (unsafe {
+        MemoryManagerUniquePtr::make(
+            enc.manager(),
+            ThreadPool::new(parallel_runner, parallel_runner_opaque),
+        )
+    }) else {
+        return api_error(enc, JxlEncoderError::OOM);
+    };
+    enc.thread_pool = Some(thread_pool);
+    JxlEncoderStatus::SUCCESS
 }
 
 pub fn jxl_encoder_get_error(enc: &JxlEncoder) -> JxlEncoderError {
@@ -2835,6 +2875,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         &frame_info,
         &enc.metadata,
         &input_frame.frame_data,
+        enc.thread_pool.as_deref(),
         &mut enc.output_processor,
         default_memory_manager,
         Some(&mut jxlp_ctr),

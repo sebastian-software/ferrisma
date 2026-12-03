@@ -1045,3 +1045,39 @@ fn upstream_roundtrip_test_extra_boxes_matches_original() {
         ],
     );
 }
+
+// encoder runners (encoder step 13)
+/// The runner gates of this file's encoding families: each test repeats the
+/// family test of the same name under `runner_gate`.
+mod runners {
+    runner_gates! {
+        public_encoder_container_single_frame_matches_original;
+        public_encoder_container_output_processor_matches_original;
+        public_encoder_output_mode_2_matches_original;
+        public_encoder_output_mode_2_gate_768_matches_original;
+        public_encoder_output_mode_2_gate_1024_matches_original;
+        public_encoder_output_mode_2_gate_2048x1536_h0_h1_matches_original;
+        public_encoder_output_mode_2_gate_2048x1536_h2_h3_matches_original;
+        public_encoder_output_mode_2_gate_2048x1536_h4_h5_matches_original;
+        public_encoder_output_mode_2_gate_2048x1536_h6_h7_matches_original;
+        public_encoder_output_mode_2_gate_2049_h0_h1_matches_original;
+        public_encoder_output_mode_2_gate_2049_h2_h3_matches_original;
+        public_encoder_output_mode_2_gate_2049_h4_h5_matches_original;
+        public_encoder_output_mode_2_gate_2049_h6_h7_matches_original;
+        public_encoder_output_mode_2_gate_4000x3000_h0_matches_original;
+        public_encoder_output_mode_2_gate_4000x3000_h1_matches_original;
+        public_encoder_output_mode_2_gate_4000x3000_h2_matches_original;
+        public_encoder_output_mode_2_gate_4000x3000_h3_matches_original;
+        public_encoder_output_mode_2_gate_2049x257_matches_original;
+        public_encoder_output_mode_2_gate_257x2049_matches_original;
+        public_encoder_output_mode_2_gate_4097x9_matches_original;
+        public_encoder_output_mode_2_gate_9x4097_matches_original;
+        public_encoder_streaming_suite_container_instances_match_original;
+        public_encoder_container_metadata_boxes_match_original;
+        public_encoder_container_frame_index_matches_original;
+        upstream_encode_test_container_cases_match_original;
+        public_encoder_alpha_16_bit_and_float_match_original;
+        upstream_roundtrip_test_extra_boxes_matches_original;
+    }
+}
+// end encoder runners

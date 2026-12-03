@@ -615,6 +615,112 @@ DEEP_TESTS = [
       for k in range(4)),
     "enc_public_photographs_match_the_original_target",
 ]
+# encoder runners (encoder step 13, issue #106). The runner gate of an
+# encoding family repeats the family test under the same name in a `runners`
+# module: every history with the original's and the port's thread and
+# resizable runners at 1, 2, 4 and 8 threads, each against the original's
+# runner-free bytes (tests/parity/encoder_public.rs, runner_gate). A gate
+# takes about eight times its family's encodes on both sides, so all of them
+# are data at scale and run in the deep tier; the nightly tier keeps the
+# smoke tests, which reach every schedule with every runner configuration on
+# small frames (public_encoder_runners_multi_group_smoke_matches_original,
+# public_encoder_lossless_runners_multi_group_smoke_matches_original,
+# public_encoder_parallel_runner_setter_matches_original, and
+# tests/encoder_runners.rs without the oracle).
+# The family tests with a runner gate, by their own names:
+RUNNER_GATE_FAMILIES = [
+    "encoder_public::public_encoder_lossy_vardct_small_sizes_match_original",
+    "encoder_public::public_encoder_lossy_vardct_large_sizes_match_original",
+    "encoder_public::public_encoder_lossy_vardct_d05_and_settings_match_original",
+    "encoder_public::public_encoder_lossy_vardct_admissions_and_rejections_match_original",
+    "encoder_public::public_encoder_lossy_vardct_streaming_matches_original",
+    "encoder_public::public_encoder_lossy_vardct_smoke_matches_original",
+    "encoder_public::public_encoder_lossy_vardct_alpha_small_sizes_match_original",
+    "encoder_public::public_encoder_lossy_vardct_alpha_large_sizes_match_original",
+    "encoder_public::public_encoder_lossy_vardct_alpha_streaming_matches_original",
+    "encoder_public::public_encoder_lossy_vardct_alpha_variants_match_original",
+    "encoder_public::public_encoder_lossy_vardct_alpha_settings_match_original",
+    "encoder_public::public_encoder_lossy_vardct_patches_off_matches_original",
+    "encoder_public::public_encoder_lossy_vardct_text_like_default_admission_matches_original",
+    "encoder_public::public_encoder_lossy_vardct_extra_channel_types_match_original",
+    "encoder_public::public_encoder_output_processor_matches_original",
+    "encoder_public::public_encoder_chunked_frame_matches_original",
+    "encoder_public::public_encoder_streaming_suite_instances_match_original",
+    "encoder_public::public_encoder_streaming_gate_768_matches_original",
+    "encoder_public::public_encoder_streaming_gate_1024_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2048x1536_h0_h1_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2048x1536_h2_h3_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2048x1536_h4_h5_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2048x1536_h6_h7_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2049_h0_h1_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2049_h2_h3_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2049_h4_h5_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2049_h6_h7_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h0_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h1_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h2_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h3_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h4_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h5_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h6_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4000x3000_h7_matches_original",
+    "encoder_public::public_encoder_streaming_gate_2049x257_matches_original",
+    "encoder_public::public_encoder_streaming_gate_257x2049_matches_original",
+    "encoder_public::public_encoder_streaming_gate_4097x9_matches_original",
+    "encoder_public::public_encoder_streaming_gate_9x4097_matches_original",
+    "encoder_public::encoder_container::public_encoder_container_single_frame_matches_original",
+    "encoder_public::encoder_container::public_encoder_container_output_processor_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_768_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_1024_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2048x1536_h0_h1_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2048x1536_h2_h3_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2048x1536_h4_h5_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2048x1536_h6_h7_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2049_h0_h1_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2049_h2_h3_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2049_h4_h5_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2049_h6_h7_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_4000x3000_h0_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_4000x3000_h1_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_4000x3000_h2_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_4000x3000_h3_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_2049x257_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_257x2049_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_4097x9_matches_original",
+    "encoder_public::encoder_container::public_encoder_output_mode_2_gate_9x4097_matches_original",
+    "encoder_public::encoder_container::public_encoder_streaming_suite_container_instances_match_original",
+    "encoder_public::encoder_container::public_encoder_container_metadata_boxes_match_original",
+    "encoder_public::encoder_container::public_encoder_container_frame_index_matches_original",
+    "encoder_public::encoder_container::upstream_encode_test_container_cases_match_original",
+    "encoder_public::encoder_container::public_encoder_alpha_16_bit_and_float_match_original",
+    "encoder_public::encoder_container::upstream_roundtrip_test_extra_boxes_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_one_shot_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_streaming_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_sizes_match_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_2049_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_4000x3000_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_2049x257_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_257x2049_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_4097x9_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_9x4097_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_chunked_frame_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_container_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_streaming_takes_the_original_streaming_path",
+]
+
+
+def runner_gate_name(family):
+    """The runner gate of a family test: the same name in its file's `runners` module."""
+    module, _, name = family.rpartition("::")
+    return f"{module}::runners::{name}"
+
+
+RUNNER_GATE_TESTS = [runner_gate_name(name) for name in RUNNER_GATE_FAMILIES]
+DEEP_TESTS += RUNNER_GATE_TESTS
+# The gates of the heavy families are heavier still: they are dealt out first.
+HEAVY_TESTS = [*(runner_gate_name(name) for name in HEAVY_TESTS if name in RUNNER_GATE_FAMILIES), *HEAVY_TESTS]
+# end encoder runners
 TIERS = ["nightly", "deep", "all"]
 
 
@@ -626,6 +732,15 @@ def check_named_tests(names):
             raise SystemExit(f"{label} names tests that do not exist: {missing}")
     if len(set(DEEP_TESTS)) != len(DEEP_TESTS):
         raise SystemExit("DEEP_TESTS names a test twice")
+    # encoder runners: a runner gate that RUNNER_GATE_FAMILIES does not list
+    # would run with every nightly; a listed family without its gate is
+    # caught above.
+    unlisted = [name for name in names if "::runners::" in name and name not in RUNNER_GATE_TESTS]
+    if unlisted:
+        raise SystemExit(f"RUNNER_GATE_FAMILIES misses runner gates: {unlisted}")
+    missing = [name for name in RUNNER_GATE_FAMILIES if name not in names]
+    if missing:
+        raise SystemExit(f"RUNNER_GATE_FAMILIES names family tests that do not exist: {missing}")
 
 
 def tier_names(names, tier):

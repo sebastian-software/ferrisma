@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! LossyFrameHeuristics and FindBestDequantMatrices from
-//! lib/jxl/enc_heuristics.cc, serial. They live beside `enc_heuristics.rs`
+//! lib/jxl/enc_heuristics.cc. They live beside `enc_heuristics.rs`
 //! (FindBestBlockEntropyModel) so that the decoder-in-the-loop units of the
 //! same source file (ComputeARHeuristics, ReconstructImage) can be translated
 //! there independently.
@@ -14,16 +14,22 @@
 //! (`dots` at distances from kMinButteraugliForDots). FindBestQuantizer has no
 //! effect at kSquirrel and faster without `max_error_mode` (it optimizes only
 //! with a linear image at kKitten and slower); `max_error_mode` and the
-//! kKitten branch are admission results. The tile loop is RunOnPool without a
-//! runner: one thread, tiles in index order.
+//! kKitten branch are admission results. The tile loop runs through
+//! RunOnPool: one thread and tiles in index order without a runner; under a
+//! runner its tiles run one at a time on the runner's threads, in its order,
+//! with the per-thread scratch of AcStrategyHeuristics and CfLHeuristics
+//! sized by the runner's thread count and indexed by its thread ids (port
+//! ADR 0003, "Encoder schedules under a runner").
 //!
 //! Contraction: the front-end fmuladd sites of enc_heuristics.cc are in
 //! FindBestBlockEntropyModel's caller-independent code and the unported
 //! downsampling and AR units; this file's arithmetic (`0.39 / distance`,
 //! `0.79 / distance`, `1 / (q + 0.001)`, `distance * 0.62`) has none.
 
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
 use super::base::override_option::apply_override;
 use super::base::rect::Rect;
+use super::base::status::Status;
 use super::common::SpeedTier;
 use super::enc_ac_strategy::{AcStrategyHeuristics, AcsPlanes};
 use super::enc_adaptive_quantization::{initial_quant_dc, initial_quant_field};
@@ -56,9 +62,13 @@ fn find_best_dequant_matrices(
 
 /// FindBestPatchDictionary up to its empty-result return, with the source's
 /// default `is_xyb = true`.
-fn find_best_patch_dictionary(opsin: &Image3F, enc_state: &PassesEncoderState<'_>) -> FrameResult {
+fn find_best_patch_dictionary(
+    opsin: &Image3F,
+    enc_state: &PassesEncoderState<'_>,
+    pool: Option<&ThreadPool>,
+) -> FrameResult {
     let cparams = &enc_state.cparams;
-    let info = find_text_like_patches(cparams, opsin, &enc_state.shared.frame_dim, true)?;
+    let info = find_text_like_patches(cparams, opsin, &enc_state.shared.frame_dim, pool, true)?;
     if info.is_empty()
         && apply_override(
             cparams.dots,
@@ -85,6 +95,7 @@ pub fn lossy_frame_heuristics(
     linear: Option<&Image3F>,
     opsin: &mut Image3F,
     rect: Rect,
+    pool: Option<&ThreadPool>,
 ) -> FrameResult {
     let cparams = enc_state.cparams.clone();
     let streaming_mode = enc_state.streaming_mode;
@@ -112,7 +123,7 @@ pub fn lossy_frame_heuristics(
     // Find and subtract patches/dots.
     if !streaming_mode && apply_override(cparams.patches, cparams.speed_tier <= SpeedTier::Squirrel)
     {
-        find_best_patch_dictionary(opsin, enc_state)?;
+        find_best_patch_dictionary(opsin, enc_state, pool)?;
         // PatchDictionaryEncoder::SubtractFrom with no patches changes nothing.
     }
 
@@ -160,7 +171,7 @@ pub fn lossy_frame_heuristics(
             butteraugli_distance_for_iqf,
             opsin,
             rect,
-            None,
+            pool,
             1.0,
             &mut initial_quant_masking,
             &mut enc_state.initial_quant_masking1x1,
@@ -175,7 +186,7 @@ pub fn lossy_frame_heuristics(
     // Apply inverse-gaborish.
     if frame_header.loop_filter.gab {
         let weight = [1.0f32, 1.0, 1.0];
-        gaborish_inverse(opsin, rect, &weight, None)?;
+        gaborish_inverse(opsin, rect, &weight, pool)?;
     }
 
     if initialize_global_state {
@@ -197,13 +208,25 @@ pub fn lossy_frame_heuristics(
 
     let n_enc_tiles = frame_dim.xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
     let num_tiles = n_enc_tiles * frame_dim.ysize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
-    // RunOnPool without a runner: prepare one thread, then tiles in order.
-    if num_tiles != 0 {
-        acs_heuristics.prepare_for_threads(1)?;
-        cfl_heuristics.prepare_for_threads(1)?;
-    }
-    for tid in 0..num_tiles as u32 {
-        let thread = 0;
+    // The owners a tile task writes: both heuristics with their per-thread
+    // scratch, the encoder state and the initial quant field.
+    type State<'s, 'c, 'p, 'e> = (
+        &'s mut AcStrategyHeuristics<'c, 'p>,
+        &'s mut CfLHeuristics,
+        &'s mut PassesEncoderState<'e>,
+        &'s mut ImageF,
+    );
+    let opsin: &Image3F = opsin;
+    let prepare = |state: &mut State<'_, '_, '_, '_>, num_threads: usize| -> Status {
+        state.0.prepare_for_threads(num_threads)?;
+        state.1.prepare_for_threads(num_threads)?;
+        Ok(())
+    };
+    let process_tile = |state: &mut State<'_, '_, '_, '_>, tid: u32, thread: usize| -> Status {
+        let acs_heuristics = &mut *state.0;
+        let cfl_heuristics = &mut *state.1;
+        let enc_state = &mut *state.2;
+        let initial_quant_field_image = &mut *state.3;
         let tid = tid as usize;
         let tx = tid % n_enc_tiles;
         let ty = tid / n_enc_tiles;
@@ -235,7 +258,7 @@ pub fn lossy_frame_heuristics(
         let planes = AcsPlanes {
             src: opsin,
             rect_in: rect,
-            quant_field: &initial_quant_field_image,
+            quant_field: &*initial_quant_field_image,
             mask: &initial_quant_masking,
             mask1x1: &enc_state.initial_quant_masking1x1,
             dequant: &shared.matrices,
@@ -248,10 +271,10 @@ pub fn lossy_frame_heuristics(
             &shared.ac_strategy,
             r,
             cparams.butteraugli_distance,
-            &mut initial_quant_field_image,
+            initial_quant_field_image,
         )?;
         shared.quantizer.set_quant_field_rect(
-            &initial_quant_field_image,
+            &*initial_quant_field_image,
             r,
             &mut shared.raw_quant_field,
         );
@@ -271,6 +294,23 @@ pub fn lossy_frame_heuristics(
                 &mut shared.cmap,
             )?;
         }
+        Ok(())
+    };
+    {
+        let mut state: State<'_, '_, '_, '_> = (
+            &mut acs_heuristics,
+            &mut cfl_heuristics,
+            &mut *enc_state,
+            &mut initial_quant_field_image,
+        );
+        // SAFETY: The tasks write only the exclusively borrowed heuristics,
+        // encoder state and quant field and read the opsin image, the mask
+        // and the parameters through shared borrows; none of them holds a
+        // thread-affine value, and nothing else uses these owners until the
+        // call returns.
+        unsafe {
+            run_on_pool_exclusive(pool, 0, num_tiles as u32, &mut state, prepare, process_tile)
+        }?;
     }
 
     acs_heuristics.finalize(&frame_dim, &enc_state.shared.ac_strategy, None)?;
