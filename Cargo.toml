@@ -10,6 +10,7 @@ members = [
     "crates/ferrisma-jxl-encoder",
     "crates/libsharpyuv-core",
     "tools/xtask",
+    "tools/unsafe-ratchet",
     "codecs/libjpeg-turbo-rs",
     "codecs/libwebp-rs",
     "codecs/libjxl-rs",
