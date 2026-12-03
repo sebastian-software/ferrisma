@@ -106,7 +106,6 @@ jobs:
         "$root_llvm_prefix/bin/llvm-config" --version | grep -x 16.0.6
         echo "LLVM_CONFIG_PATH=$root_llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
         echo "LIBCLANG_PATH=$root_llvm_prefix/lib" >> "$GITHUB_ENV"
-        echo "LIBAVIF_RS_LLVM_PREFIX=$root_llvm_prefix" >> "$GITHUB_ENV"
         echo "C2RUST_LIBRARY_PATH=$root_llvm_prefix/lib:$(brew --prefix)/lib" >> "$GITHUB_ENV"
         echo "CLANG_INCLUDE=$root_llvm_prefix/lib/clang/16/include" >> "$GITHUB_ENV"
         echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig" >> "$GITHUB_ENV"

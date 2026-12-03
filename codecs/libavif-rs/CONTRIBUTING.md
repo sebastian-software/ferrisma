@@ -427,10 +427,13 @@ consumers to the real package.
 The nightly AVIF run calls
 [`avif-root.yml`](../../.github/workflows/avif-root.yml), which runs the `full`
 tier for each container configuration (default, Mini, Extended PIXI, and both)
-on GNU Linux x86-64 and macOS ARM64: Release and Debug, and AddressSanitizer
-parity in Release. Linux checks the production package and adds the two
-optional-engine configurations; macOS checks the isolated profiles and the
-production package for the two configurations it admits. Dispatch
+on GNU Linux x86-64 and macOS ARM64 in Release and Debug. Linux checks the
+production package, adds the two optional-engine configurations, and runs
+AddressSanitizer parity in Release; macOS checks the isolated profiles and the
+production package for the two configurations it admits. Root sanitizer parity
+on macOS stays manual: `tools/validate_root_profile.py` requires the ASan
+runtime inside each consumer, as ADR 0052 specifies for the static Linux
+runtime, while macOS links the nightly's runtime as a dylib (ADR 0009). Dispatch
 [`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
 manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
 selects affected components and runs the bounded Rust, provenance, translation,
