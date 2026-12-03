@@ -4,7 +4,8 @@
 Both pristine archive graphs retain default O3/NDEBUG flags; every ordinary
 and instrumented graph uses the actual public source factories/decoder/encoder.
 All initial requests/observations, including failures, remain in their original
-order. This proof covers streaming, not the distinct stack-owned one-shot API.
+order. This proof covers streaming; brotli_one_shot_reference.py covers the
+one-shot BrotliDecoderDecompress entry.
 """
 import argparse
 import hashlib
@@ -101,7 +102,7 @@ def main():
         "BrotliGetTransforms": "libbrotlicommon.a(transform.c.o)"}
     originals = {}
     report = {"source_pin": PIN, "source": {}, "gates": {},
-              "streaming_entry_implemented": True, "one_shot_stack_entry_implemented": False}
+              "streaming_entry_implemented": True, "one_shot_entry_proof": "tools/brotli_one_shot_reference.py"}
     for graph in ["ordinary", "sanitized"]:
         build = builds / f"source-{graph}"
         configure = ["cmake", "-S", ROOT / "tools/oracle/brotli_stream", "-B", build,

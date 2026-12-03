@@ -734,6 +734,9 @@ inputs; generated dictionary/static tables are crate-owned and require no
 runtime source checkout. Dedicated original observers and their standalone
 runners are test infrastructure. Their genuine encoder streams and source
 capture request/response pairs are independent of Rust decoding.
+`src/brotli/one_shot.rs` translates the one-shot `BrotliDecoderDecompress` of
+`c/dec/decode.c:2381–2404`; its parity captures come from
+`tools/brotli_one_shot_reference.py`.
 The JPEG reconstruction integration translates the JPEG branch of
 DecodeGroupImpl in dec_group.cc and its reached InitFrameOutput,
 DecodeGlobalDCInfo, ProcessACGlobal, ProcessACGroup, FinalizeDC and FinalizeFrame
