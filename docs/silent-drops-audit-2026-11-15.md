@@ -205,6 +205,7 @@ reports the float layout of `modular-rgb-alpha-float24e7.jxl` as
 | Q7 | Repeated or contradictory CLI flags (`--assume-srgb` after `--use-rendered-icc`, two `--transform-threads=` (two `--jxl-decoder=` until that flag was removed on 2026-11-15), two `--quality=`) | the last one wins silently; only `--avif-encoder`/`--avif-depth` are refused when repeated. **Since `v1/engine-options` (owner decision of 2026-11-15): refused before any input is read: a repeated flag is "--… may only be given once", a pair of mutually exclusive flags (`--assume-srgb`/`--use-rendered-icc`, `--jxl-lossless`/`--jxl-distance=`, lossless WebP with lossy-only settings) names both flags; exit status 1 (2, a usage error, since 2026-11-16)** | `src/cli.rs` `run` (`refuse_exclusive_flags`, the repetition check) | usage text, compatibility guide | `silent_drops::cli_refuses_repeated_and_contradictory_flags`, `cli::tests::refuses_repeated_and_contradictory_flags_before_reading_input` | C |
 | Q8 | `--version` with other arguments | prints the version, ignores the rest | `is_version_request` | compatibility guide | `cli::tests` | B |
 | Q9 | Mismatched encoder settings (`quality` with WebP or JPEG XL, `webp` with AVIF, `--chroma` with WebP; since `v1/engine-options`: a nondefault `AvifOptions`, `WebpOptions` or `JpegXlOptions` beside another output, `--avif-*`/`--webp-*` flags with another output) | refused before decoding | `run`, `cli.rs` | matrix | `supported_matrix::avif_settings_with_webp_output_are_mismatched_options`, `avif_settings_conflict_with_other_outputs`, `jpeg_xl_distance_effort_and_foreign_settings_are_checked_before_decoding` | C |
+| Q10 | `encoder_threads` above 2 with WebP output (since 2026-12-03, ADR-0030; every count but 1 was refused before) | libwebp's thread level is a switch that adds one thread, so a larger count has no further effect; the count is a ceiling, as for AVIF. The file is the same for every count and `ProcessingReport::encoder_threads` says 2. JPEG XL output, whose encoder is serial, still refuses every count but 1 | `run`, `WebpSink::new` | rustdoc of `TransformOptions::encoder_threads` and `ProcessingReport::encoder_threads`, matrix | `silent_drops::webp_encoder_thread_counts_above_two_are_capped_and_reported`; `webp_output_tests::webp_encoder_threads_above_one_report_two_and_keep_the_bytes` | C |
 
 ## Caught errors and fallbacks in the code
 
@@ -317,6 +318,17 @@ strict mode). Branch `v1/engine-options` implements them:
   refusal; a caller or script checks the report. The CLI's `report:` line
   ends with `discarded=none` when nothing was left out
   (`cli::tests::report_line_names_the_decoder_and_encoder_backends`).
+
+## Update: WebP encoder threads (2026-12-03)
+
+Until 2026-12-03 WebP output refused every `encoder_threads` value but one.
+Since then a count above one turns on libwebp's thread level (ADR-0030,
+amendment of that date, issue #232). Row Q10 records what that leaves
+without effect: a count above two. It is kept in class C on the grounds of
+Q4 and Q6: the report states the value that was used (2), the rustdoc and
+the supported matrix say why, and the encoded bytes are the same for every
+count. JPEG XL output is unchanged: its encoder is serial and refuses
+another count before decoding.
 
 ## Part 2: proposal (not implemented; the owner decides)
 

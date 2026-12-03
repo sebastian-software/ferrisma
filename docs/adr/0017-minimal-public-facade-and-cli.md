@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-05
-- **Last reviewed:** 2026-11-30
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** The "no public fluent API or CLI as initial prerequisites" clause of [ADR-0008](0008-initial-vertical-slice.md), for M1 only
 - **Partially superseded by:** [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), AVIF-only output result and feature gating
 - **Related:** [0008](0008-initial-vertical-slice.md), [0012](0012-codec-source-contract.md), [0016](0016-working-color-space-and-transform-boundaries.md), [M1 plan](../milestones/M1-complete-image-pipeline.md) work package 8
@@ -105,3 +105,4 @@ A first publication is decided; a consumer needs multiple outputs or streaming i
   before the next check. Batch results remain per image. The
   `processing_control` tests cover early cancellation, expiry, partial
   delivery, cancellation during finish, and batch behavior.
+- 2026-12-03 — `encoder_threads` is the most threads the encoder may run, and each built-in encoder uses what its original can (#232, [ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md), amendment of that date): AVIF takes the count; WebP, whose encoder has a switch and not a count, runs one more thread for any count above one and `ProcessingReport::encoder_threads` states 2 (WebP output refused every count but one before); JPEG XL output still requires one. The `--help` text says so beside `--encoder-threads=`.
