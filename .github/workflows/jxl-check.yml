@@ -155,6 +155,40 @@ jobs:
           -p ferrisma-libjxl --test thread_runners --test dispatch_scope
         cargo +"$nightly" test --target x86_64-unknown-linux-gnu -Z build-std \
           -p ferrisma-libjxl --features cpp-oracle-simd --test simd_threads
+  miri:
+    name: 'JXL: Miri (ubuntu-latest, unsafe-boundary subset)'
+    # Miri over the subset of libjxl-rs's tests that it runs cleanly and in a
+    # few minutes (issue #94, docs/fuzzing.md "JPEG XL port: Miri"): the
+    # thread runner's unit tests, the memory-manager-backed owners and
+    # frame buffers, the public decoder's state and API tests and the CMS
+    # tests, on the scalar dispatch path. The suites with open Miri findings
+    # (brotli_stream*, decoder_input) and the ones too slow under Miri
+    # (thread_runners) are not in it.
+    if: inputs.tier != 'deep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+      with:
+        oracle: 'false'
+    - name: Install Miri for the pinned nightly
+      run: |
+        nightly="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+        rustup component add --toolchain "$nightly" miri rust-src
+    - name: Run the Miri subset
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/target/miri
+        JXL_DECODER_TARGET: scalar
+      run: |
+        nightly="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+        cargo +"$nightly" miri test --locked -p ferrisma-libjxl --lib
+        cargo +"$nightly" miri test --locked -p ferrisma-libjxl \
+          --test brotli_bit_reader --test brotli_memory --test decoder_state --test decoder_api \
+          --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
+          --test external_image --test cms
   parity:
     name: 'JXL: Tests (${{ matrix.os }}, ${{ matrix.oracle }} oracle, ${{ matrix.tier }} ${{ matrix.shard }}/${{ matrix.shards
       }})'
@@ -528,6 +562,7 @@ jobs:
     - static
     - toolchain
     - tsan
+    - miri
     - parity
     - selection
     - capture
@@ -537,14 +572,14 @@ jobs:
     - name: Require every gate job to pass
       env:
         TIER: ${{ inputs.tier }}
-        STATIC: ${{ needs.static.result }} ${{ needs.toolchain.result }} ${{ needs.tsan.result }}
+        STATIC: ${{ needs.static.result }} ${{ needs.toolchain.result }} ${{ needs.tsan.result }} ${{ needs.miri.result }}
         RESULTS: ${{ needs.plan.result }} ${{ needs.parity.result }} ${{ needs.selection.result }} ${{ needs.capture.result
           }} ${{ needs.audit.result }}
       run: |
-        echo "Tier: $TIER; static checks, rust-version and TSan tests: $STATIC; plan, tests, selection, captures, audits: $RESULTS"
+        echo "Tier: $TIER; static checks, rust-version, TSan and Miri tests: $STATIC; plan, tests, selection, captures, audits: $RESULTS"
         case "$TIER" in
-          nightly) [ "$STATIC" = "success success success" ] || exit 1 ;;
-          deep) [ "$STATIC" = "skipped skipped skipped" ] || exit 1 ;;
+          nightly) [ "$STATIC" = "success success success success" ] || exit 1 ;;
+          deep) [ "$STATIC" = "skipped skipped skipped skipped" ] || exit 1 ;;
           *) exit 1 ;;
         esac
         for result in $RESULTS; do [ "$result" = success ] || exit 1; done
