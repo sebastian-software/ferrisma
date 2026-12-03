@@ -10,7 +10,8 @@ tools/oracle/probes. Each variant lands in build/oracle/<variant>/:
   probes/<wp>/<name>       probe executables
   oracle.json              compiler, flags, configuration defines and paths
 
---rust-lib also builds the Rust static library (cargo build --release) and
+--rust-lib also builds the Rust static library of the C ABI crate in abi/
+(ferrisma-libwebp-abi, ADR 0004; cargo rustc --release) and
 passes it to the build, so that the consumer builds of the packages
 (tools/oracle/probes/<wp>/oracle.cmake) link the unmodified upstream tools
 against it; WP12 adds dwebp and webpinfo as probes/wp12/dwebp and
@@ -43,6 +44,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "tools/oracle"
+# The crate in abi/ that exports the C ABI of the public headers (ADR 0004)
+# and the static library it builds; the library crate itself is Rust only.
+ABI_PACKAGE = "ferrisma-libwebp-abi"
+ABI_STATICLIB = "libwebp_abi.a"
 VARIANTS = {
     "release": {"build_type": "Release", "sanitizers": False},
     "asan-ubsan": {"build_type": "Release", "sanitizers": True},
@@ -129,7 +134,7 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def rust_staticlib(arch=None, simd=True):
-    """Build the Rust static library; return its path and native libraries.
+    """Build the C ABI crate's static library; return its path and native libraries.
 
     simd=False builds the scalar translation (--no-default-features) into the
     separate target directory target/libwebp-scalar, so that the consumer
@@ -141,8 +146,8 @@ def rust_staticlib(arch=None, simd=True):
     if not simd:
         target /= "libwebp-scalar"
         features = ["--no-default-features", "--target-dir", str(target)]
-    command = ["cargo", "--color", "never", "rustc", *cargo_target(arch), *features, "--release",
-               "--lib", "--", "--print", "native-static-libs"]
+    command = ["cargo", "--color", "never", "rustc", "-p", ABI_PACKAGE, *cargo_target(arch),
+               *features, "--release", "--lib", "--", "--print", "native-static-libs"]
     print("+ " + " ".join(command), flush=True)
     # CI may set CARGO_TERM_COLOR=always, which colors rustc's note; the
     # library list goes to the linker, so it must be plain text.
@@ -156,7 +161,7 @@ def rust_staticlib(arch=None, simd=True):
         raise SystemExit("cargo did not report the native libraries of the static library")
     if arch is not None:
         target /= CROSS_ARCHES[arch]["rust_target"]
-    library = target / "release/libwebp.a"
+    library = target / "release" / ABI_STATICLIB
     if not library.exists():
         raise SystemExit(f"{library} was not built")
     return {"path": str(library), "native_libs": native[-1].strip()}

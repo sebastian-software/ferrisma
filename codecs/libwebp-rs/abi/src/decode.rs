@@ -24,7 +24,7 @@
 //! # Memory
 //!
 //! - Decoded samples that C receives are in blocks of the platform `malloc`
-//!   ([`crate::abi::types`]): the simple API copies the translation's buffer into
+//!   ([`crate::types`]): the simple API copies the translation's buffer into
 //!   one, which C releases with `WebPFree()` or `free()`; a buffer whose memory
 //!   the library allocates (`private_memory`) receives one after the call that
 //!   allocated it, and `WebPFreeDecBuffer()` releases it. This module records the
@@ -93,9 +93,13 @@
 //! scalar build on 64-bit ARM, it is `NULL`, as in the reference
 //! configuration. The tools' `-noasm` stores `NULL`, which turns off every
 //! selection that consults the query; the NEON variants that upstream
-//! compiles in unconditionally stay selected. Rust callers cannot write this
-//! data symbol directly: safe functions select `NULL` or the built-in query,
-//! and a typed unsafe setter accepts custom callbacks.
+//! compiles in unconditionally stay selected. The library has a selection of
+//! its own (`webp::dsp::cpu`), which Rust programs set with safe functions;
+//! every exported function first brings it in line with this pointer
+//! ([`sync_cpu_query`]), so a change that C makes takes effect at the next
+//! call into the library. A function that C stores can only restrict the
+//! selection: the library reports a feature when that function and its own
+//! query both do (ADR 0004).
 
 use core::ffi::{c_int, c_void};
 use core::mem::ManuallyDrop;
@@ -105,18 +109,19 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use crate::abi::types::{malloc_copy, platform_free};
-use crate::dec::buffer_dec::{is_null_plane, webp_init_dec_buffer_internal};
-use crate::dec::idec_dec as idec;
-use crate::dec::vp8_dec::webp_get_decoder_version as rs_webp_get_decoder_version;
-use crate::dec::webp_dec as dec;
-use crate::dsp::cpu::CPUFeature;
-use crate::webp::decode::{
+use crate::types::{malloc_copy, platform_free};
+use webp::abi_internals as internals;
+use webp::dec::buffer_dec::{is_null_plane, webp_init_dec_buffer_internal};
+use webp::dec::idec_dec as idec;
+use webp::dec::vp8_dec::webp_get_decoder_version as rs_webp_get_decoder_version;
+use webp::dec::webp_dec as dec;
+use webp::dsp::cpu::CPUFeature;
+use webp::webp::decode::{
     VP8StatusCode, WEBP_CSP_MODE, WebPBitstreamFeatures, WebPDecBuffer as RsDecBuffer,
     WebPDecBufferPlanes, WebPDecoderConfig as RsDecoderConfig, WebPDecoderOptions,
     WebPRGBABuffer as RsRGBABuffer, WebPYUVABuffer as RsYUVABuffer, webp_is_rgb_mode,
 };
-use crate::webp::types::{PlaneOffset, PlaneStorage};
+use webp::webp::types::{PlaneOffset, PlaneStorage};
 
 //------------------------------------------------------------------------------
 // Mirrors of the structs with pointers
@@ -624,22 +629,24 @@ unsafe fn set<T>(ptr: *mut T, value: T) {
 #[unsafe(export_name = "WebPGetDecoderVersion")]
 #[must_use]
 pub extern "C" fn webp_get_decoder_version() -> c_int {
+    sync_cpu_query();
     rs_webp_get_decoder_version()
 }
 
 /// `VP8GetCPUInfo` as C calls it (C: `x86CPUInfo`).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 extern "C" fn x86_cpu_info(feature: CPUFeature) -> c_int {
-    c_int::from(crate::dsp::cpu::vp8_get_cpu_info(feature))
+    c_int::from(webp::dsp::cpu::vp8_get_cpu_info(feature))
 }
 
 // upstream: src/dsp/cpu.c VP8GetCPUInfo
 /// The CPU query that `src/dsp/cpu.h` declares as a function pointer, which the
 /// upstream tools set to `NULL` for `-noasm` (ADR 0004, data symbols). It points
 /// at the translation's query on x86, and is `NULL` elsewhere, as in the
-/// reference configuration. Dispatch reads it through ADR 0008's feature cache.
-/// Exported here because `dwebp` assigns it. Rust callers use the setters
-/// below; exposing the atomic would let safe code install an invalid address.
+/// reference configuration. Exported here because `dwebp` assigns it. The
+/// library does not read it: [`sync_cpu_query`] carries its value into the
+/// library's own selection at the start of every exported function. The
+/// static is private, so that only C writes it.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[unsafe(export_name = "VP8GetCPUInfo")]
 static VP8_GET_CPU_INFO: AtomicPtr<c_void> = AtomicPtr::new(x86_cpu_info as *mut c_void);
@@ -647,7 +654,7 @@ static VP8_GET_CPU_INFO: AtomicPtr<c_void> = AtomicPtr::new(x86_cpu_info as *mut
 /// `VP8GetCPUInfo` as C calls it in the NEON build (C: `armCPUInfo`).
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 extern "C" fn arm_cpu_info(feature: CPUFeature) -> c_int {
-    c_int::from(crate::dsp::cpu::vp8_get_cpu_info(feature))
+    c_int::from(webp::dsp::cpu::vp8_get_cpu_info(feature))
 }
 
 // upstream: src/dsp/cpu.c VP8GetCPUInfo
@@ -669,24 +676,8 @@ static VP8_GET_CPU_INFO: AtomicPtr<c_void> = AtomicPtr::new(arm_cpu_info as *mut
 #[unsafe(export_name = "VP8GetCPUInfo")]
 static VP8_GET_CPU_INFO: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
-/// Disables the CPU query, as the C tools' `-noasm` option does.
-///
-/// This changes process-wide dispatch selection. Concurrent dispatch remains
-/// memory-safe when every installed callback meets its safety contract, but
-/// coordinate changes with codec use when a particular mode must apply to a
-/// complete operation.
-pub fn disable_cpu_query() {
-    VP8_GET_CPU_INFO.store(ptr::null_mut(), Ordering::Release);
-}
-
-/// Restores the built-in query for this build and target. On targets without
-/// a built-in query, this selects the same `NULL` state as [`disable_cpu_query`].
-///
-/// This changes process-wide dispatch selection. Concurrent dispatch remains
-/// memory-safe when every installed callback meets its safety contract, but
-/// coordinate changes with codec use when a particular mode must apply to a
-/// complete operation.
-pub fn use_builtin_cpu_query() {
+/// The value of `VP8GetCPUInfo` that this build and target start with.
+fn builtin_cpu_query() -> *mut c_void {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     let pointer = x86_cpu_info as *mut c_void;
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]
@@ -697,94 +688,68 @@ pub fn use_builtin_cpu_query() {
         all(feature = "simd", target_arch = "aarch64")
     )))]
     let pointer = ptr::null_mut();
-    VP8_GET_CPU_INFO.store(pointer, Ordering::Release);
+    pointer
 }
 
-/// Whether the C ABI's CPU query pointer is non-null.
-#[must_use]
-pub fn cpu_query_is_installed() -> bool {
-    !VP8_GET_CPU_INFO.load(Ordering::Acquire).is_null()
-}
+/// The value of `VP8GetCPUInfo` that the library's selection was last set
+/// from. Before the first call it is the address 1, which is neither `NULL`
+/// nor a function's, so the first call applies whatever the pointer holds.
+static APPLIED_CPU_QUERY: AtomicPtr<c_void> = AtomicPtr::new(ptr::without_provenance_mut(1));
 
-/// Installs a typed CPU query in the exported `VP8GetCPUInfo` pointer.
-///
-/// # Safety
-///
-/// `query` must remain callable for as long as it can be observed, including
-/// calls already in progress when it is replaced. It must return nonzero only
-/// for features supported by the running CPU and OS; a false positive can run
-/// unsupported SIMD instructions. The callback must be safe to invoke
-/// concurrently from codec threads. Coordinate changes to this process-wide
-/// query with codec use and other query changes, including C callers, if a
-/// particular mode must apply to a complete operation. Mixing truthful feature
-/// sets is memory-safe but can change dispatch results.
-///
-/// ```compile_fail
-/// use webp::abi::decode::set_cpu_query_callback;
-/// use webp::dsp::cpu::CPUFeature;
-/// extern "C" fn query(_: CPUFeature) -> i32 { 0 }
-/// set_cpu_query_callback(query); // A custom callback requires unsafe.
-/// ```
-///
-/// ```compile_fail
-/// use webp::abi::decode::VP8_GET_CPU_INFO;
-/// let _ = VP8_GET_CPU_INFO; // The raw C symbol is private to this module.
-/// ```
-pub unsafe fn set_cpu_query_callback(query: extern "C" fn(CPUFeature) -> c_int) {
-    VP8_GET_CPU_INFO.store(query as *mut c_void, Ordering::Release);
-}
+/// Serializes [`apply_cpu_query`], so that the library's selection and
+/// [`APPLIED_CPU_QUERY`] change together.
+static APPLYING_CPU_QUERY: Mutex<()> = Mutex::new(());
 
-/// A token of the current `VP8GetCPUInfo` pointer for the dispatch cache of
-/// `crate::dsp::cpu::features` (ADR 0008): 0 for `NULL` (`-noasm`), 1 for the
-/// translation's own query, and a fold of the address of a query that the
-/// caller installed, with its low bits set apart from the two fixed tokens.
-/// Inlined into the dispatch functions' cache test.
+/// Brings the library's CPU-query selection (`webp::dsp::cpu`) in line with
+/// the `VP8GetCPUInfo` pointer (ADR 0004, data symbols). Every exported
+/// function calls this first, so a pointer that C changed, before `main` or
+/// between two calls, takes effect at the next call into the library: where
+/// C's `WEBP_DSP_INIT` re-runs an `Init` function for a changed pointer. The
+/// test `every_exported_function_syncs_the_cpu_query` checks the rule.
 #[inline]
-pub(crate) fn cpu_query_token() -> u32 {
-    let pointer = VP8_GET_CPU_INFO.load(Ordering::Acquire);
-    if pointer.is_null() {
-        return 0;
+pub(crate) fn sync_cpu_query() {
+    if VP8_GET_CPU_INFO.load(Ordering::Acquire) != APPLIED_CPU_QUERY.load(Ordering::Acquire) {
+        apply_cpu_query();
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if pointer == x86_cpu_info as *mut c_void {
-        return 1;
-    }
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    if pointer == arm_cpu_info as *mut c_void {
-        return 1;
-    }
-    let address = u64::try_from(pointer.addr()).unwrap_or(u64::MAX);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a 32-bit fold of the address"
-    )]
-    let fold = (address ^ (address >> 32)) as u32;
-    (fold & !0b11) | 0b10
 }
 
-/// Answers `VP8GetCPUInfo(feature)` as C's `Init` functions call it (ADR
-/// 0008): `None` for a `NULL` pointer, the translation's own query for its own
-/// address, and the caller's function otherwise.
-pub(crate) fn cpu_feature_query(feature: CPUFeature) -> Option<bool> {
+/// Sets the library's selection from the pointer: disabled for `NULL`
+/// (`-noasm`), the built-in query for the translation's own function, and a
+/// restricting query for a function that the caller stored.
+#[cold]
+#[inline(never)]
+fn apply_cpu_query() {
+    let _guard = APPLYING_CPU_QUERY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let pointer = VP8_GET_CPU_INFO.load(Ordering::Acquire);
     if pointer.is_null() {
-        return None;
+        webp::dsp::cpu::disable_cpu_query();
+    } else if pointer == builtin_cpu_query() {
+        webp::dsp::cpu::use_builtin_cpu_query();
+    } else {
+        webp::dsp::cpu::restrict_cpu_query(caller_cpu_query);
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if pointer == x86_cpu_info as *mut c_void {
-        return Some(crate::dsp::cpu::vp8_get_cpu_info(feature));
+    APPLIED_CPU_QUERY.store(pointer, Ordering::Release);
+}
+
+/// Answers `VP8GetCPUInfo(feature)` with the function that the pointer holds
+/// when the library recomputes its feature record: `false` for `NULL`. The
+/// library reports a feature only if its own query reports it too
+/// (`webp::dsp::cpu::restrict_cpu_query`), so a caller's function can turn
+/// SIMD variants off but cannot select one that the running CPU lacks.
+fn caller_cpu_query(feature: CPUFeature) -> bool {
+    let pointer = VP8_GET_CPU_INFO.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return false;
     }
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    if pointer == arm_cpu_info as *mut c_void {
-        return Some(crate::dsp::cpu::vp8_get_cpu_info(feature));
-    }
-    // SAFETY: Rust can install a custom pointer only through the unsafe typed
-    // setter, whose contract requires a callable callback. C writes to the
-    // exported symbol carry the same C-side contract. `feature` has the C
-    // `CPUFeature` representation and the callback returns `int`.
+    // SAFETY: only C writes the exported symbol (the Rust static is private
+    // to this module and no Rust code stores to it), under `cpu.h`'s contract
+    // that the value is `NULL` or a callable `VP8CPUInfo`. `feature` has the
+    // C `CPUFeature` representation and the function returns `int`.
     let query =
         unsafe { core::mem::transmute::<*mut c_void, extern "C" fn(CPUFeature) -> c_int>(pointer) };
-    Some(query(feature) != 0)
+    query(feature) != 0
 }
 
 //------------------------------------------------------------------------------
@@ -804,6 +769,7 @@ pub unsafe extern "C" fn webp_get_info(
     width: *mut c_int,
     height: *mut c_int,
 ) -> c_int {
+    sync_cpu_query();
     if data.is_null() {
         return 0; // C: GetFeatures returns VP8_STATUS_INVALID_PARAM.
     }
@@ -860,6 +826,7 @@ pub unsafe extern "C" fn webp_decode_rgba(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { simple(data, data_size, width, height, dec::webp_decode_rgba) }
 }
@@ -877,6 +844,7 @@ pub unsafe extern "C" fn webp_decode_argb(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { simple(data, data_size, width, height, dec::webp_decode_argb) }
 }
@@ -894,6 +862,7 @@ pub unsafe extern "C" fn webp_decode_bgra(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { simple(data, data_size, width, height, dec::webp_decode_bgra) }
 }
@@ -911,6 +880,7 @@ pub unsafe extern "C" fn webp_decode_rgb(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { simple(data, data_size, width, height, dec::webp_decode_rgb) }
 }
@@ -928,6 +898,7 @@ pub unsafe extern "C" fn webp_decode_bgr(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { simple(data, data_size, width, height, dec::webp_decode_bgr) }
 }
@@ -951,6 +922,7 @@ pub unsafe extern "C" fn webp_decode_yuv(
     stride: *mut c_int,
     uv_stride: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // data, width and height are checked by Decode().
     if u.is_null() || v.is_null() || stride.is_null() || uv_stride.is_null() || data.is_null() {
         return ptr::null_mut();
@@ -1039,6 +1011,7 @@ pub unsafe extern "C" fn webp_decode_rgba_into(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         into_rgb(
@@ -1066,6 +1039,7 @@ pub unsafe extern "C" fn webp_decode_argb_into(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         into_rgb(
@@ -1093,6 +1067,7 @@ pub unsafe extern "C" fn webp_decode_bgra_into(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         into_rgb(
@@ -1120,6 +1095,7 @@ pub unsafe extern "C" fn webp_decode_rgb_into(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         into_rgb(
@@ -1147,6 +1123,7 @@ pub unsafe extern "C" fn webp_decode_bgr_into(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         into_rgb(
@@ -1191,6 +1168,7 @@ pub unsafe extern "C" fn webp_decode_yuv_into(
     v_size: usize,
     v_stride: c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // C: a NULL luma fails at once; NULL chroma fails the buffer check before
     // anything is written.
     if luma.is_null() || u.is_null() || v.is_null() || data.is_null() {
@@ -1243,6 +1221,7 @@ pub unsafe extern "C" fn webp_init_dec_buffer_internal_c(
     buffer: *mut WebPDecBuffer,
     version: c_int,
 ) -> c_int {
+    sync_cpu_query();
     let mut rust = RsDecBuffer::default();
     if !webp_init_dec_buffer_internal(&mut rust, version) || buffer.is_null() {
         return 0; // version mismatch, or NULL
@@ -1263,6 +1242,7 @@ pub unsafe extern "C" fn webp_init_dec_buffer_internal_c(
 /// null or a block of this library.
 #[unsafe(export_name = "WebPFreeDecBuffer")]
 pub unsafe extern "C" fn webp_free_dec_buffer(buffer: *mut WebPDecBuffer) {
+    sync_cpu_query();
     // SAFETY: null or a valid buffer (caller's contract).
     let Some(buffer) = (unsafe { buffer.as_mut() }) else {
         return;
@@ -1292,6 +1272,7 @@ pub unsafe extern "C" fn webp_get_features_internal(
     features: *mut WebPBitstreamFeatures,
     version: c_int,
 ) -> VP8StatusCode {
+    sync_cpu_query();
     // SAFETY: null or a valid, exclusive features structure.
     let Some(features) = (unsafe { features.as_mut() }) else {
         return VP8StatusCode::VP8_STATUS_INVALID_PARAM;
@@ -1321,6 +1302,7 @@ pub unsafe extern "C" fn webp_init_decoder_config_internal(
     config: *mut WebPDecoderConfig,
     version: c_int,
 ) -> c_int {
+    sync_cpu_query();
     let mut rust = RsDecoderConfig::default();
     if !dec::webp_init_decoder_config_internal(&mut rust, version) || config.is_null() {
         return 0;
@@ -1353,6 +1335,7 @@ fn config_without_memory(config: &WebPDecoderConfig) -> RsDecoderConfig<'static>
 #[unsafe(export_name = "WebPValidateDecoderConfig")]
 #[must_use]
 pub unsafe extern "C" fn webp_validate_decoder_config(config: *const WebPDecoderConfig) -> c_int {
+    sync_cpu_query();
     // SAFETY: null or a valid configuration.
     let Some(config) = (unsafe { config.as_ref() }) else {
         return 0;
@@ -1375,6 +1358,7 @@ pub unsafe extern "C" fn webp_decode(
     data_size: usize,
     config: *mut WebPDecoderConfig,
 ) -> VP8StatusCode {
+    sync_cpu_query();
     // SAFETY: null or a valid, exclusive configuration.
     let Some(config) = (unsafe { config.as_mut() }) else {
         return VP8StatusCode::VP8_STATUS_INVALID_PARAM;
@@ -1562,9 +1546,10 @@ impl WebPIDecoder {
     /// The lent memory is valid and nothing else accesses it until
     /// [`Self::detach`].
     unsafe fn attach(&mut self) {
+        let own = internals::idec_own_output_mut(&mut self.idec);
         // SAFETY: the caller's guarantee; each buffer's regions are disjoint.
-        unsafe { lend(self.idec.own_output_mut(), &self.own_lent) };
-        if let Some(caller) = self.idec.caller_output_mut() {
+        unsafe { lend(own, &self.own_lent) };
+        if let Some(caller) = internals::idec_caller_output_mut(&mut self.idec) {
             // SAFETY: as above.
             unsafe { lend(caller, &self.user_lent) };
         }
@@ -1572,8 +1557,8 @@ impl WebPIDecoder {
 
     /// Ends the loan of the output memory.
     fn detach(&mut self) {
-        take_back(self.idec.own_output_mut());
-        if let Some(caller) = self.idec.caller_output_mut() {
+        take_back(internals::idec_own_output_mut(&mut self.idec));
+        if let Some(caller) = internals::idec_caller_output_mut(&mut self.idec) {
             take_back(caller);
         }
     }
@@ -1588,7 +1573,7 @@ impl WebPIDecoder {
         let user = self.user;
         // The decoder's own buffer.
         {
-            let own = self.idec.own_output_mut();
+            let own = internals::idec_own_output_mut(&mut self.idec);
             let block = move_samples(own, &mut self.own_lent, ptr::null_mut());
             if !block.is_null() {
                 library_blocks().remove(&(block as usize));
@@ -1608,7 +1593,7 @@ impl WebPIDecoder {
             let _ = unsafe { buffer_to_c(&mut self.own, own, &memory, false) };
         }
         // The caller's buffer.
-        if let Some(caller) = self.idec.caller_output_mut() {
+        if let Some(caller) = internals::idec_caller_output_mut(&mut self.idec) {
             // SAFETY: the caller's live buffer.
             let view = unsafe { &mut *user };
             let block = move_samples(caller, &mut self.user_lent, view.private_memory);
@@ -1676,6 +1661,7 @@ fn rows_pointer(decoder: &WebPIDecoder, rows: idec::PlaneRows<'_>) -> *mut u8 {
 pub unsafe extern "C" fn webp_i_new_decoder(
     output_buffer: *mut WebPDecBuffer,
 ) -> *mut WebPIDecoder {
+    sync_cpu_query();
     if output_buffer.is_null() {
         let Some(idec) = idec::webp_i_new_decoder(None) else {
             return ptr::null_mut();
@@ -1730,6 +1716,7 @@ pub unsafe extern "C" fn webp_i_decode(
     data_size: usize,
     config: *mut WebPDecoderConfig,
 ) -> *mut WebPIDecoder {
+    sync_cpu_query();
     // C: data != NULL && data_size > 0 parses the features.
     let data: &[u8] = if data.is_null() {
         &[]
@@ -1797,6 +1784,7 @@ pub unsafe extern "C" fn webp_i_new_rgb(
     output_buffer_size: usize,
     output_stride: c_int,
 ) -> *mut WebPIDecoder {
+    sync_cpu_query();
     if !output_buffer.is_null() && output_stride < 0 {
         return ptr::null_mut();
     }
@@ -1846,6 +1834,7 @@ pub unsafe extern "C" fn webp_i_new_yuva(
     a_size: usize,
     a_stride: c_int,
 ) -> *mut WebPIDecoder {
+    sync_cpu_query();
     if luma.is_null() {
         // C ignores the other arguments.
         let Some(idec) = idec::webp_i_new_yuva(None, 0, None, 0, None, 0, None, 0) else {
@@ -1921,6 +1910,7 @@ pub unsafe extern "C" fn webp_i_new_yuv(
     v_size: usize,
     v_stride: c_int,
 ) -> *mut WebPIDecoder {
+    sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         webp_i_new_yuva(
@@ -1949,6 +1939,7 @@ pub unsafe extern "C" fn webp_i_new_yuv(
 /// `idec` is null or a decoder of this library that is not used again.
 #[unsafe(export_name = "WebPIDelete")]
 pub unsafe extern "C" fn webp_i_delete(idec: *mut WebPIDecoder) {
+    sync_cpu_query();
     if idec.is_null() {
         return;
     }
@@ -1984,6 +1975,7 @@ pub unsafe extern "C" fn webp_i_append(
     data: *const u8,
     data_size: usize,
 ) -> VP8StatusCode {
+    sync_cpu_query();
     // SAFETY: null or a live decoder.
     let Some(decoder) = (unsafe { idec.as_mut() }) else {
         return VP8StatusCode::VP8_STATUS_INVALID_PARAM;
@@ -2009,6 +2001,7 @@ pub unsafe extern "C" fn webp_i_update(
     data: *const u8,
     data_size: usize,
 ) -> VP8StatusCode {
+    sync_cpu_query();
     // SAFETY: null or a live decoder.
     let Some(decoder) = (unsafe { idec.as_mut() }) else {
         return VP8StatusCode::VP8_STATUS_INVALID_PARAM;
@@ -2037,6 +2030,7 @@ pub unsafe extern "C" fn webp_i_dec_get_rgb(
     height: *mut c_int,
     stride: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: null or a live decoder; C takes a const pointer and changes
     // nothing, and this function only lends and takes back the memory.
     let Some(decoder) = (unsafe { idec.cast_mut().as_mut() }) else {
@@ -2077,6 +2071,7 @@ pub unsafe extern "C" fn webp_i_dec_get_yuva(
     uv_stride: *mut c_int,
     a_stride: *mut c_int,
 ) -> *mut u8 {
+    sync_cpu_query();
     // SAFETY: see `webp_i_dec_get_rgb`.
     let Some(decoder) = (unsafe { idec.cast_mut().as_mut() }) else {
         return ptr::null_mut();
@@ -2143,6 +2138,7 @@ pub unsafe extern "C" fn webp_i_decoded_area(
     width: *mut c_int,
     height: *mut c_int,
 ) -> *const WebPDecBuffer {
+    sync_cpu_query();
     // SAFETY: null or writable output parameters (caller's contract).
     let left = unsafe { out(left) };
     // SAFETY: as above.
@@ -2165,13 +2161,15 @@ pub unsafe extern "C" fn webp_i_decoded_area(
     decoder.detach();
     if !area {
         ptr::null()
-    } else if decoder.idec.has_user_output() && decoder.idec.was_slow() {
+    } else if internals::idec_has_user_output(&decoder.idec)
+        && internals::idec_was_slow(&decoder.idec)
+    {
         // C: after the slow copy, `*output = *idec->final_output`: the
         // decoder's own buffer holds a copy of the caller's structure.
         // SAFETY: the caller's live buffer, read as plain data.
         decoder.own = unsafe { ptr::read(decoder.user) };
         &raw const decoder.own
-    } else if decoder.idec.has_user_output() {
+    } else if internals::idec_has_user_output(&decoder.idec) {
         decoder.user
     } else {
         &raw const decoder.own

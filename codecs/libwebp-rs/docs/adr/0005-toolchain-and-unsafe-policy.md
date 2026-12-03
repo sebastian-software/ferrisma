@@ -1,8 +1,8 @@
-# Build on stable Rust 1.95 with unsafe code denied outside the C ABI
+# Build on stable Rust 1.95 with unsafe code denied outside the SIMD modules
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-11-10
+- Updated: 2026-12-03
 
 ## Context
 
@@ -17,10 +17,18 @@ Rust (as `image-webp` shows), so libwebp-rs can be stricter.
   (compatibility requirement; development placement is amended below). CI compiles
   and tests on 1.95 in a separate job. Raise the minimum deliberately, in its
   own change.
-- `src/lib.rs` declares `#![deny(unsafe_code)]`. The only exception is
-  `#[allow(unsafe_code, reason = ...)]` on `pub mod abi`
-  ([ADR 0004](0004-c-abi-boundary.md)). The crate cannot use `forbid`, as
-  Ferrisma's port plan proposed, because `forbid` cannot be relaxed for the ABI module.
+- `src/lib.rs` declares `#![deny(unsafe_code)]`. The only exceptions are the
+  `#[allow(unsafe_code, reason = ...)]` lines on the SIMD modules of
+  [ADR 0008](0008-simd-modules.md), which `tools/units.py` generates and
+  checks; it also fails if `src/lib.rs` allows `unsafe` code. The crate cannot
+  use `forbid`, as Ferrisma's port plan proposed, because `forbid` cannot be
+  relaxed for those modules. The C ABI of the public headers needs `unsafe`
+  throughout; since 2026-12-03 it is the separate crate `abi/`
+  ([ADR 0004](0004-c-abi-boundary.md)), which the library does not depend on
+  and which denies `unsafe_op_in_unsafe_fn`,
+  `clippy::undocumented_unsafe_blocks` and
+  `clippy::multiple_unsafe_ops_per_block` instead. Until then the ABI was the
+  library's module `src/abi`, the one other exception.
 - Relaxing the policy for any other module needs a new ADR that names the
   modules, the operations and the local safety arguments. The wave 4 SIMD
   packages (WP18 to WP20) need such an ADR before they start: `std::arch`
@@ -54,7 +62,8 @@ Rust (as `image-webp` shows), so libwebp-rs can be stricter.
 ## Consequences
 
 The library builds with `cargo +stable build` and contains no
-`unsafe` outside the ABI module and the SIMD modules of ADR 0008. Fuzzing needs
+`unsafe` outside the SIMD modules of ADR 0008; a Rust program that depends on
+it compiles no C boundary code. Fuzzing needs
 nightly and `libfuzzer-sys`, but only in the separate `fuzz/` crate. Some C
 constructs need an `#[expect]` line; the pedantic lints still catch untranslated
 mistakes elsewhere.
@@ -73,3 +82,14 @@ original compiler compatibility promises and independent reference comparisons
 remain; handwritten ports explicitly use stable Clippy and their MSRV jobs.
 Shared profiles retain the numeric and unwinding requirements of each port.
 Active workflows now live at the Ferrisma repository root.
+
+## C ABI crate amendment, 2026-12-03
+
+The C ABI moved out of the library into the workspace crate `abi/`
+(`ferrisma-libwebp-abi`, [ADR 0004](0004-c-abi-boundary.md), issue #85). The
+library's `crate-type` no longer names `staticlib` and `cdylib`, `src/lib.rs`
+has no `unsafe` allowance of its own, and the CPU-query selection that the
+dispatch reads is safe code in `src/dsp/cpu.rs`. The ABI crate shares this
+record's toolchain rules: `rust-version = "1.95"`, edition 2024, no
+dependencies besides the library, and `tools/check.py` formats, lints and
+tests it with the library, at `rust-version` too.

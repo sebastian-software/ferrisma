@@ -12,6 +12,9 @@ members = [
     "tools/xtask",
     "codecs/libjpeg-turbo-rs",
     "codecs/libwebp-rs",
+    # The C ABI for the WebP port's upstream test harnesses (port ADR 0004):
+    # never a dependency of the engine or of a published package.
+    "codecs/libwebp-rs/abi",
     "codecs/libjxl-rs",
     "codecs/libavif-rs",
     "codecs/libavif-rs/crates/aom",

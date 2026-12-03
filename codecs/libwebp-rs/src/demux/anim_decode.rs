@@ -812,6 +812,7 @@ pub fn webp_anim_decoder_delete(dec: WebPAnimDecoder<'_>) {
     drop(dec);
 }
 
+#[cfg(feature = "abi-internals")]
 impl WebPAnimDecoder<'_> {
     /// The current canvas, mutably, for the C ABI, which hands C its pointer
     /// after a successful `webp_anim_decoder_get_next` (C: `dec->curr_frame`).

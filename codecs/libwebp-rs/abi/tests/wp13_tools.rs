@@ -44,7 +44,7 @@
 //!    encoder matrix reads `grid.pam` and `peak.pam`, the pictures of
 //!    `grid.png` and `peak.png`.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::path::{Path, PathBuf};

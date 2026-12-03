@@ -17,7 +17,7 @@ test_cwebp.sh encodes each input file with cwebp and with cwebp -noasm and
 compares the two outputs; it ships no reference checksums. The inputs are the
 test-data files that the oracle's cwebp reads (the WebP vectors, PAM, PGM and
 PPM, and PNG or TIFF when the build found libpng or libtiff), in three option
-sets (CWEBP_OPTION_SETS), the same that tests/wp13_tools.rs runs with the
+sets (CWEBP_OPTION_SETS), the same that abi/tests/wp13_tools.rs runs with the
 Rust-linked cwebp.
 
 --diagnose-post-v1.6.0 also compares the oracle with test-data 06ddd96, whose

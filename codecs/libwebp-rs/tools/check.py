@@ -15,7 +15,12 @@ consumer builds against the Rust static library), checks that the declared
 package dependencies cover the oracle's cross-unit references
 (tools/unit_dependencies.py --check), sets LIBWEBP_ORACLE_DIR and enables the
 `oracle` feature, so that differential tests fail instead of skipping when
-they cannot run. The crate's features follow the variant:
+they cannot run. The checks cover both packages of the port: the library
+(ferrisma-libwebp) and the C ABI crate in abi/ (ferrisma-libwebp-abi, ADR
+0004), whose static library the consumer builds link and whose tests compare
+them with the oracle. Each `cargo test` run selects one package, so the
+library is tested as it ships, without the `abi-internals` feature that the
+C ABI crate enables. The features of both follow the variant:
 
   release, asan-ubsan, debug   --no-default-features: the scalar translation
   release-simd                 the default `simd` feature, once per SIMD mode
@@ -63,6 +68,10 @@ import units  # noqa: E402
 import verify_upstream  # noqa: E402
 
 CARGO = ["--locked", "--offline"]
+# The library and the C ABI crate in abi/ (ADR 0004). Formatting, Clippy and
+# the rust-version check take both at once; the tests run per package.
+PACKAGES = ["ferrisma-libwebp", build_oracle.ABI_PACKAGE]
+SELECT = [argument for package in PACKAGES for argument in ("-p", package)]
 PROFILES = [[], ["--release"], ["--profile", "checked"]]
 # The SIMD modes of each architecture: the values of LIBWEBP_SIMD_LEVEL that
 # the release-simd variant is compared in (ADR 0008).
@@ -131,11 +140,11 @@ def check_static(msrv, arch=None):
     check_docs()
     target = build_oracle.cargo_target(arch)
     run(sys.executable, "-I", ROOT / "tools/partition_test.py")
-    run("cargo", "fmt", "-p", "ferrisma-libwebp", "--", "--check")
-    run("cargo", f"+{lint_toolchain()}", "clippy", *CARGO, *target, "--all-targets", "--all-features", "--", "-D",
-        "warnings")
+    run("cargo", "fmt", *SELECT, "--", "--check")
+    run("cargo", f"+{lint_toolchain()}", "clippy", *CARGO, *SELECT, *target, "--all-targets", "--all-features",
+        "--", "-D", "warnings")
     if msrv:
-        run("cargo", f"+{rust_version()}", "check", *CARGO, *target, "--all-targets",
+        run("cargo", f"+{rust_version()}", "check", *CARGO, *SELECT, *target, "--all-targets",
             "--all-features")
 
 
@@ -182,11 +191,13 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
     for description, features, run_env in runs:
         print(f"+ Gate run: {description}", flush=True)
         for profile in PROFILES:
-            if shard is None:
-                run("cargo", "test", *CARGO, *target, *profile, *features, env=run_env)
-            else:
-                label = f"{description}, {' '.join(profile) or 'dev profile'}"
-                problems += shard.test(label, [*CARGO, *target, *profile, *features], run_env)
+            for package in PACKAGES:
+                arguments = [*CARGO, "-p", package, *target, *profile, *features]
+                if shard is None:
+                    run("cargo", "test", *arguments, env=run_env)
+                else:
+                    label = f"{description}, {' '.join(profile) or 'dev profile'}, {package}"
+                    problems += shard.test(label, arguments, run_env)
     if shard is not None:
         shard.check_heavy()
         if problems:
@@ -194,8 +205,9 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
     if msrv:
         toolchain = f"+{rust_version()}"
         _, features, run_env = runs[0]
-        run("cargo", toolchain, "build", *CARGO, *target, "--all-targets", *features)
-        run("cargo", toolchain, "test", *CARGO, *target, *features, env=run_env)
+        for package in PACKAGES:
+            run("cargo", toolchain, "build", *CARGO, "-p", package, *target, "--all-targets", *features)
+            run("cargo", toolchain, "test", *CARGO, "-p", package, *target, *features, env=run_env)
 
 
 def partition_argument(value):

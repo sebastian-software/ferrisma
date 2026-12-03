@@ -1,6 +1,6 @@
 // WP12 probe: size, alignment and field offsets of the decode.h structs with
-// pointers, which src/abi/decode.rs mirrors with repr(C) (ADR 0004). Prints
-// one line per struct and member; tests/wp12_abi_layout.rs compares them with
+// pointers, which abi/src/decode.rs mirrors with repr(C) (ADR 0004). Prints
+// one line per struct and member; abi/tests/wp12_abi_layout.rs compares them with
 // the Rust mirrors.
 
 #include <stddef.h>

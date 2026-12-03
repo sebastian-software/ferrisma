@@ -23,7 +23,7 @@
 //!
 //! `WebPConfig` and `WebPAuxStats` have no pointers, so the C ABI uses the
 //! `repr(C)` structs of `src/webp/encode.rs`; `WebPPicture` and
-//! `WebPMemoryWriter` have `repr(C)` mirrors here. `tests/wp13_abi_layout.rs`
+//! `WebPMemoryWriter` have `repr(C)` mirrors here. `abi/tests/wp13_abi_layout.rs`
 //! compares every mirror and shared struct with the C compiler's layout.
 //!
 //! # Pictures
@@ -149,7 +149,7 @@
 //!    negative stride over more than one row (Rust cannot lend memory before
 //!    the pointer), planes that a writing call would write and that overlap,
 //!    and such an ARGB plane when it is not aligned for `uint32_t`: Rust cannot
-//!    lend those slices (as `src/abi/decode.rs` does,
+//!    lend those slices (as `abi/src/decode.rs` does,
 //!    `# Deviations from upstream`, item 2). Planes that the call does not
 //!    touch are never checked (the unselected storage, any plane for
 //!    `WebPPictureView`, the luma and chroma planes for
@@ -196,7 +196,7 @@
 //! # Use by the mux ABI
 //!
 //! `Mode`, `with_picture` and `progress_closure` are crate-visible for
-//! `src/abi/mux.rs`:
+//! `abi/src/mux.rs`:
 //!
 //! 1. `WebPAnimEncoderAdd` converts the caller's frame for one call exactly as
 //!    `WebPEncode` does: the ARGB plane (or, without `use_argb`, the YUVA
@@ -205,7 +205,7 @@
 //!    block), and the frame's C progress hook is wrapped as a closure.
 //! 2. `with_picture` is the function around `picture_to_rust` and
 //!    `picture_to_c` that every encode ABI entry point uses, so
-//!    `src/abi/mux.rs` needs nothing else; `picture_to_rust`, `picture_to_c`,
+//!    `abi/src/mux.rs` needs nothing else; `picture_to_rust`, `picture_to_c`,
 //!    `Converted`, `Refused` and `set_error` stay private.
 
 use core::ffi::{c_int, c_void};
@@ -216,21 +216,21 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::abi::types::{malloc_copy, platform_free, platform_malloc};
-use crate::enc::config_enc as config_rs;
-use crate::enc::picture_csp_enc as csp;
-use crate::enc::picture_enc as picture_rs;
-use crate::enc::picture_psnr_enc as psnr;
-use crate::enc::picture_rescale_enc as rescale;
-use crate::enc::picture_tools_enc as tools;
-use crate::enc::webp_enc as enc;
-use crate::utils::utils::WEBP_ALIGN_CST;
-use crate::webp::encode::{
+use crate::types::{malloc_copy, platform_free, platform_malloc};
+use webp::enc::config_enc as config_rs;
+use webp::enc::picture_csp_enc as csp;
+use webp::enc::picture_enc as picture_rs;
+use webp::enc::picture_psnr_enc as psnr;
+use webp::enc::picture_rescale_enc as rescale;
+use webp::enc::picture_tools_enc as tools;
+use webp::enc::webp_enc as enc;
+use webp::utils::utils::WEBP_ALIGN_CST;
+use webp::webp::encode::{
     WEBP_ENCODER_ABI_VERSION, WEBP_MAX_DIMENSION, WebPAuxStats, WebPConfig, WebPEncCSP,
     WebPEncodingError, WebPMemoryWriter as RsMemoryWriter, WebPPicture as RsPicture, WebPPreset,
     WebPProgressHook as RsProgressHook, WebPWriterFunction as RsWriterFunction, webp_config_preset,
 };
-use crate::webp::types::{PlaneOffset, PlaneStorage, webp_abi_is_incompatible};
+use webp::webp::types::{PlaneOffset, PlaneStorage, webp_abi_is_incompatible};
 
 //------------------------------------------------------------------------------
 // Mirrors of the structs with pointers
@@ -1049,6 +1049,7 @@ unsafe fn packed_rows<'a>(
 #[unsafe(export_name = "WebPGetEncoderVersion")]
 #[must_use]
 pub extern "C" fn webp_get_encoder_version() -> c_int {
+    crate::decode::sync_cpu_query();
     enc::webp_get_encoder_version()
 }
 
@@ -1200,6 +1201,7 @@ pub unsafe extern "C" fn webp_encode_rgb(
     quality_factor: f32,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossy(
@@ -1231,6 +1233,7 @@ pub unsafe extern "C" fn webp_encode_bgr(
     quality_factor: f32,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossy(
@@ -1262,6 +1265,7 @@ pub unsafe extern "C" fn webp_encode_rgba(
     quality_factor: f32,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossy(
@@ -1293,6 +1297,7 @@ pub unsafe extern "C" fn webp_encode_bgra(
     quality_factor: f32,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossy(
@@ -1323,6 +1328,7 @@ pub unsafe extern "C" fn webp_encode_lossless_rgb(
     stride: c_int,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossless(
@@ -1352,6 +1358,7 @@ pub unsafe extern "C" fn webp_encode_lossless_bgr(
     stride: c_int,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossless(
@@ -1381,6 +1388,7 @@ pub unsafe extern "C" fn webp_encode_lossless_rgba(
     stride: c_int,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossless(
@@ -1410,6 +1418,7 @@ pub unsafe extern "C" fn webp_encode_lossless_bgra(
     stride: c_int,
     output: *mut *mut u8,
 ) -> usize {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         simple_lossless(
@@ -1445,6 +1454,7 @@ pub unsafe extern "C" fn webp_config_init_internal(
     quality: f32,
     version: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if webp_abi_is_incompatible(version, WEBP_ENCODER_ABI_VERSION) {
         return 0; // caller/system version mismatch!
     }
@@ -1480,6 +1490,7 @@ pub unsafe extern "C" fn webp_config_lossless_preset(
     config: *mut WebPConfig,
     level: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid config (caller's contract).
     let Some(config) = (unsafe { config.as_mut() }) else {
         return 0;
@@ -1497,6 +1508,7 @@ pub unsafe extern "C" fn webp_config_lossless_preset(
 #[unsafe(export_name = "WebPValidateConfig")]
 #[must_use]
 pub unsafe extern "C" fn webp_validate_config(config: *const WebPConfig) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid config (caller's contract).
     let Some(config) = (unsafe { config.as_ref() }) else {
         return 0;
@@ -1516,6 +1528,7 @@ pub unsafe extern "C" fn webp_validate_config(config: *const WebPConfig) -> c_in
 /// which may be uninitialized.
 #[unsafe(export_name = "WebPMemoryWriterInit")]
 pub unsafe extern "C" fn webp_memory_writer_init(writer: *mut WebPMemoryWriter) {
+    crate::decode::sync_cpu_query();
     if writer.is_null() {
         return; // C dereferences it.
     }
@@ -1552,6 +1565,7 @@ pub unsafe extern "C" fn webp_memory_writer_init(writer: *mut WebPMemoryWriter) 
 /// or a block of the platform `malloc`.
 #[unsafe(export_name = "WebPMemoryWriterClear")]
 pub unsafe extern "C" fn webp_memory_writer_clear(writer: *mut WebPMemoryWriter) {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid writer (caller's contract).
     let Some(writer) = (unsafe { writer.as_mut() }) else {
         return;
@@ -1591,6 +1605,7 @@ pub unsafe extern "C" fn webp_memory_write(
     data_size: usize,
     picture: *const WebPPicture,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: a valid picture (caller's contract); C dereferences it.
     let Some(picture) = (unsafe { picture.as_ref() }) else {
         return 0;
@@ -1679,6 +1694,7 @@ pub unsafe extern "C" fn webp_picture_init_internal(
     picture: *mut WebPPicture,
     version: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     let mut rs = RsPicture::default();
     if !picture_rs::webp_picture_init_internal(&mut rs, version) {
         return 0; // caller/system version mismatch!
@@ -1739,6 +1755,7 @@ pub unsafe extern "C" fn webp_picture_init_internal(
 /// `memory_argb_` are null or blocks of the platform `malloc`.
 #[unsafe(export_name = "WebPPictureAlloc")]
 pub unsafe extern "C" fn webp_picture_alloc(picture: *mut WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     if picture.is_null() {
         return 1;
     }
@@ -1760,6 +1777,7 @@ pub unsafe extern "C" fn webp_picture_alloc(picture: *mut WebPPicture) -> c_int 
 /// As [`webp_picture_alloc`].
 #[unsafe(export_name = "WebPPictureFree")]
 pub unsafe extern "C" fn webp_picture_free(picture: *mut WebPPicture) {
+    crate::decode::sync_cpu_query();
     if picture.is_null() {
         return;
     }
@@ -1788,6 +1806,7 @@ pub unsafe extern "C" fn webp_picture_copy(
     src: *const WebPPicture,
     dst: *mut WebPPicture,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if src.is_null() || dst.is_null() {
         return 0;
     }
@@ -1831,6 +1850,7 @@ pub unsafe extern "C" fn webp_picture_copy(
 #[unsafe(export_name = "WebPPictureIsView")]
 #[must_use]
 pub unsafe extern "C" fn webp_picture_is_view(picture: *const WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return 0;
@@ -1867,6 +1887,7 @@ pub unsafe extern "C" fn webp_picture_view(
     height: c_int,
     dst: *mut WebPPicture,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if src.is_null() || dst.is_null() {
         return 0;
     }
@@ -1936,6 +1957,7 @@ pub unsafe extern "C" fn webp_picture_crop(
     width: c_int,
     height: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return 0;
@@ -1966,6 +1988,7 @@ pub unsafe extern "C" fn webp_picture_rescale(
     width: c_int,
     height: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return 0;
@@ -2006,6 +2029,7 @@ pub unsafe extern "C" fn webp_plane_distortion(
     distortion: *mut f32,
     result: *mut f32,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if src.is_null() || reference.is_null() || result.is_null() || distortion.is_null() {
         return 0;
     }
@@ -2063,6 +2087,7 @@ pub unsafe extern "C" fn webp_picture_distortion(
     kind: c_int,
     result: *mut f32,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if src.is_null() || reference.is_null() || result.is_null() {
         return 0;
     }
@@ -2151,6 +2176,7 @@ pub unsafe extern "C" fn webp_picture_import_rgb(
     rgb: *const u8,
     rgb_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2178,6 +2204,7 @@ pub unsafe extern "C" fn webp_picture_import_rgba(
     rgba: *const u8,
     rgba_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2205,6 +2232,7 @@ pub unsafe extern "C" fn webp_picture_import_rgbx(
     rgbx: *const u8,
     rgbx_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2232,6 +2260,7 @@ pub unsafe extern "C" fn webp_picture_import_bgr(
     bgr: *const u8,
     bgr_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2259,6 +2288,7 @@ pub unsafe extern "C" fn webp_picture_import_bgra(
     bgra: *const u8,
     bgra_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2286,6 +2316,7 @@ pub unsafe extern "C" fn webp_picture_import_bgrx(
     bgrx: *const u8,
     bgrx_stride: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         import(
@@ -2337,6 +2368,7 @@ pub unsafe extern "C" fn webp_picture_argb_to_yuva(
     picture: *mut WebPPicture,
     colorspace: WebPEncCSP,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { argb_to_yuva(picture, |rs| csp::webp_picture_argb_to_yuva(rs, colorspace)) }
 }
@@ -2355,6 +2387,7 @@ pub unsafe extern "C" fn webp_picture_argb_to_yuva_dithered(
     colorspace: WebPEncCSP,
     dithering: f32,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe {
         argb_to_yuva(picture, |rs| {
@@ -2373,6 +2406,7 @@ pub unsafe extern "C" fn webp_picture_argb_to_yuva_dithered(
 /// `malloc`.
 #[unsafe(export_name = "WebPPictureSharpARGBToYUVA")]
 pub unsafe extern "C" fn webp_picture_sharp_argb_to_yuva(picture: *mut WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { argb_to_yuva(picture, csp::webp_picture_sharp_argb_to_yuva) }
 }
@@ -2387,6 +2421,7 @@ pub unsafe extern "C" fn webp_picture_sharp_argb_to_yuva(picture: *mut WebPPictu
 /// `malloc`.
 #[unsafe(export_name = "WebPPictureSmartARGBToYUVA")]
 pub unsafe extern "C" fn webp_picture_smart_argb_to_yuva(picture: *mut WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: the caller's contract, passed on.
     unsafe { argb_to_yuva(picture, csp::webp_picture_smart_argb_to_yuva) }
 }
@@ -2402,6 +2437,7 @@ pub unsafe extern "C" fn webp_picture_smart_argb_to_yuva(picture: *mut WebPPictu
 /// `malloc`.
 #[unsafe(export_name = "WebPPictureYUVAToARGB")]
 pub unsafe extern "C" fn webp_picture_yuva_to_argb(picture: *mut WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     if picture.is_null() {
         return 0;
     }
@@ -2427,6 +2463,7 @@ pub unsafe extern "C" fn webp_picture_yuva_to_argb(picture: *mut WebPPicture) ->
 /// are writable for its dimensions.
 #[unsafe(export_name = "WebPCleanupTransparentArea")]
 pub unsafe extern "C" fn webp_cleanup_transparent_area(picture: *mut WebPPicture) {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return;
@@ -2447,6 +2484,7 @@ pub unsafe extern "C" fn webp_cleanup_transparent_area(picture: *mut WebPPicture
 #[unsafe(export_name = "WebPPictureHasTransparency")]
 #[must_use]
 pub unsafe extern "C" fn webp_picture_has_transparency(picture: *const WebPPicture) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return 0;
@@ -2474,6 +2512,7 @@ pub unsafe extern "C" fn webp_picture_has_transparency(picture: *const WebPPictu
 /// As [`webp_cleanup_transparent_area`].
 #[unsafe(export_name = "WebPBlendAlpha")]
 pub unsafe extern "C" fn webp_blend_alpha(picture: *mut WebPPicture, background_rgb: u32) {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract).
     let Some(c) = (unsafe { picture.as_ref() }) else {
         return;
@@ -2542,6 +2581,7 @@ pub unsafe extern "C" fn webp_encode(
     config: *const WebPConfig,
     picture: *mut WebPPicture,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid picture (caller's contract); the borrow ends
     // before the encoding.
     let Some(c) = (unsafe { picture.as_mut() }) else {

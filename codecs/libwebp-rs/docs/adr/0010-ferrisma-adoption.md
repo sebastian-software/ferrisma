@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-09
-- Updated: 2026-11-09
+- Updated: 2026-12-03
 
 ## Context
 
@@ -28,10 +28,11 @@ record states what the library promises now that the translation is complete.
   ([ADR 0007](0007-safe-decoder-api.md)) and `webp::api::encode`
   ([ADR 0006](0006-safe-encoder-api.md)) and nothing else of this crate. The
   translation modules are public for the tools and tests of this repository,
-  not an interface Ferrisma depends on; the C ABI (`src/abi`,
-  [ADR 0004](0004-c-abi-boundary.md)) exists for the unmodified upstream tools
-  of the differential tests and will move into a separate crate that Ferrisma
-  never links. The library contains no `unsafe` outside that module and the
+  not an interface Ferrisma depends on; the C ABI
+  ([ADR 0004](0004-c-abi-boundary.md)) exists for the unmodified upstream tools
+  of the differential tests and is the separate crate `abi/`, which Ferrisma
+  never links (moved out of the library on 2026-12-03, issue #85). The library
+  contains no `unsafe` outside the
   SIMD modules of [ADR 0008](0008-simd-modules.md), whose two operations are
   argued locally.
 - **(b) Stable Rust**, `rust-version = "1.95"`, edition 2024, no dependencies

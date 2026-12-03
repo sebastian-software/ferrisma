@@ -22,11 +22,11 @@
 //!    imageio, whose flags both builds share, so the two agree whether or not
 //!    the host has it.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
-#[path = "wp14_support/mod.rs"]
+#[path = "../../tests/wp14_support/mod.rs"]
 mod wp14_support;
-#[path = "wp8_support/mod.rs"]
+#[path = "../../tests/wp8_support/mod.rs"]
 mod wp8_support;
 
 use std::collections::BTreeMap;

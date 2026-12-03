@@ -1,22 +1,22 @@
 //! WP15 differential test: size, alignment and field offsets of the `repr(C)`
-//! mirror `WebPMuxFrameInfo` in `src/abi/mux.rs` and of the structs that the C
+//! mirror `WebPMuxFrameInfo` in `abi/src/mux.rs` and of the structs that the C
 //! ABI shares with `src/webp/mux.rs` (`WebPMuxAnimParams`,
 //! `WebPAnimEncoderOptions`), the sizes and signedness of the enums it passes
 //! (`WebPMuxError`, `WebPChunkId`), and the values of `WEBP_MUX_ABI_VERSION`
 //! and the enumerators, against the C compiler, through the probe
 //! `tools/oracle/probes/wp15/layout.c` (ADR 0004).
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of};
 
 use oracle::Oracle;
-use webp::abi::mux::WebPMuxFrameInfo;
 use webp::webp::mux::{
     WEBP_MUX_ABI_VERSION, WebPAnimEncoderOptions, WebPChunkId, WebPMuxAnimParams, WebPMuxError,
 };
+use webp_abi::mux::WebPMuxFrameInfo;
 
 #[test]
 fn abi_mirrors_match_the_c_layout() {

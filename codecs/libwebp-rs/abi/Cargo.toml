@@ -1,0 +1,38 @@
+[package]
+name = "ferrisma-libwebp-abi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+description = "The C ABI of libwebp's public headers over ferrisma-libwebp, for the port's upstream test harnesses only"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+# Test tooling of the port (ADR 0004): never published, and never a dependency
+# of the engine or of a published package.
+publish = false
+
+[dependencies]
+# `abi-internals` opens the library's crate-private items that the boundary
+# needs (ADR 0004); no other package enables it. The `simd` feature below
+# forwards to the library, so `--no-default-features` builds the scalar port.
+# A path dependency without a version requirement: this crate is never
+# published, and a release that raises the library's version must not break it.
+ferrisma-libwebp = { path = "..", default-features = false, features = ["abi-internals"] }
+
+[lib]
+name = "webp_abi"
+# The static and dynamic libraries export the C ABI of the public headers for
+# the unmodified upstream tools (tools/build_oracle.py --rust-lib links the
+# static one). The rlib serves this crate's layout tests. Building them
+# compiles and links no C.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+# As in the library: the SIMD build by default, the scalar translation that
+# the reference oracle corresponds to with --no-default-features (ADR 0008).
+default = ["simd"]
+simd = ["ferrisma-libwebp/simd"]
+
+# As in the library: with this feature a test that needs the oracle fails
+# instead of skipping when LIBWEBP_ORACLE_DIR is unset (ADR 0002).
+oracle = []

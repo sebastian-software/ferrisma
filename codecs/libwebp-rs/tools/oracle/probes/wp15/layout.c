@@ -1,10 +1,10 @@
 // WP15 probe: size, alignment and field offsets of the mux.h structs:
-// WebPMuxFrameInfo, which src/abi/mux.rs mirrors with repr(C), and
+// WebPMuxFrameInfo, which abi/src/mux.rs mirrors with repr(C), and
 // WebPMuxAnimParams and WebPAnimEncoderOptions, which the C ABI shares with
 // src/webp/mux.rs (ADR 0004); the sizes of the enums that the ABI passes
 // (WebPMuxError, WebPChunkId); and the values of WEBP_MUX_ABI_VERSION and the
 // enumerators. Prints one line per struct, member and value;
-// tests/wp15_abi_layout.rs compares them with the Rust types.
+// abi/tests/wp15_abi_layout.rs compares them with the Rust types.
 
 #include <stddef.h>
 #include <stdio.h>

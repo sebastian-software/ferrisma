@@ -2,14 +2,15 @@
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-11-10
+- Updated: 2026-12-03
 
 ## Context
 
 libwebp passes raw pointers with strides, pairs `malloc` with `free`, reports
 errors through integer flags and status fields, selects DSP functions through
 global function pointers and runs work on pthreads. Safe Rust cannot copy these
-constructs literally, and `#![deny(unsafe_code)]` applies outside the C ABI
+constructs literally, and `#![deny(unsafe_code)]` applies to the library; the
+C ABI is a crate of its own
 ([ADR 0005](0005-toolchain-and-unsafe-policy.md)). Parallel packages need the
 same answers without coordinating; a package that meets a construct these rules
 do not cover stops and asks for an amendment instead of deciding alone.
@@ -96,7 +97,7 @@ decoder's params, and the case is excluded from the oracle (PORTING rule 8).
 **Ownership.** `malloc`/`free` pairs become owned values (`Vec`, `Box`) dropped
 where the source frees them. A buffer that C callers own stays borrowed
 (`&[u8]`, `&mut [u8]`). Memory handed to or received from C belongs to the
-ABI module ([ADR 0004](0004-c-abi-boundary.md)).
+C ABI crate ([ADR 0004](0004-c-abi-boundary.md)).
 
 **Raw data (decided 2026-11-06).** `WebPData<'a>` has `Cow<'a, [u8]>` semantics:
 borrowed input or owned output in one type. `WebPDataInit` is `Default`, which is
@@ -139,7 +140,7 @@ public struct without pointers or callbacks (`WebPBitstreamFeatures`,
 `#[repr(C)]` with the same field types, including its `pad` arrays, so that the
 C ABI can use it directly; WP1 verifies size, alignment and field offsets
 against the C compiler. A struct with pointers or callbacks gets a safe
-representation in its module and a `repr(C)` mirror in `src/abi`. A union whose
+representation in its module and a `repr(C)` mirror in the C ABI crate (`abi/src`). A union whose
 active member is selected by another field (`WebPDecBuffer::u`, selected by
 `colorspace`) becomes a Rust `enum` with one variant per member; the ABI mirror
 keeps the union.
@@ -251,8 +252,10 @@ constant table becomes a `const` or `static` array.
 `VP8GetCPUInfo` stays a query: WP4 translates it as a function that answers for
 the running CPU, and in the reference configuration, where upstream compiles no
 SIMD, no dispatch consults it. In wave 4 the dispatch functions consult the
-query, and the ABI module's exported `VP8GetCPUInfo` pointer, which the upstream
-tools set to `NULL` for `-noasm`, overrides it.
+query through a process-wide selection in `src/dsp/cpu.rs`, and the C ABI
+crate's exported `VP8GetCPUInfo` pointer, which the upstream tools set to
+`NULL` for `-noasm`, sets that selection at every exported call
+([ADR 0004](0004-c-abi-boundary.md)).
 
 **Threads.** `WebPWorker` keeps the `NOT_OK`, `OK` and `WORK` states, `had_error`
 and the `Reset`, `Sync`, `Launch`, `Execute` and `End` semantics, including

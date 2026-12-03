@@ -22,7 +22,7 @@ mod wp6_support;
 use std::fmt::Write as _;
 
 use oracle::Oracle;
-use webp::abi::decode::{disable_cpu_query, use_builtin_cpu_query};
+use webp::dsp::cpu::{disable_cpu_query, use_builtin_cpu_query};
 use webp::dsp::dec::{
     vp8_simple_h_filter16, vp8_simple_h_filter16i, vp8_simple_v_filter16, vp8_simple_v_filter16i,
     vp8_transform, vp8_transform_ac3, vp8h_filter8, vp8h_filter8i, vp8h_filter16, vp8h_filter16i,

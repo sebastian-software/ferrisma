@@ -50,7 +50,7 @@ if(LIBWEBP_RS_STATICLIB)
   list(APPEND ALL_PROBES wp14_anim_dump_rs)
 
   # The probes that use only the public API, linked against the Rust library:
-  # the same commands through the C ABI (src/abi/demux.rs) as through the C
+  # the same commands through the C ABI (abi/src/demux.rs) as through the C
   # library.
   function(wp14_rs_probe name source)
     add_executable(wp14_${name}_rs "${source}"

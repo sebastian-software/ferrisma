@@ -85,7 +85,9 @@ come from the corresponding crates.io release records.
 
 All published packages build with stable Rust. Their licenses and vendored
 notices are recorded in the [license audit](license-audit.md). The compatibility
-adapter `ferrisma-avif-adapter` and tooling `ferrisma-xtask` are internal workspace
+adapter `ferrisma-avif-adapter`, tooling `ferrisma-xtask` and the WebP port's
+C ABI crate for its upstream test harnesses, `ferrisma-libwebp-abi` (since
+2026-12-03), are internal workspace
 members with `publish = false`. The isolated fuzz and benchmark workspaces also
 stay internal.
 

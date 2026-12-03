@@ -1,7 +1,7 @@
 // WP15 probe: the mux API of src/mux/muxedit.c, muxinternal.c and muxread.c
 // (ADR 0002). It uses only the public headers, so it also builds against the
 // Rust library as mux_rs (probes/wp15/oracle.cmake), which runs the same
-// commands through the C ABI of src/abi/mux.rs.
+// commands through the C ABI of abi/src/mux.rs.
 //
 // Commands on standard input, one per line, on one mux object (initially
 // none). DATA is `file:PATH` (the file's bytes), `hex:DIGITS` (inline bytes,
@@ -43,7 +43,7 @@
 // Every command prints one or more `key=value` lines; byte strings are printed
 // as their size, whether the pointer is NULL and their 64-bit FNV-1a digest.
 // tests/wp15_mux.rs reproduces the output with the Rust translation, except
-// for `nulls`; tests/wp15_abi.rs compares this probe with mux_rs.
+// for `nulls`; abi/tests/wp15_abi.rs compares this probe with mux_rs.
 
 #include <stdio.h>
 #include <stdlib.h>

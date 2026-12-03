@@ -1758,12 +1758,15 @@ pub fn webp_i_set_io_hooks<'a>(
 }
 
 //------------------------------------------------------------------------------
-// Access for the C ABI (no C counterpart). The C ABI (`src/abi/decode.rs`)
+// Access for the C ABI (no C counterpart). The C ABI crate (`abi/src/decode.rs`)
 // lends caller memory to the output buffers for the duration of each call and
-// reads their planes after each call.
+// reads their planes after each call. It reaches these methods through
+// `crate::abi_internals`; the ones that only it uses are compiled with the
+// `abi-internals` feature alone.
 
 impl<'b> WebPIDecoder<'_, 'b> {
     /// Whether C's `params.output` is the caller's buffer.
+    #[cfg(feature = "abi-internals")]
     pub(crate) fn has_user_output(&self) -> bool {
         self.user_output.is_some()
     }
@@ -1775,11 +1778,13 @@ impl<'b> WebPIDecoder<'_, 'b> {
 
     /// Whether the decoder copies into the caller's buffer at the end (C: a
     /// `final_output` was set by `NewDecoder`, slow memory).
+    #[cfg(feature = "abi-internals")]
     pub(crate) fn was_slow(&self) -> bool {
         self.slow_copy
     }
 
     /// The caller's output buffer: C's `params.output` or `final_output`.
+    #[cfg(feature = "abi-internals")]
     pub(crate) fn caller_output_mut(&mut self) -> Option<&mut WebPDecBuffer<'b>> {
         match (&mut self.user_output, &mut self.final_output) {
             (Some(output), _) | (None, Some(output)) => Some(&mut **output),

@@ -1,16 +1,14 @@
 //! The x86 SIMD levels of the WP18 and WP19 cases (ADR 0008): a case selects
-//! its level through the C ABI's `VP8GetCPUInfo` pointer, which
-//! `webp::dsp::cpu::features()` follows, as the tests of `tests/wp18_*.rs`
-//! do. The C level installs `NULL` (`-noasm`); a SIMD level installs a query
-//! that answers the running CPU's flags up to that level, so that the dispatch
-//! functions select exactly the variants that upstream's `Init` functions
-//! assign there. Each run selects its query through an atomic setter before
-//! the call, and `features()` stays cached while the pointer is the same.
+//! its level through the library's CPU-query selection, which stands for
+//! C's `VP8GetCPUInfo` pointer and which `webp::dsp::cpu::features()`
+//! follows, as the tests of `tests/wp18_*.rs` do. The C level disables the
+//! query (C: `NULL`, `-noasm`); a SIMD level selects a query that answers the
+//! running CPU's flags up to that level, so that the dispatch functions
+//! select exactly the variants that upstream's `Init` functions assign there.
+//! Each run selects its query before the call, and `features()` stays cached
+//! while the selection is the same.
 
-use core::ffi::c_int;
-
-use webp::abi::decode::{disable_cpu_query, set_cpu_query_callback};
-use webp::dsp::cpu::{CPUFeature, vp8_get_cpu_info};
+use webp::dsp::cpu::{CPUFeature, disable_cpu_query, restrict_cpu_query, vp8_get_cpu_info};
 
 use crate::Case;
 
@@ -22,7 +20,7 @@ pub struct Level {
     highest: Option<CPUFeature>,
 }
 
-/// The C translation (`VP8GetCPUInfo = NULL`).
+/// The C translation (C: `VP8GetCPUInfo = NULL`).
 pub const C: Level = Level {
     variant: "C",
     highest: None,
@@ -43,19 +41,19 @@ pub const AVX2: Level = Level {
     highest: Some(CPUFeature::kAVX2),
 };
 
-fn answer(feature: CPUFeature, highest: CPUFeature) -> c_int {
-    c_int::from(feature <= highest && vp8_get_cpu_info(feature))
+fn answer(feature: CPUFeature, highest: CPUFeature) -> bool {
+    feature <= highest && vp8_get_cpu_info(feature)
 }
 
-extern "C" fn query_sse2(feature: CPUFeature) -> c_int {
+fn query_sse2(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kSSE2)
 }
 
-extern "C" fn query_sse41(feature: CPUFeature) -> c_int {
+fn query_sse41(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kSSE4_1)
 }
 
-extern "C" fn query_avx2(feature: CPUFeature) -> c_int {
+fn query_avx2(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kAVX2)
 }
 
@@ -64,11 +62,9 @@ impl Level {
     pub fn select(self) {
         match self.highest {
             None => disable_cpu_query(),
-            // SAFETY: these static callbacks only report features supported by
-            // the host. The benchmark runs the cases sequentially.
-            Some(CPUFeature::kSSE2) => unsafe { set_cpu_query_callback(query_sse2) },
-            Some(CPUFeature::kSSE4_1) => unsafe { set_cpu_query_callback(query_sse41) },
-            Some(_) => unsafe { set_cpu_query_callback(query_avx2) },
+            Some(CPUFeature::kSSE2) => restrict_cpu_query(query_sse2),
+            Some(CPUFeature::kSSE4_1) => restrict_cpu_query(query_sse41),
+            Some(_) => restrict_cpu_query(query_avx2),
         }
     }
 

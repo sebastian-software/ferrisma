@@ -2,14 +2,15 @@
 //! dispatch function at each SIMD level the host has and compare its output
 //! with the C level's, on copies of the same seeded input.
 //!
-//! A level is selected the way the C ABI's `-noasm` switch selects the C code:
-//! through the `VP8GetCPUInfo` pointer that `webp::dsp::cpu::features()`
-//! follows. The C level installs `NULL`; the SSE2, SSE4.1 and AVX2 levels
-//! install a query that answers the running CPU's flags up to that level
-//! (`kSSE2`; `kSSE2` to `kSSE4_1`; `kSSE2` to `kAVX2`), so that the dispatch
-//! functions select exactly the variants that upstream's `Init` functions
-//! assign at that level. The pointer is global, so a lock serializes the
-//! tests of one test binary while a level is installed.
+//! A level is selected the way the tools' `-noasm` switch selects the C code:
+//! through the library's CPU-query selection, which stands for C's
+//! `VP8GetCPUInfo` pointer and which `webp::dsp::cpu::features()` follows.
+//! The C level disables the query (C: `NULL`); the SSE2, SSE4.1 and AVX2
+//! levels select a query that answers the running CPU's flags up to that
+//! level (`kSSE2`; `kSSE2` to `kSSE4_1`; `kSSE2` to `kAVX2`), so that the
+//! dispatch functions select exactly the variants that upstream's `Init`
+//! functions assign at that level. The selection is global, so a lock
+//! serializes the tests of one test binary while a level is installed.
 //!
 //! Include it with `#[path = "wp18_support/mod.rs"] mod wp18_support;`.
 
@@ -18,17 +19,17 @@
     reason = "each test crate uses a different subset of the helpers"
 )]
 
-use core::ffi::c_int;
 use std::fmt::Debug;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use webp::abi::decode::{disable_cpu_query, set_cpu_query_callback, use_builtin_cpu_query};
-use webp::dsp::cpu::{CPUFeature, vp8_get_cpu_info};
+use webp::dsp::cpu::{
+    CPUFeature, disable_cpu_query, restrict_cpu_query, use_builtin_cpu_query, vp8_get_cpu_info,
+};
 
 /// A selection level of the dispatch functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
-    /// `VP8GetCPUInfo = NULL`: the C translation.
+    /// C's `VP8GetCPUInfo = NULL`: the C translation.
     C,
     /// The SSE2 variants.
     Sse2,
@@ -53,29 +54,27 @@ impl Level {
     fn select(self) {
         match self {
             Self::C => disable_cpu_query(),
-            // SAFETY: each callback only reports host-supported features,
-            // is a static function, and the guard serializes these tests.
-            Self::Sse2 => unsafe { set_cpu_query_callback(query_sse2) },
-            Self::Sse41 => unsafe { set_cpu_query_callback(query_sse41) },
-            Self::Avx2 => unsafe { set_cpu_query_callback(query_avx2) },
+            Self::Sse2 => restrict_cpu_query(query_sse2),
+            Self::Sse41 => restrict_cpu_query(query_sse41),
+            Self::Avx2 => restrict_cpu_query(query_avx2),
         }
     }
 }
 
 /// Answers `feature` as the running CPU does, up to `highest`.
-fn answer(feature: CPUFeature, highest: CPUFeature) -> c_int {
-    c_int::from(feature <= highest && vp8_get_cpu_info(feature))
+fn answer(feature: CPUFeature, highest: CPUFeature) -> bool {
+    feature <= highest && vp8_get_cpu_info(feature)
 }
 
-extern "C" fn query_sse2(feature: CPUFeature) -> c_int {
+fn query_sse2(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kSSE2)
 }
 
-extern "C" fn query_sse41(feature: CPUFeature) -> c_int {
+fn query_sse41(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kSSE4_1)
 }
 
-extern "C" fn query_avx2(feature: CPUFeature) -> c_int {
+fn query_avx2(feature: CPUFeature) -> bool {
     answer(feature, CPUFeature::kAVX2)
 }
 

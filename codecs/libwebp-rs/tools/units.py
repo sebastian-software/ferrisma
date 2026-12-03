@@ -10,6 +10,10 @@ part of the translation they wrap and the owning work package. A manifest entry
 with an `unsafe` field (the SIMD modules, ADR 0008) gets `#[allow(unsafe_code)]`
 with that reason and the ABI module's unsafe lints on its `pub mod` line.
 
+The manifest's `abi` entries are the modules of the C ABI crate in abi/ (ADR
+0004), one per exported public header; the library itself has no `abi` module
+and allows `unsafe` code only on the SIMD modules.
+
 --create-missing writes the header-only file for a manifest entry whose module
 file does not exist yet. It never overwrites an existing file.
 """
@@ -23,7 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 UPSTREAM = ROOT / "upstream/libwebp"
 MANIFEST = ROOT / "tools/units.json"
 VERSION = "libwebp v1.6.0"
-TOP_LEVEL = ["webp", "utils", "dsp", "dec", "enc", "demux", "mux", "sharpyuv", "abi", "api"]
+TOP_LEVEL = ["webp", "utils", "dsp", "dec", "enc", "demux", "mux", "sharpyuv", "api"]
+# The C ABI crate (ADR 0004): its modules are the manifest's `abi` entries.
+ABI_SOURCE = ROOT / "abi/src"
 
 
 def load():
@@ -207,6 +213,23 @@ def verify(manifest):
         problems.append("src/lib.rs: top-level modules differ from the fixed layout")
     if "#![deny(unsafe_code)]" not in lib:
         problems.append("src/lib.rs: #![deny(unsafe_code)] is missing")
+    if "unsafe_code," in lib or "allow(unsafe_code" in lib:
+        problems.append("src/lib.rs: allows unsafe code; only the SIMD modules may (ADR 0005)")
+    # The C ABI crate: one module per `abi` entry, declared in its lib.rs.
+    abi_lib = ABI_SOURCE / "lib.rs"
+    abi_modules = {ROOT / entry["module"] for entry in manifest["abi"]}
+    for module in sorted(abi_modules):
+        if module.parent != ABI_SOURCE:
+            problems.append(f"{module.relative_to(ROOT)}: an abi entry outside abi/src")
+    if not abi_lib.is_file():
+        problems.append("missing module file: abi/src/lib.rs")
+    else:
+        mods = re.findall(r"^pub mod (\w+);$", abi_lib.read_text(), re.M)
+        if mods != sorted(module.stem for module in abi_modules):
+            problems.append("abi/src/lib.rs: modules differ from the abi entries of tools/units.json")
+    for path in sorted(ABI_SOURCE.rglob("*.rs")):
+        if path != abi_lib and path not in abi_modules:
+            problems.append(f"module file outside tools/units.json: {path.relative_to(ROOT)}")
     return problems
 
 

@@ -1,21 +1,21 @@
 //! WP13 differential test: size, alignment and field offsets of the `repr(C)`
-//! mirrors in `src/abi/encode.rs` (`WebPPicture`, `WebPMemoryWriter`) and of the
+//! mirrors in `abi/src/encode.rs` (`WebPPicture`, `WebPMemoryWriter`) and of the
 //! structs that the C ABI shares with `src/webp/encode.rs` (`WebPConfig`,
 //! `WebPAuxStats`), and the sizes of the enums and callback pointers, against
 //! the C compiler, through the probe `tools/oracle/probes/wp13/layout.c`
 //! (ADR 0004).
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of};
 
 use oracle::Oracle;
-use webp::abi::encode::{WebPMemoryWriter, WebPPicture, WebPProgressHook, WebPWriterFunction};
 use webp::webp::encode::{
     WebPAuxStats, WebPConfig, WebPEncCSP, WebPEncodingError, WebPImageHint, WebPPreset,
 };
+use webp_abi::encode::{WebPMemoryWriter, WebPPicture, WebPProgressHook, WebPWriterFunction};
 
 #[test]
 fn abi_mirrors_match_the_c_layout() {

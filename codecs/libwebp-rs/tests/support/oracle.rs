@@ -15,7 +15,8 @@
 //! with the Rust translation's results.
 //!
 //! Include this file from a test crate with
-//! `#[path = "support/oracle.rs"] mod oracle;`.
+//! `#[path = "support/oracle.rs"] mod oracle;` (from the C ABI crate's tests
+//! in `abi/tests`: `#[path = "../../tests/support/oracle.rs"]`).
 
 #![allow(
     dead_code,
@@ -31,9 +32,21 @@ use std::process::{Command, ExitStatus, Stdio};
 /// The environment variable that names the oracle variant directory.
 pub const ORACLE_DIR: &str = "LIBWEBP_ORACLE_DIR";
 
-/// The repository root.
+/// The port's root directory: the library's package directory, which is also
+/// the parent of the C ABI crate's (`abi/`), whose tests include this file.
 pub fn repository() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = if package.join("upstream.json").is_file() {
+        package
+    } else {
+        package.parent().expect("the C ABI crate lies in the port")
+    };
+    assert!(
+        root.join("upstream.json").is_file(),
+        "{} is not the port's root directory",
+        root.display()
+    );
+    root.to_path_buf()
 }
 
 /// The pinned `libwebp-test-data` checkout.

@@ -1,7 +1,7 @@
 //! WP12 differential test of the C ABI: the probe
 //! `tools/oracle/probes/wp12/decode.c` built against the C library
 //! (`probes/wp12/decode`) and against the Rust static library through
-//! `src/abi/decode.rs` (`probes/wp12/decode_rs`, the consumer build of
+//! `abi/src/decode.rs` (`probes/wp12/decode_rs`, the consumer build of
 //! `tools/oracle/probes/wp12/oracle.cmake`) runs the same commands, and the
 //! outputs must be identical: every `NULL` and invalid argument, the features,
 //! `WebPDecode` with library and caller memory, the simple API, the `...Into`
@@ -9,9 +9,9 @@
 //! `WebPIAppend`, `WebPIUpdate`, `WebPIDecGetRGB`, `WebPIDecGetYUVA` and
 //! `WebPIDecodedArea` after every step.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
-#[path = "wp12_support/mod.rs"]
+#[path = "../../tests/wp12_support/mod.rs"]
 mod wp12_support;
 
 use std::path::Path;

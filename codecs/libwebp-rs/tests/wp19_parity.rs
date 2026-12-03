@@ -23,7 +23,7 @@
 mod support;
 
 use support::Rng;
-use webp::abi::decode::{disable_cpu_query, use_builtin_cpu_query};
+use webp::dsp::cpu::{disable_cpu_query, use_builtin_cpu_query};
 use webp::dsp::dsp::{BPS, VP8Histogram};
 use webp::dsp::enc::{
     vp8_collect_histogram, vp8_enc_pred_chroma8, vp8_enc_pred_luma4, vp8_enc_pred_luma16,

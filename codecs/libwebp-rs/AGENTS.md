@@ -23,8 +23,10 @@
 - No stubs, placeholders, partial functions, `todo!()`, C fallbacks, skipped
   parity cases, changed expected outputs or blanket warning suppressions.
   Unported functions stay absent.
-- No `unsafe` code outside `src/abi` and the SIMD modules of
-  [ADR 0008](docs/adr/0008-simd-modules.md); there, one operation per block
+- No `unsafe` code in the library outside the SIMD modules of
+  [ADR 0008](docs/adr/0008-simd-modules.md), and in the C ABI crate `abi/`
+  ([ADR 0004](docs/adr/0004-c-abi-boundary.md)), which only the upstream test
+  harnesses link; there, one operation per block
   with a `// SAFETY:` argument. A unit that needs more stops and asks for an
   ADR.
 - No new dependencies. Ordinary builds compile and link no C.

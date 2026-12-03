@@ -14,8 +14,8 @@
 //!    plane types: `WebPRGBABuffer`, `WebPYUVABuffer`, `WebPDecBuffer`,
 //!    `WebPDecoderConfig`, `WebPPicture`, `WebPMemoryWriter`, `WebPData`, and
 //!    the iterators `WebPIterator` and `WebPChunkIterator`. ADR 0004 gives the
-//!    mirrors to the modules in `src/abi`, whose layout tests
-//!    (`tests/wp12_abi_layout.rs` to `tests/wp15_abi_layout.rs`) compare them
+//!    mirrors to the C ABI crate (`abi/src`), whose layout tests
+//!    (`abi/tests/wp12_abi_layout.rs` to `abi/tests/wp15_abi_layout.rs`) compare them
 //!    with the C compiler. This test has no C-visible behavior of these types
 //!    to compare with, except through `WebPData` and `WebPCopyPixels`, which
 //!    `tests/wp1_webp_data.rs` and `tests/wp1_copy_pixels.rs` compare.

@@ -1,21 +1,21 @@
 //! WP14 differential test: size, alignment and field offsets of the `repr(C)`
-//! mirrors in `src/abi/demux.rs` (`WebPData`, `WebPIterator`,
+//! mirrors in `abi/src/demux.rs` (`WebPData`, `WebPIterator`,
 //! `WebPChunkIterator`) and of the structs that the C ABI shares with
 //! `src/webp/demux.rs` (`WebPAnimDecoderOptions`, `WebPAnimInfo`), and the
 //! sizes of the enums it passes, against the C compiler, through the probe
 //! `tools/oracle/probes/wp14/layout.c` (ADR 0004).
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of};
 
 use oracle::Oracle;
-use webp::abi::demux::{WebPChunkIterator, WebPData, WebPIterator};
 use webp::webp::decode::WEBP_CSP_MODE;
 use webp::webp::demux::{WebPAnimDecoderOptions, WebPAnimInfo, WebPDemuxState, WebPFormatFeature};
 use webp::webp::mux_types::{WebPMuxAnimBlend, WebPMuxAnimDispose};
+use webp_abi::demux::{WebPChunkIterator, WebPData, WebPIterator};
 
 #[test]
 fn abi_mirrors_match_the_c_layout() {

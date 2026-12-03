@@ -96,7 +96,7 @@ probe now copies the same bytes into aligned rows (2026-11-13).
 
 ## Whole-pipeline gate
 
-`tests/wp13_tools.rs` runs in every gate mode, so in each `release-simd` mode
+`abi/tests/wp13_tools.rs` runs in every gate mode, so in each `release-simd` mode
 it compares the Rust-linked `cwebp` (the port's SIMD build) with libwebp's
 SIMD `cwebp` at the same capped level: `test_cwebp.sh` in three option sets,
 by default and with `-noasm`, and an option matrix of files, reports and exit

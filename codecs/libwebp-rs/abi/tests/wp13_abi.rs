@@ -1,6 +1,6 @@
 //! WP13 differential test of the C ABI: the probes of `tools/oracle/probes/wp13/`
 //! built against the C library and against the Rust static library through
-//! `src/abi/encode.rs` (`probes/wp13/<name>_rs`, the consumer build of
+//! `abi/src/encode.rs` (`probes/wp13/<name>_rs`, the consumer build of
 //! `tools/oracle/probes/wp13/oracle.cmake`) read the same input, and the outputs
 //! must be identical, byte for byte.
 //!
@@ -28,11 +28,11 @@
 //!    oracle fills it with a pattern) and zeros in the translation, so the api
 //!    probe prints only which planes exist after `alloc`.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
-#[path = "support/wp13_cases.rs"]
+#[path = "../../tests/support/wp13_cases.rs"]
 mod wp13_cases;
-#[path = "support/wp13_matrix.rs"]
+#[path = "../../tests/support/wp13_matrix.rs"]
 mod wp13_matrix;
 
 use oracle::{Fields, Oracle};
@@ -76,7 +76,7 @@ fn run_encode(test: &str, cases: impl FnOnce(&Oracle) -> Vec<Case>) {
     assert_eq!(outputs.len(), cases.len(), "{test}: one output per record");
     let encoded = outputs.iter().filter(|f| f.get("ret") == Some("1")).count();
     // Failed encodings with an extra_info map whose prefix C filled (the map
-    // starts as zeros; `src/abi/encode.rs`, `# Deviations from upstream`,
+    // starts as zeros; `abi/src/encode.rs`, `# Deviations from upstream`,
     // item 1).
     let partial = cases
         .iter()

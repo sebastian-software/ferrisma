@@ -37,16 +37,18 @@ an upstream change is a separate migration with renewed evidence.
 ## Repository layout
 
 ```text
-Cargo.toml                    package libwebp-rs, library webp (rlib, staticlib, cdylib);
+Cargo.toml                    package ferrisma-libwebp, library webp (a Rust library);
                               features simd (default) and oracle; root workspace defines profile checked
 src/webp/ utils/ dsp/ dec/ enc/ demux/ mux/ sharpyuv/
                               one module per upstream unit (tools/units.json)
 src/api/                      the safe Rust APIs (ADR 0006, ADR 0007)
-src/abi/                      the C ABI for the upstream tools (ADR 0004)
+abi/                          package ferrisma-libwebp-abi, library webp_abi (rlib, staticlib, cdylib):
+                              the C ABI for the upstream tools and its tests (ADR 0004)
 tools/units.json              upstream unit -> module -> package, dependencies, exceptions
 tools/check.py                the checks; tools/build_oracle.py the oracle variants
 tools/oracle/                 the oracle's CMake project, probe helpers and probes per package
 tests/<wp>_*.rs               differential tests per package; tests/support/ the helpers
+abi/tests/<wp>_*.rs           the tests of the C ABI and of the upstream tools linked against it
 examples/dsp_bench/           the SIMD benchmark harness (ADR 0008)
 fuzz/                         cargo-fuzz targets, a separate crate
 docs/adr/  docs/PORTING.md  docs/PROVENANCE.md
@@ -62,8 +64,9 @@ python3 tools/check.py
 The script uses the shared root lockfile and runs Cargo offline, so fetch
 dependencies first. Rust build artifacts live in the root `target/`; oracle
 artifacts remain in this component’s `build/`. This verifies the upstream pins and license copies, the module skeleton and the
-local documentation links, then runs `cargo fmt -p ferrisma-libwebp -- --check`,
-`cargo +<tools/lint-toolchain> clippy --locked --offline --all-targets --all-features -- -D warnings` (the repository's pinned lint version) and `cargo test` in the
+local documentation links, then runs, for the library and the C ABI crate in
+`abi/` (`-p ferrisma-libwebp -p ferrisma-libwebp-abi`), `cargo fmt -- --check`,
+`cargo +<tools/lint-toolchain> clippy --locked --offline --all-targets --all-features -- -D warnings` (the repository's pinned lint version) and, one package at a time, `cargo test` in the
 dev, release and `checked` profiles. The `checked` profile inherits release
 optimizations and keeps overflow checks and debug assertions enabled, because
 the port mirrors C unsigned arithmetic with explicit wrapping operations and an
@@ -109,6 +112,7 @@ Focused commands:
 python3 tools/build_oracle.py --variant release --variant asan-ubsan
 python3 tools/build_oracle.py --variant gate --arch x86_64   # release and release-simd for Rosetta
 LIBWEBP_ORACLE_DIR=build/oracle/release-simd LIBWEBP_SIMD_LEVEL=neon cargo test --features oracle --test wp10_dsp
+LIBWEBP_ORACLE_DIR=build/oracle/release cargo test -p ferrisma-libwebp-abi --features oracle --test wp12_tools
 LIBWEBP_ORACLE_DIR=build/oracle/release cargo test --features oracle --test wp0_features
 python3 tools/oracle_baseline.py --variant release
 python3 tools/units.py

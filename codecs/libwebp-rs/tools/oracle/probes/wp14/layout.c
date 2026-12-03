@@ -1,8 +1,8 @@
 // WP14 probe: size, alignment and field offsets of the demux.h structs:
-// WebPIterator, WebPChunkIterator and WebPData, which src/abi/demux.rs mirrors
+// WebPIterator, WebPChunkIterator and WebPData, which abi/src/demux.rs mirrors
 // with repr(C), and WebPAnimDecoderOptions and WebPAnimInfo, which the C ABI
 // shares with src/webp/demux.rs (ADR 0004); and the sizes of the enums that the
-// ABI passes. Prints one line per struct and member; tests/wp14_abi_layout.rs
+// ABI passes. Prints one line per struct and member; abi/tests/wp14_abi_layout.rs
 // compares them with the Rust types.
 
 #include <stddef.h>

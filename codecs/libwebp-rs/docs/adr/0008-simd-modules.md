@@ -2,14 +2,15 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-11-09
-- Updated: 2026-11-22
+- Updated: 2026-12-03
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** Parity rule 1 (Rust SIMD against the `_C` translation) no longer admits a variant by itself: the gate is equality with libwebp's own SIMD build on the same target, so the `release-simd` comparison of rule 4 becomes required and runs on AArch64 and x86-64. The ruling under "Upstream's own divergences" changes for valid inputs: where upstream's SIMD differs from its C, the port follows upstream's SIMD and matches its SIMD build. In particular the NEON rescaler export rows (`vqrdmulhq_s32` by `scale >> 1`, #79, #80) are translated and selected as upstream selects them on AArch64, instead of keeping the C translation. Mechanics change in separate work.
 
 ## Context
 
-[ADR 0005](0005-toolchain-and-unsafe-policy.md) denies `unsafe` outside the C
-ABI module and requires a record that names the modules, the operations and
+[ADR 0005](0005-toolchain-and-unsafe-policy.md) denies `unsafe` in the
+library (when this record was written, outside its C ABI module, which has
+been a separate crate since 2026-12-03) and requires a record that names the modules, the operations and
 the safety arguments before the SIMD packages start. Wave 4's WP18 (x86
 decoder), WP19 (x86 encoder) and WP20 (NEON) translate upstream's `*_sse2.c`,
 `*_sse41.c`, `*_avx2.c` and `*_neon.c` files with `common_sse2.h`,
@@ -53,8 +54,8 @@ Cargo feature `simd` on its architecture (`all(feature = "simd", <arch>)` in its
 `tools/units.py`), and each carries `#[allow(unsafe_code, reason = "ADR 0008:
 ...")]` on its `pub mod` line, generated from the `unsafe` field of its
 manifest entry; the lines after it deny `clippy::undocumented_unsafe_blocks`
-and `clippy::multiple_unsafe_ops_per_block`, as `src/abi/mod.rs` does for the
-ABI.
+and `clippy::multiple_unsafe_ops_per_block`, as the C ABI crate does
+(`abi/src/lib.rs`, [ADR 0004](0004-c-abi-boundary.md)).
 `src/lib.rs` keeps `#![deny(unsafe_code)]`; no other module is relaxed.
 
 **Operations.** Inside a SIMD module exactly two kinds of operation may be
@@ -92,13 +93,18 @@ feature of ADR 0002 is unchanged.
 
 **Runtime selection.** `webp::dsp::cpu::features()` returns the `Features`
 record (`sse2`, `sse3`, `slow_ssse3`, `sse4_1`, `avx`, `avx2`, `neon`) that
-the dispatch functions select by. It is computed from the query behind the C
-ABI's `VP8GetCPUInfo` pointer, as the `Init` functions compute their choices:
-a `NULL` pointer answers no x86 feature (`-noasm`), the translation's own
-query answers from `cpuid`, and a query a caller installed answers for
-itself; `neon` is true on AArch64 whatever the pointer says, as upstream
-compiles NEON in there, and `query_neon` is what the pointer answers for
-`kNEON` (`NULL` answers no), for the one `Init` that selects NEON by the
+the dispatch functions select by. It is computed from the selected query,
+which stands for C's `VP8GetCPUInfo` pointer, as the `Init` functions compute
+their choices: the disabled query (C: a `NULL` pointer) answers no x86 feature
+(`-noasm`), the translation's own query answers from `cpuid`, and a query a
+caller selected answers together with the translation's own, so it can only
+restrict (amended 2026-12-03: the selection is safe code in
+`webp::dsp::cpu`, set by `disable_cpu_query`, `use_builtin_cpu_query` and
+`restrict_cpu_query`; the pointer itself lives in the C ABI crate, which
+carries its value into the selection at every exported call,
+[ADR 0004](0004-c-abi-boundary.md)); `neon` is true on AArch64 whatever the selection, as upstream
+compiles NEON in there, and `query_neon` is what the selected query answers for
+`kNEON` (the disabled query answers no), for the one `Init` that selects NEON by the
 query alone rather than by `WEBP_NEON_OMIT_C_CODE`, `VP8EncDspCostInit`, so
 that `-noasm` returns the residual-cost functions to C as in upstream's NEON
 build. With `simd` on AArch64, `vp8_get_cpu_info` answers
@@ -106,7 +112,7 @@ build. With `simd` on AArch64, `vp8_get_cpu_info` answers
 pointer is that query rather than `NULL` (WP20 makes both changes; the
 reference-configuration answers stay in the scalar build). The record is
 cached in one atomic word together with
-a token of the pointer it was computed for and recomputed when the pointer
+a token of the selection it was computed for and recomputed when the selection
 changed, which is `WEBP_DSP_INIT`'s rule: a change of `VP8GetCPUInfo` takes
 effect at the next call, not in the middle of one. The dispatch functions of
 the portable modules (`src/dsp/dec.rs`, `enc.rs`, `lossless.rs`,
@@ -249,8 +255,10 @@ stage of `tools/check.py --oracle` runs one scalar and one (AArch64) or three
 The library keeps `#![deny(unsafe_code)]` and a plain `cargo build`; the SIMD
 modules add `unsafe` of two kinds only, each argued locally, and
 `--no-default-features` builds the proven scalar translation. Callers see no
-new API besides `features()` and the feature flag; the C ABI's `-noasm`
-contract holds through the pointer. CI grows by the scalar test passes. The
+new API besides `features()`, the three functions that set the selection
+and the feature flag; the C ABI's `-noasm`
+contract holds through the pointer, which the C ABI crate carries into the
+selection. CI grows by the scalar test passes. The
 SIMD packages touch the portable modules' dispatch functions, so WP18 and WP20
 can conflict there; the second to merge rebases, and the integrator checks
 the merged tree as for every pair.

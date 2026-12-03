@@ -1395,28 +1395,28 @@
   ],
   "abi": [
     {
-      "module": "src/abi/types.rs",
+      "module": "abi/src/types.rs",
       "exports": "src/webp/types.h",
       "package": "WP12",
       "note": "exports `WebPMalloc` and `WebPFree`, which the decoder tools need first"
     },
     {
-      "module": "src/abi/decode.rs",
+      "module": "abi/src/decode.rs",
       "exports": "src/webp/decode.h",
       "package": "WP12"
     },
     {
-      "module": "src/abi/encode.rs",
+      "module": "abi/src/encode.rs",
       "exports": "src/webp/encode.h",
       "package": "WP13"
     },
     {
-      "module": "src/abi/demux.rs",
+      "module": "abi/src/demux.rs",
       "exports": "src/webp/demux.h",
       "package": "WP14"
     },
     {
-      "module": "src/abi/mux.rs",
+      "module": "abi/src/mux.rs",
       "exports": "src/webp/mux.h",
       "package": "WP15"
     }
