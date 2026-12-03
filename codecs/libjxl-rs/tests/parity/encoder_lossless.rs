@@ -539,8 +539,9 @@ fn public_encoder_lossless_streaming_takes_the_original_streaming_path() {
 
 // encoder runners (encoder step 13)
 /// The lossless part of the runner gate's smoke sample, with every runner
-/// configuration: a multi-group one-shot frame with a learned global tree
-/// (several tree chunks and streams) and with alpha, and a streaming frame.
+/// configuration: multi-group one-shot frames with a learned global tree
+/// (several tree chunks and streams) and with alpha, a streaming frame, and a
+/// single-group frame.
 #[test]
 fn public_encoder_lossless_runners_multi_group_smoke_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -549,6 +550,9 @@ fn public_encoder_lossless_runners_multi_group_smoke_matches_original() {
         lossless_history("", 520, 300, false, 8, false, 4, 0, "", None),
         lossless_history("", 300, 520, true, 16, true, 3, 1, "", None),
         lossless_history("", 1031, 517, false, 8, true, 4, 2, "", None),
+        // A single group: ChooseParams has a third task for the global
+        // stream, which shares its options with the other two.
+        lossless_history("", 200, 150, false, 8, true, 4, 3, "", None),
     ];
     super::runner_gate(&super::RUNNERS, || {
         compare_lossless("lossless-runners-smoke", requests)

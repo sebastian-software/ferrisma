@@ -555,6 +555,19 @@ writes. Reconstruction and group buffers retain their existing source-derived
 subsampling dimensions and traversal. Existing lifecycle owners and retained
 reference identities remain unchanged.
 
+`encode.cc`'s JxlEncoderSetParallelRunner and the `ThreadPool* pool` argument
+of the frame encoder's units (`enc_frame.cc`, `enc_cache.cc`,
+`enc_heuristics.cc`, `enc_patch_dictionary.cc`, `enc_external_image.cc`,
+`enc_modular.cc`) are translated with encoder step 13: every RunOnPool
+schedule of the admitted profiles receives the caller's pool at the source's
+parameter position. The representation of the task bodies (serialized, and
+concurrent for LossyFrameHeuristics' tiles) and the sites that keep a null
+pool are in [ADR 0003](adr/0003-rust-representation.md), "Encoder schedules
+under a runner" and "Concurrent encoder tasks".
+`tools/oracle/encoder_public.cc` calls the original
+JxlEncoderSetParallelRunner with the original thread and resizable runners of
+`lib/threads` for the runner gate; it implements no schedule of its own.
+
 `tools/oracle/chroma_image.cc` supplies only fixture orchestration around real
 `jpeg/enc_jpeg_data.cc::ParseJPG`, public `encode.cc` entry points and production
 header readers. Twenty-five static baseline JPEG inputs are recompressed into

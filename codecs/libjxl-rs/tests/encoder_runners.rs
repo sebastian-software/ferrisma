@@ -267,12 +267,15 @@ fn lossy_one_shot_frames_do_not_depend_on_the_runner() {
 
 #[test]
 fn lossy_frames_with_alpha_do_not_depend_on_the_runner() {
-    runners_give_the_runner_free_bytes(Frame {
-        xsize: 520,
-        ysize: 300,
-        alpha: true,
-        distance: Some(1.0),
-    });
+    // Several groups, and a single group (see the lossless frames).
+    for (xsize, ysize) in [(520, 300), (200, 150)] {
+        runners_give_the_runner_free_bytes(Frame {
+            xsize,
+            ysize,
+            alpha: true,
+            distance: Some(1.0),
+        });
+    }
 }
 
 #[test]
@@ -288,7 +291,15 @@ fn lossy_streaming_frames_do_not_depend_on_the_runner() {
 
 #[test]
 fn lossless_frames_do_not_depend_on_the_runner() {
-    for (xsize, ysize, alpha) in [(520, 300, false), (300, 520, true), (800, 600, false)] {
+    // 200x150 is a single group: ChooseParams then has a third task for the
+    // global stream, which shares its options with the other two.
+    for (xsize, ysize, alpha) in [
+        (520, 300, false),
+        (300, 520, true),
+        (800, 600, false),
+        (200, 150, false),
+        (200, 150, true),
+    ] {
         runners_give_the_runner_free_bytes(Frame {
             xsize,
             ysize,

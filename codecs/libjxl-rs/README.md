@@ -141,6 +141,10 @@ under shared runtime below.
   with the decoder's parallel schedules. Its task bodies run serialized under
   a runner, without a parallel speedup yet.
 - [ ] Port `JxlEncoderSetParallelRunner` with the encoder's parallel schedules.
+  The setter and the pool through every schedule of the admitted profiles are
+  ported; the frame heuristics' tiles run concurrently under a runner, the
+  other task bodies serialized. The global modular transforms keep a null
+  pool, and concurrent coefficient, token and group tasks are open (ADR 0003).
 - [ ] Run the decoder's parallel task bodies concurrently, with thread-safe
   owners and measured performance.
 - [x] Export the public decoder C ABI of `decode.h`, including

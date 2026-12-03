@@ -3032,8 +3032,8 @@ fn public_encoder_parallel_runner_setter_matches_original() {
 /// The gate's smoke part, with every runner configuration: multi-group
 /// one-shot lossy frames (several tiles and groups, the AR heuristics with
 /// the decoder in the loop at d1.0 and d2.0), a frame with alpha (the
-/// modular extra-channel streams), and a streaming frame (16 groups in one
-/// DC group). The families' own runner gates (`runners` modules) repeat every
+/// modular extra-channel streams, also of a single group), and a streaming
+/// frame (16 groups in one DC group). The families' own runner gates (`runners` modules) repeat every
 /// corpus history; this test keeps a small sample of each schedule in every
 /// run.
 #[test]
@@ -3050,12 +3050,31 @@ fn public_encoder_runners_multi_group_smoke_matches_original() {
             &alpha_history(520, 300, false, 0, 4, 2, 1.0, 0, false, "", ""),
         ),
         run(0, 0, &lossy_history(1024, 800, false, 0, 4, 1.0, 0, "", "")),
+        // A single group with alpha: the modular streams of one group.
+        run(
+            0,
+            0,
+            &alpha_history(200, 150, false, 0, 4, 2, 1.0, 1, false, "", ""),
+        ),
     ];
     runner_gate(&RUNNERS, || compare_admitted("runners-smoke", requests));
 }
 
 /// The runner gates of this file's encoding families: each test repeats the
 /// family test of the same name under [`runner_gate`].
+///
+/// Upstream cases of step 13. encode_test's DefaultParallelRunnerTest is in
+/// `public_encoder_parallel_runner_setter_matches_original`. jxl_test's
+/// RoundtripD2Consistent encodes 48..41x15 crops at effort 7 with an 8-thread
+/// pool and requires two encodes to agree: the gate of the small sizes
+/// repeats those sizes with every runner against the original's runner-free
+/// bytes, on generated content; the test's own flower crop stays in
+/// `tests/parity/encoder_step1.rs` without a runner, because its oracle
+/// command calls EncodeImageJXL without a pool. RoundtripLargeConsistent (the
+/// whole flower photograph, two 8-thread encodes at once) has no literal
+/// case; the streaming gates repeat multi-group frames of that kind with 8
+/// threads. RoundtripResample2MT is not applicable: effort 3 with resampling
+/// 2 is outside the admitted profiles.
 mod runners {
     runner_gates! {
         public_encoder_lossy_vardct_small_sizes_match_original;
