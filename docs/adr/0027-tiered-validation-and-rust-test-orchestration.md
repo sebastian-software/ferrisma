@@ -227,3 +227,12 @@ measured, a supported host changes, or fixture and live oracle results diverge.
   min, but macOS jobs queued up to 3.5 h for runners shared with the
   organization's other runs, so the JXL run took about 4 h and the WebP
   family 5 h. A hosted deep run is pending until `deep.yml` is on `main`.
+- 2026-12-03 — Issue #130: AVIF joins the deep tier. Its deep check is the
+  complete Linux libaom compile run of `avif-aom-translate-linux.yml`
+  (independent C oracles in two parallel jobs, the allocation and
+  worker-creation fault sweeps, the named ABI layouts), called with
+  `mode: compile` from `nightly-family.yml`. Its jobs took 95, 89 and 46
+  min in run 45056762022, over the nightly budget, so it moves to the deep
+  tier rather than the nightly that libavif-rs ADR 0059 named; see that
+  ADR's amendment of this date. The remaining AOM original-consumer and
+  recovery workflows stay manual.
