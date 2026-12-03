@@ -163,3 +163,73 @@ fn footprint_handles_u32_max_bounds_in_constant_time() {
     assert!(start.checked_add(width).is_some());
     assert!(footprint(0, 10, 0, 1, Filter::Area).is_err());
 }
+
+/// Issue #46 / ADR-0003 (2026-12-03): both filters widen with the downscale
+/// ratio, so the taps of a full output row weight every source column of the
+/// resize input. The contiguous footprint is the exact set of columns read;
+/// a sparse horizontal footprint would skip none of them.
+#[test]
+fn full_row_taps_weight_every_source_column_at_extreme_downscale() {
+    for filter in [Filter::Area, Filter::Lanczos3] {
+        for (input, output) in [
+            (65_535, 1),
+            (65_535, 7),
+            (12_000, 100),
+            (8_192, 16),
+            (6_561, 81),
+            (6_000, 16),
+            (4_000, 3),
+            (403, 2),
+            (301, 100),
+        ] {
+            let mut weighted = vec![false; input as usize];
+            for at in 0..output {
+                for tap in taps(input, output, at, filter).unwrap() {
+                    weighted[tap.index as usize] = true;
+                }
+            }
+            let name = format!("filter={filter:?} input={input} output={output}");
+            assert_eq!(
+                footprint(input, output, 0, output, filter).unwrap(),
+                (0, input),
+                "{name}"
+            );
+            assert!(weighted.iter().all(|&column| column), "{name}");
+        }
+    }
+}
+
+/// A partial output span can leave a column of its footprint unweighted only
+/// where a Lanczos3 zero crossing falls exactly on it: at most two columns on
+/// each side of the span. Area leaves none.
+#[test]
+fn partial_span_footprints_leave_at_most_four_columns_unweighted() {
+    for (filter, bound) in [(Filter::Area, 0), (Filter::Lanczos3, 4)] {
+        let mut worst = 0;
+        for input in 1..=96 {
+            for output in 1..=input.min(12) {
+                for start in 0..output {
+                    for count in 1..=output - start {
+                        let (first, width) =
+                            footprint(input, output, start, count, filter).unwrap();
+                        let mut weighted = vec![false; width as usize];
+                        for at in start..start + count {
+                            for tap in taps(input, output, at, filter).unwrap() {
+                                weighted[(tap.index - first) as usize] = true;
+                            }
+                        }
+                        let unweighted = weighted.iter().filter(|&&column| !column).count();
+                        assert!(
+                            unweighted <= bound,
+                            "filter={filter:?} input={input} output={output} start={start} count={count}"
+                        );
+                        worst = worst.max(unweighted);
+                    }
+                }
+            }
+        }
+        // 15 -> 5 (ratio 3), one output pixel: its zero crossings at one and
+        // two filter periods fall on four whole columns.
+        assert_eq!(worst, bound, "{filter:?}");
+    }
+}
