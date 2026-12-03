@@ -530,6 +530,7 @@ bool SkcmsMatrixCommand(const std::string&, std::istringstream&);
 bool SkcmsTransferCommand(const std::string&, std::istringstream&);
 bool SkcmsParserCommand(const std::string&,std::istringstream&);
 bool IccCodecCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
+bool GainMapCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 bool DecoderGeometryCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 bool ChromaImageCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 bool OutputStageCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
@@ -687,6 +688,7 @@ int main() {
       else if (EncoderPublicCommand(command, in, &mm)) {}
       else if (DecodeTestInputsCommand(command, in, &mm)) {}
       else if (IccCodecCommand(command, in, &mm)) {}
+      else if (GainMapCommand(command, in, &mm)) {}
       else if (DecoderGeometryCommand(command, in, &mm)) {}
       else if (ChromaImageCommand(command, in, &mm)) {}
       else if (OutputStageCommand(command, in, &mm)) {}

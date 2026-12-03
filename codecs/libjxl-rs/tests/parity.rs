@@ -85,6 +85,10 @@ mod default_cms;
 mod encoder_public;
 #[path = "parity/extra_channels.rs"]
 mod extra_channels;
+#[path = "parity/gain_map.rs"]
+mod gain_map;
+#[path = "common/gain_map.rs"]
+mod gain_map_protocol;
 #[path = "parity/icc_codec.rs"]
 mod icc_codec;
 #[path = "parity/output_stage.rs"]
@@ -894,6 +898,7 @@ fn observe(request: &str) -> String {
         kind if skcms_transform::handles(kind) => skcms_transform::observe(kind, &mut args),
         kind if default_cms::handles(kind) => default_cms::observe(kind, &mut args),
         kind if icc_codec::handles(kind) => icc_codec::observe(kind, &mut args),
+        kind if gain_map::handles(kind) => gain_map::observe(kind, &mut args),
         kind if decoder_geometry::handles(kind) => decoder_geometry::observe(kind, &mut args),
         kind if skcms_matrix::handles(kind) => skcms_matrix::observe(kind, &mut args),
         kind if skcms_transfer::handles(kind) => skcms_transfer::observe(kind, &mut args),
