@@ -40,10 +40,13 @@
 #           of SIZES) are encoded, to keep the job inside its time budget.
 #   decode  AV1 still decode to 8-bit RGB with nearest chroma upsampling, the
 #           way the engine reads AVIF (crates/ferrisma-avif-read: libavif
-#           port with its default decoder, libavif's default maxThreads=1;
-#           the dav1d port since 2026-11-22, the AOM decoder before, so
-#           `port` decode records before and after that day measure
-#           different decoders).
+#           port, libavif's default maxThreads=1). `port:t1` passes `libaom`
+#           to decode_still.rs, so that it runs the AOM decoder port against
+#           the C libaom columns (a)-(c), as every record up to 2026-11-17
+#           did. The engine's default decoder is the dav1d port since
+#           2026-11-22 (ADR-0031); decode_still.rs without a decoder argument
+#           would pick it and compare dav1d with libaom. The dav1d port is
+#           the context column `port-dav1d:t1` against `c-dav1d-v1:t1`.
 #           C: a small libavif driver written to $WORK (decode_still.c below)
 #           with `-c aom` and `-c dav1d`; port:
 #           crates/ferrisma-avif-read/examples/decode_still.rs. Both print
@@ -407,7 +410,9 @@ record = {
                  "port and the AOM decoder paths without kernels are portable C translations "
                  "(no assembly)"),
         "rtcd_selection": rtcd_port,
-        "decoder_backend": "ferrisma-avif-read pins AVIF_CODEC_CHOICE_AOM (the AOM decoder port)",
+        "decoder_backend": ("port:t1 runs ferrisma-avif-read with Codec::Libaom (the AOM decoder port, "
+                            "against C libaom); the engine's default is the dav1d port since 2026-11-22, "
+                            "measured as the context column port-dav1d:t1"),
     },
 }
 Path(out).write_text(json.dumps(record, indent=2) + "\n")
@@ -490,8 +495,8 @@ for size in "${SIZE_LIST[@]}"; do
       "$C_DEC" aom 1 "$input" "$WORK/dec-c-t1-$size.ppm")" \
     "$(candidate "c:tN" "$WORK/dec-c-tN-$size.ppm" "$(meta c c "$NCPU" "$name" "$DEC_NOTE; C libavif + libaom release, maxThreads = CPUs")" \
       "$C_DEC" aom "$NCPU" "$input" "$WORK/dec-c-tN-$size.ppm")" \
-    "$(candidate "port:t1" "$WORK/dec-port-t1-$size.ppm" "$(meta port port 1 "$name" "$DEC_NOTE; ferrisma-avif-read safe API, AOM decoder port, libavif default maxThreads=1 (the engine's path); also scans the AV1 sequence headers during parse")" \
-      "$P_DEC" "$input" "$WORK/dec-port-t1-$size.ppm")" \
+    "$(candidate "port:t1" "$WORK/dec-port-t1-$size.ppm" "$(meta port port 1 "$name" "$DEC_NOTE; ferrisma-avif-read safe API, AOM decoder port (Codec::Libaom), libavif default maxThreads=1 (the engine's path with --avif-decoder=libaom); also scans the AV1 sequence headers during parse")" \
+      "$P_DEC" "$input" "$WORK/dec-port-t1-$size.ppm" libaom 1)" \
     "$(candidate "c-dav1d:t1" "$WORK/dec-c-dav1d-t1-$size.ppm" "$(meta c-dav1d context 1 "$name" "$DEC_NOTE; context: C libavif + dav1d")" \
       "$C_DEC" dav1d 1 "$input" "$WORK/dec-c-dav1d-t1-$size.ppm")" \
     "$(candidate "c-dav1d:tN" "$WORK/dec-c-dav1d-tN-$size.ppm" "$(meta c-dav1d context "$NCPU" "$name" "$DEC_NOTE; context: C libavif + dav1d, all CPUs")" \

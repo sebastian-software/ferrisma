@@ -61,11 +61,26 @@ mod upsampling_neon;
 #[cfg(target_arch = "aarch64")]
 mod yuv_neon;
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod enc_x86;
+
 /// The registered modules: a name to select on the command line and the
 /// function that builds its cases. The SIMD packages add their entries here;
 /// WP20's NEON modules (named after their `src/dsp` module) run on 64-bit ARM,
-/// with the C rows only in the scalar build.
+/// with the C rows only in the scalar build. The x86 encoder modules (WP19,
+/// `enc_x86.rs`) run on x86 and x86-64; the decoder-side modules below run
+/// everywhere and add their x86 levels on x86.
 const MODULES: &[(&str, Cases)] = &[
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    ("enc_x86", enc_x86::enc),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    ("cost_x86", enc_x86::cost),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    ("lossless_enc_x86", enc_x86::lossless_enc),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    ("ssim_x86", enc_x86::ssim),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    ("sharpyuv_x86", enc_x86::sharpyuv),
     #[cfg(target_arch = "aarch64")]
     ("alpha_processing_neon", alpha_processing_neon::cases),
     #[cfg(target_arch = "aarch64")]

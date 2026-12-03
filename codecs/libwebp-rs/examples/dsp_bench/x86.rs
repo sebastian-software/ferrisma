@@ -9,8 +9,8 @@
 
 use core::ffi::c_int;
 
-use webp::abi::decode::{disable_cpu_query, set_cpu_query_callback};
-use webp::dsp::cpu::{CPUFeature, vp8_get_cpu_info};
+use webp::abi::decode::{disable_cpu_query, set_cpu_query_callback, use_builtin_cpu_query};
+use webp::dsp::cpu::{CPUFeature, features, vp8_get_cpu_info};
 
 use crate::Case;
 
@@ -104,6 +104,32 @@ pub fn levels(simd: &[Level]) -> Vec<Level> {
                 .copied()
                 .filter(|level| level.highest.is_some_and(vp8_get_cpu_info)),
         );
+        for level in &levels {
+            level.assert_selected();
+        }
+        use_builtin_cpu_query();
     }
     levels
+}
+
+impl Level {
+    /// Selects the level and checks that the dispatch functions see exactly
+    /// its features, so that a row named `SSE41` cannot run the AVX2 variant
+    /// (or the C translation) unnoticed.
+    fn assert_selected(self) {
+        self.select();
+        let seen = features();
+        let expected = match self.highest {
+            None => (false, false, false),
+            Some(CPUFeature::kSSE2) => (true, false, false),
+            Some(CPUFeature::kSSE4_1) => (true, true, false),
+            Some(_) => (true, true, true),
+        };
+        assert_eq!(
+            (seen.sse2, seen.sse4_1, seen.avx2),
+            expected,
+            "level {} selects other features (sse2, sse4.1, avx2)",
+            self.variant
+        );
+    }
 }
