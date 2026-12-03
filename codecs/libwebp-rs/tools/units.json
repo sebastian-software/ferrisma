@@ -1,45 +1,39 @@
 {
-  "comment": "Upstream translation units, their Rust modules and owning work packages, each package's sub-wave and declared dependencies (ADR 0009), function- and type-level exceptions inside a module, and reviewed header includes. Fixed by WP0; tools/units.py verifies it against upstream/libwebp and src/, including relocated SharpYUV bodies selected by shared_core, and tools/unit_dependencies.py compares the dependencies with the oracle's actual cross-unit references. The api list names the safe API modules (ADR 0006), which translate no upstream file.",
+  "comment": "Upstream translation units and their Rust modules, the work package that translated each module (provenance, named in the module header; ADR 0009), the packages whose units each package's units may reference (transitively), function- and type-level exceptions inside a module, and reviewed header includes. tools/units.py verifies it against upstream/libwebp and src/, including relocated SharpYUV bodies selected by shared_core, and tools/unit_dependencies.py checks the allowed references against the oracle's actual cross-unit references. The api list names the safe API modules (ADR 0006), which translate no upstream file.",
   "packages": {
     "WP1": {
       "name": "types, memory, workers",
-      "wave": "1a",
-      "depends": []
+      "references": []
     },
     "WP2": {
       "name": "bit I/O",
-      "wave": "1b",
-      "depends": [
+      "references": [
         "WP1"
       ]
     },
     "WP3": {
       "name": "lossless shared",
-      "wave": "1c",
-      "depends": [
+      "references": [
         "WP1",
         "WP4"
       ]
     },
     "WP4": {
       "name": "pixel ops",
-      "wave": "1b",
-      "depends": [
+      "references": [
         "WP1"
       ]
     },
     "WP5": {
       "name": "`SharpYUV`",
-      "wave": "1b",
-      "depends": [
+      "references": [
         "WP1",
         "WP4"
       ]
     },
     "WP6": {
       "name": "VP8 decoder core",
-      "wave": "2b",
-      "depends": [
+      "references": [
         "WP1",
         "WP2",
         "WP4",
@@ -48,8 +42,7 @@
     },
     "WP7": {
       "name": "VP8L decoder",
-      "wave": "2a",
-      "depends": [
+      "references": [
         "WP1",
         "WP2",
         "WP3",
@@ -58,16 +51,14 @@
     },
     "WP8": {
       "name": "demux",
-      "wave": "3b",
-      "depends": [
+      "references": [
         "WP1",
         "WP12"
       ]
     },
     "WP9": {
       "name": "encoder picture and config",
-      "wave": "2a",
-      "depends": [
+      "references": [
         "WP1",
         "WP3",
         "WP4",
@@ -76,8 +67,7 @@
     },
     "WP10": {
       "name": "VP8 encoder core",
-      "wave": "2c",
-      "depends": [
+      "references": [
         "WP1",
         "WP2",
         "WP4",
@@ -88,8 +78,7 @@
     },
     "WP11": {
       "name": "VP8L encoder",
-      "wave": "2b",
-      "depends": [
+      "references": [
         "WP1",
         "WP2",
         "WP3",
@@ -99,16 +88,14 @@
     },
     "WP12": {
       "name": "decoder integration",
-      "wave": "3a",
-      "depends": [
+      "references": [
         "WP6",
         "WP7"
       ]
     },
     "WP13": {
       "name": "encoder integration",
-      "wave": "3b",
-      "depends": [
+      "references": [
         "WP9",
         "WP10",
         "WP11",
@@ -117,16 +104,14 @@
     },
     "WP14": {
       "name": "animation decode and demux ABI",
-      "wave": "3c",
-      "depends": [
+      "references": [
         "WP8",
         "WP12"
       ]
     },
     "WP15": {
       "name": "mux and animation encode",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP6",
         "WP7",
         "WP12",
@@ -136,38 +121,33 @@
     },
     "WP16": {
       "name": "safe decoder API",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP12",
         "WP14"
       ]
     },
     "WP17": {
       "name": "safe encoder API",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP13"
       ]
     },
     "WP18": {
       "name": "SIMD x86 decoder",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP12"
       ]
     },
     "WP19": {
       "name": "SIMD x86 encoder",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP13",
         "WP18"
       ]
     },
     "WP20": {
       "name": "NEON",
-      "wave": "4",
-      "depends": [
+      "references": [
         "WP12",
         "WP13"
       ]

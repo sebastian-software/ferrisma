@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Compare the declared package dependencies with libwebp's actual ones.
+"""Check libwebp's cross-unit references against the allowed ones in tools/units.json.
 
 Reads the object files of an oracle build (tools/build_oracle.py) with `nm`
 and the `#include` lines of the pinned upstream sources, maps every upstream
-unit to its owning package through tools/units.json, and lists each
-cross-package reference that the declared dependencies (transitively) do not
-cover, classified by the sub-waves of the two packages:
-
-  same wave            the referenced package runs in the same sub-wave
-  later wave           the referenced package is scheduled after the referrer
-  earlier, undeclared  scheduled earlier, but not named as a dependency
+unit to the work package that translated it through tools/units.json, and
+lists each cross-package reference that the package's `references`
+(transitively) do not allow. The packages are the port's provenance (ADR
+0009) and serve here as groups of units; the order in which they were
+translated plays no role.
 
 `calls` are references to non-static functions or data defined in another
 package's unit; `includes` are headers of another package's unit, which may
@@ -44,24 +42,18 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 UPSTREAM = ROOT / "upstream/libwebp"
 
-
-def wave_key(wave):
-    match = re.fullmatch(r"(\d+)([a-z]?)", wave)
-    return int(match[1]), match[2]
-
-
 def package_key(name):
     return int(name[2:])
 
 
 def closure(packages, package):
     seen = {package}
-    stack = list(packages[package]["depends"])
+    stack = list(packages[package]["references"])
     while stack:
         current = stack.pop()
         if current not in seen:
             seen.add(current)
-            stack.extend(packages[current]["depends"])
+            stack.extend(packages[current]["references"])
     return seen
 
 
@@ -127,11 +119,7 @@ def analyze(manifest, variant):
     findings = []
     for source in sorted(edges, key=package_key):
         for target in sorted(edges[source], key=package_key):
-            source_wave = wave_key(packages[source]["wave"])
-            target_wave = wave_key(packages[target]["wave"])
-            kind = ("same wave" if source_wave == target_wave else
-                    "later wave" if target_wave > source_wave else "earlier, undeclared")
-            findings.append({"package": source, "references": target, "kind": kind,
+            findings.append({"package": source, "references": target,
                              "calls": sorted(edges[source][target]["calls"]),
                              "includes": sorted(edges[source][target]["includes"])})
     return findings
@@ -150,15 +138,15 @@ def main():
         print(json.dumps(findings, indent=2))
     else:
         for finding in findings:
-            print(f"{finding['package']} -> {finding['references']} [{finding['kind']}]")
+            print(f"{finding['package']} -> {finding['references']}")
             for call in finding["calls"]:
                 print(f"  call     {call}")
             for include in finding["includes"]:
                 print(f"  include  {include}")
-        print(f"{len(findings)} undeclared package reference(s)", flush=True)
+        print(f"{len(findings)} cross-package reference(s) not allowed", flush=True)
     if args.check and findings:
-        raise SystemExit("Declared package dependencies do not cover the references above; "
-                         "see tools/units.json and docs/adr/0009-work-packages-and-integration.md")
+        raise SystemExit("The allowed references in tools/units.json do not cover the references "
+                         "above; see docs/adr/0009-work-packages-and-integration.md")
 
 
 if __name__ == "__main__":
