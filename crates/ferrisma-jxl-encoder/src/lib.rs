@@ -9,9 +9,8 @@
 //! [`Error`] that separates requests the port does not admit yet
 //! ([`Error::NotAdmitted`]) from API misuse and real failures.
 //!
-//! The admitted lossy profile is the port's (see its `ENCODER_EXPANSION.md`,
-//! steps 1 and 4, and `PORT_STATUS.md`, "Lossy VarDCT with extra channels and
-//! patches off"): effort 7, VarDCT with XYB, distance in
+//! The admitted lossy profile is the port's (see `admitted_frame_profile` in
+//! its `src/jxl/enc_frame_vardct.rs`): effort 7, VarDCT with XYB, distance in
 //! [`MIN_DISTANCE`]`..`[`MAX_ADMITTED_DISTANCE`], gray or RGB, optionally with
 //! one straight alpha channel coded losslessly, enum sRGB or linear sRGB,
 //! one frame, serial, default memory manager. Samples are 8-bit, or (since
@@ -23,8 +22,8 @@
 //! checkpoint can be inferred (see [`Admission`]).
 //!
 //! The admitted lossless profile ([`encode_lossless`], issue #223) is the
-//! port's lossless Modular profile at effort 2 (`ENCODER_EXPANSION.md` and
-//! `PORT_STATUS.md`, "Encoder lossless streaming"): libjxl's own lossless
+//! port's lossless Modular profile at effort 2 (`admitted_lossless_profile`
+//! in the same file): libjxl's own lossless
 //! setting (`JxlEncoderSetFrameLossless`, `uses_original_profile`), gray or
 //! RGB of 8 to 16 bits with optional straight alpha at the same depth, enum
 //! sRGB or linear sRGB, one frame, serial, default memory manager and the default

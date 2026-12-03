@@ -105,6 +105,36 @@ exports the runners itself. Building the oracle therefore runs
 checked-profile tests reuse; the `ORACLE_RUST_PROFILE` CMake cache variable
 selects another profile. See [ADR 0002](docs/adr/0002-differential-oracle.md).
 
+## Delivering a ported boundary
+
+Deliver each independent source boundary from its own worktree, through
+unsigned Conventional Commits and a pull request, and integrate serially after
+source review and the gates of
+[Ferrisma ADR-0027](../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md).
+Component parity alone does not complete a whole-file feature.
+
+For each boundary, preserve statuses, partial state, reader consumption and
+close obligations, reference lifetimes, callback ordering, metadata, and every
+initialized output sample. Compare genuine original inputs with the
+independent C++ implementation in the `checked` test profile, against the
+ordinary and the ASan/UBSan reference. Retain all existing cases, exact float
+comparisons, source pins, and sanitizer coverage. A compiler-dependent numeric
+boundary needs the evidence and explicit recording that
+[ADR 0002](docs/adr/0002-differential-oracle.md) requires; passing one local
+build is insufficient.
+
+Each feature needs representative successful files and malformed, truncated,
+or otherwise failing inputs at its actual source boundary. Interacting
+features need combined files as well as isolated component cases. Translate a
+dependency before exposing the path that reaches it. Encoder changes
+additionally follow "What an encoder gate compares" in ADR 0002.
+
+The repository keeps no planning or status document. Open work is a
+[GitHub issue](https://github.com/sebastian-software/ferrisma/issues?q=is%3Aissue+is%3Aopen+label%3A%22codec%3A+jxl%22);
+evidence (counts, CI run links, measurements) goes into the pull request that
+delivers the change; a decision goes into an ADR; and what a unit translates
+or leaves out goes into its module doc comment.
+
 ## Prerequisites
 
 - The shared root toolchain and stable Clippy; the library supports Rust 1.94 or later (`rust-version`).
@@ -130,6 +160,9 @@ git -C upstream/libjxl submodule update --init --depth 1 third_party/highway thi
 After those downloads, the checks do not require network access. Keep the
 reference checkouts unmodified. `upstream.json` and the Git submodule must agree;
 upstream changes require a separate migration and renewed evidence.
+The pinned Highway CMake file emits a CMP0111 deprecation warning when the
+oracle is configured. It does not fail the build, and the reference source is
+not edited to suppress it.
 
 ## Checks
 
@@ -156,8 +189,8 @@ python3 tools/check.py --sanitizers --msrv
 `Cargo.toml`, currently `1.94`, which must be installed already. It does not
 run the tests on that toolchain. Sanitizers cover the oracle adapters, original
 codec library, and its built dependencies; they do not instrument Rust or prove
-Rust memory safety. The current platform evidence is listed in
-[PORT_STATUS.md](docs/PORT_STATUS.md).
+Rust memory safety. Platform evidence is recorded in the
+[quality gate guide](../../docs/quality-gate.md) and in the pull requests.
 
 Users build the port with a stable compiler, and the same source can give
 different results on different toolchains ([ADR 0002](docs/adr/0002-differential-oracle.md),
@@ -251,9 +284,9 @@ Linux x86-64 and ARM, with static checks and MSRV on x86-64. It does not build
 the C++ oracle in the PR tier. Nightly and manually dispatched deep workflows
 retain the live oracle and broader audits. See
 [Ferrisma ADR-0027](../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md)
-for cadence and high-risk change requirements. Historical results in
-[PORT_STATUS.md](docs/PORT_STATUS.md) apply to their stated revisions; a local
-result does not establish hosted or release acceptance.
+for cadence and high-risk change requirements. Results recorded in pull
+requests apply to their stated revisions; a local result does not establish
+hosted or release acceptance.
 
 The minimum supported Rust version is 1.94 since 2026-11-16, raised from the
 measured floor 1.88 (2026-11-15) for the NEON half-precision intrinsics that
@@ -273,9 +306,10 @@ supported stable Clippy and not under another, use `#[allow(clippy::...,
 reason = "...")]` instead, because an unfulfilled expectation is itself an
 error (Ferrisma ADR-0027, 2026-11-12).
 
-Keep [PORT_STATUS.md](docs/PORT_STATUS.md) current as units and evidence change.
-Update the relevant ADR and its evidence when a decision changes, and record
-replacements or supersessions explicitly under the workspace policy.
+When a unit changes, update its module doc comment: it names the source the
+module translates and what it leaves untranslated. Update the relevant ADR and
+its evidence when a decision changes, and record replacements or supersessions
+explicitly under the workspace policy.
 
 
 The same check command builds sixteen pinned-original Brotli support observers

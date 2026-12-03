@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-10-31
-- Updated: 2026-11-16 (results on stable toolchains; O1 confirmed by the owner on 2026-11-15)
+- Updated: 2026-12-03 (the encoder's reference configuration and gate, moved here from the removed encoder plan; before: 2026-11-16, results on stable toolchains)
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** NaN payload bits are no longer part of the comparison: every finite word, infinity and signed zero stays bit-identical, a NaN must meet a NaN, and two NaNs compare equal whatever their sign and payload, except where the original only copies data (for example lossless float samples), where NaNs stay bit-exact. The competing-NaN-operand rules below (out-of-line accumulator-first additions, `-O0` observation units chosen to pin NaN payloads) are no longer required for the gate; the oracle's comparison changes accordingly. The oracle also gains a second half: a SIMD build of libjxl at the v1.0 level (NEON; AVX2 and the lower x86 levels) compared with the port's SIMD paths (#96), on AArch64 and on x86-64. Inputs that contain NaN or infinity follow ADR-0041's open question O1 (working rule pending owner confirmation). The mechanics change in separate work; the history below is unchanged.
 
@@ -1079,7 +1079,7 @@ Three rules apply:
   records the evidence: the original's bytes differ from its `buffering = 0`
   bytes exactly when it streams.
 - The existing one-shot histories of the fixed `LosslessThunderConfig`
-  entry point (`FIRST_IMAGE.md`) stay unchanged. The public API reaches the
+  entry point (`src/jxl/enc_frame.rs`) stay unchanged. The public API reaches the
   Modular ComputeEncodingData through its own translation of the general
   function (`compute_encoding_data_lossless`, one-shot and groupwise), which
   these histories compare on their own.
@@ -1230,3 +1230,122 @@ flags, the same tests and diagnostics. On x86-64 (AVX2) the two flag sets
 were not compared locally beyond the `set_dc_quant` case above; the evidence
 there is the hosted gate, which builds with the shipped flags since this
 change.
+
+<!-- encoder reference -->
+## Encoder: reference configuration, gate and numeric risks
+
+Moved here on 2026-12-03 (issue #91) from the encoder plan of 2026-11-05,
+whose [last version](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md)
+is in Git history. The plan's fourteen steps are issues #105 to #118; the
+admission rule is in [ADR 0001](0001-mechanical-port.md). What follows is the
+part of the plan that is a decision about the oracle.
+
+### Reference configuration
+
+"Byte-exact" for the encoder means byte-identical to the pinned original
+built as this oracle builds it: scalar Highway (`HWY_COMPILE_ONLY_SCALAR`),
+upstream's `-fno-slp-vectorize -fno-vectorize`, Clang with libc++, the
+ordinary and ASan/UBSan graphs, on native Linux x86-64 and macOS AArch64. A
+libjxl build with SIMD targets, such as a distribution package, can choose
+differently in the float-heavy encoder heuristics and produce other bytes.
+Expected bytes always come from the oracle on the same host, and stored
+fixtures in ordinary Rust tests record their originating target. Bit-exact
+output across CPU targets is not claimed ([PORTING.md](../PORTING.md)).
+
+This is the scalar half of the gate. Since 2026-11-13 engine ADR-0041 adds
+the other half, the port's SIMD path against the original's SIMD build at the
+same level, which [ADR 0004](0004-simd-paths.md) records for the encoder
+("Encoder path", "Encoder selection").
+
+### What an encoder gate compares
+
+An encoder change that widens the admitted profile compares all of these,
+unless its issue says otherwise:
+
+1. **Codestream and container bytes.** The complete caller history (setter
+   statuses, `JxlEncoderGetError`, every `JxlEncoderProcessOutput` status and
+   each output chunk) is byte-identical to the original public API for the
+   same history. This includes small `avail_out` schedules (0, 1, 7 and 64
+   bytes, then doubling) to cover `NEED_MORE_OUTPUT` resumption.
+2. **Decode-back.** Rust output decoded by the Rust public decoder and
+   original output decoded by the original decoder give identical events,
+   metadata and pixels, and each output is also decoded by the other decoder.
+   Byte identity already implies this; the check guards the harness and the
+   decoder's admission of new features.
+3. **Rejection.** Invalid options, out-of-range values, call-order errors,
+   mismatched buffer sizes and pixel formats, and settings that contradict
+   the basic info give the same statuses and errors, with no output.
+4. **Checkpoints.** Internal fixtures with `-fno-access-control`, as in the
+   frame fixtures above, compare intermediate state as exact float words or
+   integers: XYB planes, quant fields, `AcStrategyImage`, CfL maps, EPF
+   sharpness, coefficients, tokens, histograms and section sizes. One flipped
+   heuristic decision changes every later byte, so a whole-file mismatch
+   without checkpoints cannot be localized.
+5. **Upstream tests.** The upstream tests a step covers become differential
+   cases as described above for the decoder inventory: their helpers
+   (`GetSomeTestImage`, `TestImage`, `test::Roundtrip`, `test::EncodeFile`,
+   `EncodeImageJXL`) are extracted verbatim and hash checked, and exact bytes
+   replace Butteraugli, size and pixel-distance expectations. Tests that read
+   PNG or PPM testdata run on raw pixel fixtures: an independent tool decodes
+   them once and records provenance and a hash
+   (`tools/encoder_step1_fixtures.py`), and both encoders read the same raw
+   buffer. The oracle does not build the extras image codecs.
+6. **Configurations.** The same as for every other differential test of this
+   record: the `checked` profile against the ordinary and the ASan/UBSan
+   oracle graph. All existing corpora and expected words are retained, and
+   the deep gate runs before any oracle, flag or audit change merges. (The
+   plan asked for Debug, Release and minimum-version test runs; this record
+   had already replaced those with the `checked` profile and a compile check
+   at the minimum Rust version.)
+
+An admission result is never counted as parity (ADR 0001). Without a parallel
+runner the original's `RunOnPool` runs its tasks in index order on the calling
+thread; every encoder gate is serial until `JxlEncoderSetParallelRunner` is
+translated (#106), and encoder bytes must not depend on the runner or the
+thread count.
+
+### Numeric risks an encoder unit has to cover
+
+- **Floating-point contraction.** Clang's default `-ffp-contract=on` fuses
+  `a*b+c` into FMA on AArch64 but not on baseline x86-64. Rust uses an
+  explicit `mul_add` where the AArch64 reference contracts and separate
+  operations on x86-64 (ADR 0003). A ported encoder unit records its sites in
+  a `tools/*_contraction.json` map from the front end's `llvm.fmuladd` sites,
+  which `tools/encoder_transforms_contraction.py --map` audits and
+  `tools/contraction_inventory.py` lists per unit
+  ([ENCODER_CONTRACTION_INVENTORY.md](../ENCODER_CONTRACTION_INVENTORY.md)).
+  Units without a map are listed there as `unrecorded`. The maps are no
+  longer required for v1.0: under ADR-0041 the whole-encode and kernel gates
+  compare with the original's SIMD build on both targets (closing note of
+  #214, 2026-11-23).
+- **Evaluation order and promotion.** Keep C++ overload resolution:
+  `std::pow(float, float)` is `powf`, `std::pow(float, int)` promotes to
+  double, and `0.79 / distance` is a double expression narrowed later. Keep
+  operand order, `std::min`/`std::max` NaN semantics and unordered
+  comparisons, as in the color matrices.
+- **libm.** `std::exp`, `std::log`, `std::pow` and `std::cbrt` come from the
+  host libm on both sides (glibc, libSystem), so parity is per host. Rust
+  must call the function that the C++ overload selects (`expf` or `exp`), and
+  compile-time folding of constant arguments needs the same exact-word
+  evidence as runtime calls.
+- **Heuristic sensitivity.** Integer outputs (strategies, quant values, tree
+  splits) depend on float thresholds. A difference of one ULP moves a
+  decision and rewrites all later bytes, which is why the checkpoint fixtures
+  above are required.
+- **SIMD-only paths.** The scalar Highway reference gives the one-lane
+  semantics for Highway code (`HWY_FULL`, `HWY_CAPPED`, `MaxVectorSize`
+  padding). `enc_fast_lossless.cc` bypasses Highway: its own
+  `FJXL_ENABLE_NEON`, `FJXL_ENABLE_AVX2` and `FJXL_ENABLE_AVX512` defaults
+  compile NEON on AArch64 and dispatch AVX2 and AVX-512 at run time on x86,
+  so the scalar Highway setting does not reach a scalar path there. No
+  expected output is defined for that unit until this record says whether the
+  oracle compiles it with those paths disabled or the port translates each
+  target path the reference reaches (#111).
+- **libc++ algorithms.** `std::sort`, `std::nth_element`, `std::stable_sort`
+  and priority-queue order for equal keys follow the recorded libc++ version
+  (`src/jxl/base/libcpp_sort.rs`, `libcpp_nth_element.rs`). Every new call
+  site needs that mapping.
+- **Corpus cost.** Efforts 8 to 11 and Butteraugli make cases slow,
+  especially under ASan. Keep the images of the slow tiers small and
+  partition them like the existing checked tests.
+<!-- end encoder reference -->

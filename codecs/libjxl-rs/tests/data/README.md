@@ -21,6 +21,11 @@ gray-alpha16 uses the native little-endian 16-bit words.
 No C++ executable is needed to run `tests/vardct_image.rs`. Broader generated
 original-file comparisons remain in the opt-in differential suite.
 
+Two further captures of this profile are specific to one architecture and are
+stored in their tests, which run only on that target: the adaptive DC
+smoothing capture in `tests/vardct_dc.rs` (AArch64) and the dequantization
+capture in `tests/dequant.rs` (x86-64). The other captures are shared.
+
 ## Captured decoder effects
 
 `effects_rgb_alpha8` and `effects_gray_alpha16` were captured independently from
