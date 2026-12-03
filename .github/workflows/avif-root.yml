@@ -52,6 +52,8 @@ jobs:
       matrix:
         variant:
         - default
+        - mini
+        - extended-pixi
         - mini-extended-pixi
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
@@ -60,6 +62,26 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
     name: 'AVIF: macos-nightly'
+  # ADR 0052 parity on macOS ARM64: the same four container configurations
+  # as the Linux sanitizer job. Scheduled and manual only (ADR 0055).
+  macos-asan-nightly:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant:
+        - default
+        - mini
+        - extended-pixi
+        - mini-extended-pixi
+    uses: ./.github/workflows/avif-root-translate-linux.yml
+    with:
+      runner: macos-26
+      profile: release
+      variant: ${{ matrix.variant }}
+      tier: full
+      sanitizer: address
+    name: 'AVIF: macos-asan-nightly'
   macos-production-nightly:
     strategy:
       fail-fast: false

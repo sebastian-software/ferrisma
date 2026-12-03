@@ -424,8 +424,15 @@ requires every registration from the native CMake inventory and the exact ordere
 original GoogleTest cases. With `--package production` both tiers link the
 consumers to the real package.
 
-The imported root-profile workflows are manually dispatched for exhaustive
-acceptance. The shared [PR workflow](../../.github/workflows/ci.yml) instead
+The nightly AVIF run calls
+[`avif-root.yml`](../../.github/workflows/avif-root.yml), which runs the `full`
+tier for each container configuration (default, Mini, Extended PIXI, and both)
+on GNU Linux x86-64 and macOS ARM64: Release and Debug, and AddressSanitizer
+parity in Release. Linux checks the production package and adds the two
+optional-engine configurations; macOS checks the isolated profiles and the
+production package for the two configurations it admits. Dispatch
+[`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
+manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
 selects affected components and runs the bounded Rust, provenance, translation,
 license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
 nightly and manual deep runs retain broader reference coverage; some exhaustive
