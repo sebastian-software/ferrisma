@@ -2,10 +2,10 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-05
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** None
 - **Partially superseded by:** [0031](0031-workspace-libavif-input-experiment.md), experimental AVIF input and its native/nightly toolchain boundary; final adoption gates remain open.
-- **Related:** [libavif-rs](../../codecs/libavif-rs), [libjxl-rs](../../codecs/libjxl-rs), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [encoder and CMS research](../research/2026-10-31-encoder-and-cms-candidates.md), [codec adapter audit](../research/codec-adapter-audit.md), [JPEG and WebP evaluation](../research/2026-11-05-jpeg-and-webp-codec-evaluation.md), [libwebp port plan](../research/2026-11-05-libwebp-port-plan.md), [license audit](../license-audit.md)
+- **Related:** [libavif-rs](../../codecs/libavif-rs), [libjxl-rs](../../codecs/libjxl-rs), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [license audit](../license-audit.md); the research notes of 2026-10-31 and 2026-11-05, folded into [this record](#2026-12-03-rationale-moved-from-the-research-notes) on 2026-12-03 and kept at their last commit: [encoder and CMS research](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-10-31-encoder-and-cms-candidates.md), [codec adapter audit](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/codec-adapter-audit.md), [JPEG and WebP evaluation](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-jpeg-and-webp-codec-evaluation.md), [libwebp port plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-libwebp-port-plan.md)
 
 ## Context
 
@@ -92,6 +92,80 @@ Review the active dependency graph when libavif-rs or libjxl-rs meets the remain
 
 - Broader ICC validation (LUT profiles, HDR input) is not done: #113.
 
+## 2026-12-03: rationale moved from the research notes
+
+The research notes this record rested on were planning documents and are removed (issue #52). Their decisions are in the table and the rules above. This section keeps what was only in the notes: the alternatives that were examined, the license boundary, the adapter checklist and one correction. Crate and source facts are as read on the date given. Figures marked author-reported were not reproduced here.
+
+### Why WebP comes from a port of libwebp (evaluated 2026-11-05)
+
+On 2026-11-05 no permissively licensed, pure-Rust lossy WebP encoder with parity evidence existed, and no independent lossy WebP encoder existed in C or C++ at all. Independent lossy encoders existed only in Go (`webp-go`, MIT, written from RFC 6386) and in Rust (`zenwebp`, AGPL).
+
+| Rust crate | Version | License | `unsafe` | Verified interface and evidence |
+| --- | --- | --- | --- | --- |
+| `image-webp` | 0.2.4 (2025-08-27) | MIT OR Apache-2.0 | `#![forbid(unsafe_code)]`, no unsafe dependencies | Decoder: VP8 lossy, VP8L lossless, alpha, animation, ICC/EXIF/XMP chunks; reads from `BufRead + Seek` into a caller buffer; `set_memory_limit` is documented as not covering every allocation. No decode-side crop or scale. Encoder: lossless only. Decode speed 70–100 % of libwebp (author-reported). Rust 1.80. |
+| `zenwebp` | 0.4.6 (2026-10-24) | AGPL-3.0-only OR commercial | `#![forbid(unsafe_code)]` | Fork of `image-webp` plus a lossy encoder that follows libwebp's algorithms; bit-exact lossy decode and sizes within 0.02 % of libwebp at method 5 (author-reported). Blocked by the license gate (rule 4). It showed that a Rust port of libwebp's encoder is feasible. |
+| `webpx` | 0.4.1 (2026-10-25) | MIT OR Apache-2.0 | FFI | Typed wrapper around libwebp via `libwebp-sys` 0.14; needs a C toolchain; offers decode-side crop and scale and incremental decoding because libwebp does. Outside the pure-Rust preference. |
+| `webp` | 0.3.1 (2025-08-29) | MIT OR Apache-2.0 | FFI | Older `libwebp-sys` 0.9 wrapper. |
+| `webp-rust`, `webpkit`, `gamut-webp`, `oxideav-webp`, `vaam-image-webp` | 0.1–0.3 | MIT or MIT OR Apache-2.0 | varies | Early lossy VP8 encoders without parity evidence or corpus results. Not candidates. |
+
+| C or C++ implementation | License | Lossy encoder | Decoder | Notes |
+| --- | --- | --- | --- | --- |
+| libwebp 1.6.0 (Google) | BSD-3-Clause + WebM patent grant | yes, the reference | yes: crop and scale at decode, incremental decoder, planar YUVA output | Plain C, no C++ in the libraries; SIMD in separate files per architecture |
+| libvpx VP8 (WebM) | BSD-3-Clause + WebM patent grant | yes, as a video encoder | yes | No WebP container, no VP8L, no alpha; `vp8/encoder` + `vp8/common` + `vpx_dsp` are several times libwebp's size |
+| FFmpeg `webp.c`, `vp8.c` | LGPL-2.1-or-later | no; `ff_libwebp_encoder` wraps libwebp | yes | License incompatible with the default dependency policy |
+| Wuffs `std/webp`, `std/vp8` (Google) | Apache-2.0 | no | yes | Written in the Wuffs language and transpiled to C; decoder only |
+
+Reasons for the port, as recorded on 2026-11-05:
+
+- libwebp is the only complete lossy WebP encoder with a permissive license, and it is the reference implementation every other tool wraps.
+- Its decoder exposes what `image-webp` does not: cropping and scaling at decode (`WebPDecoderConfig.options`), incremental decoding (`WebPIDecoder`) and planar YUVA output (`WebPDecodeYUV`, `WebPINewYUVA`). What a crop saves was to be measured before any claim; the measurement is in [ADR-0029](0029-webp-still-input.md). Scaling at decode runs after full-resolution reconstruction (`src/dec/io_dec.c`, `vp8l_dec.c`, read on 2026-11-05), so it saves output work, not decode work.
+- Its size was within what the sister ports had handled. Non-blank, non-comment lines in libwebp 1.6.0: `src/enc` 11,744; `src/dec` 6,073; portable `src/dsp` 8,270; `src/utils` 3,276; public headers 928; `sharpyuv` 1,462; `src/mux` and `src/demux` 3,837; SIMD variants 19,607 (of which 10,402 MIPS/MSA).
+- libavif-rs already pinned libwebp 1.6.0 at `4fa21912338357f89e4fd51cf2368325b59e9bd9` for its SharpYUV translation.
+
+**License boundary.** libwebp is BSD-3-Clause with a separate WebM patent grant in `PATENTS`. The port keeps both files ([LICENSE](../../codecs/libwebp-rs/LICENSE), [PATENTS](../../codecs/libwebp-rs/PATENTS)) and enters the MIT OR Apache-2.0 dependency tree as a BSD-3-Clause package; Ferrisma's license does not relicense it. Whether the patent grant covers a translated port or a given distribution is not assessed ([license audit](../license-audit.md), finding 6). `zenwebp` stays blocked by rule 4, and FFmpeg's decoder by its LGPL terms.
+
+**Options that were kept open, and how they ended.** `image-webp` as an interim read-only adapter was to be revisited only if WebP input was needed before the port's decoder; it was not, and ADR-0029 adopted the port. `webpx` (libwebp through FFI) was rejected for the same reasons as libavif through FFI.
+
+The port's own plan, upstream pin, method, oracle configuration and work packages are recorded in the port: [provenance](../../codecs/libwebp-rs/docs/PROVENANCE.md) and its [ADRs](../../codecs/libwebp-rs/docs/adr/README.md). The two planning documents that preceded it said that nothing had been ported and that the repository did not exist; both statements are obsolete.
+
+### Correction: lossy WebP is limited-range BT.601
+
+The 2026-11-05 port plan stated for adoption gate (e) that lossy WebP output is full-range BT.601 Y'CbCr. That was wrong. Lossy WebP (VP8) holds ITU-R BT.601 Y'CbCr 4:2:0 in **limited range** (Y 16 to 235, Cb and Cr 16 to 240), converted with the fixed-point constants of libwebp's `src/dsp/yuv.h` in both directions. The port states this in its [ADR 0010](../../codecs/libwebp-rs/docs/adr/0010-ferrisma-adoption.md) and implements it in `codecs/libwebp-rs/src/dsp/yuv.rs`. Lossless WebP is exact ARGB. Alpha is straight unless a premultiplied mode is chosen. WebP carries no color signal besides an `ICCP` chunk and no orientation besides an `EXIF` chunk.
+
+Ferrisma's adapters never hand the coded Y'CbCr to the engine, so the range is the codec's business and no engine contract changes. `webp-read` asks the port for RGB or straight RGBA, reports the container's ICC profile if there is one and no CICP ([ADR-0029](0029-webp-still-input.md)). `webp-write` gives the port straight sRGB8 rows and embeds an sRGB ICC profile ([ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md)).
+
+### JPEG encoder candidates (evaluated 2026-11-05, none adopted)
+
+JPEG stays input-only (the table above). The candidates were recorded for the day a consumer needs JPEG output:
+
+| Crate | Version | License | `unsafe` | Verified interface and evidence |
+| --- | --- | --- | --- | --- |
+| `mozjpeg-rs` | 0.9.2 (2026-04-17) | BSD-3-Clause | `#![forbid(unsafe_code)]`, safe SIMD via `archmage` | Encoder only; no decoder, no decode feature. Baseline and progressive output byte-identical to C mozjpeg per FFI comparison tests; trellis on by default. Streaming encoder holds one MCU row; `Limits` checked before allocation; cancellation token; ICC/EXIF/XMP embedding. Rust 1.89. The README states that not all code was manually reviewed. |
+| `jpeg-encoder` | 0.7.1 (2026-07-27) | (MIT OR Apache-2.0) AND IJG | none by default; optional AVX2 feature adds `unsafe` | Baseline and progressive, optimized Huffman, subsampling, `no_std`; no runtime dependencies. One independent comparison measured roughly 2.6x larger files than mozjpeg at nominal quality 90; nominal qualities are not calibrated, so this is not a quality-matched result. |
+| `zenjpeg` (formerly `jpegli-rs`) | 0.8.4 (2026-06-01) | AGPL-3.0-only OR commercial | `#![forbid(unsafe_code)]` | Encoder and decoder with jpegli-class compression (author-reported). Blocked by rule 4; the decoder API is declared prerelease. |
+| `jpegli-rs` | 0.12.0 (2026-01-24) | AGPL-3.0-or-later | opt-in `unsafe_simd` | Being renamed to `zenjpeg`; same gate. |
+
+The C and C++ encoders (mozjpeg, libjpeg-turbo, jpegli) are permissive and would need FFI or a port. `mozjpeg-rs` was named as the candidate because its one-MCU-row streaming encoder and its limits checked before allocation match Ferrisma's memory contract on paper. It is a candidate, not a decision: an encoder adopted for good also has to meet the origin rule of [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md), which was written a day later.
+
+Two statements of the evaluation no longer hold and are not carried over. It kept `zune-jpeg` as the `jpeg-read` decoder; ADR-0025 chose a libjpeg-turbo port, and the engine uses it since 2026-11-11 (amendment log). It placed jpegli in the libjxl tree; ADR-0025 corrected that on 2026-11-06 (jpegli is the separate `google/jpegli` source).
+
+### AVIF candidates excluded on 2026-10-31
+
+The first adapter audit excluded `zenavif` (Rust AVIF decoder with HDR and YUV metadata): it is AGPL or commercial, so rule 4 applies to it as to `jxl-encoder`, `zenjpeg` and `zenwebp`. `rav1d-safe` was listed for a separate review of AVIF container assembly; it ended as the fallback named in rule 2. The audit's other rows (`zune-jpeg`, `jxl-oxide`, `jxl-rs`) are superseded by the table above.
+
+### Adapter review checklist (2026-10-31)
+
+Before a codec or CMS becomes a Cargo dependency, review:
+
+1. Exact crate and transitive licenses, attribution and MSRV.
+2. Native format and sample layout, color and alpha semantics of the **emitted or consumed** pixels.
+3. Row and region API, true partial decode, full-frame fallback, and immutable versus mutable buffers.
+4. Engine-managed allocations, codec-internal memory, peak RSS, cancellation and failure behavior.
+5. Independent format conformance and quality tests. Mismatched default quality settings are not comparative benchmarks.
+6. Exposure of format metadata to the planner, with no silent color-profile guessing.
+
+Two cautions from the same notes still apply to any candidate: an iterator or `Write` interface does not prove streaming or a bounded working set, and a usable ICC-transform API does not settle the working color space, PQ/HLG handling or signal precedence (ADR-0015, ADR-0016).
+
 ## Amendment log
 
 
@@ -130,3 +204,4 @@ Review the active dependency graph when libavif-rs or libjxl-rs meets the remain
 - 2026-11-15 — Owner decision (ADR-0037): `rav1e` and `avif-serialize` are no longer dependencies; `avif-write` now compiles the workspace `ferrisma-avif-write` → `libavif-rs` writer, which was `avif-own-write` (working decision on the name, delegated). NASM is no longer a prerequisite of any engine feature. `ravif` stays a test-only dev-dependency (it pulls rav1e without assembly into test builds). 62 package entries left the fuzz crate's lockfile with rav1e (83 with the jxl-oxide entry above); the root lockfile lost `nasm-rs`.
 - 2026-11-15 — Decision 5 (MSRV) is superseded by the owner's MSRV decision of this date, recorded in [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md): `ferrisma` declares `rust-version = "1.99"` for every feature (AVIF's C-variadic functions), and the codec ports published on their own declare their measured floors.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-12-03 — Moved the durable rationale of the research notes into [this record](#2026-12-03-rationale-moved-from-the-research-notes) (issue #52): the WebP alternatives and license boundary, the JPEG encoder candidates, the `zenavif` exclusion and the adapter review checklist. The three capability levels and the anti-patterns of `format-capabilities.md` went to [ADR-0005](0005-codec-capabilities-and-pixel-contracts.md). Corrected the port plan's claim that lossy WebP is full-range BT.601: it is limited range. The notes (`docs/research/2026-10-31-encoder-and-cms-candidates.md`, `codec-adapter-audit.md`, `2026-11-05-jpeg-and-webp-codec-evaluation.md`, `2026-11-05-libwebp-port-plan.md`, `2026-11-05-libwebp-port-workplan.md`, `format-capabilities.md`) are removed; the Related line links their last versions. No decision changes.

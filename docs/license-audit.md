@@ -403,16 +403,14 @@ named in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) anyway. It is
 test data only: no build links it, and the other 39 corpus inputs stay
 unvendored. Only this one case's license was checked.
 
-## M1 release prerequisites
+## Release prerequisites
 
-- [ ] Store an externally reviewable license inventory for an exact, reproducible version set (including NOTICE/license files). The 2026-11-12 bundles above are reproducible; storing the bundle of the exact release commit remains.
-- [ ] Review native code, assembler and unsafe boundaries in *all* dependencies, not only Ferrisma's `#![forbid(unsafe_code)]` core. The [unsafe review](unsafe-review.md) screens the full graph and describes every project-owned boundary; third-party code was not audited.
-- [x] Commit `Cargo.lock` for the CLI and reproducible measurements ([ADR-0018](adr/0018-optional-codec-and-cms-dependencies.md)).
-- [ ] Check that the package advertises its required Rust version accurately and that the target platforms actually compile.
-- [ ] Record real AVIF output ICC/CICP and alpha behavior, HDR rejection, and total RSS on representative images.
-- [ ] Perform an independent source and legal review of third-party license obligations. *Not required for 1.0* (owner decision 2026-11-15: the documented self-review is accepted; [review decision](#review-decision-for-10-owner-2026-11-15)).
-
-Do **not** declare M1 release-ready merely because the metadata gate passes.
+This page owns the license policy and the commands. It keeps no release
+checklist: the steps of a release, including the license bundle of the exact
+release commit, are in [publishing](publishing.md), the native and `unsafe`
+boundaries in the [unsafe review](unsafe-review.md), and the supported
+toolchains and targets in the [supported matrix](supported-matrix.md). A
+passing metadata gate is not a release approval.
 
 ## Historical transitive review: `avif-parse` (MPL-2.0)
 

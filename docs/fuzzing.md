@@ -530,15 +530,14 @@ JPEG XL decoder rejected the hostile seed as `MalformedInput`.
 - JPEG safe-API fuzzing is tracked separately in #73; color semantics in #17
   and #41.
 
-## M1 exit evidence still needed
+## What counts as hardening evidence
 
-- [x] Record a sustained, coverage-reviewed fuzz campaign (duration, seed corpus, architecture/toolchain, sanitizer configuration, coverage and unique crashes): [run 43699233171](#hosted-campaign-run-43699233171-2026-11-15) on 2026-11-15. The rerun on the merged lanes with the dav1d default decoder is [run 45288062218](#hosted-campaign-run-45288062218-dav1d-default-2026-11-24).
-- [ ] Audit decompression bombs and allocation ceilings at the **decoder preflight** stage before an untrusted frame is fully decoded. The [preflight audit](#preflight-and-resource-audit-2026-11-12) records the current state per decoder.
-- [ ] Verify JPEG EXIF orientation, JPEG XL orientation/region coordinate mapping and AVIF orientation are not silently lost.
-- [x] Verify ICC parsing with hostile profiles, not only short headers (deterministic corpus above). Output-profile contradictions remain with #17/#41.
-- [x] Recheck memory limits with actual process RSS, not just `MemoryBudget` snapshots: [run 43699233171](#hosted-campaign-run-43699233171-2026-11-15) records the peak RSS of every lane (583 to 946 MB in the 2026-11-15 run, 620 to 834 MB in the dav1d run, under a 2 GiB limit). Those figures are the fuzzers' process peaks on ASan builds, not the engine's report on a production decode.
-
-The existence of a fuzz target alone does not satisfy the M1 hardening acceptance criteria.
+A fuzz target's existence is not hardening evidence. The evidence is in the
+[campaign results](#campaign-results) and in the
+[preflight and resource audit](#preflight-and-resource-audit-2026-11-12),
+which names what is still open. Orientation and metadata handling are checked
+by the tests listed in the [silent-drops inventory](silent-drops-audit-2026-11-15.md)
+([ADR-0019](adr/0019-source-side-orientation.md), [ADR-0042](adr/0042-no-silent-loss-refuse-or-report.md)).
 
 ## CI bounded smoke
 

@@ -287,7 +287,7 @@ universal speed claim.
   is Rust already; retained Python harnesses are compatibility assets, not a
   new orchestration layer.
 
-The [roadmap](roadmap.md) connects these gates to the milestone plans.
+Open work is tracked in the [GitHub issues](https://github.com/sebastian-software/ferrisma/issues).
 Historical benchmark results have their own commits, corpora, hardware, and
 quality settings; they are not current universal speed claims. Update this
 overview when integration or acceptance changes, with a link to the owning
