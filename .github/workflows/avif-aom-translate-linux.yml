@@ -1,14 +1,12 @@
 # Codec checks share the workspace and keep their original oracle tiers.
-name: 'AVIF: Generate native Linux libaom profiles'
+name: 'AVIF: Validate native Linux libaom profiles'
 'on':
   workflow_dispatch:
     inputs:
       mode:
-        description: Generate, reproduce, compile, generate macro subjects, or check DSP additions
+        description: Compile, generate macro subjects, or check DSP additions and oracles
         type: choice
         options:
-        - generate
-        - verify
         - compile
         - macros
         - dsp
@@ -34,7 +32,7 @@ name: 'AVIF: Generate native Linux libaom profiles'
   workflow_call:
     inputs:
       mode:
-        description: compile, macros, dsp or oracles (generate and verify are retired, ADR 0063)
+        description: compile, macros, dsp or oracles
         type: string
         default: compile
       oracle_suite:
@@ -65,8 +63,8 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config cmake nasm
         rustup show active-toolchain
-        rustup toolchain install 1.80.1 --profile minimal
-        if [ "${{ inputs.mode }}" != compile ] && [ "${{ inputs.mode }}" != dsp ] && [ "${{ inputs.mode }}" != oracles ]; then
+        if [ "${{ inputs.mode }}" = macros ]; then
+          rustup toolchain install 1.80.1 --profile minimal
           cargo +1.80.1 install c2rust --version 0.21.0 --locked
         fi
     - name: Verify source and translation contracts
@@ -77,7 +75,6 @@ jobs:
         python3 tools/review_aom_header_roles.py --check
         python3 tools/check_translation.py
     - name: Check committed Rust types before building original consumers
-      if: inputs.mode != 'generate'
       run: |
         cargo check -p ferrisma-libaom --locked
         cargo check -p ferrisma-libaom --locked --release
@@ -87,28 +84,6 @@ jobs:
         python3 tools/build_aom.py --debug
         python3 tools/build_aom.py
         python3 tools/review_aom_scalar_roles.py --check
-    - name: Translate both complete native Linux source profiles
-      if: inputs.mode == 'generate' || inputs.mode == 'verify'
-      env:
-        RUST_BACKTRACE: '1'
-      run: |
-        # Since codec ADR 0063 the libaom translation is one owned tree,
-        # produced once by tools/aom_one_source.py; the frozen
-        # tools/transpile_aom.py (ADR 0059) only reproduces the former
-        # per-profile Linux trees, which are no longer in the repository.
-        echo "generate/verify reproduce the pre-ADR-0063 Linux profiles; see codecs/libavif-rs/docs/adr/0063-*.md" >&2
-        exit 1
-        if [ "${{ inputs.mode }}" = generate ]; then
-          python3 tools/transpile_aom.py
-          python3 tools/transpile_aom.py --release
-          python3 tools/transpile_aom_macros.py
-          python3 tools/transpile_aom_macros.py --release
-        else
-          python3 tools/transpile_aom.py --check
-          python3 tools/transpile_aom.py --release --check
-          python3 tools/transpile_aom_macros.py --check
-          python3 tools/transpile_aom_macros.py --release --check
-        fi
     - name: Generate optional original macro subjects
       if: inputs.mode == 'macros'
       run: |
