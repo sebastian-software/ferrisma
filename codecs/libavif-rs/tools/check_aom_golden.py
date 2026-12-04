@@ -25,11 +25,11 @@ not depend on ImageMagick or `sips`, so runner image updates cannot change the
 inputs. Each record also carries the digest of the derived bitmap, and a
 mismatch there is reported as an input change, not an encoder change.
 
-The settings matrix follows Ferrisma's use of libavif: 8- and 10-bit (and
-12-bit), 4:2:0 and 4:4:4, a quality range including lossless, speeds 4 to 10,
-one thread and four threads with automatic tiling, and RGBA input with an
-alpha plane. Thread counts are fixed, because libavif derives the tile layout
-from them.
+The settings matrix follows Ferrisma's use of libavif. It includes the
+default speed, color and alpha quality, and chroma layout at 8, 10, and 12 bits,
+separate alpha quality, 4:2:0 and 4:4:4, the quality and speed endpoints, and
+single-threaded and tiled four-thread encodes. Thread counts are fixed because
+libavif derives the tile layout from them.
 
     python3 tools/check_aom_golden.py            # check
     python3 tools/check_aom_golden.py --record   # record or add this profile
@@ -72,12 +72,18 @@ CORPUS = [
     ('kodim03-768x512', 'kodim03_grayscale_cicp.png', [], 'grayscale content'),
     ('paris-403x302', 'paris_icc_exif_xmp.png', [], 'small photo with odd dimensions'),
     ('abc-512x256', 'abc.png', [], 'synthetic text and flat areas with alpha'),
+    ('weld-4096x2736', 'weld_16bit.png', [('mirror2x2',), ('mirror2x2',)],
+     '11.2-megapixel frame for the default quality, speed, and chroma at 12-bit depth'),
 ]
 
 
-def case(speed=6, depth=10, yuv444=False, quality=56, threads=1, alpha=False):
-    return dict(speed=speed, depth=depth, yuv444=yuv444, quality=quality, threads=threads,
-                alpha=alpha)
+def case(speed=6, depth=10, yuv444=False, quality=56, threads=1, alpha=False,
+         alpha_quality=None):
+    settings = dict(speed=speed, depth=depth, yuv444=yuv444, quality=quality, threads=threads,
+                    alpha=alpha)
+    if alpha_quality is not None:
+        settings['alpha_quality'] = alpha_quality
+    return settings
 
 
 # Every image: Ferrisma's common settings.
@@ -87,15 +93,26 @@ BASE = [case(speed=6, depth=8), case(speed=6, depth=10), case(speed=9, depth=10)
 EXTRA = [case(speed=4), case(speed=10, depth=8), case(quality=20), case(quality=90),
          case(depth=12), case(depth=8, yuv444=True, quality=100), case(speed=9, depth=8, threads=4)]
 SMALL = {'weld-1001x677', 'kodim03-768x512', 'paris-403x302', 'abc-512x256'}
-ALPHA = {'abc-512x256': [case(depth=8, alpha=True), case(depth=10, alpha=True),
-                         case(speed=9, depth=10, yuv444=True, alpha=True),
-                         case(depth=8, quality=100, yuv444=True, alpha=True)]}
+ALPHA = {'abc-512x256': [
+    case(depth=8, alpha=True),
+    case(depth=10, alpha=True),
+    case(speed=9, depth=10, yuv444=True, alpha=True),
+    case(depth=8, quality=100, yuv444=True, alpha=True),
+    *(case(depth=depth, quality=60, yuv444=True, alpha=True) for depth in (8, 10, 12)),
+    case(depth=8, quality=60, yuv444=True, alpha=True, alpha_quality=90),
+]}
+ADDITIONAL = {'paris-403x302': [case(speed=0, depth=8, quality=0, yuv444=True)]}
 
 
 def matrix():
     seen = set()
     for name, *_ in CORPUS:
-        for settings in BASE + (EXTRA if name in SMALL else []) + ALPHA.get(name, []):
+        if name == 'weld-4096x2736':
+            settings_for_image = [case(depth=12, quality=60, yuv444=True)]
+        else:
+            settings_for_image = (BASE + (EXTRA if name in SMALL else [])
+                                  + ALPHA.get(name, []) + ADDITIONAL.get(name, []))
+        for settings in settings_for_image:
             if label(name, settings) in seen:
                 raise SystemExit(f'Duplicate case {label(name, settings)}')
             seen.add(label(name, settings))
@@ -219,9 +236,10 @@ def prepare(work):
 
 
 def label(name, settings):
+    alpha_quality = f' alpha-quality={settings["alpha_quality"]}' if 'alpha_quality' in settings else ''
     return (f'{name} speed={settings["speed"]} depth={settings["depth"]} '
             f'{"444" if settings["yuv444"] else "420"} quality={settings["quality"]} '
-            f'threads={settings["threads"]}{" alpha" if settings["alpha"] else ""}')
+            f'threads={settings["threads"]}{" alpha" if settings["alpha"] else ""}{alpha_quality}')
 
 
 def encode(binary, image, output, settings):
@@ -233,6 +251,8 @@ def encode(binary, image, output, settings):
         arguments.append('--yuv444')
     if settings['alpha']:
         arguments.append('--alpha')
+    if 'alpha_quality' in settings:
+        arguments.append(f'--alpha-quality={settings["alpha_quality"]}')
     result = subprocess.run([str(item) for item in arguments], env=environment, check=True,
                             capture_output=True, text=True)
     lines = dict(line.split('=', 1) for line in result.stdout.split() if '=' in line)
