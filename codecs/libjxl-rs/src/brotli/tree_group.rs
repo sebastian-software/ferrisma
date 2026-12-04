@@ -5,7 +5,7 @@
 
 use super::bit_reader::{BitReader, Reg};
 use super::huffman::HuffmanCode;
-use super::huffman_reader::{HuffmanHeaderFields, read_huffman_code, split_arena};
+use super::huffman_reader::{HuffmanHeaderFields, borrow_huffman_fields, read_huffman_code};
 use super::layout::{HeaderArenaStorage, HuffmanTreeGroupStorage};
 use super::running::{BROTLI_STATE_TREE_GROUP_LOOP, BROTLI_STATE_TREE_GROUP_NONE};
 use super::status::{BROTLI_DECODER_SUCCESS, BrotliDecoderErrorCode};
@@ -23,8 +23,12 @@ pub struct TreeGroupFields<'a> {
 pub fn split_tree_group(
     header: &mut HeaderArenaStorage,
 ) -> (TreeGroupFields<'_>, HuffmanHeaderFields<'_>) {
-    let (context, tree) = split_arena(header);
-    (tree, context.huffman)
+    let tree = TreeGroupFields {
+        substate: &mut header.substate_tree_group,
+        index: &mut header.htree_index,
+        next: &mut header.next,
+    };
+    (tree, borrow_huffman_fields!(header))
 }
 
 /// Borrowed actual GroupInit allocation geometry, not an allocation owner.

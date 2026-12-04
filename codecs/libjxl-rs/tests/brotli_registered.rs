@@ -101,10 +101,11 @@ fn registered_decoder_matches_original_stream_cursors_statuses_and_pixels() {
     assert_eq!(cases, 7);
 }
 
-#[test]
-fn registered_one_shot_slices_match_original_responses() {
+const ONE_SHOT_CAPTURE: &str = include_str!("../tools/captures/brotli_one_shot.tsv");
+
+fn compare_one_shot_slices(rows: impl Iterator<Item = &'static str>) -> usize {
     let mut cases = 0;
-    for row in include_str!("../tools/captures/brotli_one_shot.tsv").lines() {
+    for row in rows {
         let fields: Vec<_> = row.splitn(3, '\t').collect();
         let mut args = fields[1].split_whitespace().skip(1);
         let kind: u32 = args.next().unwrap().parse().unwrap();
@@ -126,5 +127,18 @@ fn registered_one_shot_slices_match_original_responses() {
         );
         cases += 1;
     }
-    assert!(cases > 0);
+    cases
+}
+
+#[test]
+fn registered_one_shot_slices_match_original_responses() {
+    assert!(compare_one_shot_slices(ONE_SHOT_CAPTURE.lines()) > 0);
+}
+
+#[test]
+fn registered_one_shot_small_reference_cases_match_original() {
+    let cases = ONE_SHOT_CAPTURE
+        .lines()
+        .filter(|row| row.starts_with("exact\toneshot 0 256 "));
+    assert_eq!(compare_one_shot_slices(cases), 6);
 }

@@ -5,7 +5,7 @@
 
 use super::bit_reader::{BitReader, Reg};
 use super::huffman_reader::{
-    HuffmanHeaderFields, context_map_output, read_huffman_code, split_arena,
+    HuffmanHeaderFields, borrow_huffman_fields, context_map_output, read_huffman_code,
 };
 use super::layout::{HeaderArenaStorage, HuffmanCodeStorage};
 use super::metablock::decode_var_len_uint8;
@@ -25,7 +25,14 @@ pub struct ContextMapHeaderFields<'a> {
 }
 
 pub fn split_context_map(header: &mut HeaderArenaStorage) -> ContextMapHeaderFields<'_> {
-    split_arena(header).0
+    ContextMapHeaderFields {
+        substate: &mut header.substate_context_map,
+        index: &mut header.context_index,
+        max_run_length_prefix: &mut header.max_run_length_prefix,
+        code: &mut header.code,
+        table: &mut header.context_map_table,
+        huffman: borrow_huffman_fields!(header),
+    }
 }
 
 pub struct ContextMapFields<'a> {

@@ -190,7 +190,7 @@ jobs:
           --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
           --test external_image --test cms
         cargo +"$nightly" miri test --locked -p ferrisma-libjxl --test brotli_registered \
-          registered_one_shot_slices_match_original_responses
+          registered_one_shot_small_reference_cases_match_original
   parity:
     name: 'JXL: Tests (${{ matrix.os }}, ${{ matrix.oracle }} oracle, ${{ matrix.tier }} ${{ matrix.shard }}/${{ matrix.shards
       }})'

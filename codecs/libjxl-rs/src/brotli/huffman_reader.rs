@@ -6,7 +6,6 @@
 //! become typed initialized references. Output tables retain untouched storage.
 
 use super::bit_reader::{BitReader, Reg, bit_mask};
-use super::context_map::ContextMapHeaderFields;
 use super::huffman::{
     HuffmanCode, brotli_build_code_lengths_huffman_table, brotli_build_huffman_table_with_symbols,
     brotli_build_simple_huffman_table,
@@ -14,7 +13,6 @@ use super::huffman::{
 use super::layout::{HeaderArenaStorage, HuffmanCodeStorage};
 use super::running::*;
 use super::status::*;
-use super::tree_group::TreeGroupFields;
 use std::mem::{MaybeUninit, align_of, size_of};
 
 const CODE_LENGTH_ORDER: [usize; 18] =
@@ -27,20 +25,44 @@ const SYMBOL_ORIGIN: usize = 16;
 /// No payload is copied or allocated. The separate context-map output is a
 /// sibling in the same physical arena, as at the original decode.c1101 caller.
 pub struct HuffmanHeaderFields<'a> {
-    substate_huffman: &'a mut MaybeUninit<u32>,
-    sub_loop_counter: &'a mut MaybeUninit<Reg>,
-    repeat_code_len: &'a mut MaybeUninit<Reg>,
-    prev_code_len: &'a mut MaybeUninit<Reg>,
-    symbol: &'a mut MaybeUninit<Reg>,
-    repeat: &'a mut MaybeUninit<Reg>,
-    space: &'a mut MaybeUninit<Reg>,
-    table: &'a mut MaybeUninit<[HuffmanCodeStorage; 32]>,
-    symbol_lists: &'a mut MaybeUninit<usize>,
-    symbols_lists_array: &'a mut MaybeUninit<[u16; 720]>,
-    next_symbol: &'a mut MaybeUninit<[i32; 32]>,
-    code_length_code_lengths: &'a mut MaybeUninit<[u8; 18]>,
-    code_length_histo: &'a mut MaybeUninit<[u16; 16]>,
+    pub(super) substate_huffman: &'a mut MaybeUninit<u32>,
+    pub(super) sub_loop_counter: &'a mut MaybeUninit<Reg>,
+    pub(super) repeat_code_len: &'a mut MaybeUninit<Reg>,
+    pub(super) prev_code_len: &'a mut MaybeUninit<Reg>,
+    pub(super) symbol: &'a mut MaybeUninit<Reg>,
+    pub(super) repeat: &'a mut MaybeUninit<Reg>,
+    pub(super) space: &'a mut MaybeUninit<Reg>,
+    pub(super) table: &'a mut MaybeUninit<[HuffmanCodeStorage; 32]>,
+    pub(super) symbol_lists: &'a mut MaybeUninit<usize>,
+    pub(super) symbols_lists_array: &'a mut MaybeUninit<[u16; 720]>,
+    pub(super) next_symbol: &'a mut MaybeUninit<[i32; 32]>,
+    pub(super) code_length_code_lengths: &'a mut MaybeUninit<[u8; 18]>,
+    pub(super) code_length_histo: &'a mut MaybeUninit<[u16; 16]>,
 }
+
+// Project through the caller's borrow so it can also borrow disjoint
+// context-map or tree-group fields directly from the same arena.
+macro_rules! borrow_huffman_fields {
+    ($header:ident) => {
+        HuffmanHeaderFields {
+            substate_huffman: &mut $header.substate_huffman,
+            sub_loop_counter: &mut $header.sub_loop_counter,
+            repeat_code_len: &mut $header.repeat_code_len,
+            prev_code_len: &mut $header.prev_code_len,
+            symbol: &mut $header.symbol,
+            repeat: &mut $header.repeat,
+            space: &mut $header.space,
+            table: &mut $header.table,
+            symbol_lists: &mut $header.symbol_lists,
+            symbols_lists_array: &mut $header.symbols_lists_array,
+            next_symbol: &mut $header.next_symbol,
+            code_length_code_lengths: &mut $header.code_length_code_lengths,
+            code_length_histo: &mut $header.code_length_histo,
+        }
+    };
+}
+
+pub(super) use borrow_huffman_fields;
 
 pub fn split_header(
     header: &mut HeaderArenaStorage,
@@ -48,43 +70,10 @@ pub fn split_header(
     HuffmanHeaderFields<'_>,
     &mut MaybeUninit<[HuffmanCodeStorage; 646]>,
 ) {
-    let (fields, _) = split_arena(header);
-    (fields.huffman, fields.table)
-}
-
-/// Project the header arena once so that each caller gets disjoint field
-/// references without retaining a reference to the whole arena.
-pub(super) fn split_arena(
-    header: &mut HeaderArenaStorage,
-) -> (ContextMapHeaderFields<'_>, TreeGroupFields<'_>) {
-    let context = ContextMapHeaderFields {
-        substate: &mut header.substate_context_map,
-        index: &mut header.context_index,
-        max_run_length_prefix: &mut header.max_run_length_prefix,
-        code: &mut header.code,
-        table: &mut header.context_map_table,
-        huffman: HuffmanHeaderFields {
-            substate_huffman: &mut header.substate_huffman,
-            sub_loop_counter: &mut header.sub_loop_counter,
-            repeat_code_len: &mut header.repeat_code_len,
-            prev_code_len: &mut header.prev_code_len,
-            symbol: &mut header.symbol,
-            repeat: &mut header.repeat,
-            space: &mut header.space,
-            table: &mut header.table,
-            symbol_lists: &mut header.symbol_lists,
-            symbols_lists_array: &mut header.symbols_lists_array,
-            next_symbol: &mut header.next_symbol,
-            code_length_code_lengths: &mut header.code_length_code_lengths,
-            code_length_histo: &mut header.code_length_histo,
-        },
-    };
-    let tree = TreeGroupFields {
-        substate: &mut header.substate_tree_group,
-        index: &mut header.htree_index,
-        next: &mut header.next,
-    };
-    (context, tree)
+    (
+        self::borrow_huffman_fields!(header),
+        &mut header.context_map_table,
+    )
 }
 
 /// Borrow the actual embedded context-map table, without initializing its
