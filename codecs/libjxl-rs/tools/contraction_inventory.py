@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Map floating-point contraction per encoder unit (issue #102).
 
-The encoder plan requires a contraction map for every ported unit before a
-step is accepted (docs/ENCODER_EXPANSION.md, "Cross-cutting risks"). The
-per-map audit `encoder_transforms_contraction.py` checks one recorded map
+A ported encoder unit records a contraction map
+(docs/adr/0002-differential-oracle.md, "Numeric risks an encoder unit has to
+cover"). The per-map audit `encoder_transforms_contraction.py` checks one recorded map
 against the oracle objects. This tool takes the inventory view across all
 encoder translation units at once:
 

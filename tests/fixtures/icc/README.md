@@ -70,9 +70,18 @@ cc -O2 tests/fixtures/icc/tools/photo.c -o /tmp/ferrisma-icc-photo $(pkg-config 
 
 ImageMagick 7.1.2-35 decodes the JPEG with its own libjpeg-turbo, so the
 crop's samples are independent of the workspace decoder. `tools/photo.c`
-converts the crop with LittleCMS 2.19 (same settings as `generate.c`) once
-through the photo's own profile and once through `DisplayP3-v4.icc`, which
-gives real photographic content a wide-gamut meaning.
+converts the crop with LittleCMS 2.19 (same settings as `generate.c`)
+through the photo's own profile, `DisplayP3-v4.icc`, and the ICC's sRGB v4
+Preference display profile. The last profile exercises the lookup table in
+the media-relative colorimetric `A2B1` tag. The perceptual `A2B0` tag
+produces distinct colors on the same crop.
+
+The [ICC registry](https://registry.color.org/rgb-registry/srgbprofiles)
+provides the [sRGB v4 Preference display profile](https://registry.color.org/rgb-registry/profiles/sRGB_v4_ICC_preference_displayclass.icc).
+It allows unchanged redistribution with the embedded copyright notice intact.
+The profile is supplied as-is without warranty. Use of the ICC name for
+advertising requires prior written permission. The fixture retains the
+original profile bytes.
 
 | File | SHA-256 |
 | --- | --- |
@@ -80,14 +89,16 @@ gives real photographic content a wide-gamut meaning.
 | `paris-crop.rgb` | `eacf9a7468e8d0ac8c5bce44213ab2a14eb61c1898188b4b71e3a5d0cb896578` |
 | `paris-crop-srgb-icc.f32` | `2baf73706a5d3c96f276b4f8c302443e5c4b67a10a1b5ee23440d4340d4598c2` |
 | `paris-crop-as-p3.f32` | `3961758cf3985d5532e9a42debede411254bec04889300da2798d33d1b204800` |
+| `sRGB_v4_ICC_preference_displayclass.icc` | `f54b145a18e4b12112750e672f1c79cac9347dc8403da3955e7f74a352816a21` |
+| `paris-crop-v4-preference.f32` | `ccc805e042658fa6f8041a0127762472966580ac520baa2cb23861d21c31a3fa` |
 
 The engine output (JPEG adapter or lossless WebP with an `ICCP` chunk,
 rendered-ICC policy, identity geometry) must lie, per sample, between the
 sRGB8 encodings of the LittleCMS value plus and minus `8e-4` linear (the
 bound below). All 18,432 samples of each case do; 103 LittleCMS samples of
-the P3 case lie outside `[0, 1]`. This is one photograph and two
-matrix-shaper profiles, not a corpus, and no LUT-based profile or rendering
-intent other than relative colorimetric is covered.
+the P3 case lie outside `[0, 1]`. The evidence covers one photograph, two
+matrix-shaper profiles, and the Preference LUT profile, all with relative
+colorimetric intent.
 
 ## Tolerances of the profile samples
 

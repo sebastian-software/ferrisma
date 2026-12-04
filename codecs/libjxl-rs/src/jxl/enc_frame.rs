@@ -59,11 +59,19 @@ pub enum LosslessSampleDepth {
     Uint16,
 }
 
-/// Fixed source configuration: SetLossless, Thunder, level 10, buffering 0,
-/// one regular final grayscale/RGB frame with optional unassociated alpha, and
-/// all remaining parameter defaults.
+/// The fixed source configuration of the first complete image path (ADR
+/// 0001): the original Thunder speed tier (public effort 2), SetLossless,
+/// codestream level 10 and buffering 0, which selects the non-streaming
+/// EncodeFrameOneShot path. It encodes one regular, final frame of integer
+/// 8-bit or 16-bit grayscale or RGB samples with sRGB metadata, without
+/// animation and without extra channels other than the optional unassociated
+/// alpha of [`Self::new_with_alpha`]. Every other original parameter keeps
+/// its default, including palette/compaction selection and the default color
+/// transform policy. The frame is encoded without a thread pool.
+///
 /// Private metadata prevents selecting unported image paths through this API.
-/// This is codec-internal configuration, not the encoder C API.
+/// This is codec-internal configuration, not the encoder C API. Its
+/// counterpart is [`decode_lossless_thunder`](super::dec_frame::decode_lossless_thunder).
 pub struct LosslessThunderConfig {
     metadata: CodecMetadata,
 }
@@ -133,6 +141,9 @@ impl LosslessThunderConfig {
     /// The same original fixed configuration with one full-resolution,
     /// unassociated alpha channel at the color sample depth. Pixel input is
     /// interleaved gray/alpha or RGBA; lossless defaults retain invisible RGB.
+    /// Premultiplied alpha, an independently selected alpha depth,
+    /// subsampling, other extra-channel types and animation are outside this
+    /// profile.
     pub fn new_with_alpha(
         xsize: usize,
         ysize: usize,

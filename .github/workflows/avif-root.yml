@@ -52,6 +52,8 @@ jobs:
       matrix:
         variant:
         - default
+        - mini
+        - extended-pixi
         - mini-extended-pixi
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:

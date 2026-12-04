@@ -218,20 +218,6 @@ For the separate original libavif compiler-default diagnostic, use
 `python3 tools/differential.py --baseline build/baseline-compiler-default --diagnose-float`.
 Restore the primary report with `python3 tools/differential.py` afterward.
 
-After downloading both native CI artifacts and the completed run's
-`gh run view --json status,conclusion,jobs,url,headSha` output, record the evidence:
-
-```sh
-python3 tools/record_sharpyuv_validation.py \
-  --ci-run build/sharpyuv-ci-success.json \
-  --ci-artifacts build/sharpyuv-ci-artifacts
-```
-
-This also requires the local libavif integration and sanitizer reports above.
-The record goes to `build/sharpyuv-validation-results.json` (`--output` changes
-it). It is not committed; attach it to a release or an evidence tag if it has to
-stay retrievable.
-
 ## Standalone dav1d crate
 
 The selected configuration, the test-only bridges, and the validation limits
@@ -288,27 +274,9 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild -
 host profiles; the Linux workflow builds C2Rust 0.21.0 with Rust 1.80.1 and
 LLVM 16, while the decoder uses the workspace nightly toolchain. The candidate
 consumers keep the exact original Meson test definitions with only the
-executable location replaced.
-
-After downloading both successful native CI artifacts and saving completed
-`gh run view --json status,conclusion,jobs,url,headSha` reports for the native
-tests and Linux translation verification, record the evidence:
-
-```sh
-python3 tools/record_dav1d_validation.py \
-  --ci-run build/dav1d-ci-success.json \
-  --ci-artifacts build/dav1d-ci-artifacts \
-  --translation-run build/dav1d-linux-verify-run.json \
-  --translation-artifacts build/dav1d-linux-verification-artifact
-```
-
-This requires the local API sanitizer, downstream test inventories,
-`python3 tools/check_dav1d_linkage.py --root-library`, and strict differential
-reports. Run the root build with its default features before the linkage audit
-if the shared Cargo output was most recently built with optional features. The
-record goes to `build/dav1d-validation-results.json` (`--output` changes it). It is
-not committed; attach it to a release or an evidence tag if it has to stay
-retrievable.
+executable location replaced. Run the root build with its default features
+before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo
+output was most recently built with optional features.
 
 ## Standalone AOM crate
 
@@ -424,8 +392,18 @@ requires every registration from the native CMake inventory and the exact ordere
 original GoogleTest cases. With `--package production` both tiers link the
 consumers to the real package.
 
-The imported root-profile workflows are manually dispatched for exhaustive
-acceptance. The shared [PR workflow](../../.github/workflows/ci.yml) instead
+The nightly AVIF run calls
+[`avif-root.yml`](../../.github/workflows/avif-root.yml), which runs the `full`
+tier for each container configuration (default, Mini, Extended PIXI, and both)
+on GNU Linux x86-64 and macOS ARM64 in Release and Debug. Linux checks the
+production package, adds the two optional-engine configurations, and runs
+AddressSanitizer parity in Release; macOS checks the isolated profiles and the
+production package for the two configurations it admits. Root sanitizer parity
+on macOS stays manual: `tools/validate_root_profile.py` requires the ASan
+runtime inside each consumer, as ADR 0052 specifies for the static Linux
+runtime, while macOS links the nightly's runtime as a dylib (ADR 0009). Dispatch
+[`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
+manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
 selects affected components and runs the bounded Rust, provenance, translation,
 license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
 nightly and manual deep runs retain broader reference coverage; some exhaustive

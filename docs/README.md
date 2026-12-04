@@ -17,7 +17,7 @@ experiments.
 | Follow priorities and performance work | [Roadmap](roadmap.md) and [M2 plan with dated progress](milestones/M2-performance-architecture.md) |
 | Understand why a decision was made | [Engine ADR index](adr/README.md); Proposed and Experimental decisions do not imply completed features |
 | Work on a codec or inspect its coverage | The component guides below, plus [shared verification and provenance](codecs.md) |
-| Assess measured quality or performance | [M1 benchmark protocol](benchmarks/M1-protocol.md), [M2 baseline](benchmarks/M2-baseline.md), [Sharp comparison](benchmarks/M2-sharp-comparison.md), and [AVIF backend comparison](benchmarks/M2-libavif-backend.md) |
+| Assess measured quality or performance | [M1 benchmark protocol](benchmarks/M1-protocol.md), [M2 baseline](benchmarks/M2-baseline.md) (its numbers are rav1e-only), [Sharp comparison](benchmarks/M2-sharp-comparison.md) (rav1e-only), and [AVIF backend comparison](benchmarks/M2-libavif-backend.md) |
 | Reproduce corpus and comparison checks | [Corpus inventory and harness](benchmarks/corpus-and-comparison.md), [quality and large-region smoke](benchmarks/M2-corpus-smoke-2026-11-11.md), [current encoder procedure](benchmarks/encoder-adoption.md), and [2026-11-11 encoder smoke](benchmarks/M2-encoder-smoke-2026-11-11.md) |
 | Review safety and distribution boundaries | [Fuzzing](fuzzing.md), [license audit](license-audit.md), [unsafe boundary review](unsafe-review.md), and each codec's own notices and safety policy |
 | Depend on Ferrisma or plan a release | [Compatibility and stability](compatibility.md), [crates.io publishing chain](publishing.md), [release automation draft](release-automation.md), and the [consumer example](../examples/consumer.rs) |
@@ -28,7 +28,7 @@ experiments.
 | --- | --- | --- |
 | JPEG | [Port overview](../codecs/libjpeg-turbo-rs/README.md) | [JPEG ADRs](../codecs/libjpeg-turbo-rs/docs/adr/README.md) |
 | WebP | [Port overview](../codecs/libwebp-rs/README.md) | [Porting rules](../codecs/libwebp-rs/docs/PORTING.md), [provenance](../codecs/libwebp-rs/docs/PROVENANCE.md), [ADRs](../codecs/libwebp-rs/docs/adr/README.md) |
-| JPEG XL | [Port overview](../codecs/libjxl-rs/README.md) | [Port status](../codecs/libjxl-rs/docs/PORT_STATUS.md), [porting rules](../codecs/libjxl-rs/docs/PORTING.md), [ADRs](../codecs/libjxl-rs/docs/adr/README.md) |
+| JPEG XL | [Port overview](../codecs/libjxl-rs/README.md) | [Porting rules](../codecs/libjxl-rs/docs/PORTING.md), [provenance](../codecs/libjxl-rs/docs/PROVENANCE.md), [ADRs](../codecs/libjxl-rs/docs/adr/README.md) |
 | AVIF and its codec dependencies | [Port overview](../codecs/libavif-rs/README.md) | [Porting rules](../codecs/libavif-rs/docs/PORTING.md), [native licenses](../codecs/libavif-rs/docs/NATIVE-LICENSES.md), [ADRs](../codecs/libavif-rs/docs/adr/) |
 | Ferrisma's optional libavif encoder adapter | [Adapter guide](../crates/ferrisma-libavif/README.md) | [ADR-0024](adr/0024-pluggable-encoders-and-libavif-rs-backend.md) |
 | CPU kernels | [Source and API contracts](../crates/ferrisma-kernels/src/lib.rs) | [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md) and [precision policy](adr/0021-working-precision-policy.md) |

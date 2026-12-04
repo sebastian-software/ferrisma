@@ -3,7 +3,7 @@
 
 The upstream jxl_test.cc and speed_tier_test.cc cases read PNG files of the
 pinned testdata submodule through the extras PNG decoder, which the oracle does
-not build (port docs/ENCODER_EXPANSION.md, "Upstream tests"). This independent
+not build (port ADR 0002, "What an encoder gate compares"). This independent
 tool decodes those PNG files once with the Python standard library (zlib and
 the PNG filter definitions of the PNG specification, section 9), keeps the
 top-left crop that each test's TestImage::SetDimensions or ShrinkTo leaves

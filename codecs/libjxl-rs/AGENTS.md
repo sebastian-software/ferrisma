@@ -19,8 +19,11 @@
   or link C/C++ code. Every unsafe operation needs a local safety argument.
 - Run `python3 tools/check.py` before committing implementation changes. See
   [CONTRIBUTING.md](CONTRIBUTING.md) for focused checks and prerequisites.
-- Keep [port status](docs/PORT_STATUS.md) accurate. Passing a slice's tests is
-  not evidence that an image codec or the entire library has been ported.
+- Keep no planning or status document in the repository. Open work lives in
+  GitHub issues, decisions in the ADRs, evidence in the pull request, and what
+  a unit translates or leaves out in its module doc comment. Passing a slice's
+  tests is not evidence that an image codec or the entire library has been
+  ported.
 - Do not publish crates, push commits, or create remote repositories unless
   explicitly requested.
 

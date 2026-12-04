@@ -146,6 +146,26 @@ fn aggressive_downscale_does_not_materialize_gaps_between_input_rows() {
     assert_eq!(first[0].region.height, 2);
 }
 
+/// Issue #46: the limitation the region experiment names. Its two-tap
+/// bilinear resize samples 16 columns of each source row, but the planner
+/// hands the source one bounding rectangle per output row, so the synthetic
+/// source generates every column between the first and the last sample. Only
+/// this experiment has such gaps; the Area and Lanczos3 filters of the
+/// pipeline weight every column (ADR-0003, 2026-12-03).
+#[test]
+fn bilinear_experiment_generates_the_columns_between_its_samples() {
+    let mut graph = Graph::new();
+    let source = graph.synthetic(size(2_048, 10_000_000));
+    let resized = graph.resize(source, size(8, 8)).unwrap();
+    let first = plan_region(&graph, resized, rect(0, 0, 8, 1)).unwrap();
+    // Samples at 127.5 + 256 k: columns 127, 128, 383, 384, ... 1919, 1920.
+    assert_eq!(first[0].region, rect(127, 624_999, 1_794, 2));
+    let (_, report) = collect(&graph, resized, rect(0, 0, 8, 8), &MemoryBudget::new(4_200));
+    assert_eq!(report.synthetic_pixels, 8 * 2 * 1_794);
+    let sampled = 8 * 2 * (8 * 2);
+    assert_eq!(report.synthetic_pixels / sampled, 112);
+}
+
 #[test]
 fn chaining_resizes_and_downstream_crop_preserves_semantics() {
     let mut graph = Graph::new();

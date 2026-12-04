@@ -505,6 +505,52 @@ through a committed tool that records their digests (amendment of
 - Whether the two translated modules without a region can forbid `unsafe`
   once their statics are exported another way.
 
+## Amendment: the nightly tier on the schedule (2026-12-03)
+
+Issue #130. Before this amendment, part of the nightly tier above ran only
+by hand: the independent C oracles, libaom's allocation and worker-creation
+fault sweeps and the named ABI layouts were steps of
+`avif-aom-translate-linux.yml`, which had only `workflow_dispatch`, and no
+hosted job checked the Rust side of the golden outputs on macOS.
+
+**C oracles, fault sweeps, ABI layouts.** `avif-aom-translate-linux.yml`
+now also has `workflow_call`, and the deep tier of engine
+[ADR-0027](../../../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md)
+calls it with `mode: compile` (job `avif-deep` of `nightly-family.yml`,
+Sunday and before every release candidate). `compile` is the complete run,
+not `oracles`: its `translate` job builds both original profiles and the
+consumers, runs the consumer-side oracle suites, both fault sweeps
+(`check_aom_faults.py`, with and without `--thread-failures`), the focused
+API registrations and `check_aom_abi.py` in both profiles, and then hands
+over to two oracle jobs that run in parallel (convolution, rounding and
+optical flow; directional prediction, scaling, masks and warp). `oracles`
+runs only six of these suites and skips the fault sweeps and ABI layouts.
+The last complete run, 45056762022 at `d886949e` (dispatched on
+2026-11-22), took 95 minutes for `translate`, then 89 and 46 minutes for the
+two oracle jobs. Both the `translate` job and the convolution oracle job
+exceed the nightly tier's 60 minutes per job, so the run belongs to the deep
+tier, whose budget is the hosted job limit; every job keeps its
+240-minute timeout. A defect that only these suites find is therefore found
+within a week, or before the next release candidate, instead of the next
+night as "Consequences" expected. Moving it to the nightly needs the
+`translate` job and the convolution oracle job split below 60 minutes each.
+A red job opens or updates its `Deep: <job> failed` issue
+(`scripts/ci/report_failed_jobs.py`), like every scheduled job of that tier.
+
+**Rust golden outputs on macOS.** `avif-aom-golden-c.yml` gains the job
+`AVIF: Rust golden (macos-26)`, which runs `tools/check_aom_golden.py` on
+hosted macOS ARM64 wherever the macOS C reference job runs (the scheduled
+nightly, through `nightly-avif.yml`, and dispatch with `macos: true`). The
+Linux x86-64 Rust side already runs on every pull request. Locally on
+macOS ARM64 at `8e88105c` the check reports 62 of 62 cases matching
+`crates/aom/golden/release.json` for `macos-aarch64-release`, all
+C-confirmed, with RTCD `simd(neon)`; the hosted job has not run yet.
+
+Not changed: the macOS acceptance inventories (linkage and ownership) of
+ADR 0056 still need recording again after the Neon RTCD globals; that is a
+local recording under ADR 0055, not a scheduled job. The Neon kernel tests
+and the SIMD identity corpus on macOS also stay local.
+
 ## Open questions
 
 No issue tracks these; they are open.
@@ -529,6 +575,10 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
   regions in 303 modules, `crates/aom/UNSAFE.md`, and
   `#![forbid(unsafe_code)]` on `src/jump.rs` (section "Amendment: the safety
   ratchet"). The `SAFETY:` comments and the reviewed reasons are open.
+- 2026-12-03 — The complete Linux compile run (C oracles, fault sweeps,
+  ABI layouts) runs in the deep tier, and the Rust golden check runs on
+  hosted macOS with the nightly (section "Amendment: the nightly tier on the
+  schedule").
 - 2026-11-22 — The check mode prints each difference with a unified diff
   from the committed text to the tool's output (`setup_rtcd_internal`
   statement by statement, a caller unit as its target's projection, a

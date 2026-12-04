@@ -1,0 +1,1578 @@
+{
+  "plan": {
+    "group": "AVIF input to 512x384 lossless WebP",
+    "reps": 7,
+    "warmups": 1,
+    "revision": "8e88105c5d9d8bde22ae779688687ac01117c0be",
+    "rustc": "rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)",
+    "inputs": [
+      {
+        "input": "avif-memory/photo12.avif",
+        "sha256": "5fe504c0da2503d8e51d935faa97de4c7b97db5f9e8483cb284bcd5cc72b9e16",
+        "source_sha256": "fc67748b1f04aba4ae38476adae70bd9c6157ee0d86db1e93c05aca5815b42e4",
+        "width": 3024,
+        "height": 4032,
+        "generation": [
+          "./target/release/ferrisma",
+          "repo/codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg",
+          "avif-memory/photo12.avif",
+          "3024",
+          "4032",
+          "--use-rendered-icc",
+          "--avif-depth=8",
+          "--avif-chroma=420",
+          "--avif-quality=60",
+          "--avif-speed=6",
+          "--encoder-threads=1",
+          "--transform-threads=1"
+        ]
+      },
+      {
+        "input": "avif-memory/photo24.avif",
+        "sha256": "a196be9dedadd710fe6224b34b5673da77fe37680ffb6cf6a6bc0c693673883b",
+        "source_sha256": "e1c73ee88188b350464d0b63599301c84585fc2ca0345416d84293f0fa5ba13b",
+        "width": 6000,
+        "height": 4000,
+        "generation": [
+          "./target/release/ferrisma",
+          "ferrisma-mountain.jpg",
+          "avif-memory/photo24.avif",
+          "6000",
+          "4000",
+          "--assume-srgb",
+          "--avif-depth=8",
+          "--avif-chroma=420",
+          "--avif-quality=60",
+          "--avif-speed=6",
+          "--encoder-threads=1",
+          "--transform-threads=1"
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "id": "photo12-dav1d-t1",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo12.avif",
+          "avif-memory/photo12-dav1d-t1.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=dav1d",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo12-dav1d-t1.webp"
+      },
+      {
+        "id": "photo12-libaom-t1",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo12.avif",
+          "avif-memory/photo12-libaom-t1.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=libaom",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo12-libaom-t1.webp"
+      },
+      {
+        "id": "photo12-dav1d-t4",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo12.avif",
+          "avif-memory/photo12-dav1d-t4.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=dav1d",
+          "--transform-threads=4",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo12-dav1d-t4.webp"
+      },
+      {
+        "id": "photo12-libaom-t4",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo12.avif",
+          "avif-memory/photo12-libaom-t4.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=libaom",
+          "--transform-threads=4",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo12-libaom-t4.webp"
+      },
+      {
+        "id": "photo24-dav1d-t1",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo24.avif",
+          "avif-memory/photo24-dav1d-t1.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=dav1d",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo24-dav1d-t1.webp"
+      },
+      {
+        "id": "photo24-libaom-t1",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo24.avif",
+          "avif-memory/photo24-libaom-t1.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=libaom",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo24-libaom-t1.webp"
+      },
+      {
+        "id": "photo24-dav1d-t4",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo24.avif",
+          "avif-memory/photo24-dav1d-t4.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=dav1d",
+          "--transform-threads=4",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo24-dav1d-t4.webp"
+      },
+      {
+        "id": "photo24-libaom-t4",
+        "cmd": [
+          "./target/release/ferrisma",
+          "avif-memory/photo24.avif",
+          "avif-memory/photo24-libaom-t4.webp",
+          "512",
+          "384",
+          "--webp-lossless",
+          "--assume-srgb",
+          "--avif-decoder=libaom",
+          "--transform-threads=4",
+          "--encoder-threads=1"
+        ],
+        "output": "avif-memory/photo24-libaom-t4.webp"
+      }
+    ]
+  },
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpus": 8,
+  "uptime_before": "0:14  up 14:52, 1 user, load averages: 6.63 7.88 5.37",
+  "uptime_after": "0:15  up 14:53, 1 user, load averages: 6.56 7.76 5.40",
+  "order": "alternating forward/reverse per repetition, fresh process per sample",
+  "complete": true,
+  "summary": {
+    "photo12-dav1d-t1": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.2925849169999992,
+      "wall_min_s": 0.2918961670000009,
+      "wall_max_s": 0.2964616669999991,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 84361216,
+      "rss_max_bytes": 84361216,
+      "internal_median_ms": 280.094,
+      "internal_min_ms": 279.538,
+      "internal_max_ms": 284.353,
+      "report_median": {
+        "open_us": 77,
+        "decode_us": 159267,
+        "transform_us": 30271,
+        "encode_us": 88934,
+        "total_us": 280094,
+        "output_bytes": 265896,
+        "peak_managed_bytes": 52197744,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c"
+      ],
+      "output_bytes": [
+        265896
+      ]
+    },
+    "photo12-libaom-t1": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.36864529200000007,
+      "wall_min_s": 0.3681817919999979,
+      "wall_max_s": 0.3812996250000005,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 230473728,
+      "rss_max_bytes": 230490112,
+      "internal_median_ms": 355.829,
+      "internal_min_ms": 353.982,
+      "internal_max_ms": 367.206,
+      "report_median": {
+        "open_us": 85,
+        "decode_us": 234979,
+        "transform_us": 30203,
+        "encode_us": 89034,
+        "total_us": 355829,
+        "output_bytes": 265896,
+        "peak_managed_bytes": 52197744,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c"
+      ],
+      "output_bytes": [
+        265896
+      ]
+    },
+    "photo12-dav1d-t4": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.18849383399999908,
+      "wall_min_s": 0.18653854200000097,
+      "wall_max_s": 0.21300562500000098,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 89767936,
+      "rss_max_bytes": 89882624,
+      "internal_median_ms": 175.694,
+      "internal_min_ms": 174.544,
+      "internal_max_ms": 199.28,
+      "report_median": {
+        "open_us": 84,
+        "decode_us": 75898,
+        "transform_us": 9438,
+        "encode_us": 89427,
+        "total_us": 175694,
+        "output_bytes": 265896,
+        "peak_managed_bytes": 53681520,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 4,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c"
+      ],
+      "output_bytes": [
+        265896
+      ]
+    },
+    "photo12-libaom-t4": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.3152578340000005,
+      "wall_min_s": 0.31438166600000095,
+      "wall_max_s": 0.3465020420000009,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 232718336,
+      "rss_max_bytes": 232833024,
+      "internal_median_ms": 302.828,
+      "internal_min_ms": 300.842,
+      "internal_max_ms": 329.98,
+      "report_median": {
+        "open_us": 81,
+        "decode_us": 202872,
+        "transform_us": 9308,
+        "encode_us": 89028,
+        "total_us": 302828,
+        "output_bytes": 265896,
+        "peak_managed_bytes": 53607792,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 4,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c"
+      ],
+      "output_bytes": [
+        265896
+      ]
+    },
+    "photo24-dav1d-t1": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.48693337500000045,
+      "wall_min_s": 0.4740467499999994,
+      "wall_max_s": 0.5761545420000012,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 148635648,
+      "rss_max_bytes": 148652032,
+      "internal_median_ms": 474.322,
+      "internal_min_ms": 461.169,
+      "internal_max_ms": 563.505,
+      "report_median": {
+        "open_us": 78,
+        "decode_us": 310959,
+        "transform_us": 57716,
+        "encode_us": 93666,
+        "total_us": 474322,
+        "output_bytes": 270846,
+        "peak_managed_bytes": 93196656,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa"
+      ],
+      "output_bytes": [
+        270846
+      ]
+    },
+    "photo24-libaom-t1": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.6384439999999998,
+      "wall_min_s": 0.6278834160000031,
+      "wall_max_s": 0.8332212090000013,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 434880512,
+      "rss_max_bytes": 435208192,
+      "internal_median_ms": 623.512,
+      "internal_min_ms": 613.136,
+      "internal_max_ms": 807.914,
+      "report_median": {
+        "open_us": 82,
+        "decode_us": 470463,
+        "transform_us": 56700,
+        "encode_us": 92843,
+        "total_us": 623512,
+        "output_bytes": 270846,
+        "peak_managed_bytes": 93196656,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa"
+      ],
+      "output_bytes": [
+        270846
+      ]
+    },
+    "photo24-dav1d-t4": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.24986770800000002,
+      "wall_min_s": 0.24820337500000278,
+      "wall_max_s": 0.555056166,
+      "load_min": 6.15283203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 157827072,
+      "rss_max_bytes": 158072832,
+      "internal_median_ms": 237.707,
+      "internal_min_ms": 235.909,
+      "internal_max_ms": 529.699,
+      "report_median": {
+        "open_us": 78,
+        "decode_us": 126637,
+        "transform_us": 15823,
+        "encode_us": 93382,
+        "total_us": 237707,
+        "output_bytes": 270846,
+        "peak_managed_bytes": 95159664,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 4,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa"
+      ],
+      "output_bytes": [
+        270846
+      ]
+    },
+    "photo24-libaom-t4": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.5193257500000001,
+      "wall_min_s": 0.5168019169999987,
+      "wall_max_s": 0.6062101250000005,
+      "load_min": 6.34033203125,
+      "load_max": 7.02099609375,
+      "rss_median_bytes": 437567488,
+      "rss_max_bytes": 437714944,
+      "internal_median_ms": 504.367,
+      "internal_min_ms": 501.826,
+      "internal_max_ms": 573.965,
+      "report_median": {
+        "open_us": 78,
+        "decode_us": 393623,
+        "transform_us": 15991,
+        "encode_us": 93208,
+        "total_us": 504367,
+        "output_bytes": 270846,
+        "peak_managed_bytes": 95219056,
+        "encoder_frame_bytes": 786432,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 4,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa"
+      ],
+      "output_bytes": [
+        270846
+      ]
+    }
+  },
+  "samples": [
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.521937542,
+      "load_before": 6.63134765625,
+      "load_after": 6.63134765625,
+      "returncode": 0,
+      "max_rss_bytes": 437485568,
+      "internal_ms": 505.325,
+      "stdout": [
+        "report: open_us=84 decode_us=394803 transform_us=15901 encode_us=92757 total_us=505325 output_bytes=270846 peak_managed_bytes=95143280 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.2516466249999999,
+      "load_before": 6.63134765625,
+      "load_after": 6.63134765625,
+      "returncode": 0,
+      "max_rss_bytes": 157794304,
+      "internal_ms": 237.655,
+      "stdout": [
+        "report: open_us=79 decode_us=126519 transform_us=15832 encode_us=93480 total_us=237655 output_bytes=270846 peak_managed_bytes=95110512 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6372344999999999,
+      "load_before": 6.63134765625,
+      "load_after": 6.63134765625,
+      "returncode": 0,
+      "max_rss_bytes": 434864128,
+      "internal_ms": 621.579,
+      "stdout": [
+        "report: open_us=82 decode_us=469401 transform_us=56734 encode_us=93581 total_us=621579 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.477612417,
+      "load_before": 6.63134765625,
+      "load_after": 6.63134765625,
+      "returncode": 0,
+      "max_rss_bytes": 148652032,
+      "internal_ms": 463.552,
+      "stdout": [
+        "report: open_us=77 decode_us=311993 transform_us=56761 encode_us=92964 total_us=463552 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.3167512920000002,
+      "load_before": 6.63134765625,
+      "load_after": 6.63134765625,
+      "returncode": 0,
+      "max_rss_bytes": 232865792,
+      "internal_ms": 303.696,
+      "stdout": [
+        "report: open_us=74 decode_us=203616 transform_us=9500 encode_us=88984 total_us=303696 output_bytes=265896 peak_managed_bytes=53730672 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.18853074999999997,
+      "load_before": 6.63134765625,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 89767936,
+      "internal_ms": 176.427,
+      "stdout": [
+        "report: open_us=79 decode_us=76261 transform_us=8945 encode_us=89618 total_us=176427 output_bytes=265896 peak_managed_bytes=53706096 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.369101959,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 230490112,
+      "internal_ms": 355.543,
+      "stdout": [
+        "report: open_us=79 decode_us=234644 transform_us=30251 encode_us=89063 total_us=355543 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.2943702090000002,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 84344832,
+      "internal_ms": 281.395,
+      "stdout": [
+        "report: open_us=77 decode_us=161291 transform_us=30172 encode_us=88332 total_us=281395 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.29194083299999996,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 84361216,
+      "internal_ms": 280.389,
+      "stdout": [
+        "report: open_us=92 decode_us=159032 transform_us=30374 encode_us=89404 total_us=280389 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.37073891700000017,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 230490112,
+      "internal_ms": 357.05,
+      "stdout": [
+        "report: open_us=81 decode_us=235258 transform_us=30445 encode_us=89784 total_us=357050 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.1878437080000004,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 89767936,
+      "internal_ms": 176.403,
+      "stdout": [
+        "report: open_us=73 decode_us=75898 transform_us=9314 encode_us=89551 total_us=176403 output_bytes=265896 peak_managed_bytes=53656944 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.3152578340000005,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 232751104,
+      "internal_ms": 303.005,
+      "stdout": [
+        "report: open_us=81 decode_us=202872 transform_us=9494 encode_us=89028 total_us=303005 output_bytes=265896 peak_managed_bytes=53681520 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.48693337500000045,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 148652032,
+      "internal_ms": 474.322,
+      "stdout": [
+        "report: open_us=81 decode_us=321122 transform_us=57716 encode_us=93666 total_us=474322 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6384439999999998,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 434880512,
+      "internal_ms": 623.512,
+      "stdout": [
+        "report: open_us=82 decode_us=470463 transform_us=57755 encode_us=93457 total_us=623512 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.25656124999999985,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 157827072,
+      "internal_ms": 243.971,
+      "stdout": [
+        "report: open_us=83 decode_us=127580 transform_us=16272 encode_us=98246 total_us=243971 output_bytes=270846 peak_managed_bytes=95159664 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5290101250000001,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 437567488,
+      "internal_ms": 515.215,
+      "stdout": [
+        "report: open_us=78 decode_us=403153 transform_us=16333 encode_us=93830 total_us=515215 output_bytes=270846 peak_managed_bytes=95219056 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5193257500000001,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 437567488,
+      "internal_ms": 504.367,
+      "stdout": [
+        "report: open_us=77 decode_us=393623 transform_us=15991 encode_us=92884 total_us=504367 output_bytes=270846 peak_managed_bytes=95235440 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.24986770800000002,
+      "load_before": 6.34033203125,
+      "load_after": 6.34033203125,
+      "returncode": 0,
+      "max_rss_bytes": 157827072,
+      "internal_ms": 237.421,
+      "stdout": [
+        "report: open_us=74 decode_us=126484 transform_us=15823 encode_us=93286 total_us=237421 output_bytes=270846 peak_managed_bytes=95143280 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6295536249999998,
+      "load_before": 6.34033203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 434880512,
+      "internal_ms": 613.573,
+      "stdout": [
+        "report: open_us=78 decode_us=462226 transform_us=56700 encode_us=92843 total_us=613573 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.4759931659999994,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 148652032,
+      "internal_ms": 462.588,
+      "stdout": [
+        "report: open_us=78 decode_us=310959 transform_us=56733 encode_us=93063 total_us=462588 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.31454704199999917,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 232685568,
+      "internal_ms": 300.842,
+      "stdout": [
+        "report: open_us=87 decode_us=200945 transform_us=9030 encode_us=89182 total_us=300842 output_bytes=265896 peak_managed_bytes=53591408 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.18849383399999908,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 89767936,
+      "internal_ms": 175.456,
+      "stdout": [
+        "report: open_us=84 decode_us=75357 transform_us=9438 encode_us=89024 total_us=175456 output_bytes=265896 peak_managed_bytes=53681520 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.3682051659999992,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 230457344,
+      "internal_ms": 353.982,
+      "stdout": [
+        "report: open_us=80 decode_us=233337 transform_us=30125 encode_us=88942 total_us=353982 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.29320325000000125,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 84361216,
+      "internal_ms": 280.094,
+      "stdout": [
+        "report: open_us=78 decode_us=159122 transform_us=30271 encode_us=89159 total_us=280094 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.2934718329999999,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 84361216,
+      "internal_ms": 280.302,
+      "stdout": [
+        "report: open_us=72 decode_us=159715 transform_us=30058 encode_us=88934 total_us=280302 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.3683522919999991,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 230457344,
+      "internal_ms": 355.139,
+      "stdout": [
+        "report: open_us=88 decode_us=233569 transform_us=30072 encode_us=89901 total_us=355139 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.1893309169999995,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 89686016,
+      "internal_ms": 175.663,
+      "stdout": [
+        "report: open_us=78 decode_us=75443 transform_us=9176 encode_us=89427 total_us=175663 output_bytes=265896 peak_managed_bytes=53589360 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.31438166600000095,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 232767488,
+      "internal_ms": 301.073,
+      "stdout": [
+        "report: open_us=88 decode_us=201067 transform_us=9364 encode_us=89011 total_us=301073 output_bytes=265896 peak_managed_bytes=53706096 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.5761545420000012,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 148586496,
+      "internal_ms": 563.505,
+      "stdout": [
+        "report: open_us=72 decode_us=309291 transform_us=58469 encode_us=193947 total_us=563505 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.8332212090000013,
+      "load_before": 6.15283203125,
+      "load_after": 6.15283203125,
+      "returncode": 0,
+      "max_rss_bytes": 435208192,
+      "internal_ms": 807.914,
+      "stdout": [
+        "report: open_us=85 decode_us=537349 transform_us=84275 encode_us=184341 total_us=807914 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.555056166,
+      "load_before": 6.15283203125,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 158072832,
+      "internal_ms": 529.699,
+      "stdout": [
+        "report: open_us=481 decode_us=291546 transform_us=36804 encode_us=198260 total_us=529699 output_bytes=270846 peak_managed_bytes=95284592 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.6062101250000005,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 437714944,
+      "internal_ms": 573.965,
+      "stdout": [
+        "report: open_us=96 decode_us=455030 transform_us=20073 encode_us=96809 total_us=573965 output_bytes=270846 peak_managed_bytes=95382896 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5869499579999999,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 437616640,
+      "internal_ms": 569.443,
+      "stdout": [
+        "report: open_us=95 decode_us=438232 transform_us=24936 encode_us=104326 total_us=569443 output_bytes=270846 peak_managed_bytes=95251824 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.2982846670000008,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 158023680,
+      "internal_ms": 270.77,
+      "stdout": [
+        "report: open_us=106 decode_us=153430 transform_us=19803 encode_us=95554 total_us=270770 output_bytes=270846 peak_managed_bytes=95341936 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6843727919999996,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 434864128,
+      "internal_ms": 664.219,
+      "stdout": [
+        "report: open_us=84 decode_us=505403 transform_us=60687 encode_us=96216 total_us=664219 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.48957041700000126,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 148635648,
+      "internal_ms": 476.267,
+      "stdout": [
+        "report: open_us=76 decode_us=318924 transform_us=58624 encode_us=96873 total_us=476267 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.3465020420000009,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 232833024,
+      "internal_ms": 329.98,
+      "stdout": [
+        "report: open_us=79 decode_us=214343 transform_us=11163 encode_us=102851 total_us=329980 output_bytes=265896 peak_managed_bytes=53763440 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.21300562500000098,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 89882624,
+      "internal_ms": 199.28,
+      "stdout": [
+        "report: open_us=85 decode_us=90880 transform_us=11777 encode_us=94915 total_us=199280 output_bytes=265896 peak_managed_bytes=53779824 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.3736553340000004,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 230490112,
+      "internal_ms": 358.927,
+      "stdout": [
+        "report: open_us=77 decode_us=237721 transform_us=30694 encode_us=88930 total_us=358927 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.29258045799999977,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 84344832,
+      "internal_ms": 280.051,
+      "stdout": [
+        "report: open_us=77 decode_us=159430 transform_us=30258 encode_us=88797 total_us=280051 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.2964616669999991,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 84344832,
+      "internal_ms": 284.353,
+      "stdout": [
+        "report: open_us=75 decode_us=163566 transform_us=30528 encode_us=88675 total_us=284353 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.36864529200000007,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 230457344,
+      "internal_ms": 355.829,
+      "stdout": [
+        "report: open_us=85 decode_us=234979 transform_us=30203 encode_us=89034 total_us=355829 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.18653854200000097,
+      "load_before": 7.02099609375,
+      "load_after": 7.02099609375,
+      "returncode": 0,
+      "max_rss_bytes": 89784320,
+      "internal_ms": 175.694,
+      "stdout": [
+        "report: open_us=87 decode_us=75929 transform_us=9229 encode_us=88903 total_us=175694 output_bytes=265896 peak_managed_bytes=53656944 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.3155800830000004,
+      "load_before": 7.02099609375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 232701952,
+      "internal_ms": 302.828,
+      "stdout": [
+        "report: open_us=79 decode_us=203061 transform_us=9214 encode_us=88960 total_us=302828 output_bytes=265896 peak_managed_bytes=53607792 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.4740467499999994,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 148635648,
+      "internal_ms": 461.169,
+      "stdout": [
+        "report: open_us=74 decode_us=310305 transform_us=56667 encode_us=92419 total_us=461169 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6278834160000031,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 434880512,
+      "internal_ms": 613.136,
+      "stdout": [
+        "report: open_us=73 decode_us=462127 transform_us=56566 encode_us=92641 total_us=613136 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.24820337500000278,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 157728768,
+      "internal_ms": 235.909,
+      "stdout": [
+        "report: open_us=78 decode_us=125745 transform_us=15651 encode_us=92661 total_us=235909 output_bytes=270846 peak_managed_bytes=95026544 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5168019169999987,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 437485568,
+      "internal_ms": 501.826,
+      "stdout": [
+        "report: open_us=77 decode_us=391277 transform_us=15811 encode_us=92895 total_us=501826 output_bytes=270846 peak_managed_bytes=95126896 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5168739579999979,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 437567488,
+      "internal_ms": 502.677,
+      "stdout": [
+        "report: open_us=76 decode_us=392616 transform_us=15782 encode_us=92436 total_us=502677 output_bytes=270846 peak_managed_bytes=95219056 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.24943700000000035,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 157761536,
+      "internal_ms": 237.061,
+      "stdout": [
+        "report: open_us=75 decode_us=126545 transform_us=15787 encode_us=92908 total_us=237061 output_bytes=270846 peak_managed_bytes=95077744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.6325599169999983,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 435011584,
+      "internal_ms": 617.612,
+      "stdout": [
+        "report: open_us=76 decode_us=466563 transform_us=56644 encode_us=92602 total_us=617612 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.4741837079999982,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 148652032,
+      "internal_ms": 461.547,
+      "stdout": [
+        "report: open_us=80 decode_us=310620 transform_us=56531 encode_us=92585 total_us=461547 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.31525600000000153,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 232652800,
+      "internal_ms": 302.66,
+      "stdout": [
+        "report: open_us=78 decode_us=202807 transform_us=9308 encode_us=88951 total_us=302660 output_bytes=265896 peak_managed_bytes=53589360 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.1872149169999986,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 89767936,
+      "internal_ms": 174.544,
+      "stdout": [
+        "report: open_us=77 decode_us=74810 transform_us=9446 encode_us=88700 total_us=174544 output_bytes=265896 peak_managed_bytes=53681520 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.3681817919999979,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 230490112,
+      "internal_ms": 354.298,
+      "stdout": [
+        "report: open_us=87 decode_us=234012 transform_us=30068 encode_us=88640 total_us=354298 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.2925849169999992,
+      "load_before": 6.77880859375,
+      "load_after": 6.77880859375,
+      "returncode": 0,
+      "max_rss_bytes": 84361216,
+      "internal_ms": 279.681,
+      "stdout": [
+        "report: open_us=85 decode_us=159267 transform_us=30138 encode_us=88683 total_us=279681 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t1",
+      "wall_s": 0.2918961670000009,
+      "load_before": 6.77880859375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 84344832,
+      "internal_ms": 279.538,
+      "stdout": [
+        "report: open_us=77 decode_us=158456 transform_us=30542 encode_us=88951 total_us=279538 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t1",
+      "wall_s": 0.3812996250000005,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 230473728,
+      "internal_ms": 367.206,
+      "stdout": [
+        "report: open_us=86 decode_us=240832 transform_us=30988 encode_us=93778 total_us=367206 output_bytes=265896 peak_managed_bytes=52197744 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo12-dav1d-t4",
+      "wall_s": 0.20303354099999993,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 89849856,
+      "internal_ms": 189.187,
+      "stdout": [
+        "report: open_us=108 decode_us=83814 transform_us=11327 encode_us=92272 total_us=189187 output_bytes=265896 peak_managed_bytes=53779824 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo12-libaom-t4",
+      "wall_s": 0.32809137499999963,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 232718336,
+      "internal_ms": 313.831,
+      "stdout": [
+        "report: open_us=108 decode_us=212859 transform_us=9041 encode_us=90186 total_us=313831 output_bytes=265896 peak_managed_bytes=53589360 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=3024x4032+0+0 requested=3024x4032+0+0 codec_request=3024x4032+0+0 codec_output=3024x4032+0+0 overfetch_pixels=0 reconstructed_pixels=>=12192768 entropy_rows=>=4032 delivered_rows=4032 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 265896,
+      "output_sha256": "95b4aedb9dc4c955f06657e62cd70de2243954097ba84539064352305e599f6c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t1",
+      "wall_s": 0.5044372919999986,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 148635648,
+      "internal_ms": 491.413,
+      "stdout": [
+        "report: open_us=83 decode_us=334472 transform_us=58091 encode_us=96906 total_us=491413 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t1",
+      "wall_s": 0.7122561249999997,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 434864128,
+      "internal_ms": 691.608,
+      "stdout": [
+        "report: open_us=99 decode_us=539411 transform_us=56588 encode_us=92555 total_us=691608 output_bytes=270846 peak_managed_bytes=93196656 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo24-dav1d-t4",
+      "wall_s": 0.24972804200000098,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 157859840,
+      "internal_ms": 237.707,
+      "stdout": [
+        "report: open_us=74 decode_us=126637 transform_us=15806 encode_us=93382 total_us=237707 output_bytes=270846 peak_managed_bytes=95161712 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/dav1d color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "photo24-libaom-t4",
+      "wall_s": 0.5187351669999991,
+      "load_before": 6.55615234375,
+      "load_after": 6.55615234375,
+      "returncode": 0,
+      "max_rss_bytes": 437338112,
+      "internal_ms": 504.114,
+      "stdout": [
+        "report: open_us=85 decode_us=393531 transform_us=15519 encode_us=93208 total_us=504114 output_bytes=270846 peak_managed_bytes=95028592 encoder_frame_bytes=786432 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libavif/aom color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 270846,
+      "output_sha256": "b021a985fcccfc7ef43b5eefa31beabec3b7e03b55cd7e4d9a1e2556a5083aaa",
+      "rep": 6,
+      "warmup": false
+    }
+  ]
+}

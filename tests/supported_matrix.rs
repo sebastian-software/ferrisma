@@ -1028,8 +1028,12 @@ fn default_budget_rejects_lossless_jpeg_xl_above_about_126_megapixels() {
     );
 }
 
+/// (Until 2026-12-03 this test was
+/// `thread_counts_above_256_and_parallel_webp_encoding_are_invalid`: WebP
+/// output refused every encoder thread count but one, as JPEG XL output
+/// still does.)
 #[test]
-fn thread_counts_above_256_and_parallel_webp_encoding_are_invalid() {
+fn thread_counts_above_256_are_invalid_and_each_encoder_uses_what_it_can() {
     for (transform, encoder) in [(257, 1), (1, 257)] {
         let options = options(OutputFormat::Avif, ASSUME)
             .with_transform_threads(
@@ -1046,13 +1050,33 @@ fn thread_counts_above_256_and_parallel_webp_encoding_are_invalid() {
             "a thread count must be at most 256",
         );
     }
-    let options = options(OutputFormat::WebP, ASSUME)
-        .with_encoder_threads(Threads::Count(std::num::NonZeroUsize::new(2).unwrap()));
-    rejected(
-        transcode(SAMPLE_JPEG, ImageFormat::Jpeg, &options),
-        ProcessingErrorKind::InvalidOptions,
-        "the WebP encoder is serial; set encoder_threads to 1",
-    );
+    // WebP: any count above one turns libwebp's thread level on; the file
+    // is the same and the report states libwebp's limit of two threads.
+    let serial = to_webp(SAMPLE_JPEG, ImageFormat::Jpeg, ASSUME);
+    assert_eq!(serial.report.encoder_threads, 1);
+    for threads in [2, 8] {
+        let options = options(OutputFormat::WebP, ASSUME).with_encoder_threads(Threads::Count(
+            std::num::NonZeroUsize::new(threads).unwrap(),
+        ));
+        let threaded = transcode(SAMPLE_JPEG, ImageFormat::Jpeg, &options)
+            .unwrap_or_else(|error| panic!("{threads} WebP encoder threads: {error}"));
+        assert_eq!(threaded.bytes, serial.bytes, "{threads}");
+        assert_eq!(threaded.report.encoder_threads, 2, "{threads}");
+    }
+    // JPEG XL: the port has no parallel runner (#106), so the encoder is
+    // serial and another count is refused before decoding (the input here
+    // is not an image).
+    for threads in [
+        Threads::Count(std::num::NonZeroUsize::new(2).unwrap()),
+        Threads::Automatic,
+    ] {
+        let options = options(OutputFormat::JpegXl, ASSUME).with_encoder_threads(threads);
+        rejected(
+            transcode(b"not an image", ImageFormat::Jpeg, &options),
+            ProcessingErrorKind::InvalidOptions,
+            "JPEG XL encoder profile: the workspace encoder is serial; set encoder_threads to 1",
+        );
+    }
 }
 
 // ===========================================================================

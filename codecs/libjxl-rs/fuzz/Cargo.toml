@@ -1,0 +1,33 @@
+# cargo-fuzz target for libjxl-rs: upstream's `tools/djxl_fuzzer.cc` over the
+# port's decoder API. A separate crate, as the JPEG port's (its ADR 0009): it
+# is not a member of the library's or the monorepo's workspace and never a
+# dependency of the library. Its only dependency besides the library is
+# libfuzzer-sys. Build it with `cargo fuzz build` from `codecs/libjxl-rs`
+# (`fuzz/README.md`).
+[package]
+name = "libjxl-rs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.ferrisma-libjxl]
+path = ".."
+
+# Its own workspace, so that the library's and the monorepo's commands never
+# pick it up.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "djxl"
+path = "fuzz_targets/djxl.rs"
+test = false
+doc = false
+bench = false

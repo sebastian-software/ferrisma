@@ -623,3 +623,123 @@ report. The second started from the 25 seeds plus the first run's corpus,
 reached 5,451 coverage points, kept 1,031 inputs, and reported a peak RSS of
 907 MB. This is a short local smoke on a shared host, not a sustained
 campaign, and it says nothing about throughput.
+
+## JPEG XL port target
+
+The JPEG XL port has its own cargo-fuzz target, `djxl`, in
+[codecs/libjxl-rs/fuzz](../codecs/libjxl-rs/fuzz/README.md) (issue #94),
+set up like the JPEG port's: a separate crate with its own workspace and
+lockfile, never a dependency of the library. It translates upstream's
+`tools/djxl_fuzzer.cc` and its tracking memory manager to the port's decoder
+API. The `transcode` lanes reach the port only through the engine's adapter
+(float RGBA, full frames, one-shot input); `djxl` also reaches streamed input
+in random chunks with a flush, the image-out callback, 8-, 16-bit and
+half-float output in every endianness and alignment, kept orientation,
+non-coalesced frames, previews, extra-channel buffers, JPEG reconstruction,
+decompressed boxes, and both decoder dispatch targets. Four flag bytes at the
+end of the input choose the setup, as upstream's. The bounds are upstream's:
+frames and previews above 2^21 pixels and more than five times that in all
+are skipped, and the memory manager caps the decoder's and the runner's
+allocations at 1 GiB in use and 5 GiB in total. Every input must free all it
+allocated, so a leak through the memory manager is a finding too.
+
+`seed_corpus.py` copies every JPEG XL file of the port's tests
+(`codecs/libjxl-rs/tests/data`) and of the engine's fixtures, 365 files, each
+with one of four flag setups. The driver's tests (`cargo test --manifest-path
+fuzz/Cargo.toml --lib`) decode known images in every buffer, callback,
+streaming, coalescing and dispatch combination and in every output type; with
+`LIBJXL_FUZZ_SEEDS` they run every seed without a failed check: 262 of 365
+finish and the rest stop at a decoder error, most of them the decoder-geometry
+sampling files and the extra-channel files the port's tests expect to be
+rejected. The stopped seeds have not been compared with upstream's
+`djxl_fuzzer` under the same flags. The nightly smoke runs 3,000 attempts of the
+target in the `jxl-port` job. The sustained campaign has no lane for it yet.
+
+### Local ASan run, 2026-12-03
+
+| | `djxl` |
+|---|---|
+| Seed files | 365 (233 retained after the initial pass, 1,235 KB) |
+| `-max_total_time` (s) | 600 |
+| Executions | 40,872 (67/s on a host shared with other agents' builds) |
+| Coverage at `INITED` | `cov: 24063 ft: 61764` |
+| Final coverage (`DONE`) | `cov: 26208 ft: 83159` |
+| Retained corpus | 2,598 files, 99 MB |
+| libFuzzer peak RSS (MB) | 837 |
+| Slowest unit (s) | below 1 |
+| Crashes, leaks, timeouts, OOM, sanitizer reports | none |
+
+Settings: macOS 27.2.1 arm64 (Apple M1 Ultra), shared with other agents'
+builds (execution counts are not throughput evidence); `rustc 1.100.0-nightly
+(5a2be9f5f 2026-09-06)`; cargo-fuzz 0.13.2; `--sanitizer address`; `-seed=1
+-max_len=524288 -timeout=10 -rss_limit_mb=2048`. libFuzzer's length control
+reached 387,144 bytes, the largest seed. Source: engine at `8e88105c` plus
+this target. The corpus stayed on the local host. This is a ten-minute local
+run, not a campaign, and source coverage was not measured.
+
+### Miri, 2026-12-03
+
+The port's `unsafe` is concentrated in the decoder C ABI, the memory-manager
+owners, the thread runners, the brotli state machine and skcms. Miri (pinned
+nightly, Stacked Borrows, isolation on, `JXL_DECODER_TARGET=scalar`) runs the
+following subset cleanly in about four minutes on macOS ARM64, 48 tests; the
+nightly tier of `JXL: Checks` runs it on Linux x86-64 (job `miri`):
+
+```sh
+JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl --lib
+JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
+  --test brotli_bit_reader --test brotli_memory --test decoder_state --test decoder_api \
+  --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
+  --test external_image --test cms
+```
+
+The unit tests of the thread runner first failed under Stacked Borrows: the
+tests took `storage.as_mut_ptr()`, a fresh `&mut` reborrow of the runner's
+whole storage, to destroy it while its workers still held `&self` inside
+`Condvar::wait`. The library's own destroy path goes through the raw pointer
+it was given and does not do this; the tests now keep one raw pointer for the
+runner's life.
+
+Open findings, not fixed here and not in the subset:
+
+- **Integer to function pointer** (`src/brotli/stream.rs`, metadata start
+  callback; `src/brotli/stream_blocks.rs`, metadata chunk callback): the
+  callbacks are stored as `usize` and rebuilt with `transmute`, which gives a
+  pointer without provenance; calling it is undefined behavior under both
+  Stacked and Tree Borrows. Found by `brotli_stream_api`
+  (`original_callback_getters_observe_same_live_native_storage`),
+  `brotli_stream` and `brotli_stream_api_retention`. The JPEG XL decoder sets
+  no metadata callbacks, so only direct users of the brotli API reach it.
+- **Stacked Borrows only** (`src/brotli/context_map.rs`,
+  `split_context_map`): `split_header(header)` reborrows the whole header
+  after the raw pointer `actual` was taken from it, and the later field
+  projections through `actual` use a popped tag. Tree Borrows accepts it.
+  Found by `brotli_stream` (`original_client_input_storage_replacement`) and
+  `brotli_stream_api_retention`.
+- **Test support** (`tests/support/decoder_input.rs`): the allocator callback
+  forms `&mut Allocator` from its opaque pointer while the test still writes
+  the allocator directly; rejected under both models
+  (`allocation_callback_mutates_input_before_original_copy`).
+
+Not run: `thread_runners` did not finish within 600 s under Miri, and the
+suites that read files (`skcms_parser`, among others) need
+`-Zmiri-disable-isolation`; the other integration suites were not tried.
+
+### Sanitizers and what has not run
+
+The port's tests run under ThreadSanitizer in the nightly tier (`tsan` in
+`JXL: Checks`, issue #100). No AddressSanitizer run of the port's own test
+suite exists yet; the `djxl` run above is ASan over the decoder only. Deferred
+until the host is quiet:
+
+```sh
+# ASan over the port's tests (macOS ARM64 or Linux x86-64)
+RUSTFLAGS=-Zsanitizer=address cargo +nightly-2026-09-07 test -Zbuild-std \
+  --target aarch64-apple-darwin -p ferrisma-libjxl --lib --tests
+# A longer djxl run, from codecs/libjxl-rs
+cargo fuzz run --sanitizer address djxl fuzz/corpus/djxl -- \
+  -seed=1 -max_total_time=1800 -max_len=524288 -timeout=10 -rss_limit_mb=2048
+```
+
+The decoder C ABI on targets other than 64-bit Linux and macOS needs other
+hardware or cross toolchains and has not been checked.
