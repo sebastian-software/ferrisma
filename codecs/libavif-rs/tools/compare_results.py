@@ -8,9 +8,14 @@ import re
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+# CTest cuts passing output at a byte threshold, often mid-line, and appends
+# this marker. Where it cuts depends on elapsed times printed earlier.
+CTEST_TRUNCATION = re.compile(r"[^\n]*\n?\[This part of the test output was removed since it exceeds "
+                              r"the threshold of \d+ bytes\.\]\s*\Z")
 
 
-def results(path):
+def results(path, truncated=None):
+    """Read JUnit records; add the names of truncated registrations to `truncated`."""
     root = ET.parse(path).getroot()
     cases = list(root.iter("testcase"))
     if not cases:
@@ -23,6 +28,12 @@ def results(path):
         if name in records:
             raise SystemExit(f"Duplicate test registration: {name}")
         output = case.findtext("system-out", "")
+        cut = CTEST_TRUNCATION.search(output)
+        if cut:
+            # Keep complete lines only; a cut line is not a case result.
+            output = output[:cut.start()]
+            if truncated is not None:
+                truncated.add(name)
         counts = re.findall(r"\[==========\] Running (\d+) tests? from", output)
         records[name] = {
             "status": case.attrib.get("status"),
@@ -95,7 +106,15 @@ def main():
     args = parser.parse_args()
     if bool(args.baseline_log) != bool(args.port_log):
         parser.error("Provide both complete CTest logs to compare original case identities")
-    baseline, port = results(args.baseline), results(args.port)
+    truncated = set()
+    baseline, port = results(args.baseline, truncated), results(args.port, truncated)
+    if args.baseline_log:
+        # A truncated JUnit prefix ends wherever elapsed times put the cut, so
+        # its skip lines can differ between identical runs. The complete logs
+        # below compare every ordered outcome and dynamic skip instead.
+        for records in (baseline, port):
+            for name in truncated & records.keys():
+                records[name] = dict(records[name], gtest_skipped=None)
     if baseline != port:
         changed = [name for name in baseline.keys() | port.keys() if baseline.get(name) != port.get(name)]
         raise SystemExit("Test inventory, case counts, or skips differ: " + ", ".join(sorted(changed)))
