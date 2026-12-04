@@ -1,6 +1,6 @@
 # M1 quality and performance baseline protocol
 
-**Status: provisional harness, not a completed comparative benchmark.** [M1 milestone](../milestones/M1-complete-image-pipeline.md).
+**Status: provisional harness, not a completed comparative benchmark.** [M1 milestone](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-complete-image-pipeline.md).
 
 **rav1e-only results.** Every Ferrisma AVIF time, RSS and byte count recorded on this page (the smoke of 2026-10-31 and the Sharp observations) encoded with rav1e through `ravif`, before rav1e left the engine on 2026-11-15. They are rav1e-only: kept as recorded, not comparable with a run of the scripts today, which encode with the workspace libavif/AOM writer and decode AVIF input with the dav1d port (the default since 2026-11-22, [ADR-0031](../adr/0031-workspace-libavif-input-experiment.md)). No AOM-era record of these scripts exists yet ([#277](https://github.com/sebastian-software/ferrisma/issues/277)).
 

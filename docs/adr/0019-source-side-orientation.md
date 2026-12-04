@@ -96,7 +96,7 @@ which is why it can exceed RSS for upright JPEG. With 20 transform threads the
 oriented 24 Mpx and 48 Mpx JPEG peaks rose by 10.2–15.3 MB and 15.3–20.4 MB
 (gather blocks and row-pipeline queue; upright input rose by 2.4–3.3 MB).
 Source hashes and the regeneration commands are in the
-[M1 evidence register](../milestones/M1-evidence-and-gates.md#2026-11-12-decoder-work-and-orientation-evidence).
+[M1 evidence register](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-evidence-and-gates.md#2026-11-12-decoder-work-and-orientation-evidence).
 No wall-clock time was recorded: the machine load makes it invalid evidence.
 A clean re-measurement of time and RSS is deferred.
 

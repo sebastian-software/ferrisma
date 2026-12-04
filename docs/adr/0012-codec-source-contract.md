@@ -165,7 +165,7 @@ overfetch, all 302 rows entropy-decoded. On a generated 8000×6000 4:2:0 JPEG wi
 EXIF orientation 6, a 2000×1500 display crop became a 1500×2000 stored request
 and a 1509×2000 codec output (18,000 pixels of overfetch); all 6,000 rows were
 entropy-decoded. Source hashes and the full table are in the
-[M1 evidence register](../milestones/M1-evidence-and-gates.md#2026-11-12-decoder-work-and-orientation-evidence).
+[M1 evidence register](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-evidence-and-gates.md#2026-11-12-decoder-work-and-orientation-evidence).
 
 **Defect corrected.** The 2026-11-11 JPEG amendment says the adapter
 validates the encoded tail by skipping the remaining rows and finishing.

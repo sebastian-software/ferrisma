@@ -18,9 +18,9 @@ capabilities, intermediate buffers, and execution costs explicit throughout
 the pipeline.
 
 **Experimental.** The JPEG/WebP/JPEG XL/AVIF → crop/resize → AVIF/WebP/JPEG XL
-pipeline, Rust facade, and CLI work for supported SDR inputs. M1 quality,
-hardening, dependency, and release gates remain open; there is no stable API
-or production-readiness claim.
+pipeline, Rust facade, and CLI work for supported SDR inputs. The
+[release gates](docs/release-gates.md) describe what remains before 1.0 and
+the stable API.
 
 [Ferrisma 0.1.0 on crates.io](https://crates.io/crates/ferrisma/0.1.0) ships
 the Rust engine and a feature-gated CLI. Follow the

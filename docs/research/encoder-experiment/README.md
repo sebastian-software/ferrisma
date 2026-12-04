@@ -1,6 +1,6 @@
 # M2 work package 2: encoder experiment
 
-Evidence for work package 2 of [M2](../../milestones/M2-performance-architecture.md): how fast the AVIF encoder can run at the **same perceptual quality** as the encoder configuration Ferrisma ships, and what each knob costs in bytes.
+Evidence for work package 2 of [M2](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md): how fast the AVIF encoder can run at the **same perceptual quality** as the encoder configuration Ferrisma ships, and what each knob costs in bytes.
 
 The crate is standalone (its own `Cargo.toml` and lockfile, an empty `[workspace]`), never shipped, and has no dependency on the `ferrisma` crate. It pins the encoder crates Ferrisma uses (`ravif` 0.13.0, `rav1e` 0.8.1, `avif-serialize` 0.8.9) and adds `avif-decode` 3.0.0 and `ssimulacra2` 0.5 for scoring.
 
