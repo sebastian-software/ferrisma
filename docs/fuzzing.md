@@ -728,13 +728,16 @@ suites that read files (`skcms_parser`, among others) need
 ### Sanitizers and what has not run
 
 The port's tests run under ThreadSanitizer in the nightly tier (`tsan` in
-`JXL: Checks`, issue #100). No AddressSanitizer run of the port's own test
-suite exists yet; the `djxl` run above is ASan over the decoder only. Deferred
-until the host is quiet:
+`JXL: Checks`, issue #100). For a local AddressSanitizer run of the port's
+test suite, give libtest and the encoder-runner workers 64 MiB stacks. ASan
+enlarges the encoder's SIMD DCT frames enough to exhaust the default stack
+on AArch64 (#340). The focused `dispatch_scope` test sets its own stacks so
+it can also run directly. The `djxl` fuzz run exercises the decoder.
 
 ```sh
 # ASan over the port's tests (macOS ARM64 or Linux x86-64)
-RUSTFLAGS=-Zsanitizer=address cargo +nightly-2026-09-07 test -Zbuild-std \
+RUST_MIN_STACK=67108864 RUSTFLAGS=-Zsanitizer=address \
+  cargo +nightly-2026-09-07 test -Zbuild-std \
   --target aarch64-apple-darwin -p ferrisma-libjxl --lib --tests
 # A longer djxl run, from codecs/libjxl-rs
 cargo fuzz run --sanitizer address djxl fuzz/corpus/djxl -- \
