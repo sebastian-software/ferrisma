@@ -2,12 +2,12 @@
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-11-10
+- Updated: 2026-12-03
 
 ## Context
 
 libwebp-rs translates libwebp v1.6.0 so that Ferrisma can read and write WebP
-without a C dependency. The translation runs as parallel work packages
+without a C dependency. The translation ran as parallel work packages
 ([ADR 0009](0009-work-packages-and-integration.md)), each verified against
 the original C code.
 Combining the port with algorithm, API or performance changes would make
@@ -19,9 +19,10 @@ name and place code identically without coordinating.
 Translate the pinned source mechanically. Preserve algorithms, tables,
 constants, numeric widths, operation order, accepted input, status codes,
 partial state on error, callbacks, threading behavior and the existing portable
-optimizations. Do not redesign, tune or add optimizations. SIMD variants arrive
-only in wave 4 under [ADR 0003](0003-rust-representation.md) and
-[ADR 0005](0005-toolchain-and-unsafe-policy.md).
+optimizations. Do not redesign, tune or add optimizations. The SIMD variants
+follow the same rules under [ADR 0003](0003-rust-representation.md),
+[ADR 0005](0005-toolchain-and-unsafe-policy.md) and
+[ADR 0008](0008-simd-modules.md).
 
 The `upstream/libwebp` submodule pins tag `v1.6.0` at
 `4fa21912338357f89e4fd51cf2368325b59e9bd9`. Advance it only as a separate,
@@ -33,14 +34,15 @@ header of the same name share one module. A header without a `.c` file of the
 same name that defines types, constants or inline functions gets its own
 module (`src/utils/bit_reader_inl_utils.h` becomes
 `src/utils/bit_reader_inl_utils.rs`). `tools/units.json` is the authoritative
-map from upstream files to modules and owning packages. Where libwebp's call or
-type graph forms a cycle across packages, it assigns single functions or types
-inside a module to the package that needs them first; that package appends
-exactly those items and every later owner keeps them. WP0 created every
-module file with its provenance header (the upstream file's leading comment
-block, verbatim, and a module doc comment naming the files and the package);
-packages append below it and never edit `mod.rs` or `lib.rs`. `tools/units.py`
-checks the map, the headers and the declarations.
+map from upstream files to modules and records the work package that
+translated each module. Where libwebp's call or type graph forms a cycle across
+packages, it assigned single functions or types inside a module to the package
+that needed them first; those exception items stay where they were translated.
+WP0 created every module file with its provenance header (the upstream file's
+leading comment block, verbatim, and a module doc comment naming the files and
+the package, which stays as provenance); the translation follows below it.
+The headers, `mod.rs` and `lib.rs` change only through `tools/units.json`, and
+`tools/units.py` checks the map, the headers and the declarations.
 
 **Source references.** Every translated function, type and table carries a
 comment naming its origin, for example `// upstream: src/dec/vp8_dec.c
@@ -93,7 +95,8 @@ Source and target stay easy to compare, function by function, at the cost of
 a less idiomatic internal API; the safe public API is a later, separate layer
 (WP16, WP17). The fixed module tree removes shared-file conflicts between
 packages, but it cannot remove call dependencies between them;
-`tools/units.json` records those (ADR 0009).
+`tools/units.json` records which packages' units may reference which, and
+`tools/unit_dependencies.py` checks that against the oracle (ADR 0009).
 
 ## Review triggers
 

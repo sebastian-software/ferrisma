@@ -3,10 +3,11 @@
 
 Every Rust module file starts with a fixed provenance header: the leading
 comment block of each upstream file it translates, copied verbatim, followed by
-a module doc comment that names those files and the owning work package. Work
-packages append their translation below that header and never edit it. The safe
-API modules under src/api translate no upstream file; their header names the
-part of the translation they wrap and the owning work package. A manifest entry
+a module doc comment that names those files and the work package that
+translated them (ADR 0009). The translation follows below that header, which is
+never edited. The safe API modules under src/api translate no upstream file;
+their header names the part of the translation they wrap and the work package
+that wrote them. A manifest entry
 with an `unsafe` field (the SIMD modules, ADR 0008) gets `#[allow(unsafe_code)]`
 with that reason and the ABI module's unsafe lints on its `pub mod` line.
 
@@ -67,7 +68,7 @@ def item_list(names):
 
 
 def owner(manifest, entry):
-    """Name the owning package and, one per line, the exceptions inside the module."""
+    """Name the translating package and, one per line, the exceptions inside the module."""
     lines = [f"//! Work package: {entry['package']} "
              f"({manifest['packages'][entry['package']]['name']})"
              + (f"; {entry['note']}." if "note" in entry else ".")]
@@ -168,6 +169,10 @@ def verify(manifest):
             core = ROOT / entry["shared_core"]
             if not core.is_file() or not core.read_text().startswith(header):
                 problems.append(f"{entry['shared_core']}: shared source provenance header differs")
+    for name, package in manifest["packages"].items():
+        for target in package["references"]:
+            if target not in manifest["packages"] or target == name:
+                problems.append(f"package {name} references {target}, which is not another package")
     modules = {entry["module"]: entry for entry in manifest["modules"]}
     for exception in manifest.get("exceptions", []):
         target = modules.get(exception["module"])
