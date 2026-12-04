@@ -174,7 +174,7 @@ pub fn find_best_multiplier(
     clamp_f32(x.round(), -128.0, 127.0) as i32
 }
 
-fn init_dc_storage(
+pub(crate) fn init_dc_storage(
     memory_manager: MemoryManagerPtr,
     num_blocks: usize,
     dc_values: &mut ImageF,
@@ -213,7 +213,7 @@ fn init_dc_storage(
     clippy::manual_is_multiple_of,
     reason = "the source checks num_ac % Lanes(df) for one lane"
 )]
-fn compute_tile(
+pub(crate) fn compute_tile(
     opsin: &Image3F,
     opsin_rect: Rect,
     dequant: &DequantMatrices,
