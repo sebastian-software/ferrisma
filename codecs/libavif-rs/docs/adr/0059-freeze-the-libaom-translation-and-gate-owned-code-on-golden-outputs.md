@@ -2,6 +2,8 @@
 
 Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-03: the safety ratchet exists.** `cargo xtask aom-unsafe` measures the safe share and the `unsafe` regions of `crates/aom/src` and compares them with the committed `crates/aom/unsafe-baseline.txt` and `crates/aom/UNSAFE.md`; CI runs it for changes under `codecs/libavif-rs`. The starting point is 0.06 % safe function-body lines. See [Amendment: the safety ratchet](#amendment-the-safety-ratchet-2026-12-03) for the definitions, the numbers and what is still open.
+
 > **2026-11-15: owner decision on O8 of engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** The translated code is owned code, changed only through committed, re-runnable tools that have a check mode run in CI, never by hand; the frozen manifests stay as provenance. See [Amendment: how owned code changes](#amendment-how-owned-code-changes-2026-11-15).
 
 > **2026-11-15: amended by [ADR 0060](0060-build-the-translations-on-stable-rust.md).** The frozen translations of libaom, dav1d and libavif were rewritten for stable Rust by the committed, re-runnable `tools/stable_rust.py`, through this ADR's owned-code route (digests re-recorded with `tools/enable_aom_dispatch.py --rehash`). Tiers and golden outputs are unchanged.
@@ -316,6 +318,193 @@ amendment of that date), and dispatching `aom_sse`/`aom_highbd_sse` at
 every call site, video call sites included, matches the original, which
 calls them through RTCD everywhere.
 
+## Amendment: the safety ratchet (2026-12-03)
+
+Issue #133. "Safety target" above asks for a measurement, a ratchet in CI and
+`crates/aom/UNSAFE.md`. This amendment records the tool, the definitions it
+uses, the numbers it starts from, and what it does not do yet. The target
+itself is unchanged.
+
+### The tool
+
+`tools/unsafe-ratchet` (package `ferrisma-unsafe-ratchet`, internal) parses
+every source file with `syn` and reads comments with a scanner of its own,
+which it checks against the tokenizer on every file. It is a package of its
+own because the workspace runner `tools/xtask` stays on the standard library
+(engine ADR-0027); the runner only starts it:
+
+- `cargo xtask aom-unsafe` measures `crates/aom/src` and fails when the
+  result differs from the committed record.
+- `cargo xtask aom-unsafe --write` records the measurement in
+  `crates/aom/unsafe-baseline.txt` and `crates/aom/UNSAFE.md`. It writes
+  nothing when the source is worse than the baseline.
+- `--base <revision>` also compares the committed baseline with the one of
+  that revision.
+
+`cargo xtask codecs --codec avif --stage static` and `--stage pr` run the
+check, and so does the `workspace` job of `ci.yml`, which passes the pull
+request's base commit as `--base`. A pull request therefore cannot pass by
+editing the baseline it is checked against. The revision that introduces
+the baseline has nothing to compare with.
+
+The check builds no C library. An optimized build of the tool measures the
+303 files (about 60 MiB) in 4 to 9 s on a 20-core ARM64 host that ran other work at
+the time; an unoptimized build took 30 s there. Both are indicative only. The
+runner starts the optimized build.
+
+### What is measured
+
+The sources are the files that `src/lib.rs` reaches through `mod` and
+`include!`, resolved as the compiler resolves them. A `.rs` file below `src`
+that is not reached is an error, so no file escapes. Test code is left out
+per item: `#[test]`, `#[bench]`, and a `#[cfg(..)]` that cannot hold without
+`test` or one of the crate's test-only features (`port-test-bridges`,
+`port-macro-tests`; a feature the tool does not know is an error). Five files
+are test-only today (`test_macros.rs` and the four `macros-*.rs`).
+
+One source is measured as written: an item under `#[cfg(target_arch)]` or
+`#[cfg(debug_assertions)]` counts whether or not a given build compiles it.
+This settles the question of the four copies of the translation that the
+issue raised: since ADR 0063 there is one tree.
+
+- **Function body.** The block of a `fn` that has one: a free function, a
+  method, a default method of a trait, a function nested in another body.
+  The braces are not part of it.
+- **Function-body line.** A source line with at least one token of a function
+  body. Blank lines and lines that hold only comments, doc comments included,
+  have none. An item nested in a body (a `static` table, a type, an `extern`
+  block, a `use`, a macro definition) is a declaration and does not count; a
+  nested function counts as its own function.
+- **`unsafe` line.** A function-body line with a token in the body of an
+  `unsafe fn` or in an `unsafe` block, from the keyword to the closing brace.
+  A line with safe and `unsafe` code is `unsafe`. A closure inherits its
+  surroundings; a nested function does not.
+- **Safe share.** Safe function-body lines divided by all function-body
+  lines, over the whole crate. It is compared exactly, not as the rounded
+  percentage.
+- **`unsafe` region.** An outermost piece of code the compiler does not
+  check: the body of an `unsafe fn`, an `unsafe` block that is not inside
+  another region (also outside a function, as in the initializer of a
+  `static`), or an `unsafe impl`. An `unsafe` block inside an `unsafe fn` is
+  not a second region. Declarations without code are not regions: `unsafe
+  trait`, an `unsafe fn` without a body, `extern` blocks, function pointer
+  types, `#[no_mangle]`.
+- **Module.** A source file. Inline modules belong to their file.
+- **`SAFETY:` comment.** A region has one when a comment with that marker
+  lies inside the region, in the comment lines directly above its first
+  line, or, for a block, directly above the first line of the statement or
+  item that contains it. The tool cannot tell whether the comment is true or
+  covers the whole region; that is review.
+- **Macros** are measured as written, not as expanded, because macro input is
+  not Rust syntax before expansion. Inside macro input the tool recognizes
+  `unsafe { .. }`, `unsafe impl` and a function item with its qualifiers. A
+  function that a `macro_rules!` generates therefore counts once, where it
+  is defined, however often the macro is called (`src/simd` has 93 macro
+  definitions). One macro, `intra_pred_fn!`, writes an `unsafe fn` around a
+  block of its caller; for such a macro each block given to it outside a
+  function counts as that function's body and as one region. A block given
+  outside a function to a macro the file does not define is an error.
+
+The unit tests of `tools/unsafe-ratchet` hold each of these definitions.
+
+### What the ratchet holds
+
+No change may
+
+- lower the safe share of the crate,
+- raise the number of `unsafe` regions of a module,
+- raise the number of a module's regions without a `SAFETY:` comment, or
+- take `#![forbid(unsafe_code)]` from a module that has it.
+
+A module the baseline does not know starts at zero. A change that improves a
+number must record it with `--write`, in the same pull request, so that the
+progress holds from then on; the check fails until it does. `UNSAFE.md` is
+generated from the same measurement and compared byte for byte.
+
+Three consequences of "may lower neither" are worth knowing before they
+surprise someone. They follow from the decision above and are not softened
+by the tool:
+
+- A new kernel file written as `unsafe fn` lowers the safe share and adds a
+  module with regions, so it is refused. The hand-translated and printed
+  kernels of ADR 0056 and 0058 were all added in that form.
+- Moving a region to another module raises that module's count.
+- Deleting safe code lowers the share.
+
+If one of them blocks wanted work, that needs an owner decision and a change
+to this section, not a re-recorded baseline.
+
+### Starting point
+
+Measured at the commit of this amendment, on the tree of `8e88105c`:
+
+| Measure | Value |
+| --- | ---: |
+| Function-body lines | 511,960 |
+| Safe | 316 |
+| `unsafe` | 511,644 |
+| Safe share | 0.06 % |
+| `unsafe` regions | 10,842 |
+| Regions without a `SAFETY:` comment | 10,831 |
+| Modules (source files) | 303 |
+| Modules without an `unsafe` region | 7 |
+| Modules under `#![forbid(unsafe_code)]` | 1 |
+
+By origin (the categories of `UNSAFE.md`):
+
+| Category | Regions | Without `SAFETY:` |
+| --- | ---: | ---: |
+| Translated C (`src/libaom`, except the RTCD units) | 7,846 | 7,846 |
+| SIMD kernel (`src/simd`, except CPU detection) | 2,963 | 2,961 |
+| CPU feature dispatch (RTCD units, `simd/aom_ports`) | 26 | 23 |
+| Foreign call (handwritten modules) | 7 | 1 |
+
+The figures in "Safety target" (7,683 of 11,598 translated functions `unsafe`
+in the macOS Release profile) describe the four trees before ADR 0060 and
+0063. In the one tree no function-body line of `src/libaom` is safe: its
+7,726 functions with a body outside the test bridges are all `unsafe fn`, and
+141 `unsafe` blocks initialize statics and constants. The 316 safe lines are 12 in
+`jump.rs` and 304 in `src/simd`. For every module the region count equals an
+independent count with `grep` of `unsafe fn` definitions and `unsafe {`
+(less the 12 test bridges), except `simd/aom_dsp/arm/intrapred_neon.rs`, where
+the 38 blocks given to `intra_pred_fn!` count, and `jump.rs`, whose only
+`unsafe` is in its tests.
+
+### Categories instead of reasons
+
+"Safety target" asks `UNSAFE.md` for each region's reason. A reason is a
+reviewed statement, and 10,831 regions have never been reviewed, so the tool
+does not invent one. `UNSAFE.md` lists individually the 11 regions that state
+their invariant in a `SAFETY:` comment, with that comment, and counts the
+others per module under a category that says where they come from: translated
+C, SIMD kernel, CPU feature dispatch, or a foreign call in a handwritten
+module. A category is not a claim that the region must stay `unsafe`.
+
+### `#![forbid(unsafe_code)]`
+
+`src/jump.rs` is handwritten and has no region outside its tests; it now
+carries `#![cfg_attr(not(test), forbid(unsafe_code))]`, the form the tool
+accepts next to the plain attribute. The other six modules without a region
+do not get it here: `lib.rs`, `simd/mod.rs`, `modules.rs` and `api.rs` are the
+crate root, a parent of the kernels and two included files, where the
+attribute would cover other modules; `libaom/aom_dsp/odintrin.rs` and
+`libaom/av1/common/common_data.rs` are translated units, which change only
+through a committed tool that records their digests (amendment of
+2026-11-15), and each exports a `#[no_mangle]` static, which the
+`unsafe_code` lint also rejects.
+
+### Open
+
+- The `SAFETY:` comments of 10,831 regions, each with a true invariant. In
+  the translated units they can only be added through a committed tool.
+- The reviewed reason of each region that stays, and the place of the
+  benchmark result of a measured exception. No region is one today, so
+  `UNSAFE.md` has no column for it.
+- The end-to-end benchmark with the 2 % threshold (first open question
+  below).
+- Whether the two translated modules without a region can forbid `unsafe`
+  once their statics are exported another way.
+
 ## Amendment: the nightly tier on the schedule (2026-12-03)
 
 Issue #130. Before this amendment, part of the nightly tier above ran only
@@ -380,6 +569,12 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
 
 ## Amendment log
 
+- 2026-12-03 — The safety ratchet of "Safety target" exists
+  (`cargo xtask aom-unsafe`, `tools/unsafe-ratchet`, #133): definitions,
+  the baseline of 0.06 % safe function-body lines and 10,842 `unsafe`
+  regions in 303 modules, `crates/aom/UNSAFE.md`, and
+  `#![forbid(unsafe_code)]` on `src/jump.rs` (section "Amendment: the safety
+  ratchet"). The `SAFETY:` comments and the reviewed reasons are open.
 - 2026-12-03 — The complete Linux compile run (C oracles, fault sweeps,
   ABI layouts) runs in the deep tier, and the Rust golden check runs on
   hosted macOS with the nightly (section "Amendment: the nightly tier on the
