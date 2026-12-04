@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the tiers bind from 1.0.0; items marked "Tier not decided" are experimental)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-11-30
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when version 1.0 may be used and release tooling); [0045](0045-recipe-api.md) (the planned recipe call shape and configuration)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
@@ -936,3 +936,14 @@ the CLI before declaring the 1.0 surface complete.
   policy and the planned recipe API. Recorded the implemented cancellation,
   destination replacement, and cover-anchor changes and the remaining owner
   decisions in #271.
+- 2026-12-03 — `encoder_threads` with WebP output (#232; decision and
+  evidence in [ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md),
+  amendment of that date). No item of the inventory changes; the accepted
+  values of a stable option do. WebP output accepted only `Threads::ONE`
+  and now accepts every valid count: a count above one turns on libwebp's
+  thread level, the encoded bytes are the same, and
+  `ProcessingReport::encoder_threads` states at most 2 for the built-in
+  WebP encoder. A call that was `InvalidOptions` ("the WebP encoder is
+  serial; set encoder_threads to 1") now succeeds; no call that succeeded
+  changes. JPEG XL output still requires `Threads::ONE`. The `--help` text
+  describes `--encoder-threads=` per output.

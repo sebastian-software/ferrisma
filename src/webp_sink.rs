@@ -11,7 +11,7 @@ use crate::encoder_backend::EncodedImage;
 use crate::error::Error;
 use crate::geometry::Size;
 use crate::memory::{ExternalReservation, ManagedBuffer, MemoryBudget};
-use crate::pipeline::{OutputFormat, OutputSettings, Threads, TransformOptions, WebpOptions};
+use crate::pipeline::{OutputFormat, OutputSettings, TransformOptions, WebpOptions};
 
 // The unchanged ICC sRGB2014 profile (assets/icc/README.md) describes the
 // emitted sRGB8 samples. It is a package-local copy so the published crate
@@ -159,9 +159,21 @@ pub(crate) struct WebpSink {
 }
 
 impl WebpSink {
+    /// The most threads libwebp runs at once: its `thread_level` is a
+    /// switch, not a count, and adds one thread to the calling one. With it
+    /// on, the encoder analyzes the two halves of a lossy picture at once,
+    /// compresses the alpha plane beside the lossy picture, and tries the
+    /// two halves of a lossless search's configurations at once (level 9,
+    /// and level 8 for a palette picture; the other levels try one). The
+    /// bytes are the same with the switch on and off.
+    pub(crate) const MAX_THREADS: usize = 2;
+
+    /// `threads` is the resolved `encoder_threads` (at least 1); any count
+    /// above one turns libwebp's thread level on.
     pub(crate) fn new(
         size: Size,
         options: &TransformOptions,
+        threads: usize,
         budget: &MemoryBudget,
     ) -> Result<Self, Error> {
         let OutputSettings::WebP(webp) = options.output() else {
@@ -169,7 +181,7 @@ impl WebpSink {
         };
         if size.width > 16_383
             || size.height > 16_383
-            || options.encoder_threads() != Threads::ONE
+            || threads == 0
             || options.max_output_bytes() == 0
         {
             return Err(Error::InvalidEncodeOptions);
@@ -193,7 +205,8 @@ impl WebpSink {
             _ => return Err(Error::InvalidEncodeOptions),
         }
         .map_err(|_| Error::InvalidEncodeOptions)?
-        .exact(true);
+        .exact(true)
+        .multithreaded(threads > 1);
         Ok(Self {
             width,
             height,

@@ -130,26 +130,217 @@ fn webp_output_frame_and_file_limits_fail_before_retaining_result() {
     );
 }
 
-#[test]
-fn webp_encoder_threads_other_than_one_name_the_serial_encoder() {
-    for threads in [0, 2] {
-        let threaded = options(false).with_encoder_threads(
-            std::num::NonZeroUsize::new(threads).map_or(Threads::Automatic, Threads::Count),
-        );
-        let error = transcode(&input(), ImageFormat::WebP, &threaded).unwrap_err();
-        assert_eq!(error.kind(), ProcessingErrorKind::InvalidOptions);
-        assert_eq!(
-            error.to_string(),
-            "the WebP encoder is serial; set encoder_threads to 1"
-        );
-        // An external backend validates its own thread count (ADR-0024).
-        let threaded = options(true).with_encoder_threads(
-            std::num::NonZeroUsize::new(threads).map_or(Threads::Automatic, Threads::Count),
-        );
-        assert!(transcode_with(&input(), ImageFormat::WebP, &threaded, &RgbaBackend).is_ok());
+/// A picture with gradients and noise; with `alpha`, straight alpha that
+/// reaches zero and the largest code.
+fn patterned_rgba(width: u32, height: u32, alpha: bool) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let hash = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+            let noise = u8::try_from((hash >> 13) & 0x3f).unwrap();
+            let r = u8::try_from((x * 2) % 256).unwrap() ^ noise;
+            let g = u8::try_from((y * 2) % 256).unwrap();
+            let b = u8::try_from((x + y) % 256).unwrap() ^ (noise << 1);
+            let a = if !alpha {
+                255
+            } else if x % 17 == 0 {
+                0
+            } else {
+                u8::try_from((x * 5 + y * 3) % 256).unwrap()
+            };
+            pixels.extend_from_slice(&[r, g, b, a]);
+        }
     }
-    let output = transcode(&input(), ImageFormat::WebP, &options(false)).unwrap();
-    assert_eq!(output.report.encoder_threads, 1);
+    pixels
+}
+
+/// A picture of eight colors, which the lossless encoder can code with a
+/// palette; levels 8 and 9 can then try more than one configuration.
+fn palette_rgba(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let index = u8::try_from((x / 5 + y / 3 + (x * y) % 3) % 8).unwrap();
+            pixels.extend_from_slice(&[index * 36, 255 - index * 30, index * 17, 255]);
+        }
+    }
+    pixels
+}
+
+/// The sink's result for `rgba` with the resolved encoder thread count
+/// `threads`, as the pipeline passes it.
+fn sink_output(
+    size: Size,
+    options: &TransformOptions,
+    threads: usize,
+    rgba: &[u8],
+) -> (EncodedImage, usize) {
+    let budget = MemoryBudget::new(64 << 20);
+    let mut sink = WebpSink::new(size, options, threads, &budget).unwrap();
+    for (y, row) in rgba.chunks_exact(size.width as usize * 4).enumerate() {
+        sink.write_row(u32::try_from(y).unwrap(), row).unwrap();
+    }
+    let encoded = sink.finish().unwrap();
+    assert_eq!(budget.snapshot().live, 0);
+    (encoded, budget.snapshot().peak)
+}
+
+/// libwebp's thread level leaves the bytes as they are (root ADR-0041 for
+/// the port, ADR-0030 for the engine): every lossy method and every
+/// lossless level, with and without alpha, at a height where the analysis
+/// splits and at one where it does not. The managed peak and the reported
+/// frame bytes do not depend on the thread count either.
+#[test]
+fn webp_bytes_and_managed_memory_are_the_same_for_every_encoder_thread_count() {
+    let webp = |settings: WebpOptions| {
+        TransformOptions::new(OutputGeometry::Exact {
+            width: 1,
+            height: 1,
+        })
+        .with_output(OutputSettings::WebP(settings))
+    };
+    let mut cases = Vec::new();
+    // Lossy: 48 rows are three macroblock rows, which the threaded analysis
+    // splits; 16 rows are one, which it does not. With alpha, the alpha
+    // plane is compressed on the second thread.
+    for (width, height) in [(32_u32, 48_u32), (40, 16)] {
+        for alpha in [false, true] {
+            for method in 0..=WebpOptions::MAX_METHOD {
+                let quality = [35.0, 75.0, 92.0][usize::from(method) % 3];
+                cases.push((
+                    format!("lossy {width}x{height} alpha={alpha} method={method} q={quality}"),
+                    Size::new(width, height).unwrap(),
+                    patterned_rgba(width, height, alpha),
+                    webp(WebpOptions::Lossy(
+                        crate::pipeline::WebpLossy::default()
+                            .with_quality(quality)
+                            .with_method(method),
+                    )),
+                ));
+            }
+        }
+    }
+    // Lossless: level 9 splits its configurations between the two threads,
+    // level 8 only when it tries two for a palette picture.
+    for level in 0..=9 {
+        for (name, rgba) in [
+            ("alpha", patterned_rgba(24, 20, true)),
+            ("palette", palette_rgba(24, 20)),
+        ] {
+            cases.push((
+                format!("lossless level {level} {name}"),
+                Size::new(24, 20).unwrap(),
+                rgba,
+                webp(WebpOptions::Lossless(WebpLossless::new(level))),
+            ));
+        }
+    }
+    assert_eq!(cases.len(), 2 * 2 * 7 + 10 * 2);
+    for (name, size, rgba, options) in &cases {
+        let (serial, serial_peak) = sink_output(*size, options, 1, rgba);
+        let (threaded, threaded_peak) = sink_output(*size, options, 2, rgba);
+        assert_eq!(threaded.bytes, serial.bytes, "{name}");
+        assert_eq!(
+            threaded.frame_materialization_bytes, serial.frame_materialization_bytes,
+            "{name}"
+        );
+        assert_eq!(threaded_peak, serial_peak, "{name}");
+        // The codec's own scratch is outside the budget with either count.
+        assert!(serial.opaque_memory && threaded.opaque_memory, "{name}");
+    }
+    // Zero is not a resolved count.
+    let budget = MemoryBudget::new(1 << 20);
+    assert!(WebpSink::new(Size::new(8, 8).unwrap(), &options(false), 0, &budget).is_err());
+}
+
+/// Any count above one turns libwebp's thread level on (ADR-0030, amendment
+/// of 2026-12-03): the facade accepts it, writes the same file and reports
+/// two threads, libwebp's limit. (Until then this test was
+/// `webp_encoder_threads_other_than_one_name_the_serial_encoder`: every
+/// count but one was `InvalidOptions`, naming the serial encoder.)
+#[test]
+fn webp_encoder_threads_above_one_report_two_and_keep_the_bytes() {
+    let (width, height) = (96_u32, 80_u32);
+    let source = encode_lossless(PixelRows {
+        layout: PixelLayout::Rgba,
+        data: &patterned_rgba(width, height, true),
+        width,
+        height,
+        stride: width as usize * 4,
+    })
+    .unwrap();
+    let count = |threads| Threads::Count(std::num::NonZeroUsize::new(threads).unwrap());
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    for lossless in [false, true] {
+        let base = options(lossless)
+            .with_geometry(OutputGeometry::Exact {
+                width: 64,
+                height: 56,
+            })
+            .with_transform_threads(Threads::ONE);
+        let serial = transcode(&source, ImageFormat::WebP, &base).unwrap();
+        assert_eq!(serial.report.encoder_threads, 1);
+        for (threads, reported) in [
+            (count(2), 2),
+            (count(3), 2),
+            (count(256), 2),
+            (Threads::Automatic, cores.min(2)),
+        ] {
+            let threaded = transcode(
+                &source,
+                ImageFormat::WebP,
+                &base.clone().with_encoder_threads(threads),
+            )
+            .unwrap();
+            assert_eq!(threaded.bytes, serial.bytes, "{threads:?}");
+            assert_eq!(threaded.report.encoder_threads, reported, "{threads:?}");
+            // What the engine can see of the encoder's memory is the same;
+            // the rest stays flagged as opaque.
+            assert_eq!(
+                threaded.report.encoder_output_frame_bytes,
+                serial.report.encoder_output_frame_bytes
+            );
+            assert_eq!(
+                threaded.report.peak_managed_bytes,
+                serial.report.peak_managed_bytes
+            );
+            assert!(threaded.report.opaque_encoder_memory);
+        }
+        // A count above 256 is refused for every output.
+        assert_eq!(
+            transcode(
+                &source,
+                ImageFormat::WebP,
+                &base.clone().with_encoder_threads(count(257)),
+            )
+            .unwrap_err()
+            .kind(),
+            ProcessingErrorKind::InvalidOptions
+        );
+        // A batch runs each image on one encoder thread and says so.
+        let batched = Engine::new(count(2))
+            .unwrap()
+            .transcode_batch(&[BatchItem::new(
+                &source,
+                ImageFormat::WebP,
+                base.clone().with_encoder_threads(count(2)),
+            )])
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(batched.bytes, serial.bytes);
+        assert_eq!(batched.report.encoder_threads, 1);
+        // An external backend gets the resolved count unchanged (ADR-0024).
+        let external = transcode_with(
+            &source,
+            ImageFormat::WebP,
+            &base.clone().with_encoder_threads(count(3)),
+            &RgbaBackend,
+        )
+        .unwrap();
+        assert_eq!(external.report.encoder_threads, 3);
+    }
 }
 
 #[test]
@@ -180,7 +371,7 @@ fn exact_final_byte_limit_accepts_opaque_lossy_alpha_and_lossless() {
 fn lossy_converted_planes_are_reserved_before_encoding() {
     // 8×8 ARGB = 256 bytes; YUV420 plus alpha = 64 + 16 + 16 + 64.
     let budget = MemoryBudget::new(256 + 160 - 1);
-    let mut sink = WebpSink::new(Size::new(8, 8).unwrap(), &options(false), &budget).unwrap();
+    let mut sink = WebpSink::new(Size::new(8, 8).unwrap(), &options(false), 1, &budget).unwrap();
     let row = [10_u8, 20, 30, 64].repeat(8);
     for y in 0..8 {
         sink.write_row(y, &row).unwrap();
@@ -305,6 +496,7 @@ fn multi_chunk_webp_sink_output_is_exact_and_deterministic() {
             let mut sink = WebpSink::new(
                 size,
                 &opts.clone().with_max_output_bytes(max_output_bytes),
+                1,
                 &budget,
             )
             .unwrap();

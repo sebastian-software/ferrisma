@@ -998,12 +998,26 @@ impl TransformOptions {
         avif_decoder, with_avif_decoder: AvifDecoder
     );
     setting!(
-        /// AV1 encoder threads: [`Threads::Automatic`] means the available
-        /// cores (at most 256), an explicit count must be at most 256;
-        /// default [`Threads::ONE`]. libavif uses automatic tiling and its
-        /// encoded bytes can depend on the selected thread count. The
-        /// built-in WebP and JPEG XL encoders are serial and require
-        /// [`Threads::ONE`].
+        /// The most threads the encoder may run: [`Threads::Automatic`]
+        /// means the available cores (at most 256), an explicit count must
+        /// be at most 256; default [`Threads::ONE`]. Each built-in encoder
+        /// uses what its original can:
+        ///
+        /// - AVIF: libavif uses automatic tiling, and its encoded bytes can
+        ///   depend on the selected thread count.
+        /// - WebP: libwebp has a switch (`thread_level`), not a count. Any
+        ///   count above one turns it on, and the encoder then runs one
+        ///   more thread: for the second half of a lossy picture's
+        ///   analysis, for the alpha plane beside the lossy picture, and
+        ///   for half of the configurations a lossless search tries (level
+        ///   9, and level 8 for a palette picture; the other levels try
+        ///   one configuration and stay on one thread). The bytes are the
+        ///   same for every count, and [`ProcessingReport::encoder_threads`]
+        ///   says 2. (Until 2026-12-03 WebP output required
+        ///   [`Threads::ONE`].)
+        /// - JPEG XL: the encoder is serial and requires [`Threads::ONE`];
+        ///   another count is refused with
+        ///   [`ProcessingErrorKind::InvalidOptions`] before decoding.
         encoder_threads, with_encoder_threads: Threads
     );
     setting!(
@@ -1238,7 +1252,10 @@ pub struct ProcessingReport {
     pub kernel_level: KernelLevel,
     /// Why `kernel_level` was selected.
     pub kernel_level_reason: KernelLevelReason,
-    /// Encoder threads actually used (resolved when the option was 0).
+    /// The most threads the encoder was allowed to run: the resolved
+    /// [`TransformOptions::encoder_threads`], and for the built-in WebP
+    /// encoder at most 2, libwebp's limit. An encoder can run fewer when
+    /// the image gives it nothing to split.
     pub encoder_threads: usize,
     /// Transform pipeline threads actually used; 1 for the sequential path
     /// and the `f64` reference.
@@ -2112,17 +2129,16 @@ fn run(
     // other output's setting can be ignored (ADR-0043 D4, ADR-0042).
     let output_format = options.output.format();
     let (transform_threads, encoder_threads) = validate_thread_counts(options)?;
-    // The built-in WebP encoder is serial, as is the JPEG XL one;
-    // `Automatic` would mean "available cores" and be reported as such.
-    if backend.is_none()
-        && output_format == OutputFormat::WebP
-        && options.encoder_threads != Threads::ONE
-    {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InvalidOptions,
-            "the WebP encoder is serial; set encoder_threads to 1",
-        ));
-    }
+    // libwebp runs at most one thread beside the calling one, whatever the
+    // count, so the report states at most two for the built-in WebP encoder
+    // (ADR-0030, amendment of 2026-12-03). The built-in JPEG XL encoder is
+    // serial and refuses another count (`JxlSink::validate`, below).
+    #[cfg(feature = "webp-write")]
+    let encoder_threads = if backend.is_none() && output_format == OutputFormat::WebP {
+        encoder_threads.min(WebpSink::MAX_THREADS)
+    } else {
+        encoder_threads
+    };
     // The built-in AVIF writer is the workspace libavif/AOM backend; it
     // reads every AVIF setting from the request.
     #[cfg(feature = "avif-write")]
@@ -2355,7 +2371,12 @@ fn run(
             OutputFormat::WebP => {
                 #[cfg(feature = "webp-write")]
                 {
-                    Sink::WebP(Box::new(WebpSink::new(target_size, options, &budget)?))
+                    Sink::WebP(Box::new(WebpSink::new(
+                        target_size,
+                        options,
+                        encoder_threads,
+                        &budget,
+                    )?))
                 }
                 #[cfg(not(feature = "webp-write"))]
                 {
