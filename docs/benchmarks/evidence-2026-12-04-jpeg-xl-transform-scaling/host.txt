@@ -1,0 +1,26 @@
+before
+Load Avg: 5.18, 8.46, 8.32
+CPU usage: 1.89% user, 8.55% sys, 89.54% idle
+Load Avg: 5.18, 8.46, 8.32
+CPU usage: 0.88% user, 1.65% sys, 97.45% idle
+Load Avg: 5.18, 8.46, 8.32
+CPU usage: 0.83% user, 1.29% sys, 97.87% idle
+Load Avg: 4.93, 8.35, 8.28
+CPU usage: 0.98% user, 1.80% sys, 97.21% idle
+Load Avg: 4.93, 8.35, 8.28
+CPU usage: 1.24% user, 1.65% sys, 97.9% idle
+Load Avg: 4.93, 8.35, 8.28
+CPU usage: 1.37% user, 1.53% sys, 97.8% idle
+after
+Load Avg: 4.34, 8.00, 8.16
+CPU usage: 1.2% user, 4.83% sys, 94.14% idle
+Load Avg: 4.34, 8.00, 8.16
+CPU usage: 0.85% user, 1.58% sys, 97.56% idle
+Load Avg: 4.07, 7.89, 8.11
+CPU usage: 1.51% user, 2.0% sys, 96.47% idle
+Load Avg: 4.07, 7.89, 8.11
+CPU usage: 1.79% user, 2.29% sys, 95.91% idle
+Load Avg: 4.07, 7.89, 8.11
+CPU usage: 1.61% user, 1.57% sys, 96.81% idle
+Load Avg: 4.07, 7.89, 8.11
+CPU usage: 0.82% user, 1.43% sys, 97.73% idle

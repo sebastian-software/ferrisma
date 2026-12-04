@@ -1,0 +1,772 @@
+{
+  "plan": {
+    "group": "jxl-transform-24mp",
+    "reps": 7,
+    "warmups": 1,
+    "candidates": [
+      {
+        "id": "vardct-t1",
+        "cmd": [
+          "./ferrisma",
+          "mountain-vardct.jxl",
+          "vardct-t1.webp",
+          "2048",
+          "1365",
+          "--webp-quality=75",
+          "--webp-method=4",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "vardct-t1.webp"
+      },
+      {
+        "id": "vardct-t4",
+        "cmd": [
+          "./ferrisma",
+          "mountain-vardct.jxl",
+          "vardct-t4.webp",
+          "2048",
+          "1365",
+          "--webp-quality=75",
+          "--webp-method=4",
+          "--transform-threads=4",
+          "--encoder-threads=1"
+        ],
+        "output": "vardct-t4.webp"
+      },
+      {
+        "id": "vardct-t8",
+        "cmd": [
+          "./ferrisma",
+          "mountain-vardct.jxl",
+          "vardct-t8.webp",
+          "2048",
+          "1365",
+          "--webp-quality=75",
+          "--webp-method=4",
+          "--transform-threads=8",
+          "--encoder-threads=1"
+        ],
+        "output": "vardct-t8.webp"
+      },
+      {
+        "id": "vardct-tauto",
+        "cmd": [
+          "./ferrisma",
+          "mountain-vardct.jxl",
+          "vardct-tauto.webp",
+          "2048",
+          "1365",
+          "--webp-quality=75",
+          "--webp-method=4",
+          "--transform-threads=0",
+          "--encoder-threads=1"
+        ],
+        "output": "vardct-tauto.webp"
+      }
+    ]
+  },
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpus": 20,
+  "uptime_before": "15:15  up 4 days,  2:27, 1 user, load averages: 4.93 8.35 8.28",
+  "uptime_after": "15:15  up 4 days,  2:27, 1 user, load averages: 4.34 8.00 8.16",
+  "order": "alternating forward/reverse per repetition, fresh process per sample",
+  "complete": true,
+  "summary": {
+    "vardct-t1": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 1.0513253339999995,
+      "wall_min_s": 1.0479819590000012,
+      "wall_max_s": 1.056354334,
+      "load_min": 4.3427734375,
+      "load_max": 4.9501953125,
+      "rss_median_bytes": 374833152,
+      "rss_max_bytes": 375668736,
+      "internal_median_ms": 1029.793,
+      "internal_min_ms": 1028.217,
+      "internal_max_ms": 1034.132,
+      "report_median": {
+        "open_us": 923,
+        "decode_us": 563404,
+        "transform_us": 231280,
+        "encode_us": 232913,
+        "total_us": 1029793,
+        "output_bytes": 408560,
+        "peak_managed_bytes": 322625904,
+        "encoder_frame_bytes": 15376384,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c"
+      ],
+      "output_bytes": [
+        408560
+      ]
+    },
+    "vardct-t4": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.4973024170000002,
+      "wall_min_s": 0.49110912500000126,
+      "wall_max_s": 0.5013797090000001,
+      "load_min": 4.3427734375,
+      "load_max": 4.9501953125,
+      "rss_median_bytes": 381763584,
+      "rss_max_bytes": 383254528,
+      "internal_median_ms": 473.808,
+      "internal_min_ms": 472.115,
+      "internal_max_ms": 479.076,
+      "report_median": {
+        "open_us": 941,
+        "decode_us": 177200,
+        "transform_us": 60556,
+        "encode_us": 232453,
+        "total_us": 473808,
+        "output_bytes": 408560,
+        "peak_managed_bytes": 330072688,
+        "encoder_frame_bytes": 15376384,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 4,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c"
+      ],
+      "output_bytes": [
+        408560
+      ]
+    },
+    "vardct-t8": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.40433241599999903,
+      "wall_min_s": 0.40307695799999976,
+      "wall_max_s": 0.4077283749999996,
+      "load_min": 4.3427734375,
+      "load_max": 4.9501953125,
+      "rss_median_bytes": 388071424,
+      "rss_max_bytes": 392347648,
+      "internal_median_ms": 382.81,
+      "internal_min_ms": 381.92,
+      "internal_max_ms": 384.757,
+      "report_median": {
+        "open_us": 947,
+        "decode_us": 115184,
+        "transform_us": 30977,
+        "encode_us": 233506,
+        "total_us": 382810,
+        "output_bytes": 408560,
+        "peak_managed_bytes": 334136944,
+        "encoder_frame_bytes": 15376384,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 8,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c"
+      ],
+      "output_bytes": [
+        408560
+      ]
+    },
+    "vardct-tauto": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.38419741599999924,
+      "wall_min_s": 0.3814386249999995,
+      "wall_max_s": 0.3875040839999997,
+      "load_min": 4.3427734375,
+      "load_max": 4.9501953125,
+      "rss_median_bytes": 410877952,
+      "rss_max_bytes": 419921920,
+      "internal_median_ms": 363.751,
+      "internal_min_ms": 360.975,
+      "internal_max_ms": 365.437,
+      "report_median": {
+        "open_us": 986,
+        "decode_us": 109676,
+        "transform_us": 17852,
+        "encode_us": 233077,
+        "total_us": 363751,
+        "output_bytes": 408560,
+        "peak_managed_bytes": 350622320,
+        "encoder_frame_bytes": 15376384,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 1,
+        "encoder_threads": 1,
+        "transform_threads": 20,
+        "input_depth": 8,
+        "depth": 8
+      },
+      "output_sha256": [
+        "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c"
+      ],
+      "output_bytes": [
+        408560
+      ]
+    }
+  },
+  "samples": [
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.400191834,
+      "load_before": 4.92626953125,
+      "load_after": 4.92626953125,
+      "returncode": 0,
+      "max_rss_bytes": 412123136,
+      "internal_ms": 370.102,
+      "stdout": [
+        "report: open_us=4556 decode_us=109638 transform_us=18077 encode_us=234661 total_us=370102 output_bytes=408560 peak_managed_bytes=350106224 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.4017724589999999,
+      "load_before": 4.92626953125,
+      "load_after": 4.92626953125,
+      "returncode": 0,
+      "max_rss_bytes": 389955584,
+      "internal_ms": 381.278,
+      "stdout": [
+        "report: open_us=937 decode_us=114124 transform_us=31023 encode_us=233371 total_us=381278 output_bytes=408560 peak_managed_bytes=334136944 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.4931479999999999,
+      "load_before": 4.92626953125,
+      "load_after": 4.92626953125,
+      "returncode": 0,
+      "max_rss_bytes": 381599744,
+      "internal_ms": 474.508,
+      "stdout": [
+        "report: open_us=1067 decode_us=177209 transform_us=60393 encode_us=234058 total_us=474508 output_bytes=408560 peak_managed_bytes=330130032 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.054187625,
+      "load_before": 4.92626953125,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 374833152,
+      "internal_ms": 1033.178,
+      "stdout": [
+        "report: open_us=968 decode_us=564157 transform_us=231339 encode_us=235018 total_us=1033178 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.0536497089999997,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 374620160,
+      "internal_ms": 1034.132,
+      "stdout": [
+        "report: open_us=911 decode_us=567362 transform_us=231182 encode_us=232913 total_us=1034132 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.49354412499999967,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 381763584,
+      "internal_ms": 472.115,
+      "stdout": [
+        "report: open_us=949 decode_us=176569 transform_us=60326 encode_us=232491 total_us=472115 output_bytes=408560 peak_managed_bytes=330105456 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.4054579589999996,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 388399104,
+      "internal_ms": 382.679,
+      "stdout": [
+        "report: open_us=947 decode_us=115012 transform_us=30945 encode_us=233927 total_us=382679 output_bytes=408560 peak_managed_bytes=334202480 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.38419741599999924,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 410877952,
+      "internal_ms": 363.189,
+      "stdout": [
+        "report: open_us=991 decode_us=109676 transform_us=17676 encode_us=232801 total_us=363189 output_bytes=408560 peak_managed_bytes=350622320 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.38415241699999925,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 419921920,
+      "internal_ms": 365.104,
+      "stdout": [
+        "report: open_us=991 decode_us=110529 transform_us=18447 encode_us=233077 total_us=365104 output_bytes=408560 peak_managed_bytes=351244912 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.40356520799999984,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 385073152,
+      "internal_ms": 381.949,
+      "stdout": [
+        "report: open_us=1015 decode_us=114730 transform_us=31026 encode_us=233321 total_us=381949 output_bytes=408560 peak_managed_bytes=334038640 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.5013797090000001,
+      "load_before": 4.77197265625,
+      "load_after": 4.77197265625,
+      "returncode": 0,
+      "max_rss_bytes": 381599744,
+      "internal_ms": 479.076,
+      "stdout": [
+        "report: open_us=941 decode_us=177462 transform_us=60556 encode_us=238333 total_us=479076 output_bytes=408560 peak_managed_bytes=329843312 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.0513253339999995,
+      "load_before": 4.77197265625,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 374833152,
+      "internal_ms": 1028.827,
+      "stdout": [
+        "report: open_us=879 decode_us=563726 transform_us=230120 encode_us=232425 total_us=1028827 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.0490189579999996,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 374849536,
+      "internal_ms": 1029.63,
+      "stdout": [
+        "report: open_us=884 decode_us=563404 transform_us=230864 encode_us=232785 total_us=1029630 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.49754700000000085,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 381353984,
+      "internal_ms": 474.822,
+      "stdout": [
+        "report: open_us=884 decode_us=179113 transform_us=60589 encode_us=232453 total_us=474822 output_bytes=408560 peak_managed_bytes=329802352 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.40404975000000043,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 391364608,
+      "internal_ms": 383.418,
+      "stdout": [
+        "report: open_us=909 decode_us=115908 transform_us=31287 encode_us=233480 total_us=383418 output_bytes=408560 peak_managed_bytes=334169712 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.3847824589999984,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 410927104,
+      "internal_ms": 362.503,
+      "stdout": [
+        "report: open_us=984 decode_us=107815 transform_us=17852 encode_us=233734 total_us=362503 output_bytes=408560 peak_managed_bytes=350622320 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.38296966699999935,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 408682496,
+      "internal_ms": 363.853,
+      "stdout": [
+        "report: open_us=1022 decode_us=109607 transform_us=18138 encode_us=233081 total_us=363853 output_bytes=408560 peak_managed_bytes=350442096 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.40307695799999976,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 386973696,
+      "internal_ms": 383.042,
+      "stdout": [
+        "report: open_us=1056 decode_us=115184 transform_us=31168 encode_us=233817 total_us=383042 output_bytes=408560 peak_managed_bytes=334136944 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.49823754200000003,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 383254528,
+      "internal_ms": 477.138,
+      "stdout": [
+        "report: open_us=939 decode_us=176411 transform_us=61371 encode_us=236621 total_us=477138 output_bytes=408560 peak_managed_bytes=330367600 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.056354334,
+      "load_before": 4.9501953125,
+      "load_after": 4.9501953125,
+      "returncode": 0,
+      "max_rss_bytes": 374833152,
+      "internal_ms": 1032.334,
+      "stdout": [
+        "report: open_us=983 decode_us=565251 transform_us=231532 encode_us=232875 total_us=1032334 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.051584041,
+      "load_before": 4.9501953125,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 375668736,
+      "internal_ms": 1029.793,
+      "stdout": [
+        "report: open_us=969 decode_us=562506 transform_us=231510 encode_us=233121 total_us=1029793 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.4970432500000008,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 381468672,
+      "internal_ms": 473.808,
+      "stdout": [
+        "report: open_us=991 decode_us=178019 transform_us=60644 encode_us=232375 total_us=473808 output_bytes=408560 peak_managed_bytes=329908848 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.4077283749999996,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 385204224,
+      "internal_ms": 382.81,
+      "stdout": [
+        "report: open_us=1006 decode_us=116763 transform_us=30950 encode_us=232267 total_us=382810 output_bytes=408560 peak_managed_bytes=334071408 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.3814386249999995,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 410730496,
+      "internal_ms": 360.975,
+      "stdout": [
+        "report: open_us=968 decode_us=106580 transform_us=18156 encode_us=233246 total_us=360975 output_bytes=408560 peak_managed_bytes=350696048 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.3875040839999997,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 409976832,
+      "internal_ms": 365.437,
+      "stdout": [
+        "report: open_us=986 decode_us=111622 transform_us=17782 encode_us=233058 total_us=365437 output_bytes=408560 peak_managed_bytes=350335600 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.4068332080000001,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 392347648,
+      "internal_ms": 384.757,
+      "stdout": [
+        "report: open_us=926 decode_us=117497 transform_us=30963 encode_us=233506 total_us=384757 output_bytes=408560 peak_managed_bytes=334235248 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.4973024170000002,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 381829120,
+      "internal_ms": 472.624,
+      "stdout": [
+        "report: open_us=1031 decode_us=177200 transform_us=60392 encode_us=232211 total_us=472624 output_bytes=408560 peak_managed_bytes=330072688 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.0479819590000012,
+      "load_before": 4.6337890625,
+      "load_after": 4.6337890625,
+      "returncode": 0,
+      "max_rss_bytes": 374620160,
+      "internal_ms": 1028.217,
+      "stdout": [
+        "report: open_us=927 decode_us=560200 transform_us=231280 encode_us=234125 total_us=1028217 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t1",
+      "wall_s": 1.0496444579999995,
+      "load_before": 4.6337890625,
+      "load_after": 4.3427734375,
+      "returncode": 0,
+      "max_rss_bytes": 374636544,
+      "internal_ms": 1030.606,
+      "stdout": [
+        "report: open_us=923 decode_us=561764 transform_us=231998 encode_us=234232 total_us=1030606 output_bytes=408560 peak_managed_bytes=322625904 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t4",
+      "wall_s": 0.49110912500000126,
+      "load_before": 4.3427734375,
+      "load_after": 4.3427734375,
+      "returncode": 0,
+      "max_rss_bytes": 382025728,
+      "internal_ms": 472.157,
+      "stdout": [
+        "report: open_us=877 decode_us=177151 transform_us=60123 encode_us=232241 total_us=472157 output_bytes=408560 peak_managed_bytes=330097264 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=4 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "vardct-t8",
+      "wall_s": 0.40433241599999903,
+      "load_before": 4.3427734375,
+      "load_after": 4.3427734375,
+      "returncode": 0,
+      "max_rss_bytes": 388071424,
+      "internal_ms": 381.92,
+      "stdout": [
+        "report: open_us=932 decode_us=114206 transform_us=30977 encode_us=233965 total_us=381920 output_bytes=408560 peak_managed_bytes=334104176 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=8 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "vardct-tauto",
+      "wall_s": 0.38435716699999745,
+      "load_before": 4.3427734375,
+      "load_after": 4.3427734375,
+      "returncode": 0,
+      "max_rss_bytes": 411860992,
+      "internal_ms": 363.751,
+      "stdout": [
+        "report: open_us=942 decode_us=110300 transform_us=17656 encode_us=232855 total_us=363751 output_bytes=408560 peak_managed_bytes=350827120 encoder_frame_bytes=15376384 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=1 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libwebp decoder=libjxl color_signal=cicp input_depth=8 depth=8 discarded=none",
+        "decoder_work: crop=6000x4000+0+0 requested=6000x4000+0+0 codec_request=6000x4000+0+0 codec_output=6000x4000+0+0 overfetch_pixels=0 reconstructed_pixels=>=24000000 entropy_rows=>=4000 delivered_rows=4000 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 408560,
+      "output_sha256": "609058ded8a1f4eb74d313743a00f0708b3d63c42b4a3885217cb2ce04b1a81c",
+      "rep": 6,
+      "warmup": false
+    }
+  ]
+}
