@@ -17,8 +17,8 @@ import check  # noqa: E402
 
 # A synthetic suite: every named test plus ordinary ones, some of which sort
 # between the named ones.
-NAMES = sorted({*check.HEAVY_TESTS, *check.DEEP_TESTS, "a::first", "m::middle", "z::last", "decoder::one",
-                "encoder_public::zz"})
+NAMES = sorted({*check.HEAVY_TESTS, *check.DEEP_TESTS, *check.RUNNER_GATE_FAMILIES, "a::first", "m::middle",
+                "z::last", "decoder::one", "encoder_public::zz"})
 
 
 class Tiers(unittest.TestCase):
@@ -33,12 +33,32 @@ class Tiers(unittest.TestCase):
     def test_deep_holds_the_decided_parts(self):
         # D2: the 2048x1536 parts; the 4000x3000 lossy parts of the streaming
         # and output-mode-2 gates; D3: the photographs.
-        deep = set(check.DEEP_TESTS)
-        self.assertEqual(len(deep), len(check.DEEP_TESTS))
+        # The runner gates (encoder step 13) are in the deep tier as a whole
+        # and are counted in their own test below.
+        self.assertEqual(len(set(check.DEEP_TESTS)), len(check.DEEP_TESTS))
+        deep = set(check.DEEP_TESTS) - set(check.RUNNER_GATE_TESTS)
         self.assertEqual(sum("2048x1536" in name for name in deep), 8)
         self.assertEqual(sum("4000x3000" in name for name in deep), 12)
         self.assertIn("enc_public_photographs_match_the_original_target", deep)
         self.assertFalse(any("lossless" in name or name.startswith("enc_public_streaming") for name in deep))
+
+    def test_runner_gates_are_deep_and_named_after_their_families(self):
+        gates = check.RUNNER_GATE_TESTS
+        self.assertEqual(len(gates), len(set(gates)))
+        self.assertEqual(len(gates), len(check.RUNNER_GATE_FAMILIES))
+        self.assertTrue(set(gates) <= set(check.DEEP_TESTS))
+        self.assertEqual(check.runner_gate_name("encoder_public::encoder_lossless::a_family"),
+                         "encoder_public::encoder_lossless::runners::a_family")
+        # Every 4000x3000 and 2048x1536 part of the encoder gates has its gate.
+        self.assertEqual(sum("4000x3000" in name for name in gates), 13)
+        self.assertEqual(sum("2048x1536" in name for name in gates), 8)
+        # A gate that the list misses, or a listed family that is gone, fails.
+        with self.assertRaises(SystemExit):
+            check.check_named_tests([*NAMES, "encoder_public::runners::unlisted"])
+        with self.assertRaises(SystemExit):
+            check.check_named_tests([name for name in NAMES if name != check.RUNNER_GATE_FAMILIES[0]])
+        # The smoke tests stay in the nightly tier.
+        self.assertFalse(any("smoke" in name and "runners_" in name for name in check.DEEP_TESTS))
 
     def test_named_tests_must_exist(self):
         check.check_named_tests(NAMES)

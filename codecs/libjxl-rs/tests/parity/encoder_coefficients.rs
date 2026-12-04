@@ -369,12 +369,13 @@ pub(super) fn observe(kind: &str, args: Args<'_, '_>) -> String {
     }
 
     // ComputeVarDCTEncodingData after the heuristics, without AR.
-    status = initialize_passes_encoder(&frame_header, &opsin, r, &mut enc_state, &mut modular);
+    status =
+        initialize_passes_encoder(&frame_header, &opsin, r, None, &mut enc_state, &mut modular);
     write!(out, " I {}", status_code(&status)).unwrap();
     if status.is_err() {
         return out;
     }
-    status = compute_ac_metadata(&mut enc_state, &mut modular);
+    status = compute_ac_metadata(None, &mut enc_state, &mut modular);
     write!(out, " {}", status_code(&status)).unwrap();
     if status.is_err() {
         return out;
@@ -516,9 +517,9 @@ pub(super) fn observe(kind: &str, args: Args<'_, '_>) -> String {
         enc_state.passes[0].ac_tokens[g] = tokens;
     }
 
-    status = modular.compute_tree();
+    status = modular.compute_tree(None);
     if status.is_ok() {
-        status = modular.compute_tokens();
+        status = modular.compute_tokens(None);
     }
     write!(out, " Z {}", status_code(&status)).unwrap();
     if status.is_err() {
@@ -774,8 +775,9 @@ fn observe_patches(args: Args<'_, '_>) -> String {
         ..CompressParams::default()
     };
     let frame_dim = frame_header.to_frame_dimensions();
-    let result =
-        jxl::jxl::enc_patch_dictionary::find_text_like_patches(&cparams, &opsin, &frame_dim, true);
+    let result = jxl::jxl::enc_patch_dictionary::find_text_like_patches(
+        &cparams, &opsin, &frame_dim, None, true,
+    );
     let status = result.as_ref().map(|_| ()).map_err(|e| *e);
     let (has_any, positions) = result.as_ref().map_or((false, 0), |info| {
         (

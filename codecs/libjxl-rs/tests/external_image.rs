@@ -48,18 +48,18 @@ fn external_rgb16_plane_uses_channel_offset_padded_stride_and_optional_last_row_
         }
     }
     let mut plane = Plane::<f32>::create(2, 2).unwrap();
-    convert_from_external(&data, 28, 2, 2, 16, format, 1, &mut plane).unwrap();
+    convert_from_external(&data, 28, 2, 2, 16, format, 1, None, &mut plane).unwrap();
     let values: Vec<_> = (0..2)
         .flat_map(|y| plane.row(y)[..2].iter().copied())
         .collect();
     assert_eq!(values, samples.map(|v| f32::from(v) * (1.0f32 / 65535.0)));
-    convert_from_external(&data, 32, 2, 2, 16, format, 1, &mut plane).unwrap();
+    convert_from_external(&data, 32, 2, 2, 16, format, 1, None, &mut plane).unwrap();
     assert_eq!(
-        convert_from_external(&data, 27, 2, 2, 16, format, 1, &mut plane),
+        convert_from_external(&data, 27, 2, 2, 16, format, 1, None, &mut plane),
         Err(StatusCode::GenericError)
     );
     assert_eq!(
-        convert_from_external(&data, 33, 2, 2, 16, format, 1, &mut plane),
+        convert_from_external(&data, 33, 2, 2, 16, format, 1, None, &mut plane),
         Err(StatusCode::GenericError)
     );
     assert_eq!(plane.row(1)[1], 1.0);
@@ -74,6 +74,6 @@ fn unchecked_size_zero_and_custom_integer_depth_preserve_original_unclamped_scal
         align: 0,
     };
     let mut plane = Plane::<f32>::create(2, 1).unwrap();
-    convert_from_external(&[15, 255], 0, 2, 1, 4, format, 0, &mut plane).unwrap();
+    convert_from_external(&[15, 255], 0, 2, 1, 4, format, 0, None, &mut plane).unwrap();
     assert_eq!(&plane.row(0)[..2], &[1.0, 17.0]);
 }

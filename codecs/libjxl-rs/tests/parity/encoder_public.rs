@@ -79,12 +79,277 @@ fn original_runs_and_probes(requests: &[String]) -> Originals {
     Originals { runs, probes }
 }
 
+// encoder runners: the gate of encoder step 13 (issue #106).
+/// The runner configurations of the gate: the thread runner and the
+/// resizable runner at 1, 2, 4 and 8 threads (the `@` operation of the
+/// drivers).
+pub(crate) const RUNNERS: [&str; 8] = ["@t1", "@t2", "@t4", "@t8", "@r1", "@r2", "@r4", "@r8"];
+
+/// The gate a family's test runs under: its runner configurations and the
+/// number of histories it has repeated with them so far.
+struct RunnerGate {
+    runners: &'static [&'static str],
+    histories: usize,
+}
+
+thread_local! {
+    static RUNNER_GATE: std::cell::RefCell<Option<RunnerGate>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a family's test as its runner gate: every history that
+/// [`compare_counted_with`] compares on this thread is repeated with each of
+/// `runners`, on the original and on the port, and must give the original's
+/// runner-free observation (see [`compare_with_runners`]). The family's own
+/// assertions (every history exact, the original encodes it) hold as in the
+/// plain test.
+pub(crate) fn runner_gate(runners: &'static [&'static str], family_test: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RUNNER_GATE.with(|gate| *gate.borrow_mut() = None);
+        }
+    }
+    RUNNER_GATE.with(|gate| {
+        *gate.borrow_mut() = Some(RunnerGate {
+            runners,
+            histories: 0,
+        });
+    });
+    let _reset = Reset;
+    family_test();
+    let histories = RUNNER_GATE.with(|gate| gate.borrow().as_ref().map_or(0, |g| g.histories));
+    assert!(
+        histories > 0,
+        "the family repeats at least one history with the runners"
+    );
+}
+
+/// One runner gate test per listed family test, under the same name in a
+/// `runners` module: `runner_gates! { name; ... }` inside `mod runners`.
+macro_rules! runner_gates {
+    ($($name:ident;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                crate::encoder_public::runner_gate(&crate::encoder_public::RUNNERS, super::$name);
+            }
+        )*
+    };
+}
+
+/// The gate repeats histories with the default memory manager and no runner
+/// operation of their own. A custom allocator would observe the new pool
+/// allocation, which belongs to the separate allocator-history gate.
+fn runner_eligible(request: &str) -> bool {
+    let mut fields = request.split_whitespace();
+    fields.next() == Some("epub-run")
+        && fields.next() == Some("0")
+        && fields.nth(1).is_some()
+        && !request
+            .split_whitespace()
+            .skip(3)
+            .any(|op| op.starts_with('@'))
+}
+
+/// The history with the runner operation first.
+fn with_runner(request: &str, runner: &str) -> String {
+    let mut fields = request.splitn(4, ' ');
+    let (command, manager, fail, ops) = (
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+    );
+    format!("{command} {manager} {fail} {runner} {ops}")
+}
+
+/// Compare the state checkpoint with the serial run after verifying that its
+/// runner bit tracks the successful setter and any subsequent reset.
+fn without_runner_state(history: &str, request: &str) -> String {
+    // The comma-separated scalars at the start of State() in both observers.
+    const THREAD_POOL_FIELD: usize = 14;
+
+    let mut tokens = history.split(' ');
+    assert_eq!(
+        tokens.next(),
+        Some("create:1"),
+        "the encoder exists: {request}"
+    );
+    assert_eq!(tokens.next(), Some("@:0/0"), "the runner is set: {request}");
+    let mut normalized = String::from("create:1");
+    let mut runner_set = true;
+    for token in tokens {
+        normalized.push(' ');
+        if token.starts_with("x:0/") {
+            runner_set = false;
+        }
+        let Some(state) = token.strip_prefix("S:0;") else {
+            normalized.push_str(token);
+            continue;
+        };
+        let (scalars, remaining) = state.split_once(';').expect("state checkpoint scalars");
+        let mut fields: Vec<&str> = scalars.split(',').collect();
+        assert_eq!(
+            fields[THREAD_POOL_FIELD],
+            if runner_set { "1" } else { "0" },
+            "state checkpoint runner bit: {request}"
+        );
+        fields[THREAD_POOL_FIELD] = "0";
+        normalized.push_str("S:0;");
+        normalized.push_str(&fields.join(","));
+        normalized.push(';');
+        normalized.push_str(remaining);
+    }
+    normalized
+}
+
+/// The gate of encoder step 13 for one family: every eligible history
+/// ([`runner_eligible`]) is repeated with each runner configuration, on the
+/// original (the pinned reference with its own thread and resizable runners)
+/// and on the port (with the translated runners), and both observations
+/// must equal the original's runner-free observation token for token, apart
+/// from the runner operation's own result and the checked runner bit in state
+/// observations. A history whose Rust run returns
+/// an admission result compares up to that call, as in the plain
+/// comparison, and is not counted as exact. Histories that are not eligible
+/// take the plain comparison. Returns the number of exact histories, as the
+/// plain comparison does.
+fn compare_with_runners(
+    family: &str,
+    requests: Vec<String>,
+    originals: Option<Originals>,
+    runners: &'static [&'static str],
+) -> usize {
+    let Originals { runs, probes } =
+        originals.unwrap_or_else(|| original_runs_and_probes(&requests));
+    let mut plain = (Vec::new(), Vec::new(), Vec::new());
+    let mut repeated = Vec::new();
+    for ((request, run), probe) in requests.into_iter().zip(runs).zip(probes) {
+        if runner_eligible(&request) {
+            repeated.push((request, run));
+        } else {
+            plain.0.push(request);
+            plain.1.push(run);
+            plain.2.push(probe);
+        }
+    }
+    let mut exact = 0;
+    if !plain.0.is_empty() {
+        exact += compare_counted_plain(
+            family,
+            plain.0,
+            Some(Originals {
+                runs: plain.1,
+                probes: plain.2,
+            }),
+        );
+    }
+    // A batch without an eligible history sends the original nothing: an
+    // empty request list would reach it as one empty line.
+    if repeated.is_empty() {
+        return exact;
+    }
+    let runner_requests: Vec<String> = repeated
+        .iter()
+        .flat_map(|(request, _)| runners.iter().map(|runner| with_runner(request, runner)))
+        .collect();
+    // The original and the Rust runs are independent and run concurrently.
+    let (cpp, rust) = std::thread::scope(|scope| {
+        let cpp =
+            scope.spawn(|| super::program_observations(&super::oracle_path(), &runner_requests));
+        let rust: Vec<_> = runner_requests
+            .iter()
+            .map(|request| {
+                let mut args = request.split_whitespace();
+                assert_eq!(args.next(), Some("epub-run"));
+                driver::observe(&mut args)
+            })
+            .collect();
+        (cpp.join().expect("the original"), rust)
+    });
+    assert_eq!(
+        cpp.len(),
+        runner_requests.len(),
+        "one original observation per runner history"
+    );
+    let mut observations = runner_requests.iter().zip(cpp).zip(rust);
+    let mut admissions = 0;
+    for (_, base) in &repeated {
+        let mut admitted = false;
+        for _ in runners {
+            let ((request, cpp), rust) = observations.next().expect("one run per runner");
+            assert_eq!(
+                &without_runner_state(&cpp, request),
+                base,
+                "the runner changes the original's history: {request}"
+            );
+            let text = without_runner_state(&rust.text, request);
+            match rust.admission {
+                None => assert_eq!(
+                    &text, base,
+                    "the Rust history with the runner differs from the original's \
+                     runner-free history: {request}"
+                ),
+                Some((index, _)) => {
+                    // `index` counts the runner operation; without it the
+                    // admission is at operation `index - 1`, whose result is
+                    // token `index`.
+                    let r: Vec<&str> = text.split(' ').collect();
+                    let c: Vec<&str> = base.split(' ').collect();
+                    assert_eq!(
+                        r[..index],
+                        c[..index],
+                        "prefix before the admission: {request}"
+                    );
+                    admitted = true;
+                }
+            }
+        }
+        if admitted {
+            admissions += 1;
+        } else {
+            exact += 1;
+        }
+    }
+    RUNNER_GATE.with(|gate| {
+        if let Some(gate) = gate.borrow_mut().as_mut() {
+            gate.histories += repeated.len();
+        }
+    });
+    println!(
+        "{family} with runners {runners:?}: {} histories repeated with every runner on the \
+         original and on the port, all equal to the original's runner-free history; {admissions} \
+         of them admission histories, equal up to the admission call (not parity)",
+        repeated.len()
+    );
+    exact
+}
+// end encoder runners
+
 /// [`compare_counted`] with the original's observations of `requests` when
 /// the caller already has them (a family that first checks that the original
-/// encodes every history), so that no history runs twice. The original and
-/// the Rust runs are independent processes and run concurrently; every
-/// comparison below is the same, in the same order.
+/// encodes every history), so that no history runs twice. Under
+/// [`runner_gate`] the histories are repeated with the gate's runners.
 fn compare_counted_with(
+    family: &str,
+    requests: Vec<String>,
+    originals: Option<Originals>,
+) -> usize {
+    // encoder runners
+    let runners = RUNNER_GATE.with(|gate| gate.borrow().as_ref().map(|gate| gate.runners));
+    if let Some(runners) = runners {
+        capture(&format!("{family}-runners"), &requests);
+        return compare_with_runners(family, requests, originals, runners);
+    }
+    // end encoder runners
+    compare_counted_plain(family, requests, originals)
+}
+
+/// The comparison of [`compare_counted_with`] without a runner. The original
+/// and the Rust runs are independent processes and run concurrently; every
+/// comparison below is the same, in the same order.
+fn compare_counted_plain(
     family: &str,
     requests: Vec<String>,
     originals: Option<Originals>,
@@ -2768,6 +3033,127 @@ streaming_gate_parts! {
 }
 
 // end encoder streaming
+
+// encoder runners (encoder step 13)
+/// JxlEncoderSetParallelRunner's own contract: a null runner
+/// (encode_test's DefaultParallelRunnerTest), a second call
+/// (JXL_ENC_ERR_API_USAGE, the first runner stays), Reset removing the pool,
+/// the pool's allocation through a custom manager with its log and with
+/// every allocation failing in turn (JXL_ENC_ERR_OOM), and encodes with a
+/// null runner and with a runner set again after Reset.
+#[test]
+fn public_encoder_parallel_runner_setter_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let frame = lossy_history(17, 9, false, 0, 4, 1.0, 0, "", "");
+    let mut requests = vec![
+        run(0, 0, "@0 S"),
+        run(0, 0, "@0 @0 e S"),
+        run(0, 0, "@t2 @r2 e S x S @r1 S @t1 S"),
+        run(1, 0, "@0 S x @t1 @r1"),
+        run(0, 0, &format!("@0 {frame}")),
+        run(0, 0, &format!("@t2 {frame} x @r2 {frame}")),
+        run(0, 0, &format!("{frame} x @t4 {frame}")),
+    ];
+    for fail in 1..=4 {
+        requests.push(run(1, fail, "@0 @0 x @r2 S"));
+    }
+    // The null runner and the runners after Reset change no byte of the
+    // encodes above: each equals the same frame's runner-free history.
+    compare("parallel-runner-setter", requests);
+}
+
+/// The gate's smoke part, with every runner configuration: multi-group
+/// one-shot lossy frames (several tiles and groups, the AR heuristics with
+/// the decoder in the loop at d1.0 and d2.0), a frame with alpha (the
+/// modular extra-channel streams, also of a single group), and a streaming
+/// frame (16 groups in one DC group). The families' own runner gates (`runners` modules) repeat every
+/// corpus history; this test keeps a small sample of each schedule in every
+/// run.
+#[test]
+fn public_encoder_runners_multi_group_smoke_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let requests = vec![
+        run(0, 0, &lossy_history(600, 300, false, 0, 4, 1.0, 0, "", "")),
+        run(0, 0, &lossy_history(520, 300, true, 1, 3, 2.0, 1, "", "")),
+        run(0, 0, &lossy_history(300, 520, false, 0, 2, 0.5, 2, "", "")),
+        run(
+            0,
+            0,
+            &alpha_history(520, 300, false, 0, 4, 2, 1.0, 0, false, "", ""),
+        ),
+        run(0, 0, &lossy_history(1024, 800, false, 0, 4, 1.0, 0, "", "")),
+        // A single group with alpha: the modular streams of one group.
+        run(
+            0,
+            0,
+            &alpha_history(200, 150, false, 0, 4, 2, 1.0, 1, false, "", ""),
+        ),
+    ];
+    runner_gate(&RUNNERS, || compare_admitted("runners-smoke", requests));
+}
+
+/// The runner gates of this file's encoding families: each test repeats the
+/// family test of the same name under [`runner_gate`].
+///
+/// Upstream cases of step 13. encode_test's DefaultParallelRunnerTest is in
+/// `public_encoder_parallel_runner_setter_matches_original`. jxl_test's
+/// RoundtripD2Consistent encodes 48..41x15 crops at effort 7 with an 8-thread
+/// pool and requires two encodes to agree: the gate of the small sizes
+/// repeats those sizes with every runner against the original's runner-free
+/// bytes, on generated content; the test's own flower crop stays in
+/// `tests/parity/encoder_step1.rs` without a runner, because its oracle
+/// command calls EncodeImageJXL without a pool. RoundtripLargeConsistent (the
+/// whole flower photograph, two 8-thread encodes at once) has no literal
+/// case; the streaming gates repeat multi-group frames of that kind with 8
+/// threads. RoundtripResample2MT is not applicable: effort 3 with resampling
+/// 2 is outside the admitted profiles.
+///
+mod runners {
+    runner_gates! {
+        public_encoder_output_processor_matches_original;
+        public_encoder_chunked_frame_matches_original;
+        public_encoder_lossy_vardct_small_sizes_match_original;
+        public_encoder_lossy_vardct_large_sizes_match_original;
+        public_encoder_lossy_vardct_d05_and_settings_match_original;
+        public_encoder_lossy_vardct_admissions_and_rejections_match_original;
+        public_encoder_lossy_vardct_streaming_matches_original;
+        public_encoder_lossy_vardct_smoke_matches_original;
+        public_encoder_lossy_vardct_alpha_small_sizes_match_original;
+        public_encoder_lossy_vardct_alpha_large_sizes_match_original;
+        public_encoder_lossy_vardct_alpha_streaming_matches_original;
+        public_encoder_lossy_vardct_alpha_variants_match_original;
+        public_encoder_lossy_vardct_alpha_settings_match_original;
+        public_encoder_lossy_vardct_patches_off_matches_original;
+        public_encoder_lossy_vardct_text_like_default_admission_matches_original;
+        public_encoder_lossy_vardct_extra_channel_types_match_original;
+        public_encoder_streaming_suite_instances_match_original;
+        public_encoder_streaming_gate_768_matches_original;
+        public_encoder_streaming_gate_1024_matches_original;
+        public_encoder_streaming_gate_2048x1536_h0_h1_matches_original;
+        public_encoder_streaming_gate_2048x1536_h2_h3_matches_original;
+        public_encoder_streaming_gate_2048x1536_h4_h5_matches_original;
+        public_encoder_streaming_gate_2048x1536_h6_h7_matches_original;
+        public_encoder_streaming_gate_2049_h0_h1_matches_original;
+        public_encoder_streaming_gate_2049_h2_h3_matches_original;
+        public_encoder_streaming_gate_2049_h4_h5_matches_original;
+        public_encoder_streaming_gate_2049_h6_h7_matches_original;
+        public_encoder_streaming_gate_4000x3000_h0_matches_original;
+        public_encoder_streaming_gate_4000x3000_h1_matches_original;
+        public_encoder_streaming_gate_4000x3000_h2_matches_original;
+        public_encoder_streaming_gate_4000x3000_h3_matches_original;
+        public_encoder_streaming_gate_4000x3000_h4_matches_original;
+        public_encoder_streaming_gate_4000x3000_h5_matches_original;
+        public_encoder_streaming_gate_4000x3000_h6_matches_original;
+        public_encoder_streaming_gate_4000x3000_h7_matches_original;
+        public_encoder_streaming_gate_2049x257_matches_original;
+        public_encoder_streaming_gate_257x2049_matches_original;
+        public_encoder_streaming_gate_4097x9_matches_original;
+        public_encoder_streaming_gate_9x4097_matches_original;
+    }
+}
+// end encoder runners
 
 // encoder container
 #[path = "encoder_container.rs"]

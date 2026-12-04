@@ -6,7 +6,7 @@
 //! (`scripts/bench/ci-perf/codec_jxl.sh`).
 //!
 //! ```text
-//! encode_lossy input.ppm output.jxl [effort] [distance]
+//! encode_lossy input.ppm output.jxl [effort] [distance] [threads]
 //! ```
 //!
 //! It mirrors the call sequence of the pinned `tools/cjxl_main.cc` and
@@ -16,9 +16,12 @@
 //! options cjxl always sets (at their default values) in cjxl's order except
 //! the explicit `PROGRESSIVE_AC=0` (see `encode`), a bare
 //! codestream, `JxlEncoderAddImageFrame` with big-endian UINT8 samples, and
-//! cjxl's doubling ProcessOutput loop. cjxl's parallel runner has no port
-//! counterpart: the port runs every unit serially, as the original does
-//! without a runner, so compare it with `cjxl --num_threads=0`.
+//! cjxl's doubling ProcessOutput loop. Without `threads`, or with 0, no
+//! runner is set, as with `cjxl --num_threads=0`. With `threads` above 0 the
+//! encoder gets the translated thread runner with that many worker threads
+//! (JxlEncoderSetParallelRunner, as cjxl's `--num_threads`); the bytes are
+//! the same, and the tile tasks of the frame heuristics run concurrently
+//! (port ADR 0003, "Concurrent encoder tasks").
 //!
 //! The timer covers the encoder calls from creation to the last output byte,
 //! like cjxl's timer around `EncodeImageJXL`; reading and parsing the PPM and
@@ -36,6 +39,10 @@ use jxl::jxl::encode::{
     self as api, JxlEncoder, JxlEncoderFrameSettingId as Id, JxlEncoderStatus as Status,
 };
 use jxl::jxl::types::{JxlBitDepth, JxlDataType, JxlEndianness, JxlPixelFormat};
+use jxl::threads::thread_parallel_runner::{
+    jxl_thread_parallel_runner, jxl_thread_parallel_runner_create,
+    jxl_thread_parallel_runner_destroy,
+};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -215,10 +222,11 @@ fn encode(
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 3 || args.len() > 5 {
-        eprintln!("usage: encode_lossy input.ppm output.jxl [effort=7] [distance=1.0]");
+    if args.len() < 3 || args.len() > 6 {
+        eprintln!("usage: encode_lossy input.ppm output.jxl [effort=7] [distance=1.0] [threads=0]");
         return ExitCode::from(2);
     }
+    let threads: usize = args.get(5).map_or(Ok(0), |s| s.parse()).expect("threads");
     let effort: i64 = args.get(3).map_or(Ok(7), |s| s.parse()).expect("effort");
     let distance: f32 = args
         .get(4)
@@ -239,9 +247,33 @@ fn main() -> ExitCode {
         eprintln!("JxlEncoderCreate failed");
         return ExitCode::FAILURE;
     }
+    let mut runner = std::ptr::null_mut();
+    if threads > 0 {
+        // SAFETY: a null manager selects the default allocator; the
+        // translated runner obeys parallel_runner.h and is destroyed after
+        // the encoder.
+        let status = unsafe {
+            runner = jxl_thread_parallel_runner_create(std::ptr::null(), threads);
+            api::jxl_encoder_set_parallel_runner(
+                &mut *enc,
+                Some(jxl_thread_parallel_runner),
+                runner,
+            )
+        };
+        if status != Status::SUCCESS {
+            eprintln!("JxlEncoderSetParallelRunner failed");
+            return ExitCode::FAILURE;
+        }
+    }
     let result = encode(enc, width, height, pixels, effort, distance);
-    // SAFETY: the encoder and its settings are not used again.
-    unsafe { api::jxl_encoder_destroy(enc) };
+    // SAFETY: the encoder and its settings are not used again, and then the
+    // runner, if any.
+    unsafe {
+        api::jxl_encoder_destroy(enc);
+        if !runner.is_null() {
+            jxl_thread_parallel_runner_destroy(runner);
+        }
+    }
     let elapsed = begin.elapsed();
     let compressed = match result {
         Ok(compressed) => compressed,
@@ -255,7 +287,7 @@ fn main() -> ExitCode {
     };
     std::fs::write(&args[2], &compressed).expect("write output");
     println!(
-        "dimensions={width}x{height} effort={effort} distance={distance} bytes={} elapsed_ms={:.3}",
+        "dimensions={width}x{height} effort={effort} distance={distance} threads={threads} bytes={} elapsed_ms={:.3}",
         compressed.len(),
         elapsed.as_secs_f64() * 1000.0
     );

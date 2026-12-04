@@ -20,6 +20,9 @@
 // it so that a large history is encoded once instead of twice.
 // epub-wrap drives the original JxlEncoderOutputProcessorWrapper in buffer
 // mode and with an external output processor (encoder streaming).
+// The '@' operation (encoder step 13) calls JxlEncoderSetParallelRunner with
+// the original thread or resizable runner that the pinned
+// thread_parallel_runner.h and resizable_parallel_runner.h declare.
 #include <jxl/cms.h>
 #include <jxl/codestream_header.h>
 #include <jxl/color_encoding.h>
@@ -196,6 +199,14 @@ class Driver {
       : out_(out), ev_(evidence ? evidence : &out), run_(run), mm_(mm), probe_(probe) {}
   ~Driver() {
     if (enc_) JxlEncoderDestroy(enc_);
+    // The runners outlive every encoder call that can reach them.
+    for (const auto& runner : runners_) {
+      if (runner.first == 2) {
+        JxlResizableParallelRunnerDestroy(runner.second);
+      } else {
+        JxlThreadParallelRunnerDestroy(runner.second);
+      }
+    }
   }
 
   // mm 0: default manager; 1: custom manager with its event log; 2: custom
@@ -242,6 +253,29 @@ class Driver {
  private:
   JxlEncoderFrameSettings* Settings(const std::string& index) {
     return settings_.at(std::stoul(index));
+  }
+
+  // @0: JxlEncoderSetParallelRunner(enc, nullptr, nullptr), as encode_test's
+  // DefaultParallelRunnerTest; @t<n>: the original thread runner with n
+  // worker threads; @r<n>: the original resizable runner after
+  // JxlResizableParallelRunnerSetThreads(n). Each runner lives until the
+  // driver is destroyed, also when the encoder refuses it. The Rust driver
+  // uses the translated runners with the same arguments.
+  JxlEncoderStatus SetRunner(const std::string& arg) {
+    if (arg == "0") return JxlEncoderSetParallelRunner(enc_, nullptr, nullptr);
+    if (arg.size() < 2 || (arg[0] != 't' && arg[0] != 'r')) {
+      throw std::runtime_error("encoder runner");
+    }
+    size_t threads = std::stoul(arg.substr(1));
+    if (arg[0] == 'r') {
+      void* runner = JxlResizableParallelRunnerCreate(nullptr);
+      runners_.emplace_back(2, runner);
+      JxlResizableParallelRunnerSetThreads(runner, threads);
+      return JxlEncoderSetParallelRunner(enc_, JxlResizableParallelRunner, runner);
+    }
+    void* runner = JxlThreadParallelRunnerCreate(nullptr, threads);
+    runners_.emplace_back(1, runner);
+    return JxlEncoderSetParallelRunner(enc_, JxlThreadParallelRunner, runner);
   }
 
   // The original's internal state at the admission checkpoints, observed
@@ -321,6 +355,7 @@ class Driver {
         break;
       }
       case 'e': o << JxlEncoderGetError(enc_); break;
+      case '@': o << SetRunner(arg); break;
       case 'B': {
         JxlBasicInfo info;
         memset(&info, 0, sizeof(info));
@@ -866,6 +901,8 @@ class Driver {
   Allocator allocator_;
   bool print_events_ = false;
   std::vector<JxlEncoderFrameSettings*> settings_;
+  // The runners of the '@' operations: (1 thread, 2 resizable) and handle.
+  std::vector<std::pair<int, void*>> runners_;
   // Extra channels of each queued frame with a successful buffer call.
   std::map<const jxl::JxlEncoderQueuedFrame*, std::set<size_t>> ec_set_;
   // encoder container: the caller buffer of the 'P' ProcessEncoder loop.

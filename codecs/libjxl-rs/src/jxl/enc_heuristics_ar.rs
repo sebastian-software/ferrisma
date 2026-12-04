@@ -7,10 +7,11 @@
 //! is in `enc_heuristics.rs`.
 //!
 //! Language-required deviations:
-//! - The thread pool argument is absent: RunOnPool without a runner calls the
-//!   init function with one thread and then runs the groups in index order
-//!   on thread 0, which these functions do directly (as `compute_ac_metadata`
-//!   and the other serial encoder units).
+//! - ReconstructImage's group tasks run through RunOnPool: without a runner
+//!   the init function gets one thread and the groups run in index order on
+//!   thread 0; under a runner they run one at a time on its threads, with the
+//!   pipeline's per-thread storage and the group caches sized by its thread
+//!   count (port ADR 0003, "Encoder schedules under a runner").
 //! - ReconstructImage's `dec_state->shared = &shared` is a scoped move of the
 //!   encoder's PassesSharedState into the decoder state's storage slot and
 //!   back, because the decoder state's shared pointer type ties the borrowed
@@ -26,6 +27,7 @@
 //! two double sums of its weighted result use `mul_add_f32`/`mul_add_f64`,
 //! fused on AArch64 and separate on x86-64. ComputeARHeuristics has no
 //! contracted expression: its multiplier divides before adding.
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
 use super::base::float::{max_f32, min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
@@ -68,6 +70,7 @@ pub fn reconstruct_image<'a>(
     orig_frame_header: &FrameHeader<'_>,
     shared: &mut PassesSharedState<'a>,
     coeffs: &[Option<Box<AcImage>>],
+    pool: Option<&ThreadPool>,
 ) -> StatusOr<Image3F> {
     let memory_manager = shared.memory_manager();
     let shared_metadata = shared
@@ -115,6 +118,7 @@ pub fn reconstruct_image<'a>(
         &decoded,
         &mut dec_state,
         coeffs,
+        pool,
     );
     dec_state.render_pipeline = None;
     std::mem::swap(&mut dec_state.shared_storage, shared);
@@ -130,6 +134,7 @@ fn reconstruct_with_state<'a, 'p>(
     decoded: &'p SyncRefCell<ImageBundle<'a>>,
     dec_state: &mut PassesDecoderState<'a, 'p>,
     coeffs: &[Option<Box<AcImage>>],
+    pool: Option<&ThreadPool>,
 ) -> Status
 where
     'a: 'p,
@@ -159,63 +164,87 @@ where
     // output-descriptor contract is reached.
     unsafe { dec_state.prepare_pipeline(frame_header, &shared_metadata.m, decoded, options) }?;
 
-    // RunOnPool(pool = null): allocate_storage(1), then every group in order
-    // on thread 0.
-    let num_threads = 1;
-    dec_state
-        .render_pipeline
-        .as_mut()
-        .expect("PreparePipeline built the pipeline")
-        .prepare_for_threads(num_threads, false)?;
+    // The decoder state and the per-thread group caches of a group task.
+    type State<'s, 'a, 'p> = (
+        &'s mut PassesDecoderState<'a, 'p>,
+        &'s mut Vec<GroupDecCache>,
+    );
     let mut group_dec_caches: Vec<GroupDecCache> = Vec::new();
-    group_dec_caches.resize_with(num_threads, GroupDecCache::default);
-    let thread = 0;
-    for group_index in 0..frame_dim.num_groups as u32 {
-        let group_index = group_index as usize;
-        if frame_header.loop_filter.epf_iters > 0 {
-            super::epf::compute_sigma(
-                &frame_header.loop_filter,
-                frame_dim.block_group_rect(group_index),
-                dec_state,
-            )?;
-        }
-        let mut input = dec_state
+    let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
+        state
+            .0
             .render_pipeline
             .as_mut()
-            .unwrap()
-            .get_input_buffers(group_index, thread);
-        let group_state = AcGroupDecoderState {
-            shared: &dec_state.shared_storage,
-            code: &dec_state.code,
-            context_map: &dec_state.context_map,
-            coefficients: dec_state.coefficients.as_mut().unwrap(),
-            x_dm_multiplier: dec_state.x_dm_multiplier,
-            b_dm_multiplier: dec_state.b_dm_multiplier,
-            quant_biases: &dec_state.output_encoding_info.opsin_params.quant_biases,
-            upsampler8x: dec_state.upsampler8x.as_deref_mut(),
-        };
-        decode_group_for_roundtrip(
-            frame_header,
-            coeffs,
-            group_index,
-            group_state,
-            &mut group_dec_caches[thread],
-            &mut input,
-            None,
-        )?;
-        if (frame_header.flags & FLAG_NOISE) != 0 {
-            super::dec_noise::prepare_noise_input(
-                dec_state.visible_frame_index,
-                dec_state.nonvisible_frame_index,
-                &frame_dim,
+            .expect("PreparePipeline built the pipeline")
+            .prepare_for_threads(num_threads, false)?;
+        // AlignedArray<GroupDecCache>::Create(memory_manager, num_threads).
+        state.1.clear();
+        state.1.resize_with(num_threads, GroupDecCache::default);
+        Ok(())
+    };
+    let process_group =
+        |state: &mut State<'_, 'a, 'p>, group_index: u32, thread: usize| -> Status {
+            let dec_state = &mut *state.0;
+            let group_dec_caches = &mut *state.1;
+            let group_index = group_index as usize;
+            if frame_header.loop_filter.epf_iters > 0 {
+                super::epf::compute_sigma(
+                    &frame_header.loop_filter,
+                    frame_dim.block_group_rect(group_index),
+                    dec_state,
+                )?;
+            }
+            let mut input = dec_state
+                .render_pipeline
+                .as_mut()
+                .unwrap()
+                .get_input_buffers(group_index, thread);
+            let group_state = AcGroupDecoderState {
+                shared: &dec_state.shared_storage,
+                code: &dec_state.code,
+                context_map: &dec_state.context_map,
+                coefficients: dec_state.coefficients.as_mut().unwrap(),
+                x_dm_multiplier: dec_state.x_dm_multiplier,
+                b_dm_multiplier: dec_state.b_dm_multiplier,
+                quant_biases: &dec_state.output_encoding_info.opsin_params.quant_biases,
+                upsampler8x: dec_state.upsampler8x.as_deref_mut(),
+            };
+            decode_group_for_roundtrip(
                 frame_header,
+                coeffs,
                 group_index,
+                group_state,
+                &mut group_dec_caches[thread],
                 &mut input,
-            );
-        }
-        input.done()?;
+                None,
+            )?;
+            if (frame_header.flags & FLAG_NOISE) != 0 {
+                super::dec_noise::prepare_noise_input(
+                    dec_state.visible_frame_index,
+                    dec_state.nonvisible_frame_index,
+                    &frame_dim,
+                    frame_header,
+                    group_index,
+                    &mut input,
+                );
+            }
+            input.done()
+        };
+    let mut state: State<'_, 'a, 'p> = (dec_state, &mut group_dec_caches);
+    // SAFETY: The tasks use only the exclusively borrowed decoder state, whose
+    // pipeline writes the decoded bundle behind its lock, and the per-thread
+    // group caches; none of them holds a thread-affine value, and nothing
+    // else uses these owners until the call returns.
+    unsafe {
+        run_on_pool_exclusive(
+            pool,
+            0,
+            frame_dim.num_groups as u32,
+            &mut state,
+            allocate_storage,
+            process_group,
+        )
     }
-    Ok(())
 }
 
 /// ComputeBlockL2Distance: the mask-weighted squared error of block
@@ -274,12 +303,13 @@ pub fn compute_block_l2_distance(
 /// frame's heuristics results and DC, `enc_state.initial_quant_masking1x1`
 /// is the InitialQuantField mask, and `orig_opsin` is the padded XYB image
 /// before Gaborish, shrunk to the frame size. `rect` is unused, as in the
-/// source; the pool argument is absent (serial).
+/// source.
 pub fn compute_ar_heuristics(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
     orig_opsin: &Image3F,
     _rect: Rect,
+    pool: Option<&ThreadPool>,
 ) -> Status {
     let butteraugli_distance = enc_state.cparams.butteraugli_distance;
     let speed_tier = enc_state.cparams.speed_tier;
@@ -315,7 +345,8 @@ pub fn compute_ar_heuristics(
             let full = Rect::new(0, 0, epf_sharpness.xsize(), epf_sharpness.ysize());
             fill_plane(val, epf_sharpness, full);
         }
-        let decoded = reconstruct_image(frame_header, &mut enc_state.shared, &enc_state.coeffs)?;
+        let decoded =
+            reconstruct_image(frame_header, &mut enc_state.shared, &enc_state.coeffs, pool)?;
         let image = &mut error_images[usize::from(val)];
         *image = Plane::create_in(
             frame_dim.xsize_blocks,

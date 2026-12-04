@@ -105,6 +105,17 @@ an ICC profile (WriteICC, step 6) and for a box queued with `compress_box`
 mode 2 (out-of-order jxlp boxes).
 <!-- end encoder container -->
 
+<!-- encoder runners -->
+Amendment (2026-12-03, encoder step 13). The admitted frame profiles no
+longer require a serial encoder: a history with JxlEncoderSetParallelRunner
+is inside them. The oracle evidence that widens them is the runner gate,
+which repeats the compared histories with the original's thread and
+resizable runners at 1, 2, 4 and 8 threads and with the translated ones, each
+against the original's runner-free observation
+([0003](0003-rust-representation.md), "Encoder schedules under a runner"). A
+custom memory manager stays outside the profiles.
+<!-- end encoder runners -->
+
 This preserves traceability at the cost of a less idiomatic initial Rust API.
 Revisit this decision after the complete migration contract passes, or if a
 specific source construct has no sound Rust representation. Compilation alone
@@ -142,3 +153,4 @@ mandatory container; no codestream framing algorithm is supplied by the fixture.
   [VARDCT_IMAGE.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/VARDCT_IMAGE.md) and
   [ENCODER_EXPANSION.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md).
   The decision itself is unchanged.
+- 2026-12-03: Admitted histories with a parallel runner (encoder step 13).

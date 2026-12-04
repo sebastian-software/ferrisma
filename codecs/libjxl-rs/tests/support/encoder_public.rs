@@ -26,6 +26,14 @@ use jxl::jxl::encode_internal::{
 };
 use jxl::jxl::memory_manager::{JxlMemoryManager, memory_manager_init};
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
+use jxl::threads::resizable_parallel_runner::{
+    jxl_resizable_parallel_runner, jxl_resizable_parallel_runner_create,
+    jxl_resizable_parallel_runner_destroy, jxl_resizable_parallel_runner_set_threads,
+};
+use jxl::threads::thread_parallel_runner::{
+    jxl_thread_parallel_runner, jxl_thread_parallel_runner_create,
+    jxl_thread_parallel_runner_destroy,
+};
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, c_void};
@@ -505,12 +513,26 @@ pub struct Driver {
     // encoder container: the caller buffer of the 'P' ProcessEncoder loop.
     compressed: Option<(Vec<u8>, usize)>,
     // end encoder container
+    // The runners of the '@' operations: (1 thread, 2 resizable) and handle.
+    runners: Vec<(i32, *mut c_void)>,
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
         // SAFETY: The driver owns the encoder; null after Destroy.
         unsafe { api::jxl_encoder_destroy(self.enc) };
+        // The runners outlive every encoder call that can reach them.
+        for &(kind, runner) in &self.runners {
+            // SAFETY: Each handle is a live runner of its kind, created by
+            // set_runner and not used again.
+            unsafe {
+                if kind == 2 {
+                    jxl_resizable_parallel_runner_destroy(runner);
+                } else {
+                    jxl_thread_parallel_runner_destroy(runner);
+                }
+            }
+        }
     }
 }
 
@@ -542,6 +564,46 @@ impl Driver {
             processor: Box::default(),
             sources: Vec::new(),
             compressed: None,
+            runners: Vec::new(),
+        }
+    }
+
+    /// The '@' operation, as the oracle's SetRunner: @0 a null runner,
+    /// @t<n> the translated thread runner with n worker threads, @r<n> the
+    /// translated resizable runner after SetThreads(n).
+    fn set_runner(&mut self, arg: &str) -> JxlEncoderStatus {
+        if arg == "0" {
+            // SAFETY: No runner.
+            return unsafe {
+                api::jxl_encoder_set_parallel_runner(self.enc(), None, std::ptr::null_mut())
+            };
+        }
+        let threads: usize = arg[1..].parse().unwrap();
+        if let Some(_resizable) = arg.strip_prefix('r') {
+            let runner = jxl_resizable_parallel_runner_create(std::ptr::null());
+            self.runners.push((2, runner));
+            // SAFETY: The new runner is idle. It obeys parallel_runner.h and
+            // lives until the driver is dropped, after the encoder.
+            return unsafe {
+                jxl_resizable_parallel_runner_set_threads(runner, threads);
+                api::jxl_encoder_set_parallel_runner(
+                    self.enc(),
+                    Some(jxl_resizable_parallel_runner),
+                    runner,
+                )
+            };
+        }
+        assert!(arg.starts_with('t'), "encoder runner");
+        // SAFETY: A null manager selects the default allocator; the runner
+        // obeys parallel_runner.h and lives until the driver is dropped.
+        unsafe {
+            let runner = jxl_thread_parallel_runner_create(std::ptr::null(), threads);
+            self.runners.push((1, runner));
+            api::jxl_encoder_set_parallel_runner(
+                self.enc(),
+                Some(jxl_thread_parallel_runner),
+                runner,
+            )
         }
     }
 
@@ -610,6 +672,10 @@ impl Driver {
                 "0".into()
             }
             'e' => api::jxl_encoder_get_error(self.enc()).0.to_string(),
+            '@' => {
+                let status = self.set_runner(arg);
+                s(status)
+            }
             'B' => {
                 let mut info = JxlBasicInfo::zeroed();
                 api::jxl_encoder_init_basic_info(&mut info);
