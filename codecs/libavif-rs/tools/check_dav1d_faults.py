@@ -10,7 +10,7 @@ not enumerate every failure position or thread schedule.
 
 The static fault-fuzzer bridge needs GNU objcopy on Linux, or LLVM objcopy
 under LIBAVIF_RS_LLVM_PREFIX on macOS (the task-local LLVM 16 prefix by
-default). `--asan` currently targets macOS ARM64 only. ADR 0034 documents the
+default). `--asan` supports macOS ARM64 and GNU Linux x86-64. ADR 0034 documents the
 object rewriting, runtime isolation, and recovery of compiler-folded
 malloc and zeroing operations. These test adapters are absent from production
 builds.
@@ -134,6 +134,10 @@ def main():
     for label, objects in [('c', c_objects), ('rust', rust_objects)]:
         linkmap = work / f'{label}-link.map'
         mapping = f'-Wl,-map,{linkmap}' if darwin else f'-Wl,-Map,{linkmap}'
+        if args.asan:
+            symbols = subprocess.check_output(['nm', '-u', *objects], text=True)
+            if not any(line.split()[-1] == leading + '__asan_init' for line in symbols.splitlines() if line.split()):
+                raise SystemExit(f'The {label} decoder objects lack AddressSanitizer instrumentation')
         # All rewritten decoder objects are explicit. The original Rust archive
         # supplies only runtime/dependency objects; no decoder member may load.
         subprocess.run([compiler, *caller, *objects, *([archive] if label == 'rust' else []),

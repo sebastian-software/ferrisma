@@ -12,11 +12,12 @@ name: 'AVIF: Portable dav1d'
         - macos-15
         default: all
       tier:
-        description: Bounded API checks or the complete original corpus
+        description: Bounded API checks, the complete original corpus, or Linux ASan fault parity
         type: choice
         options:
         - full
         - smoke
+        - linux-fault-asan
         default: full
   workflow_call:
     inputs:
@@ -25,7 +26,7 @@ name: 'AVIF: Portable dav1d'
         type: string
         default: all
       tier:
-        description: Bounded API checks or the complete original corpus
+        description: Bounded API checks, the complete original corpus, or Linux ASan fault parity
         type: string
         default: full
 permissions:
@@ -35,6 +36,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   parity:
+    if: inputs.tier != 'linux-fault-asan'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -160,6 +162,41 @@ jobs:
           codecs/libavif-rs/build/dav1d-asm-*/reference-profile.json
           codecs/libavif-rs/build/dav1d-simd-original-*.json
     name: 'AVIF dav1d: parity'
+    defaults:
+      run:
+        working-directory: codecs/libavif-rs
+  linux-fault-asan:
+    if: inputs.tier == 'linux-fault-asan' || (inputs.tier == 'full' && inputs.runner != 'macos-15')
+    name: 'AVIF dav1d: Linux ASan fault parity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang-16
+      CARGO_BUILD_JOBS: '2'
+      DAV1D_NINJA_JOBS: '2'
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        persist-credentials: false
+    - name: Prepare the portable C Release reference
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y binutils clang-16 nasm ninja-build pkg-config python3-venv
+        python3 -m venv build/dav1d-tools
+        build/dav1d-tools/bin/python -m pip install meson==1.7.2
+        python3 tools/import_dav1d.py --fetch
+        python3 tools/build_dav1d.py
+    - name: Compare original allocation and thread failures with ASan
+      run: python3 tools/check_dav1d_faults.py --asan
+    - name: Preserve sanitizer evidence
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: dav1d-linux-fault-asan
+        path: |
+          codecs/libavif-rs/build/dav1d-reference-release/reference-profile.json
+          codecs/libavif-rs/build/dav1d-faults-release-asan/summary.json
+          codecs/libavif-rs/build/dav1d-faults-release-asan/failure.log
     defaults:
       run:
         working-directory: codecs/libavif-rs
