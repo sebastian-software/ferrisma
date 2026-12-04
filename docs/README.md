@@ -13,8 +13,8 @@ experiments.
 | Understand what is included and what works today | [Current status](status.md): components, actual engine backends, and remaining gates; [supported matrix](supported-matrix.md): accepted and rejected inputs, outputs, backends, features, and toolchains |
 | Try the CLI or contribute a change | [Getting started](getting-started.md), [contributor guide](../CONTRIBUTING.md), then [codec development](codecs.md) for workspace setup and scoped checks |
 | Understand the pipeline and its constraints | [Architecture](architecture.md) and [color contract](design/color-management-contract.md) |
-| See what must happen before a release | [v1.0 quality gate (ADR-0041)](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md) and its [guide with local commands](quality-gate.md); [M1 acceptance plan](milestones/M1-complete-image-pipeline.md) and [evidence/gate register](milestones/M1-evidence-and-gates.md) |
-| Follow priorities and performance work | Open work is in the [GitHub issues](https://github.com/sebastian-software/ferrisma/issues); [remaining gates](status.md#next-integration-and-release-gates) and the [M2 plan with dated progress](milestones/M2-performance-architecture.md) |
+| See what must happen before a release | [Release gates](release-gates.md) links the 1.0 decision, validation guide, license checks, and publication procedure. |
+| Follow priorities and performance work | [API review](https://github.com/sebastian-software/ferrisma/issues/271), [publication](https://github.com/sebastian-software/ferrisma/issues/137), [performance architecture](https://github.com/sebastian-software/ferrisma/issues/51), and the [open issue queue](https://github.com/sebastian-software/ferrisma/issues) |
 | Understand why a decision was made | [Engine ADR index](adr/README.md); Proposed and Experimental decisions do not imply completed features |
 | Work on a codec or inspect its coverage | The component guides below, plus [shared verification and provenance](codecs.md) |
 | Assess measured quality or performance | [M1 benchmark protocol](benchmarks/M1-protocol.md), [M2 baseline](benchmarks/M2-baseline.md) (its numbers are rav1e-only), [Sharp comparison](benchmarks/M2-sharp-comparison.md) (rav1e-only), and [AVIF backend comparison](benchmarks/M2-libavif-backend.md) |
@@ -53,6 +53,7 @@ dependencies, and hardware they measured. Start from [current status](status.md)
 when deciding what is available now.
 
 Keep new claims in the document that owns them: status in the status overview,
-commands in contributor/component guides, acceptance evidence in milestone or
-benchmark records, and decisions in ADRs. Link those sources from entry points
-instead of maintaining competing progress summaries.
+commands in contributor and component guides, measurements in dated evidence
+records, and decisions in ADRs. Track unfinished delivery in GitHub Issues.
+The [release gates guide](release-gates.md#historical-evidence) links the
+original milestone plans and cited measurements at their archived revision.

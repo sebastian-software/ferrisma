@@ -5,7 +5,7 @@
 - **Last reviewed:** 2026-11-26
 - **Supersedes:** None
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (decision 4's default level: AVX-512 is off by default in v1.0)
-- **Related:** [0006](0006-cpu-first-gpu-capable-execution.md), [0007](0007-correctness-and-performance-evidence.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0021](0021-working-precision-policy.md) (working precision policy), [0022](0022-parallel-row-pipeline-and-engine.md) (parallel row pipeline), [M2 milestone](../milestones/M2-performance-architecture.md) work package 3, [M1 benchmark protocol](../benchmarks/M1-protocol.md), [fuzzing policy](../fuzzing.md)
+- **Related:** [0006](0006-cpu-first-gpu-capable-execution.md), [0007](0007-correctness-and-performance-evidence.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0021](0021-working-precision-policy.md) (working precision policy), [0022](0022-parallel-row-pipeline-and-engine.md) (parallel row pipeline), [M2 milestone](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md) work package 3, [M1 benchmark protocol](../benchmarks/M1-protocol.md), [fuzzing policy](../fuzzing.md)
 
 ## Context
 

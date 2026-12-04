@@ -17,7 +17,7 @@ const pages = [
   ["docs/architecture.md", "/guide/architecture"],
   ["docs/design/color-management-contract.md", "/guide/color"],
   ["docs/codecs.md", "/guide/codec-development"],
-  ["docs/milestones/M1-evidence-and-gates.md", "/guide/release-gates"],
+  ["docs/release-gates.md", "/guide/release-gates"],
   ["CONTRIBUTING.md", "/guide/development"],
   ["docs/validation.md", "/guide/validation"],
   ["codecs/libjpeg-turbo-rs/README.md", "/codecs/jpeg"],
