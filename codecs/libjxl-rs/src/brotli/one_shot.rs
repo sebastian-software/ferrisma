@@ -13,7 +13,7 @@
 //! buffer (NEEDS_MORE_OUTPUT) and truncated input (NEEDS_MORE_INPUT) therefore
 //! return ERROR with the bytes already written counted; bytes after the end of
 //! the stream are left unread and do not affect SUCCESS. The one-shot state
-//! takes no parameters, so a large-window stream is rejected, and it has no
+//! takes no parameters, so it leaves large-window mode disabled and has no
 //! attached dictionaries.
 //!
 //! Representation: the state block comes from the Rust global allocator

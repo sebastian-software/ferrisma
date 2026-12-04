@@ -8,6 +8,12 @@ SSE4.1, and AOM_SIMD_CAPS_MASK=0, which selects every `_c` path and matches the
 portable translation before ADR 0058. Each round runs the three selections in
 turn; the record keeps the median and minimum of all rounds and requires equal
 AVIF sizes, since tools/check_aom_simd_identity.py already compares the bytes.
+
+Without --binary the example is built first (release profile). --speeds
+limits the run to some speed presets, for example `--speeds 7` for the AOM
+speed 7 comparison of SSE4.1 against AVX2 (issue #277):
+
+    python3 tools/measure_aom_simd_speed.py --speeds 7 --output build/aom-x86-speed7.json
 """
 import argparse
 import itertools
@@ -42,23 +48,31 @@ def encode(binary, image, output, speed, depth, threads, overrides):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--binary', type=Path,
+                        help='an already built examples/encode_still (built here when omitted)')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=5)
+    parser.add_argument('--speeds', type=int, nargs='+', default=[6, 7], choices=range(11),
+                        metavar='SPEED', help='AOM speed presets to measure (default: 6 7)')
     args = parser.parse_args()
     if (platform.system(), platform.machine()) != ('Linux', 'x86_64'):
         raise SystemExit('This measurement runs on x86-64 GNU Linux')
+    binary = args.binary
+    if binary is None:
+        subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'encode_still'],
+                       cwd=ROOT, check=True)
+        binary = Path(os.environ.get('CARGO_TARGET_DIR', ROOT.parents[1] / 'target')) / 'release/examples/encode_still'
     work = ROOT / 'build/aom-simd-identity'
     work.mkdir(parents=True, exist_ok=True)
     image = prepare(work)[IMAGE]
     cores = os.cpu_count()
     results = []
-    for speed, depth, threads in itertools.product([6, 7], [10, 8], [1, cores]):
+    for speed, depth, threads in itertools.product(args.speeds, [10, 8], [1, cores]):
         times = {name: [] for name in SELECTIONS}
         sizes, rtcd = {}, {}
         for _ in range(args.rounds):
             for name, overrides in SELECTIONS.items():
-                milliseconds, size, selection = encode(args.binary, image, work / 'speed.avif',
+                milliseconds, size, selection = encode(binary, image, work / 'speed.avif',
                                                        speed, depth, threads, overrides)
                 times[name].append(milliseconds)
                 sizes[name], rtcd[name] = size, selection

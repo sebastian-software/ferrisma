@@ -3231,6 +3231,12 @@ pub struct LosslessThunderImageDecode {
 /// Global fields are actually parsed from input; dimensions and samples are
 /// not supplied by the caller. ICC/preview/animation and other configurations
 /// remain outside this entry point's explicit admission boundary.
+///
+/// The profile is the one [`LosslessThunderConfig`] encodes (ADR 0001). The decoder selects the original simple render
+/// pipeline explicitly (`use_slow_rendering_pipeline = true`), admits the
+/// parsed metadata to private configuration ownership, and runs the frame,
+/// TOC and section path before the original integer buffer conversion.
+/// Output is interleaved bytes, with native-endian words for 16-bit samples.
 pub fn decode_lossless_thunder(bytes: &[u8]) -> LosslessThunderImageDecode {
     // enable: a decoder entry point, inside the default dispatch scope
     // (port ADR 0004, "Scope of the selection").
@@ -3447,7 +3453,44 @@ pub struct VarDctImageDecode {
 
 /// Parse a complete original VarDCT codestream and decode its DC/AC groups,
 /// dequantization, inverse transforms, optional Gaborish, XYB and sRGB output.
-/// The private admission boundary excludes still-unported codec configurations.
+/// The private admission boundary excludes every other codec configuration;
+/// the public decoder in `decode.rs` is the general entry point.
+///
+/// The profile (ADR 0001) follows `GeneratePipelineTests` in the pinned
+/// `lib/jxl/render_pipeline/render_pipeline_test.cc`: distance 1, XYB,
+/// patches and dots off, with and without Gaborish. It admits one final
+/// regular 4:4:4 XYB frame with sRGB metadata, 8-bit or 16-bit gray or RGB
+/// samples, and optionally one full-resolution unassociated alpha plane at
+/// the color sample depth. Progressive AC passes, coefficient-order
+/// selection, both coefficient widths, default adaptive DC smoothing and
+/// multiple DC and AC groups are decoded, and the EPF, noise and spline
+/// stages run where the frame has them. The original simple render pipeline
+/// is selected explicitly. References and DC frames, animation, previews,
+/// cropping, resampling, associated or subsampled alpha, other extra
+/// channels and other color profiles return `Unsupported` at admission;
+/// container boxes are outside this raw-codestream entry point. Malformed
+/// admitted streams follow the source's status, partial writes, bounds
+/// checks and reader-close lifecycle.
+///
+/// Connected source boundaries, in order:
+///
+/// 1. Global size, metadata and transform parsing, frame header and TOC.
+/// 2. `ProcessDCGlobal`: matrices, quantizer fields, block contexts, DC color
+///    correlation and the modular global stream.
+/// 3. `DecodeVarDCTDC`, `DequantDC`, modular DC groups and `DecodeAcMetadata`:
+///    strategies, quantization fields, color-correlation and sharpness maps.
+/// 4. Pipeline preparation, adaptive DC smoothing, AC allocation, matrix
+///    decoding, coefficient orders and histogram setup, including the
+///    source's padding contexts.
+/// 5. Group cache initialization, pass/channel readers and histogram
+///    selection, AC symbol reconstruction, coefficient accumulation and ANS
+///    checks.
+/// 6. Quantization-bias adjustment, block dequantization, DC/AC composition
+///    and `TransformToPixels` for all 27 strategies.
+/// 7. Optional Gaborish, XYB conversion, the high-precision sRGB transfer,
+///    image-bundle output and integer export.
+/// 8. Deferred modular alpha conversion, section-reader close, finalization,
+///    consumed-byte accounting and the complete-file EOF and metadata checks.
 pub fn decode_vardct(bytes: &[u8]) -> VarDctImageDecode {
     // enable: a decoder entry point, inside the default dispatch scope
     // (port ADR 0004, "Scope of the selection").

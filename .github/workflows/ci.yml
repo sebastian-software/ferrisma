@@ -60,8 +60,8 @@ jobs:
             core-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
       - run: cargo fetch --locked
       - run: cargo fmt --all --check
-      - run: cargo test -p ferrisma-xtask --locked
-      - run: cargo clippy -p ferrisma-xtask --all-targets --locked -- -D warnings
+      - run: cargo test -p ferrisma-xtask -p ferrisma-unsafe-ratchet --locked
+      - run: cargo clippy -p ferrisma-xtask -p ferrisma-unsafe-ratchet --all-targets --locked -- -D warnings
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
@@ -210,6 +210,21 @@ jobs:
           python3 -I tools/enable_dav1d_dispatch.py --check
           python3 tools/generate_licenses.py --check
           python3 -m unittest discover -s tests/ports -p '*_test.py'
+      # libavif-rs ADR 0059: the safe share of crates/aom and its `unsafe`
+      # regions per module, measured and compared with the committed
+      # baseline and UNSAFE.md. On a pull request the committed baseline must
+      # also be no worse than the one of the base commit, so a change cannot
+      # lower the baseline it is checked against.
+      - name: Check the safety ratchet of the libaom translation
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+            cargo xtask aom-unsafe --base "$BASE"
+          else
+            cargo xtask aom-unsafe
+          fi
   codecs:
     needs: affected
     if: needs.affected.outputs.has-codecs == 'true'

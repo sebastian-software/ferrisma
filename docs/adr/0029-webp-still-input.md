@@ -2,13 +2,13 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-30
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** The unimplemented `webp-read` target in [0018](0018-optional-codec-and-cms-dependencies.md); no prior implemented behavior
-- **Related:** [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [WebP port plan](../research/2026-11-05-libwebp-port-plan.md)
+- **Related:** [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [WebP port plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-libwebp-port-plan.md) (removed 2026-12-03, last commit)
 
 ## Context
 
-Ferrisma has no WebP input. The workspace now contains `libwebp-rs`, a BSD-3-Clause port of the libwebp reference implementation. Its safe API exposes image features, a still-image crop decoder, and container ICC and EXIF. The prior plan required a pinnable external revision (issue #86); ADR-0026's committed monorepo path and compatible package version now provide the same reproducible dependency identity through the shared lockfile. The old external-tag gate is therefore obsolete for this workspace adoption, while independent publication of the port is not decided.
+Before this decision Ferrisma had no WebP input. The workspace contains `libwebp-rs`, a BSD-3-Clause port of the libwebp reference implementation. Its safe API exposes image features, a still-image crop decoder, and container ICC and EXIF. The prior plan required a pinnable external revision (issue #86); ADR-0026's committed monorepo path and compatible package version now provide the same reproducible dependency identity through the shared lockfile. The old external-tag gate is therefore obsolete for this workspace adoption, while independent publication of the port is not decided.
 
 ## Decision
 
@@ -52,6 +52,7 @@ Review if the port changes crop memory or row-work behavior, its color conversio
   existing libwebp crop API. See [the intermediate measurement](#2026-11-30-opaque-vp8-crop-memory-198).
 - 2026-11-30 — Adopted the packed-row callback for RGB and RGBA. The callback
   replaces the intermediate opaque-only output window.
+- 2026-12-03 — Reworded the first sentence of the Context, which still said in the present tense that Ferrisma has no WebP input. The port plan is removed (issue #52); the Related line links its last commit. Why WebP comes from this port, and the correction that lossy WebP is limited-range BT.601, are in [ADR-0018](0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes). No decision changes.
 
 
 ## 2026-11-12: measured crop row work

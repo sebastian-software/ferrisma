@@ -15,6 +15,13 @@
 # Their rows carry comparable_quality=no: filters, transfer intent, chroma
 # mode, threading and encoders are not matched, so their time is context,
 # not a result. Nothing here is a performance claim.
+#
+# The CLI runs with the engine's current defaults, which environment.txt
+# records: AVIF output through the workspace libavif/AOM writer, AVIF input
+# through the dav1d port (BENCH_AVIF_DECODER=libaom selects the AOM decoder
+# port for the AVIF inputs; the CLI refuses the flag for other input), JPEG XL input through libjxl-rs. Baselines recorded before
+# 2026-11-15 encoded AVIF with rav1e and are rav1e-only; they cannot be
+# compared with a run of this script (docs/benchmarks/M2-baseline.md).
 set -euo pipefail
 export LC_ALL=C
 
@@ -32,6 +39,7 @@ precision=${BENCH_PRECISION:-f32}
 encoder_threads=${BENCH_ENCODER_THREADS:-1}
 chroma=${BENCH_CHROMA:-444}
 kernel_level=${BENCH_KERNEL_LEVEL:-best}
+avif_decoder=${BENCH_AVIF_DECODER:-default}
 
 for tool in hyperfine python3; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 2; }
@@ -55,19 +63,25 @@ case "$precision" in
   reference) precision_args=(--reference) ;;
   *) echo "BENCH_PRECISION must be f32 or reference" >&2; exit 2 ;;
 esac
+case "$avif_decoder" in
+  default) decoder_args=() ;;
+  dav1d | libaom) decoder_args=("--avif-decoder=$avif_decoder") ;;
+  *) echo "BENCH_AVIF_DECODER must be default, dav1d or libaom" >&2; exit 2 ;;
+esac
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-(cd "$repo" && cargo build --release --features cli > "$out/build.log" 2>&1)
-bin=$repo/target/release/ferrisma
+(cd "$repo" && cargo build --release --locked -p ferrisma --features cli --bin ferrisma > "$out/build.log" 2>&1)
+target_dir=${CARGO_TARGET_DIR:-$repo/target}
+bin=$target_dir/release/ferrisma
 # Bash 3.2 (macOS) treats an expanded empty array as unbound under set -u.
 case "$kernel_level" in
   best) kernel_args=() ;;
-  scalar|neon|avx2) kernel_args=("--kernel-level=$kernel_level") ;;
-  *) echo "BENCH_KERNEL_LEVEL must be best, scalar, neon or avx2" >&2; exit 2 ;;
+  scalar|neon|avx2|avx512) kernel_args=("--kernel-level=$kernel_level") ;;
+  *) echo "BENCH_KERNEL_LEVEL must be best, scalar, neon, avx2 or avx512" >&2; exit 2 ;;
 esac
 ferrisma_args=(${kernel_args[@]+"${kernel_args[@]}"} ${policy_args[@]+"${policy_args[@]}"} ${filter_args[@]+"${filter_args[@]}"} ${precision_args[@]+"${precision_args[@]}"}
   "--avif-quality=$quality" "--avif-speed=$speed" "--encoder-threads=$encoder_threads" "--avif-chroma=$chroma" "--avif-depth=10" "--max-input-mb=$max_input_mb")
@@ -96,7 +110,13 @@ command -v vipsthumbnail >/dev/null && vips_available=1
   # rav1e left on 2026-11-15. Only third-party crates the engine links are
   # listed; a crate missing from Cargo.lock is reported, not fatal.
   echo "avif encoder: libavif-rs/aom (workspace)"
-  for crate in moxcms avif-serialize; do
+  if [[ $avif_decoder == default ]]; then
+    echo "avif decoder: dav1d port (default since 2026-11-22, ADR-0031)"
+  else
+    echo "avif decoder: $avif_decoder port (--avif-decoder=$avif_decoder)"
+  fi
+  echo "jpeg xl decoder: libjxl-rs (workspace; the only one since 2026-11-15)"
+  for crate in moxcms; do
     version=$(grep -A1 "^name = \"$crate\"$" "$repo/Cargo.lock" | awk -F'"' '/version/{print $2}' || true)
     echo "crate: $crate ${version:-not in Cargo.lock}"
   done
@@ -107,7 +127,7 @@ command -v vipsthumbnail >/dev/null && vips_available=1
     echo "sharp: not available (set BENCH_SHARP_NODE_MODULES)"
   fi
   [[ $vips_available == 1 ]] && vipsthumbnail --version || echo "libvips: not available"
-  echo "settings: width=$width small_width=$small_width quality=$quality speed=$speed filter=$filter profile=$profile precision=$precision encoder_threads=$encoder_threads chroma=$chroma kernel_level=$kernel_level runs=$runs"
+  echo "settings: width=$width small_width=$small_width quality=$quality speed=$speed filter=$filter profile=$profile precision=$precision encoder_threads=$encoder_threads chroma=$chroma kernel_level=$kernel_level avif_decoder=$avif_decoder runs=$runs"
 } > "$out/environment.txt"
 
 dimensions() {
@@ -174,9 +194,12 @@ for image in "$corpus"/single/*.jpg "$corpus"/single/*.jpeg "$corpus"/single/*.a
   out_w=$width
   out_h=$(( (in_h * width + in_w / 2) / in_w ))
   input_bytes=$(wc -c < "$image" | tr -d ' ')
+  # --avif-decoder applies to AVIF input only.
+  image_args=("${ferrisma_args[@]}")
+  [[ "$name" == *.avif ]] && image_args+=(${decoder_args[@]+"${decoder_args[@]}"})
   echo "== $name ${in_w}x${in_h} -> ${out_w}x${out_h}" >&2
 
-  cmd="$bin $image $tmp/ferrisma.avif $out_w $out_h ${ferrisma_args[*]}"
+  cmd="$bin $image $tmp/ferrisma.avif $out_w $out_h ${image_args[*]}"
   if ! hyperfine --warmup 1 --runs "$runs" --shell=none \
       --export-json "$out/hyperfine-ferrisma-$name.json" "$cmd" > "$out/hyperfine-ferrisma-$name.txt" 2>&1; then
     echo "ferrisma failed on $name:" >&2
@@ -184,7 +207,7 @@ for image in "$corpus"/single/*.jpg "$corpus"/single/*.jpeg "$corpus"/single/*.a
     continue
   fi
   stats=$(hyperfine_stats "$out/hyperfine-ferrisma-$name.json")
-  rss=$(peak_rss_kib "$tmp/ferrisma.log" "$bin" "$image" "$tmp/ferrisma.avif" "$out_w" "$out_h" "${ferrisma_args[@]}")
+  rss=$(peak_rss_kib "$tmp/ferrisma.log" "$bin" "$image" "$tmp/ferrisma.avif" "$out_w" "$out_h" "${image_args[@]}")
   bytes=$(wc -c < "$tmp/ferrisma.avif" | tr -d ' ')
   stages=$(for key in open_us decode_us transform_us encode_us total_us; do report_field "$tmp/ferrisma.log" "$key"; done | paste -sd, -)
   echo "ferrisma,$name,$input_bytes,$in_w,$in_h,$out_w,$out_h,$runs,$stats,$rss,$bytes,$stages,n/a" >> "$results"
@@ -224,14 +247,14 @@ if (( ${#small[@]} > 0 )); then
   read -r s_w s_h <<< "$(dimensions "${small[0]}")"
   if [[ -n "${s_w:-}" ]]; then
     s_out_h=$(( (s_h * small_width + s_w / 2) / s_w ))
-    loop="for f in $corpus/small/*; do $bin \"\$f\" $tmp/small.avif $small_width $s_out_h ${ferrisma_args[*]} >/dev/null; done"
+    loop="for f in $corpus/small/*; do d=; case \"\$f\" in *.avif) d='${decoder_args[*]+${decoder_args[*]}}';; esac; $bin \"\$f\" $tmp/small.avif $small_width $s_out_h ${ferrisma_args[*]} \$d >/dev/null; done"
     hyperfine --runs 2 --shell=bash --export-json "$out/hyperfine-throughput-ferrisma.json" "$loop" > "$out/hyperfine-throughput-ferrisma.txt" 2>&1
     mean=$(hyperfine_stats "$out/hyperfine-throughput-ferrisma.json" | cut -d, -f1)
     echo "ferrisma,${#small[@]},$mean,$(python3 -I -c "print(f'{${#small[@]} / $mean:.2f}')")" >> "$throughput"
     # In-process batch through the Engine (ADR-0022): all cores, one image
     # per worker; no process start per image.
     (cd "$repo" && cargo build --release --features cli --example batch > /dev/null 2>&1)
-    "$repo/target/release/examples/batch" "$corpus/small" "$small_width" 0 "$s_out_h" > "$out/batch.txt" 2>&1 || true
+    "$target_dir/release/examples/batch" "$corpus/small" "$small_width" 0 "$s_out_h" > "$out/batch.txt" 2>&1 || true
     engine_rate=$(awk '/^engine batch:/ {print $5}' "$out/batch.txt")
     engine_seconds=$(awk '/^engine batch:/ {print $3}' "$out/batch.txt")
     [[ -n "$engine_rate" ]] && echo "ferrisma-engine-batch,${#small[@]},$engine_seconds,$engine_rate" >> "$throughput"

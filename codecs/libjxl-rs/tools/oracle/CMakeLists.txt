@@ -137,6 +137,9 @@ add_executable(jxl_oracle color_output.cc decoder_api.cc decoder_public.cc encod
   "${UPSTREAM}/lib/jxl/test_memory_manager.cc"
   # Pristine ParseDescription for the decode_test.cc color-space inputs.
   "${UPSTREAM}/lib/extras/dec/color_description.cc")
+# The gain map bundle API of gain_map.h. Upstream builds the pristine
+# lib/extras/gain_map.cc into its extras library, not into the codec archive.
+target_sources(jxl_oracle PRIVATE gain_map.cc "${UPSTREAM}/lib/extras/gain_map.cc")
 # Expose original internal state to the frame fixture adapter without changing
 # source files, class layouts, or runtime algorithms. Limit this to its TU.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

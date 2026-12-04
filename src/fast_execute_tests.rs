@@ -3980,6 +3980,112 @@ fn transform_threads_report_matches_actual_worker_count_with_transposing_orienta
     assert_eq!(out8, out1);
 }
 
+/// Issue #46 / ADR-0003 (2026-12-03): at an extreme downscale both executors
+/// request exactly the crop in one decoder request, and every column of it
+/// carries a nonzero horizontal weight, so a sparse horizontal footprint has
+/// no column to skip. A transposing orientation turns those columns into
+/// stored rows, all of which the codec request covers.
+#[test]
+fn extreme_downscale_requests_the_crop_and_weights_every_column_of_it() {
+    use crate::orientation::{Orientation, OrientedSource};
+
+    struct StoredSource {
+        inner: TestSource,
+        orientation: Orientation,
+    }
+    impl DecodeSource for StoredSource {
+        fn info(&self) -> &DecoderInfo {
+            self.inner.info()
+        }
+        fn orientation(&self) -> Orientation {
+            self.orientation
+        }
+        fn read_region(
+            &mut self,
+            region: Rect,
+            budget: &MemoryBudget,
+            sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+        ) -> Result<DecodeReport, Error> {
+            self.inner.read_region(region, budget, sink)
+        }
+    }
+    fn stored(width: u32, height: u32) -> TestSource {
+        let samples = (0..width * height)
+            .flat_map(|i| [i * 7, i * 13 + 31, i * 19 + 73].map(|v| v.to_le_bytes()[0]))
+            .collect();
+        TestSource::new(
+            Size::new(width, height).unwrap(),
+            ChannelLayout::Rgb,
+            SRGB,
+            Samples::U8(samples),
+        )
+    }
+
+    // 3001 columns to 5: about 600 source columns per output pixel.
+    let crop = Rect::new(513, 2, 3_001, 5).unwrap();
+    let target = Size::new(5, 1).unwrap();
+    let request = Rect::new(0, 0, target.width, target.height).unwrap();
+    let kernels = Kernels::best();
+    // EXIF 6 shows stored (x, y) at display (height - 1 - y, x): the display
+    // columns 513..3514 are the stored rows 4096 - 3514..4096 - 513.
+    let rotated = Rect::new(2, 582, 5, 3_001).unwrap();
+    for filter in [Filter::Area, Filter::Lanczos3] {
+        let mut weighted = vec![false; crop.width as usize];
+        for at in 0..target.width {
+            for tap in taps(crop.width, target.width, at, filter).unwrap() {
+                weighted[tap.index as usize] = true;
+            }
+        }
+        assert!(weighted.iter().all(|&column| column), "{filter:?}");
+
+        for (orientation, stored_size, stored_request) in
+            [(1, (4_096, 8), crop), (6, (8, 4_096), rotated)]
+        {
+            for fast in [true, false] {
+                let mut source = OrientedSource::new(Box::new(StoredSource {
+                    inner: stored(stored_size.0, stored_size.1),
+                    orientation: Orientation::from_exif(orientation).unwrap(),
+                }))
+                .unwrap();
+                let (graph, input, output) =
+                    graph_for_info(source.info(), Some(crop), target, filter);
+                let budget = MemoryBudget::new(8 << 20);
+                let report = if fast {
+                    execute_fast_srgb8(
+                        &graph,
+                        output,
+                        input,
+                        &mut source,
+                        request,
+                        &budget,
+                        &kernels,
+                        1,
+                        |_, _| Ok(()),
+                    )
+                } else {
+                    execute_quality_srgb8(
+                        &graph,
+                        output,
+                        input,
+                        &mut source,
+                        request,
+                        &budget,
+                        |_, _| Ok(()),
+                    )
+                }
+                .unwrap();
+                let name = format!("{filter:?} orientation={orientation} fast={fast}");
+                assert_eq!(report.decoder_requests, 1, "{name}");
+                assert_eq!(report.decoder.requested, crop, "{name}");
+                assert_eq!(report.decoder.rows, u64::from(crop.height), "{name}");
+                assert_eq!(report.decoder.work.request, stored_request, "{name}");
+                assert_eq!(report.decoder.work.codec_output, stored_request, "{name}");
+                assert_eq!(report.decoder.work.overfetch_pixels(), 0, "{name}");
+            }
+        }
+    }
+}
+
 /// Regression for issue #210: on a large vertical upscale (`100x100 -> 1000x1000`),
 /// draining completed strips inside `Driver::advance` and bounding in-flight
 /// vertical rows prevents `OutputBuffer`s from piling up unboundedly in `done`,

@@ -3,9 +3,10 @@ name: Nightly codec family
 # 2026-11-17): `nightly` (tier 2, daily, at most 60 minutes per job) or
 # `deep` (tier 3, weekly and before every release candidate). The deep tier
 # runs only what the nightly tier does not; a release needs both green on its
-# commit. A family without deep checks is skipped at the deep tier: today only
-# JXL has them (the photograph-scale gates and the macOS sanitized matrix),
-# and the exhaustive AOM suites stay manual workflows.
+# commit. A family without deep checks is skipped at the deep tier: today JXL
+# (the photograph-scale gates and the macOS sanitized matrix) and AVIF (the
+# complete Linux libaom compile run: C oracles, fault sweeps, ABI layouts)
+# have them. The other exhaustive AOM workflows stay manual.
 on:
   workflow_call:
     inputs:
@@ -43,9 +44,20 @@ jobs:
       contents: read
     if: inputs.component == 'avif' && inputs.tier == 'nightly'
     uses: ./.github/workflows/nightly-avif.yml
+  # Deep tier: the complete Linux libaom compile run (libavif-rs ADR 0059,
+  # amendment 2026-12-03): the independent C oracles in parallel jobs, the
+  # allocation and worker-creation fault sweeps and the named ABI layouts.
+  # Its translate and convolution oracle jobs take about 1.5 hours each.
+  avif-deep:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-aom-translate-linux.yml
+    with:
+      mode: compile
   gate:
     if: always()
-    needs: [jpeg, webp, jxl, avif]
+    needs: [jpeg, webp, jxl, avif, avif-deep]
     runs-on: ubuntu-24.04
     env:
       COMPONENT: ${{ inputs.component }}
@@ -54,17 +66,19 @@ jobs:
       WEBP: ${{ needs.webp.result }}
       JXL: ${{ needs.jxl.result }}
       AVIF: ${{ needs.avif.result }}
+      AVIF_DEEP: ${{ needs.avif-deep.result }}
     steps:
       - run: |
           case "$COMPONENT" in jpeg|webp|jxl|avif) ;; *) exit 1 ;; esac
-          case "$TIER" in nightly) deep_families='' ;; deep) deep_families='jxl' ;; *) exit 1 ;; esac
-          # Expected: the selected family ran and passed, at the deep tier
-          # only if it has deep checks; every other family was skipped.
+          case "$TIER" in nightly|deep) ;; *) exit 1 ;; esac
+          # Expected: each job of the selected family ran and passed at the
+          # tiers it belongs to; every other job was skipped.
           check() {
-            if [ "$COMPONENT" = "$1" ] && { [ "$TIER" = nightly ] || [[ " $deep_families " == *" $1 "* ]]; }; then
-              [ "$2" = success ]
+            if [ "$COMPONENT" = "$1" ] && [[ " $2 " == *" $TIER "* ]]; then
+              [ "$3" = success ]
             else
-              [ "$2" = skipped ]
+              [ "$3" = skipped ]
             fi
           }
-          check jpeg "$JPEG" && check webp "$WEBP" && check jxl "$JXL" && check avif "$AVIF"
+          check jpeg nightly "$JPEG" && check webp nightly "$WEBP" && check jxl 'nightly deep' "$JXL" \
+            && check avif nightly "$AVIF" && check avif deep "$AVIF_DEEP"

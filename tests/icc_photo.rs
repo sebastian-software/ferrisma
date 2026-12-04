@@ -9,6 +9,8 @@
 //! - The same decoded crop, tagged with `DisplayP3-v4.icc` and delivered as
 //!   lossless WebP, gives real photographic content a wide-gamut meaning,
 //!   including colors outside sRGB.
+//! - The ICC's sRGB v4 Preference profile exercises a real `A2B1` LUT
+//!   through the same lossless WebP path.
 
 #![cfg(all(feature = "jpeg-read", feature = "webp-read", feature = "icc"))]
 #![allow(
@@ -96,8 +98,9 @@ fn littlecms(name: &str) -> Vec<f64> {
 }
 
 /// Bound in linear light per sample: ADR-0023's moxcms versus LittleCMS
-/// bound for matrix-shaper profiles, `8e-4` (observed `6.54e-4` on the
-/// committed profile samples). The identity geometry adds no filter gain.
+/// bound for the committed matrix-shaper samples, `8e-4`. Check the
+/// Preference LUT fixture against that same bound. The identity geometry
+/// adds no filter gain.
 const BOUND: f64 = 8e-4;
 
 /// Every engine code must lie between the oracle's encodings of
@@ -137,23 +140,37 @@ fn real_srgb_icc_photograph_matches_littlecms() {
 
 #[test]
 fn photograph_as_display_p3_matches_littlecms_out_of_gamut() {
-    let rgb = include_bytes!("fixtures/icc/paris-crop.rgb");
-    let simple = encode_lossless(PixelRows {
-        layout: PixelLayout::Rgb,
-        data: rgb,
-        width: WIDTH,
-        height: HEIGHT,
-        stride: WIDTH as usize * 3,
-    })
-    .unwrap();
     let icc = include_bytes!("fixtures/icc/DisplayP3-v4.icc");
-    let actual = run(&with_icc(&simple, icc), ImageFormat::WebP, None);
+    let actual = run(&photograph_with_icc(icc), ImageFormat::WebP, None);
     let outside = assert_matches(&actual, &littlecms("paris-crop-as-p3"), "paris as P3");
     println!("{outside} LittleCMS samples outside [0, 1]");
     assert!(
         outside > 0,
         "the crop must exercise out-of-sRGB-gamut colors"
     );
+}
+
+#[test]
+fn photograph_with_preference_lut_matches_littlecms() {
+    let icc = include_bytes!("fixtures/icc/sRGB_v4_ICC_preference_displayclass.icc");
+    let actual = run(&photograph_with_icc(icc), ImageFormat::WebP, None);
+    assert_matches(
+        &actual,
+        &littlecms("paris-crop-v4-preference"),
+        "paris with sRGB v4 Preference",
+    );
+}
+
+fn photograph_with_icc(icc: &[u8]) -> Vec<u8> {
+    let simple = encode_lossless(PixelRows {
+        layout: PixelLayout::Rgb,
+        data: include_bytes!("fixtures/icc/paris-crop.rgb"),
+        width: WIDTH,
+        height: HEIGHT,
+        stride: WIDTH as usize * 3,
+    })
+    .unwrap();
+    with_icc(&simple, icc)
 }
 
 fn with_icc(simple: &[u8], icc: &[u8]) -> Vec<u8> {

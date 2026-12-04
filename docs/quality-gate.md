@@ -277,7 +277,6 @@ remains open for the encoder is a run on x86-64 hardware (port ADR 0004,
 "Encoder selection", condition (e)). Before 2026-11-16 the encoder met only
 the scalar half (#231, #243; port
 [ADR 0004](../codecs/libjxl-rs/docs/adr/0004-simd-paths.md),
-[port status](../codecs/libjxl-rs/docs/PORT_STATUS.md),
 [contributing](../codecs/libjxl-rs/CONTRIBUTING.md), "Which decoder path a
 test runs").
 

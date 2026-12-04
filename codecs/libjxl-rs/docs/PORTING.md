@@ -24,8 +24,11 @@ to be identical; measure performance and memory separately before release.
 The eventual scope includes the public C API, thread runners, and core codec.
 Tools, examples, plugins, third-party libraries, and test infrastructure have
 separate boundaries and are not implicitly counted as translated. A fully Rust
-dependency stack requires additional work beyond the libjxl core. Track exact
-completed units and missing functionality in [PORT_STATUS.md](PORT_STATUS.md).
+dependency stack requires additional work beyond the libjxl core. Each
+module's doc comment names the source it translates and what it leaves out;
+missing functionality is tracked in the
+[GitHub issues](https://github.com/sebastian-software/ferrisma/issues?q=is%3Aissue+is%3Aopen+label%3A%22codec%3A+jxl%22),
+not in a status document.
 
 ## Translation rules
 

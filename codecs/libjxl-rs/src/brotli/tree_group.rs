@@ -5,7 +5,7 @@
 
 use super::bit_reader::{BitReader, Reg};
 use super::huffman::HuffmanCode;
-use super::huffman_reader::{HuffmanHeaderFields, read_huffman_code, split_header};
+use super::huffman_reader::{HuffmanHeaderFields, read_huffman_code, split_arena};
 use super::layout::{HeaderArenaStorage, HuffmanTreeGroupStorage};
 use super::running::{BROTLI_STATE_TREE_GROUP_LOOP, BROTLI_STATE_TREE_GROUP_NONE};
 use super::status::{BROTLI_DECODER_SUCCESS, BrotliDecoderErrorCode};
@@ -23,25 +23,8 @@ pub struct TreeGroupFields<'a> {
 pub fn split_tree_group(
     header: &mut HeaderArenaStorage,
 ) -> (TreeGroupFields<'_>, HuffmanHeaderFields<'_>) {
-    let actual = std::ptr::from_mut(header);
-    let (huffman, _) = split_header(header);
-    // SAFETY: the completed split_header call retains only these thirteen
-    // field loans: substate_huffman, sub_loop_counter, repeat_code_len,
-    // prev_code_len, symbol, repeat, space, table, symbol_lists,
-    // symbols_lists_array, next_symbol, code_length_code_lengths and
-    // code_length_histo. The discarded context_map_table loan is unused.
-    // The context_map_table sibling also overlaps none of the three tree
-    // fields. None of these sixteen retained field loans overlap each other.
-    // The original exclusive owner pointer still supplies those disjoint live
-    // fields; no whole-header reference is recreated or used after the split.
-    let fields = unsafe {
-        TreeGroupFields {
-            substate: &mut *std::ptr::addr_of_mut!((*actual).substate_tree_group),
-            index: &mut *std::ptr::addr_of_mut!((*actual).htree_index),
-            next: &mut *std::ptr::addr_of_mut!((*actual).next),
-        }
-    };
-    (fields, huffman)
+    let (context, tree) = split_arena(header);
+    (tree, context.huffman)
 }
 
 /// Borrowed actual GroupInit allocation geometry, not an allocation owner.

@@ -821,13 +821,14 @@ mod tests {
     #[test]
     fn duplicate_wakeup_does_not_repeat_a_command() {
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: The pinned stack storage stays live until destruct joins the worker.
-        assert_eq!(
-            unsafe { ThreadParallelRunner::construct(storage.as_mut_ptr(), 1) },
-            Ok(())
-        );
+        assert_eq!(unsafe { ThreadParallelRunner::construct(ptr, 1) }, Ok(()));
         // SAFETY: construct initialized the object in this storage.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         let calls = AtomicU32::new(0);
         // SAFETY: The worker is waiting after construct's barrier; the atomic
         // stays live until destruct joins it.
@@ -863,7 +864,7 @@ mod tests {
         drop(lock);
         // SAFETY: After the first readiness report, the worker has completed
         // the task and is waiting. Exit wakes and joins it before storage ends.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
         assert_eq!(first_ready, 1);
         assert_eq!(repeated_ready, 1, "one command must be consumed once");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -873,6 +874,10 @@ mod tests {
     fn partial_spawn_failure_joins_started_workers_and_returns_thread_spawn() {
         for fail_at in 0..4usize {
             let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+            // One raw pointer for the runner's whole life: a later `&mut`
+            // reborrow of `storage` while workers still hold `&self` is
+            // undefined behavior under Stacked Borrows (Miri).
+            let ptr = storage.as_mut_ptr();
             let started = std::sync::Arc::new(AtomicU32::new(0));
             let exited = std::sync::Arc::new(AtomicU32::new(0));
             let mut spawned = 0usize;
@@ -880,7 +885,7 @@ mod tests {
             // joins any started workers and drops the runner before returning
             // Err(RunnerError::ThreadSpawn).
             let res = unsafe {
-                ThreadParallelRunner::construct_with_spawner(storage.as_mut_ptr(), 4, |work| {
+                ThreadParallelRunner::construct_with_spawner(ptr, 4, |work| {
                     if spawned == fail_at {
                         return Err(std::io::Error::other("injected worker spawn failure"));
                     }
@@ -986,10 +991,14 @@ mod tests {
     #[test]
     fn lazy_growth_spawn_failure_joins_existing_and_new_workers() {
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until destruct below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
 
         let started = std::sync::Arc::new(AtomicU32::new(0));
         let exited = std::sync::Arc::new(AtomicU32::new(0));
@@ -1040,7 +1049,7 @@ mod tests {
             "both existing and newly started workers must exit cleanly"
         );
         // SAFETY: All workers exited; destruct drops the empty runner cleanly.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
@@ -1083,10 +1092,14 @@ mod tests {
         // Raising past construction maximum must clamp to num_threads() so
         // run_on_each_thread never passes a thread id >= num_threads().
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until destruct below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 2) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 2) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         assert_eq!(runner.num_threads(), 2);
         runner.set_max_workers(4);
         assert_eq!(runner.max_worker_threads(), 2);
@@ -1105,16 +1118,20 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(max_tid.load(Ordering::SeqCst), 1);
         // SAFETY: Runner is idle and destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
 
         // Lowering to 0 for a single-group frame keeps 0 workers spawned; a
         // later multi-group frame can raise the cap back up to the construction
         // maximum and spawn workers on demand.
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until destruct below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 2) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 2) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         runner.set_max_workers(0);
         assert_eq!(runner.max_worker_threads(), 0);
         let counters = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -1141,7 +1158,7 @@ mod tests {
         assert_eq!(counters[0].load(Ordering::SeqCst), 2);
         assert_eq!(counters[1].load(Ordering::SeqCst), 16);
         // SAFETY: Runner is idle and destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
@@ -1150,11 +1167,15 @@ mod tests {
 
         for round in 0..4usize {
             let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+            // One raw pointer for the runner's whole life: a later `&mut`
+            // reborrow of `storage` while workers still hold `&self` is
+            // undefined behavior under Stacked Borrows (Miri).
+            let ptr = storage.as_mut_ptr();
             // SAFETY: Pinned stack storage stays live until `destruct` below,
             // after `thread::scope` has joined all caller threads.
-            unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+            unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
             // SAFETY: Initialized above and shared via `&ThreadParallelRunner`.
-            let runner = unsafe { storage.assume_init_ref() };
+            let runner = unsafe { &*ptr };
             let start = Barrier::new(3);
             let total_calls = AtomicUsize::new(0);
 
@@ -1194,7 +1215,7 @@ mod tests {
             assert!(total_calls.load(Ordering::Relaxed) >= 16);
             assert!(runner.spawned_threads() <= runner.num_threads());
             // SAFETY: All scoped callers joined; runner is idle and destroyed once.
-            unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+            unsafe { ThreadParallelRunner::destruct(ptr) };
         }
     }
 
@@ -1245,16 +1266,20 @@ mod tests {
             (true, 4i32, 2u32, 2usize, 4usize),
         ] {
             let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+            // One raw pointer for the runner's whole life: a later `&mut`
+            // reborrow of `storage` while workers still hold `&self` is
+            // undefined behavior under Stacked Borrows (Miri).
+            let ptr = storage.as_mut_ptr();
             // SAFETY: Pinned stack storage stays live until `destruct` below.
             unsafe {
                 if lazy {
-                    ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), workers);
+                    ThreadParallelRunner::construct_lazy(ptr, workers);
                 } else {
-                    ThreadParallelRunner::construct(storage.as_mut_ptr(), workers).unwrap();
+                    ThreadParallelRunner::construct(ptr, workers).unwrap();
                 }
             }
             // SAFETY: Initialized above.
-            let runner = unsafe { storage.assume_init_ref() };
+            let runner = unsafe { &*ptr };
             let state = InitState {
                 runner,
                 init_num_threads: AtomicUsize::new(0),
@@ -1285,17 +1310,21 @@ mod tests {
             );
             assert_eq!(state.task_callbacks.load(Ordering::SeqCst), tasks as usize);
             // SAFETY: Runner is idle and destroyed once.
-            unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+            unsafe { ThreadParallelRunner::destruct(ptr) };
         }
     }
 
     #[test]
     fn run_on_each_thread_returns_err_when_lazy_startup_fails() {
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until `destruct` below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
 
         let started = std::sync::Arc::new(AtomicU32::new(0));
         let exited = std::sync::Arc::new(AtomicU32::new(0));
@@ -1328,7 +1357,7 @@ mod tests {
         assert_eq!(started.load(Ordering::Relaxed), 2);
         assert_eq!(exited.load(Ordering::Relaxed), 2);
         // SAFETY: All started workers exited; runner is destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
@@ -1361,16 +1390,20 @@ mod tests {
 
         // Direct negative `i32` clamps to 0 workers (`num_threads() == 1`).
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until `destruct` below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), -5) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, -5) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         assert_eq!(runner.max_worker_threads(), 0);
         assert_eq!(runner.num_threads(), 1);
         runner.set_max_workers(4);
         assert_eq!(runner.max_worker_threads(), 0);
         // SAFETY: Runner is idle and destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
@@ -1408,10 +1441,14 @@ mod tests {
         }
 
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until `destruct` below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         let state = TearDownState {
             runner,
             task_calls: AtomicUsize::new(0),
@@ -1435,16 +1472,20 @@ mod tests {
         assert_eq!(runner.last_error(), Some(RunnerError::ThreadSpawn));
         assert_eq!(state.task_calls.load(Ordering::SeqCst), 0);
         // SAFETY: All workers exited; runner is destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
     fn run_on_each_thread_callback_calling_set_max_workers_does_not_deadlock() {
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until `destruct` below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         let calls = AtomicUsize::new(0);
         runner
             .run_on_each_thread(&|_task, tid| {
@@ -1455,7 +1496,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(runner.max_worker_threads() <= 4);
         // SAFETY: Runner is idle and destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 
     #[test]
@@ -1489,10 +1530,14 @@ mod tests {
         }
 
         let mut storage = MaybeUninit::<ThreadParallelRunner>::uninit();
+        // One raw pointer for the runner's whole life: a later `&mut`
+        // reborrow of `storage` while workers still hold `&self` is
+        // undefined behavior under Stacked Borrows (Miri).
+        let ptr = storage.as_mut_ptr();
         // SAFETY: Pinned stack storage stays live until `destruct` below.
-        unsafe { ThreadParallelRunner::construct_lazy(storage.as_mut_ptr(), 4) };
+        unsafe { ThreadParallelRunner::construct_lazy(ptr, 4) };
         // SAFETY: Initialized above.
-        let runner = unsafe { storage.assume_init_ref() };
+        let runner = unsafe { &*ptr };
         let runner_ptr = std::ptr::from_ref(runner).cast_mut().cast::<c_void>();
 
         // 1. Multi-group frame grows the pool to 4 workers.
@@ -1548,6 +1593,6 @@ mod tests {
         assert!(check.max_tid.load(Ordering::SeqCst) < 2);
 
         // SAFETY: Runner is idle and destroyed once.
-        unsafe { ThreadParallelRunner::destruct(storage.as_mut_ptr()) };
+        unsafe { ThreadParallelRunner::destruct(ptr) };
     }
 }

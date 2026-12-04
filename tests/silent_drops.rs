@@ -436,6 +436,31 @@ fn batch_refuses_thread_counts_that_transcode_rejects() {
     );
 }
 
+/// A WebP encoder thread count above two has no further effect: libwebp's
+/// thread level is a switch that adds one thread (audit row Q10, ADR-0030
+/// amendment of 2026-12-03). The count is a ceiling, as for AVIF; the file
+/// is the same and the report says two, so nothing is lost silently.
+#[test]
+fn webp_encoder_thread_counts_above_two_are_capped_and_reported() {
+    let jpeg = read("tests/fixtures/sample.jpg");
+    let count = |threads| Threads::Count(std::num::NonZeroUsize::new(threads).unwrap());
+    let two = accepted(transcode(
+        &jpeg,
+        ImageFormat::Jpeg,
+        &options(ASSUME).with_encoder_threads(count(2)),
+    ));
+    assert_eq!(two.report.encoder_threads, 2);
+    for threads in [3, 64, 256] {
+        let more = accepted(transcode(
+            &jpeg,
+            ImageFormat::Jpeg,
+            &options(ASSUME).with_encoder_threads(count(threads)),
+        ));
+        assert_eq!(more.report.encoder_threads, 2, "{threads}");
+        assert_eq!(more.bytes, two.bytes, "{threads}");
+    }
+}
+
 /// An AVIF backend that records what it is asked for and returns the rows.
 struct AvifRecorder(std::sync::Mutex<Vec<EncodeRequest>>);
 

@@ -6,6 +6,7 @@
 //! become typed initialized references. Output tables retain untouched storage.
 
 use super::bit_reader::{BitReader, Reg, bit_mask};
+use super::context_map::ContextMapHeaderFields;
 use super::huffman::{
     HuffmanCode, brotli_build_code_lengths_huffman_table, brotli_build_huffman_table_with_symbols,
     brotli_build_simple_huffman_table,
@@ -13,6 +14,7 @@ use super::huffman::{
 use super::layout::{HeaderArenaStorage, HuffmanCodeStorage};
 use super::running::*;
 use super::status::*;
+use super::tree_group::TreeGroupFields;
 use std::mem::{MaybeUninit, align_of, size_of};
 
 const CODE_LENGTH_ORDER: [usize; 18] =
@@ -46,8 +48,22 @@ pub fn split_header(
     HuffmanHeaderFields<'_>,
     &mut MaybeUninit<[HuffmanCodeStorage; 646]>,
 ) {
-    (
-        HuffmanHeaderFields {
+    let (fields, _) = split_arena(header);
+    (fields.huffman, fields.table)
+}
+
+/// Project the header arena once so that each caller gets disjoint field
+/// references without retaining a reference to the whole arena.
+pub(super) fn split_arena(
+    header: &mut HeaderArenaStorage,
+) -> (ContextMapHeaderFields<'_>, TreeGroupFields<'_>) {
+    let context = ContextMapHeaderFields {
+        substate: &mut header.substate_context_map,
+        index: &mut header.context_index,
+        max_run_length_prefix: &mut header.max_run_length_prefix,
+        code: &mut header.code,
+        table: &mut header.context_map_table,
+        huffman: HuffmanHeaderFields {
             substate_huffman: &mut header.substate_huffman,
             sub_loop_counter: &mut header.sub_loop_counter,
             repeat_code_len: &mut header.repeat_code_len,
@@ -62,8 +78,13 @@ pub fn split_header(
             code_length_code_lengths: &mut header.code_length_code_lengths,
             code_length_histo: &mut header.code_length_histo,
         },
-        &mut header.context_map_table,
-    )
+    };
+    let tree = TreeGroupFields {
+        substate: &mut header.substate_tree_group,
+        index: &mut header.htree_index,
+        next: &mut header.next,
+    };
+    (context, tree)
 }
 
 /// Borrow the actual embedded context-map table, without initializing its
