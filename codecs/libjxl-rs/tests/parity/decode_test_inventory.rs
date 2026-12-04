@@ -1,14 +1,126 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-// The lib/jxl/decode_test.cc inventory. Each test's call history runs on its
-// genuine inputs, built in the oracle by the test's own pinned helpers
-// (dti-* commands), on the original public API and on the Rust port.
-// Statuses, events, getters, consumed and released byte counts, box and JPEG
-// bytes and output digests compare exactly. Histories with a parallel runner
-// run on the original, which must then match its own runner-free history, and
-// on Rust with the translated runner; Rust also runs the runner-free history.
-// Outputs under a runner compare through caller buffers. The inventory table
-// is in docs/PORT_STATUS.md.
+//! The `lib/jxl/decode_test.cc` inventory: every test of the pinned file as a
+//! differential case.
+//!
+//! The pinned file has 64 test definitions (`TEST`, `TEST_P`, `JXL_*_TEST` and
+//! `JXL_TRANSCODE_JPEG_TEST`), five of them parameterized. Each one is a family
+//! of this module, except the two `JxlBoxContentDecoder` tests, which run as
+//! captures of the separate box-content oracle in
+//! `tests/box_content_decoder.rs`. The external conformance corpus is a
+//! separate record (`docs/CONFORMANCE.md`).
+//!
+//! Each test's call history runs on the original public API and on the Rust
+//! port. Statuses, events, getter outputs, consumed and released byte counts,
+//! box and JPEG bytes and digests of every output buffer compare exactly; for
+//! callback output, each call's position, length and pixels also compare in
+//! order. Most families also require that the original's statuses follow the
+//! test's own expectations, so each history takes the path of the test it
+//! ports.
+//!
+//! The inputs are the tests' own. The oracle's `dti-*` commands build them
+//! with `CreateTestJXLCodestream`, `GetTestHeader`, `AnalyzeCodestream`,
+//! `GetSomeTestImage`, `test::EncodeFile`, `AllEncodings` and
+//! `JpegDataToCodecInOut`, extracted verbatim from `decode_test.cc`,
+//! `test_utils.cc` and `test_image.cc` and hash checked. The frame-sequence
+//! tests copy their bodies up to the `EncodeFile` call. Five files of the
+//! pinned testdata submodule are copied unchanged into
+//! `tests/data/decode-test/` with their CC BY 4.0 and CC0 notices, so the
+//! submodule is not needed to run the tests.
+//!
+//! Marks in the table:
+//!
+//! - (a) The test sets a thread or resizable runner. Its histories run on the
+//!   original and on Rust with the same runner (the Rust side with the
+//!   translated runner) and compare exactly. The original's runner history
+//!   must also equal its runner-free history, which Rust runs as well.
+//!   Outputs under a runner compare through caller buffers.
+//! - (b) Not applicable: Butteraugli, `DistanceRMS` and `ComparePixels`
+//!   against the encoder input, and the `CodecInOut` conversions that prepare
+//!   those comparisons, measure the encoder. The exact comparison with the
+//!   original decoder's output replaces them.
+//! - (c) Not applicable: the extras libjpeg encoder is not part of the
+//!   oracle. `CreateTestJXLCodestream`'s JPEG inputs therefore start from the
+//!   genuine cjpeg file `tests/data/jpeg-writer/progressive.jpg` instead of a
+//!   libjpeg encoding of the test image; the pinned code after the encoder
+//!   call is unchanged.
+//! - (d) Not applicable, and not marked per test: encoder expectations in the
+//!   test bodies, such as frame counts of `AnalyzeCodestream`, are not
+//!   repeated. The extracted helpers' own expectations throw in the oracle.
+//!
+//! A history that reaches the original's undefined raw-box copy with a null
+//! input (`memcpy(*next_out, nullptr, 0)` in `JxlBoxContentDecoder::Process`,
+//! ADR 0003) would run original-only, as in the public decoder families; no
+//! history of this inventory reaches it.
+//!
+//! A number after a test name is its count of parameterized instances.
+//!
+//! | decode_test.cc test | Status | API sequence and checks |
+//! | --- | --- | --- |
+//! | JxlSignatureCheckTest | ported | JxlSignatureCheck on the ten vectors |
+//! | DefaultAllocTest | ported | Create and Destroy with the default manager |
+//! | CustomAllocTest | ported | Custom manager; the complete allocation and free log compares |
+//! | DefaultParallelRunnerTest | ported; (a) | SetParallelRunner(nullptr, nullptr); equals the runner-free history |
+//! | BasicInfoTest | ported | Every prefix of two GetTestHeader headers: GetBasicInfo, extra-channel info and name, late SubscribeEvents, Reset |
+//! | BufferSizeTest | ported | ImageOutBufferSize after the header |
+//! | BasicInfoSizeHintTest | ported | SizeHintBasicInfo before and after an inserted box |
+//! | IccProfileTestOriginal | ported | Encoded-profile and ICC getters for both targets, null outputs |
+//! | IccProfileTestXybEncoded | ported | The same, then SetPreferredColorProfile to sRGB and linear |
+//! | ICCPartialTest | ported | One more byte per call through basic info and the ICC profile |
+//! | DecodeTestParam/PixelTest (1,532) | ported; (a), (b) | DecodeWithAPI over formats, callbacks, upsampling, boxes, previews, intrinsic sizes, early buffers and orientations; thread and resizable runners on both decoders |
+//! | PixelTestWithICCProfileLossless | ported; (a), (b) | Six DecodeWithAPI calls on one decoder with Reset between |
+//! | PixelTestWithICCProfileLossy | ported; (a), (b) | DecodeWithAPI with the data ICC profile |
+//! | DecodeAllEncodingsTest/PreserveOriginalProfileTest (216) | ported; (b) | 54 relative-intent encodings decode; the others return before any API call |
+//! | SetPreferredColorProfileTestFromGray | ported; (b) | SetPreferredColorProfile or SetOutputColorProfile with ICC, with and without the CMS |
+//! | DecodeAllEncodingsVariantsTest/SetPreferredColorProfileTest (864) | ported; (b) | The 72 instances with relative D65 sources run every destination; the others return before any API call |
+//! | DecodeAllEncodingsWithCMSTest/DecodeWithCMS (216) | ported; (b) | SetOutputColorProfile by ICC with the CMS and by encoding without it |
+//! | PixelTestOpaqueSrgbLossy | ported; (a), (b) | DecodeWithAPI with callbacks to RGB and RGBA |
+//! | PixelTestOpaqueSrgbLossyNoise | ported; (a), (b) | DecodeWithAPI with early buffers, noise frame |
+//! | ProcessEmptyInputWithBoxes | ported | ProcessInput before input and after releasing it, every box format |
+//! | ExtraBytesAfterCompressedStream | ported; (a), (b) | DecodeWithAPI with trailing bytes; the unconsumed count |
+//! | BrobBoxInputIsRestrictedToBoxSize | ported | JxlBoxContentDecoder capture `decode-test` |
+//! | BrobBoxTruncatedStreamWithExactBoxSizeReturnsError | ported | JxlBoxContentDecoder capture `decode-test` |
+//! | ExtraBytesAfterCompressedStreamRequireBoxes | ported; (a), (b) | The same with box events |
+//! | ConcatenatedCompressedStreams | ported; (a), (b) | 100 box-format pairs; the second decoder starts at the first one's remainder |
+//! | PixelPartialTest | ported | TestPartialStream: seven increments, eleven box formats, the increment carried as in the test |
+//! | JPEGPartialTest | ported; (c) | The same with JPEG reconstruction and the growing JPEG buffer |
+//! | DCNotGettableTest | ported | The 68-byte literal |
+//! | PreviewTest | ported; (b) | Preview buffer size, NEED_PREVIEW_OUT_BUFFER, PREVIEW_IMAGE, small and big previews |
+//! | AlignTest | ported; (a), (b) | Row alignment 17 with buffer and callback |
+//! | AnimationTest | ported; (a), (b) | Frame headers and names per frame |
+//! | AnimationTestStreaming | ported; (a), (b) | 16-byte input steps |
+//! | ExtraChannelTest | ported; (b) | Extra-channel buffer with aligned rows |
+//! | SkipCurrentFrameTest | ported | SkipCurrentFrame before, during and after progressive passes |
+//! | SkipCurrentFrameForgetsExtraChannelBuffers | ported | The skipped frame's extra-channel buffer stays untouched |
+//! | SkipFrameTest | ported; (a), (b) | SkipFrames, Rewind and a second skipping pass |
+//! | SkipFrameWithBlendingTest | ported; (a), (b) | Reference decode, rewind mid-way, both skipping passes |
+//! | SkipFrameWithAlphaBlendingTest | ported; (a), (b) | The same with cropped alpha layers, coalesced and not |
+//! | OrientedCroppedFrameTest | ported; (a), (b) | Eight orientations, four resamplings, kept or applied, coalesced and not |
+//! | ProgressionTest | ported; (b) | VerifyProgression at the AnalyzeCodestream breakpoints, with FlushImage |
+//! | ProgressionTestLosslessAlpha | ported; (b) | The same for responsive lossless alpha |
+//! | InputHandlingTestOneShot | ported | Released positions after every event, eleven box formats, six event sets |
+//! | InputHandlingTestJPEGOneshot | ported; (c) | The same with JPEG reconstruction, ten box formats |
+//! | InputHandlingTestStreaming | ported | Growing input windows of 1, 7, 27 and 1024 bytes, box events |
+//! | FlushTest | ported; (b) | FlushImage before the output, on partial input, then the rest |
+//! | FlushTestImageOutCallback | ported; (b) | The same through the image-out callback |
+//! | FlushTestLossyProgressiveAlpha | ported; (b) | The same with alpha |
+//! | FlushTestLossyProgressiveAlphaUpsampling | ported; (b) | The same with color and alpha upsampling |
+//! | FlushTestLosslessProgressiveAlpha | ported; (b) | The same for responsive lossless alpha |
+//! | DecodeProgressiveTest/ProgressiveEventTest (8) | ported; (b) | Progressive-detail errors and FRAME_PROGRESSION events with FlushImage for kDC, kLastPasses and kPasses |
+//! | JPEGReconstructTestCodestream | ported; (c) | VerifyJPEGReconstruction with a preview |
+//! | JPEGReconstructionBufferNotKeptAcrossReset | ported; (c) | The released buffer of the first decode stays untouched |
+//! | JPEGReconstructionRewindInsideBox | ported; (c) | Rewind inside the jbrd box, then a complete reconstruction |
+//! | JPEGReconstructionTest | ported | Container built from the testdata JPEG; reconstructs it exactly |
+//! | JPEGReconstructionMetadataTest | ported | The testdata file reconstructs its JPEG exactly |
+//! | ContinueFinalNonEssentialBoxTest | ported | SUCCESS before the final box, then after it |
+//! | ExtendedBoxSizeTest | ported | Box types and sizes of the testdata file |
+//! | BoxTest | ported | Box getters, SetBoxBuffer and ReleaseBoxBuffer per box, CloseInput |
+//! | ExifBrobBoxTest | ported | Raw and decompressed brob boxes, all at once and in 64-byte steps |
+//! | PartialCodestreamBoxTest | ported; (b) | jxlp contents through growing box buffers, then their codestream |
+//! | OutOfOrderJxlpDuplicateIndexTest | ported | The duplicate out-of-order index is an error |
+//! | SpotColorTest | ported; (b) | Spot colors rendered and not |
+//! | CloseInput | ported | CloseInput on a one-byte file |
+//! | Non444AdaptiveDCSmoothing | ported | The malformed 62-byte file is an error |
 
 const BASIC_INFO: i32 = 0x40;
 const COLOR_ENCODING: i32 = 0x100;

@@ -55,8 +55,8 @@
 #                 the defaults (no tests, benchmark, docs, JNI, sjpeg, OpenEXR,
 #                 tcmalloc, GIF/JPEG/PNG; static libraries). Clang when present.
 #   build-scalar  the differential-oracle configuration of
-#                 codecs/libjxl-rs/docs/ENCODER_EXPANSION.md "Reference
-#                 configuration": Clang, HWY_COMPILE_ONLY_SCALAR=1, upstream's
+#                 codecs/libjxl-rs/docs/adr/0002-differential-oracle.md
+#                 "Reference configuration": Clang, HWY_COMPILE_ONLY_SCALAR=1, upstream's
 #                 own -fno-slp-vectorize -fno-vectorize, libc++ on Linux. Timed
 #                 as column (a) and used for the byte-exact checks. Skipped
 #                 (and recorded) without Clang, or with JXL_SCALAR_REF=0;
@@ -264,7 +264,7 @@ record = {
         "cjxl_version": run(str(Path(work, "build-scalar/tools/cjxl")), "--version").splitlines()[:1]
             if scalar_status.startswith("built") else None,
         "build_seconds": seconds("scalar"),
-        "notes": "Differential-oracle configuration (ENCODER_EXPANSION.md "
+        "notes": "Differential-oracle configuration (port ADR 0002, "
                  "'Reference configuration'): HWY_COMPILE_ONLY_SCALAR, upstream's "
                  "Clang -fno-slp-vectorize -fno-vectorize, libc++ on Linux. "
                  "Timed as column (a) of D2 and used for the byte-exact "
@@ -453,7 +453,7 @@ for size in encode_sizes.split():
                                    if hashes["c-t1"] and hashes["c-tN"] else None),
         "notes": "The byte-exact gate is the scalar reference (the repository's "
                  "differential-oracle configuration); SIMD builds may choose "
-                 "differently in float-heavy heuristics (ENCODER_EXPANSION.md).",
+                 "differently in float-heavy heuristics (port ADR 0002).",
     }
 checks["encode_lossless"] = {}
 for size in sizes.split():

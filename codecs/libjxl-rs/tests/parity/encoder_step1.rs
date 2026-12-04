@@ -6,8 +6,8 @@
 // tools/oracle/encoder_step1.cc) and through the port, and compares every
 // output exactly; where the upstream test asserts a property, the property is
 // also asserted on the port's output. Exact bytes replace the upstream size,
-// Butteraugli and distance expectations (port docs/ENCODER_EXPANSION.md,
-// "Upstream tests"). Every expected value comes from the original.
+// Butteraugli and distance expectations (port ADR 0002, "What an encoder
+// gate compares"). Every expected value comes from the original.
 use super::*;
 use jxl::jxl::base::random::Rng;
 use jxl::jxl::codestream_header::JxlBasicInfo;
@@ -194,8 +194,8 @@ fn quant_weights(request: &str) -> String {
 
 /// The admitted encode halves of quant_weights_test.cc: DC and AllDefault.
 /// Not admitted (custom AC matrices are outside the step 1 profile, whose
-/// encoder writes only the default matrices; port ENCODER_EXPANSION.md step
-/// 1 "Closes": "AC DequantMatricesEncode for default matrices"): the
+/// encoder writes only the default matrices; issue #118, step 1 "Closes":
+/// "AC DequantMatricesEncode for default matrices"): the
 /// single-table cases DCT to AFV0 (parametric library encodings), RAW
 /// (ModularFrameEncoder::AddQuantTable) and DCTUniform (a custom DCT
 /// encoding). Invariant has no encode half.

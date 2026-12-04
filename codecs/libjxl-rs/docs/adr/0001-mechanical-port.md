@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-10-31
-- Updated: 2026-11-15
+- Updated: 2026-12-03
 
 The first phase translates libjxl into Rust while keeping the source and target
 easy to compare. Combining the port with algorithm, API, or performance changes
@@ -21,8 +21,8 @@ Port dependency boundaries incrementally, with a tested bitstream/header slice
 before image decoding and encoding. Existing test cases remain part of the
 migration backlog until translated or explicitly accounted for.
 
-The [first-image milestone](../FIRST_IMAGE.md) requires a complete Rust image
-encode/decode path with cross-decoding against the original implementation.
+The first-image milestone requires a complete Rust image encode/decode path
+with cross-decoding against the original implementation.
 Keep that integration gate distinct from completion of individual dependency
 slices and from completion of the entire library port.
 
@@ -32,9 +32,10 @@ may translate only the branches reached by that configuration if its types
 prevent callers from selecting unported branches. Preserve every reached
 algorithm, parameter default, operation, and error checkpoint. Do not add a
 general entry point containing unsupported branches or no-op substitutes for
-missing dependencies. Record the original configuration in
-[FIRST_IMAGE.md](../FIRST_IMAGE.md) and expand these entry points as additional
-source paths are translated. This bounds the first integration dependency graph
+missing dependencies. Record the original configuration in the doc comments
+of the entry points (`LosslessThunderConfig` in `src/jxl/enc_frame.rs`,
+`decode_lossless_thunder` in `src/jxl/dec_frame.rs`) and expand these entry
+points as additional source paths are translated. This bounds the first integration dependency graph
 without changing the full encoder/decoder port scope or its acceptance gates.
 
 Explicitly select the original simple decoder pipeline through
@@ -49,7 +50,7 @@ integer-export path. Out-of-profile metadata and frame headers are admission
 results, rather than substitutes for unported generic decoder branches. The
 first-image gate includes whole-codestream parsing and integer samples beyond
 raw-frame and Float32 component integration; its verified evidence belongs in
-the milestone and port-status records.
+the pull request that delivers it.
 
 Expand the fixed image profile to one optional, full-resolution, unassociated
 alpha channel at the same 8/16-bit depth as color. Keep the no-alpha constructor
@@ -76,9 +77,11 @@ state, that the original enters the excluded branch there. This is the only
 general entry point with unported branches; the internal configuration entry
 points above keep their type-level admission. Do not export the encoder C ABI
 while any admission remains, because a C caller cannot tell an admission
-result from a libjxl status. [ENCODER_EXPANSION.md](../ENCODER_EXPANSION.md)
-records the admitted profile and its checkpoints; each step that translates an
-excluded branch deletes its check.
+result from a libjxl status. The code that enforces the admitted profile
+records it: `admitted_frame_profile` and `FrameAdmission` in
+`src/jxl/enc_frame_vardct.rs`, and `JxlEncoderAdmission` in
+`src/jxl/encode.rs`. Each step that translates an excluded branch deletes its
+check and updates those doc comments.
 
 Amendment (2026-11-12, encoder step 1 integration). The first admitted encode
 profile is gated at EncodeFrame's choice of the one-shot path: settings,
@@ -115,8 +118,9 @@ DC smoothing, all scalar inverse-transform strategies, coefficient widths,
 multiple AC passes and the existing full-resolution unassociated-alpha profile.
 Admit metadata and frame headers before unported branches become selectable.
 Use the existing simple pipeline and original HIGH_PRECISION=1 sRGB stage.
-Record full-file pixel/error evidence in VARDCT_IMAGE.md separately from the
-remaining general decoder and encoder work. Container wrapping is outside the
+Record full-file pixel/error evidence in the delivering pull request,
+separately from the remaining general decoder and encoder work; the profile is
+described at `decode_vardct` in `src/jxl/dec_frame.rs`. Container wrapping is outside the
 raw entry point. Original level-10 encoder fixtures may call the actual internal
 header/one-shot boundary to obtain raw codestreams instead of the public API's
 mandatory container; no codestream framing algorithm is supplied by the fixture.
@@ -129,3 +133,12 @@ mandatory container; no codestream framing algorithm is supplied by the fixture.
 - 2026-11-02: Added the first complete VarDCT decode profile.
 - 2026-11-05: Admitted the public encoder API with explicit run-time admission
   results at the first unported source checkpoint.
+- 2026-12-03: The planning and status documents are removed (issue #91). The
+  fixed configurations and the admitted encoder profile are recorded at the
+  entry points that enforce them, evidence in pull requests, open work in
+  issues. This record cited three of the removed documents; their last
+  versions are
+  [FIRST_IMAGE.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/FIRST_IMAGE.md),
+  [VARDCT_IMAGE.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/VARDCT_IMAGE.md) and
+  [ENCODER_EXPANSION.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md).
+  The decision itself is unchanged.

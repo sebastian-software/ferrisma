@@ -8,7 +8,8 @@ trail. Do not create a successor merely to amend the same decision.
 
 Use `proposed`, `accepted`, `rejected`, or `deprecated` as the status. Since 2026-11-26 (owner decision) ADRs are living records: every one here is `accepted` (or `superseded` where noted in the record); `proposed` is used only for a draft before it is merged. Keep
 context, decision, consequences, and review triggers concise. Implementation
-status belongs in [PORT_STATUS.md](../PORT_STATUS.md), not in an ADR.
+status and open work belong in GitHub issues and pull requests, not in an ADR
+or another document in the repository.
 
 - [0001: Preserve pinned upstream behavior before redesign](0001-mechanical-port.md)
 - [0002: Compare against the original C++ implementation](0002-differential-oracle.md)

@@ -28,7 +28,7 @@ experiments.
 | --- | --- | --- |
 | JPEG | [Port overview](../codecs/libjpeg-turbo-rs/README.md) | [JPEG ADRs](../codecs/libjpeg-turbo-rs/docs/adr/README.md) |
 | WebP | [Port overview](../codecs/libwebp-rs/README.md) | [Porting rules](../codecs/libwebp-rs/docs/PORTING.md), [provenance](../codecs/libwebp-rs/docs/PROVENANCE.md), [ADRs](../codecs/libwebp-rs/docs/adr/README.md) |
-| JPEG XL | [Port overview](../codecs/libjxl-rs/README.md) | [Port status](../codecs/libjxl-rs/docs/PORT_STATUS.md), [porting rules](../codecs/libjxl-rs/docs/PORTING.md), [ADRs](../codecs/libjxl-rs/docs/adr/README.md) |
+| JPEG XL | [Port overview](../codecs/libjxl-rs/README.md) | [Porting rules](../codecs/libjxl-rs/docs/PORTING.md), [provenance](../codecs/libjxl-rs/docs/PROVENANCE.md), [ADRs](../codecs/libjxl-rs/docs/adr/README.md) |
 | AVIF and its codec dependencies | [Port overview](../codecs/libavif-rs/README.md) | [Porting rules](../codecs/libavif-rs/docs/PORTING.md), [native licenses](../codecs/libavif-rs/docs/NATIVE-LICENSES.md), [ADRs](../codecs/libavif-rs/docs/adr/) |
 | Ferrisma's optional libavif encoder adapter | [Adapter guide](../crates/ferrisma-libavif/README.md) | [ADR-0024](adr/0024-pluggable-encoders-and-libavif-rs-backend.md) |
 | CPU kernels | [Source and API contracts](../crates/ferrisma-kernels/src/lib.rs) | [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md) and [precision policy](adr/0021-working-precision-policy.md) |

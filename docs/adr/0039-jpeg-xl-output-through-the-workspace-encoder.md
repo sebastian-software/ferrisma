@@ -4,7 +4,7 @@
 - **Date:** 2026-11-12
 - **Last reviewed:** 2026-11-30
 - **Supersedes:** None; settles the separate JPEG XL output gate left open by [0018](0018-optional-codec-and-cms-dependencies.md) and the [M1 plan](../milestones/M1-complete-image-pipeline.md)
-- **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0019](0019-source-side-orientation.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), [0032](0032-jpeg-xl-workspace-decoder-input.md), [0037](0037-selectable-workspace-avif-encoder.md), libjxl-rs [encoder plan](../../codecs/libjxl-rs/docs/ENCODER_EXPANSION.md) and [first image path](../../codecs/libjxl-rs/docs/FIRST_IMAGE.md), issues [#27](https://github.com/sebastian-software/ferrisma/issues/27), [#249](https://github.com/sebastian-software/ferrisma/issues/249), [#238](https://github.com/sebastian-software/ferrisma/issues/238), [#92](https://github.com/sebastian-software/ferrisma/issues/92), [#102](https://github.com/sebastian-software/ferrisma/issues/102), [#66](https://github.com/sebastian-software/ferrisma/issues/66)
+- **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0019](0019-source-side-orientation.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), [0032](0032-jpeg-xl-workspace-decoder-input.md), [0037](0037-selectable-workspace-avif-encoder.md), libjxl-rs [encoder plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md) and [first image path](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/FIRST_IMAGE.md) (both removed since, #91: the plan's steps are issues #105 to #118, its oracle rules are in port ADR 0002), issues [#27](https://github.com/sebastian-software/ferrisma/issues/27), [#249](https://github.com/sebastian-software/ferrisma/issues/249), [#238](https://github.com/sebastian-software/ferrisma/issues/238), [#92](https://github.com/sebastian-software/ferrisma/issues/92), [#102](https://github.com/sebastian-software/ferrisma/issues/102), [#66](https://github.com/sebastian-software/ferrisma/issues/66)
 
 ## Context
 
@@ -38,7 +38,7 @@ Historical: the port's encoder on 2026-11-12 (this worktree's base,
   parameters, buffering 0 (one-shot), one regular frame, raw codestream,
   enum sRGB metadata, 8- or 16-bit integer gray or RGB and optional
   unassociated alpha at the color depth. The [first image
-  record](../../codecs/libjxl-rs/docs/FIRST_IMAGE.md) lists 140 color and 400
+  record](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/FIRST_IMAGE.md) lists 140 color and 400
   alpha encoder requests that are byte-identical with the pinned C++ encoder,
   plus cross-decoding in both directions. Its entry point is safe Rust.
 
@@ -330,8 +330,10 @@ figure.
 
 Alpha and patches-off evidence, macOS ARM64, 2026-11-12, debug profile:
 
-- Port (not re-run here): `PORT_STATUS.md`, "Lossy VarDCT with extra
-  channels and patches off": whole public-API histories byte-identical with
+- Port (not re-run here): the port's status record of 2026-11-12,
+  ["Lossy VarDCT with extra channels and patches
+  off"](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/PORT_STATUS.md#lossy-vardct-with-extra-channels-and-patches-off-2026-11-12):
+  whole public-API histories byte-identical with
   pinned libjxl for patches off (135 requests, contents 1 to 5 including
   text-like), 12 text-like histories (default: PatchDictionary admission;
   patches off: exact), RGBA and gray-alpha at small, large and streaming
@@ -585,8 +587,9 @@ amendment), or the port's encoder starts selecting SIMD by default.
   ComputeEncodingData, the empty AC-global section and the admission of the
   profile through the public API. All are now translated and byte-exact
   against the original public API in buffer and output-processor mode, with
-  chunked input and the container, at sizes up to 4000x3000 (libjxl-rs
-  `PORT_STATUS.md`, block "encoder lossless streaming"). **Bytes:** the
+  chunked input and the container, at sizes up to 4000x3000 (the port's
+  status record of 2026-11-15, ["encoder lossless
+  streaming"](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/PORT_STATUS.md#encoder-lossless-streaming-the-lossless-modular-profile-at-effort-2-2026-11-15)). **Bytes:** the
   chunked files differ from the one-shot files (different trees and
   histograms per group), so the reference is the original's default
   command, `cjxl -d 0 -e 2 -x color_space=RGB_D65_SRG_Rel_SRG`; at most 8
