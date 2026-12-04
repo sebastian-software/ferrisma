@@ -7,7 +7,7 @@
 use super::curve::Curve;
 use super::profile::{A2B, B2A};
 use super::transfer_function::TransferFunction as Tf;
-use super::transform_types::Op;
+use super::transform_types::{Op, load_xr_u64_channel};
 use super::types::{Matrix3x3, Matrix3x4};
 use std::ops::{Add, Div, Mul, Sub};
 use std::ptr;
@@ -584,9 +584,7 @@ unsafe fn load_pixels(op: Op, src: *const u8, rgba: &mut [F; 4]) {
             load_101010x_XR => packed(4, 3, &|v, c| {
                 (((v as u32 >> (10 * c)) & 1023).wrapping_sub(384)) as f32 / 510.0
             }),
-            load_10101010_XR => packed(8, 4, &|v, c| {
-                (((v >> (16 * c + 6)) & 1023).wrapping_sub(384)) as f32 / 510.0
-            }),
+            load_10101010_XR => packed(8, 4, &load_xr_u64_channel),
             load_161616LE | load_16161616LE | load_161616BE | load_16161616BE | load_hhh
             | load_hhhh => {
                 let channels = if matches!(op, load_16161616LE | load_16161616BE | load_hhhh) {

@@ -3,6 +3,21 @@
 // licenses/SKCMS-BSD-3-Clause.txt.
 //! Format and stage carriers from pinned src/skcms_public.h and skcms_Transform.h.
 
+/// One channel of Transform_inl.h's load_10101010_XR stage.
+#[inline(always)]
+pub(super) fn load_xr_u64_channel(pixel: u64, channel: usize) -> f32 {
+    let code = ((pixel >> (16 * channel + 6)) & 1023) as i32;
+    // The source subtracts in u64. All wrapped values (2^64 - 384 through
+    // 2^64 - 1) round to the same f32. Spell that case out so the lowering
+    // does not need a wide unsigned integer-to-float conversion.
+    let biased = if code < 384 {
+        u64::MAX as f32
+    } else {
+        (code - 384) as f32
+    };
+    biased / 510.0
+}
+
 /// Original numeric format carrier. Unnamed source-defined enum values retain
 /// the source's Release default rejection instead of creating an invalid Rust enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

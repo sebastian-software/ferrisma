@@ -6,6 +6,8 @@ in at least one tier on each platform and oracle, a name that DEEP_TESTS or
 HEAVY_TESTS gives must exist, and the hosted records of a tier must cover it.
 `python3 tools/check.py --stage static` runs these tests.
 """
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -91,6 +93,13 @@ class Tiers(unittest.TestCase):
         line = "test result: ok. 17 passed; 0 failed; 2 ignored; 0 measured; 583 filtered out; finished in 1.0s"
         self.assertEqual(check.RESULT_LINE.search(line).groups(), ("17", "2"))
         self.assertIsNone(check.RESULT_LINE.search("test foo ... ok"))
+
+    def test_run_counted_keeps_partial_counts_on_failure(self):
+        test = ("print('test result: ok. 3 passed; 0 failed; 2 ignored;'); "
+                "print('test result: FAILED. 4 passed; 1 failed; 1 ignored;'); "
+                "raise SystemExit(101)")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(check.run_counted(sys.executable, "-c", test), (7, 3, 101))
 
 
 class HostedPlan(unittest.TestCase):

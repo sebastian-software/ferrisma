@@ -424,9 +424,11 @@ def check_tests(env, partition, filter, target=None, keep_going=False, tier=None
     def attempt(*args, env, count=False):
         try:
             if count:
-                passed, ignored = run_counted(*args, env=env)
+                passed, ignored, returncode = run_counted(*args, env=env)
                 reported[0] += passed
                 reported[1] += ignored
+                if returncode:
+                    raise subprocess.CalledProcessError(returncode, args)
             else:
                 run(*args, env=env)
         except subprocess.CalledProcessError as error:
@@ -482,7 +484,7 @@ def check_tests(env, partition, filter, target=None, keep_going=False, tier=None
 
 def run_counted(*args, env=None):
     """Run a cargo test invocation like `run`, passing its output through, and
-    return the passed and ignored counts of libtest's result lines."""
+    return libtest's passed and ignored counts along with the process status."""
     print("+ " + " ".join(map(str, args)), flush=True)
     passed = ignored = 0
     with subprocess.Popen(list(map(str, args)), cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
@@ -493,9 +495,7 @@ def run_counted(*args, env=None):
             if result:
                 passed += int(result[1])
                 ignored += int(result[2])
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, args)
-    return passed, ignored
+    return passed, ignored, process.returncode
 
 
 RESULT_LINE = re.compile(r"^test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored;")
