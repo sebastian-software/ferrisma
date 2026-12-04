@@ -2,6 +2,8 @@
 
 **Status:** work package 0 of [M2](../milestones/M2-performance-architecture.md), in progress. This page records how the baseline is measured and what was observed on one machine. Nothing here is a performance claim; the comparators in this harness are not quality-matched. The quality-matched Sharp comparison is in [M2-sharp-comparison.md](M2-sharp-comparison.md).
 
+**rav1e-only baselines.** Every dated section below was measured in November 2026 before rav1e left the engine (2026-11-15): AVIF output was encoded with rav1e (through `ravif`, then Ferrisma's own `rav1e` sink), and the readers were the third-party crates of the time (the first section lists them). The encode stage, the end-to-end times, the throughput figures and the hotspot profile are rav1e-only; they stay as recorded and are not a baseline for today's scripts. `run-baseline.sh` and `profile.sh` now run the current defaults (the workspace libavif/AOM writer, the dav1d port for AVIF input since 2026-11-22, libjxl-rs for JPEG XL) and write them into `environment.txt`. No AOM-era baseline of this harness exists yet ([#277](https://github.com/sebastian-software/ferrisma/issues/277)).
+
 ## What is measured
 
 - **Stage timings** come from the pipeline itself. `ProcessingReport::timings` ([ADR-0017](../adr/0017-minimal-public-facade-and-cli.md)) holds wall-clock durations for `open` (option validation, header parsing, orientation and ICC setup, graph construction), `decode` (time inside the source's region reader excluding the per-row transform callback: codec decode, reorientation, ICC conversion), `transform` (transfer decode, resampling, quantization, copying rows into the encoder surface), `encode` (AVIF encoding of the materialized frame) and `total`. The CLI prints them and a stable `report: key=value ...` line.
@@ -24,13 +26,13 @@ BENCH_SHARP_NODE_MODULES=/path/to/node_modules \
 scripts/bench/profile.sh target/bench/corpus/single/synthetic-24mpx-6000x4000.jpg 1600 1067 target/bench/profile
 ```
 
-Settings are environment variables: `BENCH_WIDTH` (default 1600, aspect preserved), `BENCH_SMALL_WIDTH` (320), `BENCH_QUALITY` (80), `BENCH_SPEED` (6), `BENCH_FILTER` (`lanczos` or `area`), `BENCH_PROFILE` (`assume-srgb`, `strict`, `rendered-icc`), `BENCH_PRECISION` (`f32`, or `reference` for the M1 `f64` executor), `BENCH_ENCODER_THREADS` (1; 0 means all cores), `BENCH_CHROMA` (`444` or `420`), `BENCH_KERNEL_LEVEL` (`best`, `scalar`, `neon`, `avx2`; a ceiling), `BENCH_MAX_INPUT_MB` (512). The harness writes `results.csv`, `throughput.csv`, `summary.md`, `environment.txt` and the raw hyperfine JSON into the output directory.
+Settings are environment variables: `BENCH_WIDTH` (default 1600, aspect preserved), `BENCH_SMALL_WIDTH` (320), `BENCH_QUALITY` (80), `BENCH_SPEED` (6), `BENCH_FILTER` (`lanczos` or `area`), `BENCH_PROFILE` (`assume-srgb`, `strict`, `rendered-icc`), `BENCH_PRECISION` (`f32`, or `reference` for the M1 `f64` executor), `BENCH_ENCODER_THREADS` (1; 0 means all cores), `BENCH_CHROMA` (`444` or `420`), `BENCH_KERNEL_LEVEL` (`best`, `scalar`, `neon`, `avx2`, `avx512`; a ceiling), `BENCH_AVIF_DECODER` (`default`, which is dav1d, or `dav1d`, `libaom`; applied to AVIF inputs only), `BENCH_MAX_INPUT_MB` (512). The harness writes `results.csv`, `throughput.csv`, `summary.md`, `environment.txt` and the raw hyperfine JSON into the output directory.
 
 ## Corpus caveats
 
 The synthetic corpus exists so that the harness runs anywhere. Plasma noise after a blur compresses far better than a photograph (the 12-megapixel JPEG is about 1 MB), so JPEG entropy decoding is cheaper than on real input, and AVIF encoding sees unusual content. Real-photo numbers must come from a corpus of photographs at 1, 12, 24 and 48 megapixels, including orientation, ICC-tagged, P3 and alpha cases, before any comparison is published. The committed `tests/fixtures/sample.jpg` is a correctness fixture, not a benchmark input.
 
-## 2026-11-05 — first dev-machine baseline (synthetic corpus)
+## 2026-11-05 — first dev-machine baseline (synthetic corpus; rav1e-only)
 
 **Machine:** Apple M1 Ultra, 20 logical cores, 64 GiB, macOS 27.0 (Darwin 27.0.0, arm64). rustc 1.100.0-nightly (2026-09-06), hyperfine 2.0.0. Crates: zune-jpeg 0.5.15, jxl-oxide 0.12.6, avif-decode 3.0.0, rav1d 1.1.0, ravif 0.13.0, rav1e 0.8.1, moxcms 0.9.1. Ferrisma at `6984255` plus the uncommitted package-0 changes. Settings: `--assume-srgb --quality=80 --speed=6`, Lanczos3, output width 1600, 5 timed runs after 1 warmup. Comparators were not run: neither Sharp nor libvips is installed on this machine.
 

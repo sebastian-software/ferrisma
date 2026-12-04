@@ -10,6 +10,12 @@
 # `samply record target/release/ferrisma ...` instead.
 # Release builds keep symbol names but no line tables, so inlined functions
 # are attributed to their caller.
+#
+# The run uses the engine's current defaults: AVIF output through the
+# workspace libavif/AOM writer, AVIF input through the dav1d port (pass
+# --avif-decoder=libaom as an extra argument for the AOM decoder port), JPEG
+# XL input through libjxl-rs. Profiles recorded before 2026-11-15 show rav1e
+# encoder symbols and are rav1e-only (docs/benchmarks/M2-baseline.md).
 set -euo pipefail
 
 input=${1:?usage: profile.sh INPUT WIDTH HEIGHT OUT_DIR [extra args]}
@@ -19,8 +25,8 @@ out=${4:?}
 shift 4
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-(cd "$repo" && cargo build --release --features cli >/dev/null)
-bin=$repo/target/release/ferrisma
+(cd "$repo" && cargo build --release --locked -p ferrisma --features cli --bin ferrisma >/dev/null)
+bin=${CARGO_TARGET_DIR:-$repo/target}/release/ferrisma
 mkdir -p "$out"
 args=("$input" "$out/profile-output.avif" "$width" "$height" --assume-srgb --avif-quality=80 --avif-speed=6 --avif-depth=10 --max-input-mb=512 "$@")
 
