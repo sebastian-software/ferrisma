@@ -1,6 +1,6 @@
 # M2 baseline harness and first numbers
 
-**Status:** work package 0 of [M2](../milestones/M2-performance-architecture.md), in progress. This page records how the baseline is measured and what was observed on one machine. Nothing here is a performance claim; the comparators in this harness are not quality-matched. The quality-matched Sharp comparison is in [M2-sharp-comparison.md](M2-sharp-comparison.md).
+**Status:** work package 0 of [M2](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md), in progress. This page records how the baseline is measured and what was observed on one machine. Nothing here is a performance claim; the comparators in this harness are not quality-matched. The quality-matched Sharp comparison is in [M2-sharp-comparison.md](M2-sharp-comparison.md).
 
 **rav1e-only baselines.** Every dated section below was measured in November 2026 before rav1e left the engine (2026-11-15): AVIF output was encoded with rav1e (through `ravif`, then Ferrisma's own `rav1e` sink), and the readers were the third-party crates of the time (the first section lists them). The encode stage, the end-to-end times, the throughput figures and the hotspot profile are rav1e-only; they stay as recorded and are not a baseline for today's scripts. `run-baseline.sh` and `profile.sh` now run the current defaults (the workspace libavif/AOM writer, the dav1d port for AVIF input since 2026-11-22, libjxl-rs for JPEG XL) and write them into `environment.txt`. No AOM-era baseline of this harness exists yet ([#277](https://github.com/sebastian-software/ferrisma/issues/277)).
 
@@ -128,7 +128,7 @@ Five images: two real photographs downscaled to 1600 wide (a 12 Mpx phone photo 
 | `rav1e` direct, 4:4:4 10-bit | same bytes as `ravif` at the same threads (validates the direct path) | — |
 | `rav1e` direct, 4:2:0 10-bit, 1 thread | **−0.5 % to −11.9 % bytes** at equal score, 1.3–1.4× faster on 1600-wide images | follow-up: direct `rav1e` sink |
 | `rav1e` direct, 4:2:0 8-bit | +1.0–10.8 % bytes against the anchor | rejected; 10-bit stays |
-| libavif-rs encoders (libaom port, SVT-AV1) | not measured yet; since `f3b2981` (2026-11-06) libavif-rs runs on macOS ARM64 and GNU Linux x86-64, but needs nightly, an `unsafe` C ABI and libvmaf, so only a standalone experiment can measure it | open, see the [codec capability audit](../research/2026-11-05-decode-scaling-and-encoder-capabilities.md) |
+| libavif-rs encoders (libaom port, SVT-AV1) | not measured yet; since `f3b2981` (2026-11-06) libavif-rs runs on macOS ARM64 and GNU Linux x86-64, but needs nightly, an `unsafe` C ABI and libvmaf, so only a standalone experiment can measure it | open, see the [codec capability audit](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/research/2026-11-05-decode-scaling-and-encoder-capabilities.md) |
 
 ### What the numbers say now
 

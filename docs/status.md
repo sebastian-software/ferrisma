@@ -1,9 +1,9 @@
 # Current project status
 
 **Reviewed: 2026-11-23** (`main` at `6205c45f`; before, 2026-11-16 at `abd11e6a` and 2026-11-14 at `5004f34e`). Ferrisma is an experimental image engine
-and codec workspace. M1 is implemented in part and under validation, not a
-release candidate. This page owns the current cross-component overview;
-the linked guides and evidence records own the details.
+and codec workspace. This page summarizes the components and how they fit
+together. The [release gates guide](release-gates.md) links the decisions and
+checks for publishing a candidate.
 
 **Distribution update, 2026-11-30.** The [0.1.0 Rust preview](https://crates.io/crates/ferrisma/0.1.0)
 ships the engine and CLI. The [npm package](https://www.npmjs.com/package/ferrisma)
@@ -97,7 +97,7 @@ Current behavior and boundaries:
   views. It is not a general high-bit-depth pipeline, and has no planar resize
   or HDR tone-mapping policy.
 
-See [architecture](architecture.md), [M1 evidence and gates](milestones/M1-evidence-and-gates.md),
+See [architecture](architecture.md), [release gates](release-gates.md),
 and [the color contract](design/color-management-contract.md) for the tested
 contracts and their limits.
 
@@ -238,8 +238,9 @@ covers the current decoder on one AArch64 machine, with addenda after the
 concurrent AC group decode and the render-pipeline changes. None is a
 universal speed claim.
 
-- Complete the independent image-quality, hardening, resource, and dependency
-  evidence in the [M1 gate register](milestones/M1-evidence-and-gates.md).
+- Follow the [release gates](release-gates.md) for codec equivalence, API
+  review, license bundles, and publication. The independent photo corpus is
+  tracked in [#61](https://github.com/sebastian-software/ferrisma/issues/61).
 - Adopt workspace codecs through real end-to-end cases under
   [ADR-0025](adr/0025-codec-selection-reference-conformance-and-image-scope.md),
   preserving rendered color, orientation, buffer ownership, and conformance.
