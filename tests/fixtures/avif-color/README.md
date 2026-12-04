@@ -68,3 +68,39 @@ written once with ravif 0.13.0 (`Encoder::new().with_quality(90.0)
 rav1e) left the repository. SHA-256
 `3fe9252e98d4091e698eb412167aa1b1dda7134fee7673bbb8152d9b57ac9461`. The pixels
 are synthetic.
+
+## CICP Display P3 and HLG (#211)
+
+Both files use the repository's synthetic, opaque 24 x 16 orientation
+pattern from `../orientation/jpeg-1.rgb`. `identity-display-p3.avif`
+stores those RGB8 codes losslessly with the identity matrix and no ICC.
+`cicp-hlg.avif` uses 10-bit YUV444 with BT.2020 primaries and the HLG
+transfer. Its test exercises transfer signaling and refusal.
+
+| File | `nclx` (primaries/transfer/matrix, full range) | SHA-256 |
+| --- | --- | --- |
+| `identity-display-p3.avif` | 12/13/0 | `8fea00de7ec5db1951f7a7fc1aeebb2e629e4619a6d43a1e6516d32fc2497a73` |
+| `cicp-hlg.avif` | 9/18/9 | `b61c1a0e23aeec5551c5972082d0fcb9b3b8f63fbe610da3840a9606651d0328` |
+
+Regenerate with ImageMagick 7.1.2-36 and libavif 1.4.2 (AOM 3.15.3)
+from the repository root:
+
+```sh
+out=$(mktemp -d)
+fixtures=tests/fixtures/avif-color
+source_rgb=tests/fixtures/orientation/jpeg-1.rgb
+magick -size 24x16 -depth 8 "rgb:$source_rgb" -strip "PNG24:$out/source.png"
+avifenc --codec aom --jobs 1 --speed 6 --depth 8 --yuv 444 --range full \
+  --ignore-icc --cicp 12/13/0 --lossless "$out/source.png" "$fixtures/identity-display-p3.avif"
+avifenc --codec aom --jobs 1 --speed 6 --depth 10 --yuv 444 --range full \
+  --ignore-icc --cicp 9/18/9 --qcolor 90 "$out/source.png" "$fixtures/cicp-hlg.avif"
+python3 -I "$fixtures/tools/colr.py" "$fixtures/identity-display-p3.avif" "$fixtures/cicp-hlg.avif"
+avifdec --codec aom --depth 8 "$fixtures/identity-display-p3.avif" "$out/p3.png"
+magick "$out/p3.png" -depth 8 "rgb:$out/p3.rgb"
+cmp "$source_rgb" "$out/p3.rgb"
+shasum -a 256 "$fixtures/identity-display-p3.avif" "$fixtures/cicp-hlg.avif"
+```
+
+The resize test compares the final sRGB rows through both AV1 backends with
+the independent linear-light oracle. The HDR refusal test runs PQ and HLG
+AVIF through all three input color policies.
