@@ -13,14 +13,14 @@
 //! `crate::threads`.
 //!
 //! `run_on_pool_exclusive` is a language-required addition for task bodies
-//! whose captured decoder or encoder owners are not thread-safe (`Rc`/`RefCell` sharing
+//! whose captured decoder owners are not thread-safe (`Rc`/`RefCell` sharing
 //! and exclusive borrows; see ADR 0003): the runner still chooses the init
 //! thread count, the threads and the task order, while one lock per call
 //! serializes the init and task bodies.
 //!
 //! `run_on_pool_shared` is the language-required representation of task
 //! bodies that run concurrently, as in the source (port ADR 0003, "Concurrent
-//! decoder tasks" and "Concurrent encoder tasks"): their state is split by the caller into a shared part,
+//! decoder tasks"): their state is split by the caller into a shared part,
 //! which every body reads at once and which the compiler checks to be `Sync`,
 //! and an exclusive part, which a body enters only inside a locked section.
 //!

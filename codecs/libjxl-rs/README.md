@@ -64,9 +64,9 @@ their own, narrower admission: the lossless Thunder round trip
 [`src/jxl/dec_frame.rs`](src/jxl/dec_frame.rs).
 
 `jxl_encoder_set_parallel_runner` connects the admitted schedules to the
-thread and resizable runners. Frame-heuristic tiles run concurrently. See
-[ADR 0003](docs/adr/0003-rust-representation.md#encoder-schedules-under-a-runner)
-for the remaining serialized schedules and the differential gate.
+thread and resizable runners. The runner schedules the tasks, and each
+schedule runs one task body at a time. [ADR 0003](docs/adr/0003-rust-representation.md#encoder-schedules-under-a-runner)
+describes the schedules and differential gate.
 
 Ordinary Rust builds have no external crate dependencies and do not compile or
 link C or C++; the original is built only as the test oracle. Tools, examples,

@@ -28,7 +28,6 @@ pub const COLOR_FACTOR_DIST: U32Enc = U32Enc::new(
     bits_offset(16, 258),
 );
 
-#[derive(Clone)]
 pub struct ColorCorrelation {
     dc_factors: [f32; 4],
     color_factor: u32,
@@ -171,31 +170,6 @@ impl ColorCorrelationMap {
             result.base.borrow_mut().base_correlation_b = 0.0;
         }
         result.base.borrow_mut().recompute_dc_factors();
-        Ok(result)
-    }
-    /// A map of this map's size with zeroed tile maps and a copy of its base
-    /// correlation, for a thread of the encoder's concurrent tile tasks
-    /// (port ADR 0003, "Concurrent encoder tasks").
-    pub(crate) fn working_copy_in(&self, memory_manager: MemoryManagerPtr) -> StatusOr<Self> {
-        let mut result = Self {
-            ytox_map: Plane::create_in(
-                self.ytox_map.xsize(),
-                self.ytox_map.ysize(),
-                0,
-                memory_manager,
-            )?,
-            ytob_map: Plane::create_in(
-                self.ytob_map.xsize(),
-                self.ytob_map.ysize(),
-                0,
-                memory_manager,
-            )?,
-            ..Self::default()
-        };
-        zero_fill_image(&mut result.ytox_map);
-        zero_fill_image(&mut result.ytob_map);
-        let base = self.base.borrow().clone();
-        *result.base.borrow_mut() = base;
         Ok(result)
     }
     pub fn base(&self) -> std::sync::RwLockReadGuard<'_, ColorCorrelation> {

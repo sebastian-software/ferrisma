@@ -15,43 +15,36 @@
 //! effect at kSquirrel and faster without `max_error_mode` (it optimizes only
 //! with a linear image at kKitten and slower); `max_error_mode` and the
 //! kKitten branch are admission results. The tile loop runs through
-//! RunOnPool: one thread and tiles in index order without a runner. Under a
-//! runner its tiles run concurrently on the runner's threads, each with its
-//! thread's own scratch memory and working copies of the images it writes
-//! ([`TileShared`]; port ADR 0003, "Concurrent encoder tasks").
+//! RunOnPool: one thread and tiles in index order without a runner; under a
+//! runner its tiles run one at a time on the runner's threads, in its order,
+//! with the per-thread scratch of AcStrategyHeuristics and CfLHeuristics
+//! sized by the runner's thread count and indexed by its thread ids (port
+//! ADR 0003, "Encoder schedules under a runner").
 //!
 //! Contraction: the front-end fmuladd sites of enc_heuristics.cc are in
 //! FindBestBlockEntropyModel's caller-independent code and the unported
 //! downsampling and AR units; this file's arithmetic (`0.39 / distance`,
 //! `0.79 / distance`, `1 / (q + 0.001)`, `distance * 0.62`) has none.
 
-use super::ac_strategy::AcStrategyImage;
-use super::base::data_parallel::{
-    ExclusiveSection, ThreadPool, run_on_pool_exclusive, run_on_pool_shared,
-};
+use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
 use super::base::override_option::apply_override;
 use super::base::rect::Rect;
-use super::base::status::{Status, StatusCode};
-use super::chroma_from_luma::{COLOR_TILE_DIM_IN_BLOCKS, ColorCorrelationMap};
+use super::base::status::Status;
 use super::common::SpeedTier;
-use super::enc_ac_strategy::{AcStrategyHeuristics, AcsConfigScalars, AcsPlanes};
+use super::enc_ac_strategy::{AcStrategyHeuristics, AcsPlanes};
 use super::enc_adaptive_quantization::{initial_quant_dc, initial_quant_field};
 use super::enc_cache::PassesEncoderState;
-use super::enc_chroma_from_luma::{CfLHeuristics, compute_tile, init_dc_storage};
+use super::enc_chroma_from_luma::CfLHeuristics;
 use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, FrameResult};
 use super::enc_gaborish::gaborish_inverse;
 use super::enc_heuristics::find_best_block_entropy_model;
-use super::enc_params::{CompressParams, ENC_TILE_DIM_IN_BLOCKS, MIN_BUTTERAUGLI_FOR_DOTS};
+use super::enc_params::{ENC_TILE_DIM_IN_BLOCKS, MIN_BUTTERAUGLI_FOR_DOTS};
 use super::enc_patch_dictionary::find_text_like_patches;
-use super::frame_dimensions::BLOCK_DIM;
 use super::frame_header::FrameHeader;
-use super::image::{Image3F, ImageF, ImageI, Plane, Sample};
+use super::image::{Image3F, ImageF, Plane};
 use super::image_ops::{fill_image, fill_plane};
-use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
 use super::quant_weights::DequantMatrices;
-use super::quantizer::Quantizer;
 use super::splines::Splines;
-use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// FindBestDequantMatrices: the default matrices. Custom matrices for
 /// `max_error_mode` and `disable_perceptual_optimizations` are outside the
@@ -93,256 +86,6 @@ fn find_best_patch_dictionary(
     // The bin packing, RoundtripPatchFrame and the reference-frame encode
     // are step 5.
     Err(EncodeFrameError::Admission(FrameAdmission::PatchDictionary))
-}
-
-// Concurrent tile tasks (port ADR 0003, "Concurrent encoder tasks").
-
-/// What every tile task reads at once: the inputs of the tile loop that no
-/// task writes, and the per-thread owners.
-struct TileShared<'a> {
-    memory_manager: MemoryManagerPtr,
-    opsin: &'a Image3F,
-    rect: Rect,
-    xsize_blocks: usize,
-    ysize_blocks: usize,
-    /// The three CompressParams fields the tile bodies read. The parameters
-    /// themselves cannot be shared between threads (their CMS interface
-    /// holds raw pointers), so each task builds its own from these.
-    speed_tier: SpeedTier,
-    decoding_speed_tier: usize,
-    butteraugli_distance: f32,
-    acs_config: AcsConfigScalars,
-    mask: &'a ImageF,
-    mask1x1: &'a ImageF,
-    matrices: &'a DequantMatrices,
-    quantizer: &'a Quantizer,
-    /// One slot per runner thread, made by the init function; a thread id
-    /// locks only its own slot, so the locks are uncontended.
-    threads: OnceLock<Vec<Mutex<TileThread>>>,
-}
-
-/// The images of the frame that the tile tasks write, each task its own
-/// tile: entered only in exclusive sections.
-struct TileOutputs<'a> {
-    ac_strategy: &'a mut AcStrategyImage,
-    cmap: &'a mut ColorCorrelationMap,
-    quant_field: &'a mut ImageF,
-    raw_quant_field: &'a mut ImageI,
-}
-
-/// One runner thread's owners: the scratch memory of
-/// AcStrategyHeuristics::PrepareForThreads and CfLHeuristics::PrepareForThreads
-/// (the source's `mem + thread * mem_per_thread`), CfLHeuristics' write-only
-/// DC storage, and working copies of the frame's images in which a task
-/// reads and writes its tile at the frame's coordinates.
-struct TileThread {
-    acs_memory: AlignedMemory,
-    acs_quantized: AlignedMemory,
-    cfl_scratch: AlignedMemory,
-    cfl_dc_values: ImageF,
-    ac_strategy: AcStrategyImage,
-    cmap: ColorCorrelationMap,
-    quant_field: ImageF,
-    raw_quant_field: ImageI,
-}
-
-impl TileThread {
-    fn create(shared: &TileShared<'_>, outputs: &TileOutputs<'_>) -> Result<Self, StatusCode> {
-        let memory_manager = shared.memory_manager;
-        let (floats, words) = AcStrategyHeuristics::thread_memory_sizes();
-        let acs_memory = AlignedMemory::create(memory_manager, floats * size_of::<f32>(), 0)?;
-        let acs_quantized = AlignedMemory::create(memory_manager, words * size_of::<u32>(), 0)?;
-        let cfl_scratch = AlignedMemory::create(
-            memory_manager,
-            CfLHeuristics::items_per_thread() * size_of::<f32>(),
-            0,
-        )?;
-        let mut cfl_dc_values = ImageF::default();
-        init_dc_storage(
-            memory_manager,
-            (shared.rect.xsize() / BLOCK_DIM) * (shared.rect.ysize() / BLOCK_DIM),
-            &mut cfl_dc_values,
-        )?;
-        Ok(Self {
-            acs_memory,
-            acs_quantized,
-            cfl_scratch,
-            cfl_dc_values,
-            ac_strategy: AcStrategyImage::create_in(
-                memory_manager,
-                outputs.ac_strategy.xsize(),
-                outputs.ac_strategy.ysize(),
-            )?,
-            cmap: outputs.cmap.working_copy_in(memory_manager)?,
-            quant_field: Plane::create_in(
-                outputs.quant_field.xsize(),
-                outputs.quant_field.ysize(),
-                0,
-                memory_manager,
-            )?,
-            raw_quant_field: Plane::create_in(
-                outputs.raw_quant_field.xsize(),
-                outputs.raw_quant_field.ysize(),
-                0,
-                memory_manager,
-            )?,
-        })
-    }
-}
-
-/// Copies `rect` of `from` into the same rect of `to`.
-fn copy_plane_rect<T: Sample>(from: &Plane<T>, to: &mut Plane<T>, rect: Rect) {
-    for y in rect.y0()..rect.y0() + rect.ysize() {
-        to.row_mut(y)[rect.x0()..rect.x0() + rect.xsize()]
-            .copy_from_slice(&from.row(y)[rect.x0()..rect.x0() + rect.xsize()]);
-    }
-}
-
-/// The color tiles of a block rect that starts at a tile boundary.
-fn color_tile_rect(r: Rect) -> Rect {
-    Rect::new(
-        r.x0() / COLOR_TILE_DIM_IN_BLOCKS,
-        r.y0() / COLOR_TILE_DIM_IN_BLOCKS,
-        r.xsize().div_ceil(COLOR_TILE_DIM_IN_BLOCKS),
-        r.ysize().div_ceil(COLOR_TILE_DIM_IN_BLOCKS),
-    )
-}
-
-impl TileShared<'_> {
-    /// PrepareForThreads of both heuristics for the concurrent tasks: each
-    /// thread gets its own allocations instead of a part of one.
-    fn prepare(&self, outputs: &mut TileOutputs<'_>, num_threads: usize) -> Status {
-        let mut threads = Vec::with_capacity(num_threads);
-        for _ in 0..num_threads {
-            threads.push(Mutex::new(TileThread::create(self, outputs)?));
-        }
-        self.threads
-            .set(threads)
-            .map_err(|_| StatusCode::GenericError)
-    }
-
-    /// One tile of LossyFrameHeuristics' process_tile, with the source's
-    /// steps in the source's order. The task takes its tile of the frame's
-    /// images into its thread's working copies in a first exclusive section,
-    /// runs every step on them outside the sections, and returns the tile in
-    /// a last one. Tiles are disjoint, so the frame's images do not depend on
-    /// the order of the sections; a step that read another tile of an image
-    /// that the tasks write would read the working copy's stale samples and
-    /// change the output with the runner, which the runner gate compares.
-    fn process_tile(
-        &self,
-        outputs: &ExclusiveSection<'_, TileOutputs<'_>>,
-        tid: u32,
-        thread: usize,
-    ) -> Status {
-        let threads = self.threads.get().ok_or(StatusCode::GenericError)?;
-        let mut owner = threads[thread]
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let owner = &mut *owner;
-        let tid = tid as usize;
-        let n_enc_tiles = self.xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
-        let tx = tid % n_enc_tiles;
-        let ty = tid / n_enc_tiles;
-        let by0 = ty * ENC_TILE_DIM_IN_BLOCKS;
-        let by1 = ((ty + 1) * ENC_TILE_DIM_IN_BLOCKS).min(self.ysize_blocks);
-        let bx0 = tx * ENC_TILE_DIM_IN_BLOCKS;
-        let bx1 = ((tx + 1) * ENC_TILE_DIM_IN_BLOCKS).min(self.xsize_blocks);
-        let r = Rect::new(bx0, by0, bx1 - bx0, by1 - by0);
-        let color_tiles = color_tile_rect(r);
-        outputs.with(|frame| {
-            owner.ac_strategy.copy_rect_from(frame.ac_strategy, r);
-            copy_plane_rect(&frame.cmap.ytox_map, &mut owner.cmap.ytox_map, color_tiles);
-            copy_plane_rect(&frame.cmap.ytob_map, &mut owner.cmap.ytob_map, color_tiles);
-            copy_plane_rect(frame.quant_field, &mut owner.quant_field, r);
-            copy_plane_rect(frame.raw_quant_field, &mut owner.raw_quant_field, r);
-        });
-        // The task's own parameters; see `TileShared`.
-        let cparams = CompressParams {
-            speed_tier: self.speed_tier,
-            decoding_speed_tier: self.decoding_speed_tier,
-            butteraugli_distance: self.butteraugli_distance,
-            ..CompressParams::default()
-        };
-
-        // For speeds up to Wombat, we only compute the color correlation map
-        // once we know the transform type and the quantization map.
-        if cparams.speed_tier <= SpeedTier::Squirrel {
-            compute_tile(
-                self.opsin,
-                self.rect,
-                self.matrices,
-                None,
-                None,
-                None,
-                r,
-                false,
-                true,
-                &mut owner.cmap.ytox_map,
-                &mut owner.cmap.ytob_map,
-                &mut owner.cfl_dc_values,
-                owner.cfl_scratch.f32s_mut(),
-            )?;
-        }
-
-        // Choose block sizes.
-        let planes = AcsPlanes {
-            src: self.opsin,
-            rect_in: self.rect,
-            quant_field: &owner.quant_field,
-            mask: self.mask,
-            mask1x1: self.mask1x1,
-            dequant: self.matrices,
-        };
-        AcStrategyHeuristics::process_rect_with(
-            &cparams,
-            &self.acs_config,
-            r,
-            &owner.cmap,
-            &mut owner.ac_strategy,
-            owner.acs_memory.f32s_mut(),
-            owner.acs_quantized.u32s_mut(),
-            &planes,
-        )?;
-
-        // Always set the initial quant field, so we can compute the CfL map
-        // with more accuracy.
-        super::enc_adaptive_quantization::adjust_quant_field(
-            &owner.ac_strategy,
-            r,
-            cparams.butteraugli_distance,
-            &mut owner.quant_field,
-        )?;
-        self.quantizer
-            .set_quant_field_rect(&owner.quant_field, r, &mut owner.raw_quant_field);
-
-        // Compute a non-default CfL map if we are at Hare speed, or slower.
-        if cparams.speed_tier <= SpeedTier::Hare {
-            compute_tile(
-                self.opsin,
-                self.rect,
-                self.matrices,
-                Some(&owner.ac_strategy),
-                Some(&owner.raw_quant_field),
-                Some(self.quantizer),
-                r,
-                cparams.speed_tier >= SpeedTier::Wombat,
-                false,
-                &mut owner.cmap.ytox_map,
-                &mut owner.cmap.ytob_map,
-                &mut owner.cfl_dc_values,
-                owner.cfl_scratch.f32s_mut(),
-            )?;
-        }
-        outputs.with(|frame| {
-            frame.ac_strategy.copy_rect_from(&owner.ac_strategy, r);
-            copy_plane_rect(&owner.cmap.ytox_map, &mut frame.cmap.ytox_map, color_tiles);
-            copy_plane_rect(&owner.cmap.ytob_map, &mut frame.cmap.ytob_map, color_tiles);
-            copy_plane_rect(&owner.quant_field, frame.quant_field, r);
-            copy_plane_rect(&owner.raw_quant_field, frame.raw_quant_field, r);
-        });
-        Ok(())
-    }
 }
 
 /// LossyFrameHeuristics.
@@ -553,54 +296,7 @@ pub fn lossy_frame_heuristics(
         }
         Ok(())
     };
-    if pool.is_some_and(|pool| pool.runner().is_some()) {
-        // Under a runner the tiles run concurrently (port ADR 0003,
-        // "Concurrent encoder tasks"): the frame's images that the tasks
-        // write are the exclusive part, everything else is shared.
-        let frame = &mut enc_state.shared;
-        let tiles = TileShared {
-            memory_manager,
-            opsin,
-            rect,
-            xsize_blocks: frame_dim.xsize_blocks,
-            ysize_blocks: frame_dim.ysize_blocks,
-            speed_tier: cparams.speed_tier,
-            decoding_speed_tier: cparams.decoding_speed_tier,
-            butteraugli_distance: cparams.butteraugli_distance,
-            acs_config: acs_heuristics.config,
-            mask: &initial_quant_masking,
-            mask1x1: &enc_state.initial_quant_masking1x1,
-            matrices: &frame.matrices,
-            quantizer: &frame.quantizer,
-            threads: OnceLock::new(),
-        };
-        let mut outputs = TileOutputs {
-            ac_strategy: &mut frame.ac_strategy,
-            cmap: &mut frame.cmap,
-            quant_field: &mut initial_quant_field_image,
-            raw_quant_field: &mut frame.raw_quant_field,
-        };
-        // SAFETY: The exclusive part borrows four images of this frame, which
-        // hold no thread-affine value and which nothing else uses until the
-        // call returns; the tasks move nothing out of it (they copy samples
-        // in exclusive sections).
-        unsafe {
-            run_on_pool_shared(
-                pool,
-                0,
-                num_tiles as u32,
-                &tiles,
-                &mut outputs,
-                |tiles: &TileShared<'_>, outputs: &mut TileOutputs<'_>, num_threads: usize| {
-                    tiles.prepare(outputs, num_threads)
-                },
-                |tiles: &TileShared<'_>,
-                 outputs: &ExclusiveSection<'_, TileOutputs<'_>>,
-                 tid: u32,
-                 thread: usize| tiles.process_tile(outputs, tid, thread),
-            )
-        }?;
-    } else {
+    {
         let mut state: State<'_, '_, '_, '_> = (
             &mut acs_heuristics,
             &mut cfl_heuristics,

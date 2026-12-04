@@ -2522,12 +2522,11 @@ schedule that the admitted profiles reach, at the source's parameter position.
 
 A schedule's task bodies borrow the frame's owners exclusively, as the
 straightforward translation of the source's `enc_state` and
-`ModularFrameEncoder` pointers, so every site except the one in the next
-section runs through `run_on_pool_exclusive`: the runner chooses the init
-thread count, the threads, the task order and the thread ids, and one lock per
-call runs one body at a time. What that shows, and what the runner gate
-(below) compares, is that no task depends on its order, its thread or its
-thread id; it gives no speedup.
+`ModularFrameEncoder` pointers. Each site uses `run_on_pool_exclusive`.
+The runner supplies the thread count, worker IDs, and task order. One lock
+per call lets one task body run at a time. The differential gate verifies
+that these scheduling choices preserve the observations of the serial
+encoder.
 
 | Site (source) | Tasks | Per thread, sized by the init function | Translation |
 | --- | --- | --- | --- |
@@ -2536,7 +2535,7 @@ thread id; it gives no speedup.
 | AdaptiveQuantizationMap (`enc_adaptive_quantization.cc`) | tiles | `pre_erosion[thread]` | exclusive (as above) |
 | GaborishInverse, Symmetric5, the slow convolutions | rows | none | exclusive (as above) |
 | FindTextLikePatches, IsScreenshotLike (`enc_patch_dictionary.cc`) | rows | none; the seed count is the source's atomic (`AtomicU32`, one `fetch_add` per row) | exclusive |
-| LossyFrameHeuristics, process_tile (`enc_heuristics.cc`) | tiles | AcStrategyHeuristics and CfLHeuristics scratch (PrepareForThreads) | concurrent under a runner (next section); exclusive form without one |
+| LossyFrameHeuristics, process_tile (`enc_heuristics.cc`) | tiles | AcStrategyHeuristics and CfLHeuristics scratch (PrepareForThreads) | exclusive |
 | InitializePassesEncoder, ComputeCoefficients (`enc_cache.cc`) | groups | none (the body allocates its scratch) | exclusive |
 | InitializePassesEncoder, AddVarDCTDC; ComputeACMetadata (`enc_cache.cc`) | DC groups | none | exclusive |
 | AdaptiveDCSmoothing (`compressed_dc.cc`) | rows | none | exclusive (the decoder's translation) |
@@ -2575,76 +2574,6 @@ other state field and all encoded bytes against the serial observation.
 `tests/encoder_runners.rs` compares the port
 with and without a runner without the oracle. The admitted frame profiles (ADR
 0001) no longer say "serial".
-
-### Concurrent encoder tasks
-
-Added 2026-12-03 (owner decision of that day: safe split views, no new
-`unsafe`). The tile tasks of LossyFrameHeuristics, which hold the AC strategy
-search and both chroma-from-luma passes, run concurrently under a runner,
-through `run_on_pool_shared` as the decoder's group tasks do
-(`enc_heuristics_lossy.rs`, `TileShared`). Per structure:
-
-- *Read-only state* (the shared part, `Sync` by the compiler's check): the
-  opsin image and its rect, the masking fields, the dequantization matrices,
-  the quantizer, the AC strategy configuration that Init computed, and three
-  parameter values. CompressParams itself is not `Sync` (its CMS interface
-  holds raw pointers), so each task builds parameters of its own from the
-  speed tier, the decoding speed tier and the distance, which are the fields
-  the tile bodies read (`AcStrategyHeuristics::process_rect_with` says so).
-- *Per-thread owners* (`TileThread`, one slot per thread id behind an
-  uncontended lock, made by the init function): the scratch memory of both
-  PrepareForThreads functions, as one allocation per thread instead of a
-  part of one allocation for all threads; CfLHeuristics' DC storage, which
-  the tile bodies only write; and working copies of the four images that the
-  tasks write (the AC strategy, the color correlation maps, the initial quant
-  field and the raw quant field) at the frame's size.
-- *Disjoint writes to the frame's images* (the exclusive part): a task copies
-  its tile of the four images into its thread's working copies in a first
-  exclusive section, runs the source's steps in the source's order on the
-  working copies at the frame's coordinates, and copies its tile back in a
-  last section. Tiles are disjoint (an encoder tile is 64 blocks, a multiple
-  of the color tile), so the frame's images do not depend on the order of the
-  sections. A body that read another tile of one of these images would read
-  the working copy's stale samples: that is a different output with the
-  runner, which the gate compares, and never a data race.
-
-Without a runner, and with a null runner, the tile loop keeps the exclusive
-form with the source's allocations in the source's order. Under a runner the
-allocations are those of the list above; the memory manager is called from
-the init function only.
-
-**Still serialized, and what is missing.**
-
-- *ComputeCoefficients* (the final transform and quantization, the other
-  large share of an effort 7 encode): `compute_coefficients` and its helpers
-  in `enc_group.rs` and `enc_group_simd.rs` take `&mut PassesEncoderState`.
-  A task writes its group's row of every pass's coefficient image, its
-  block rect of the DC image and its block rect of the raw quant field, and
-  reads the strategy, the correlation maps, the quantizer, the matrices, two
-  multipliers and the progressive splitter. Running it concurrently needs
-  those functions to take that narrowed state instead of the encoder state:
-  the group's coefficient rows from `AcImage::split_group_rows` (each task
-  owns its rows), and the DC image and the raw quant field as per-thread
-  working copies with a commit of the group's rect, as the tile tasks do.
-  The private-copy form alone does not work here, because a private encoder
-  state would need a coefficient image of the frame's size per thread.
-- *TokenizeAllCoefficients and EncodeGroups*: each task writes its group's
-  tokens or its group's section writer; a split of `passes[i].ac_tokens` and
-  of the section writers by group would make them concurrent. EncodeGroups
-  also calls `ModularFrameEncoder::encode_stream(&mut self)`, which needs a
-  per-stream split of the frame encoder.
-- *The modular schedules* (ChooseParams, LearnTrees, ComputeTokens): the
-  bodies take the whole `ModularFrameEncoder`; they need per-stream views of
-  its images, options, headers and tokens.
-- *ReconstructImage*: the simple form is the decoder's own split
-  (`run_ac_groups`), which the roundtrip does not use yet.
-- *The row loops* (ToXYB, the convolutions, DC smoothing, float2int,
-  ConvertFromExternal): a view that splits a plane into disjoint rows, as
-  noted for the decoder's row loops.
-
-No performance figure is recorded here: a runner's effect on encode time is
-measured on a quiet host and recorded with the engine's adoption of the
-runner.
 
 ### Decoder memory-manager propagation
 

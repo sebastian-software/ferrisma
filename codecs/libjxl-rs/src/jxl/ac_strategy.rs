@@ -85,16 +85,6 @@ impl AcStrategyImage {
             rect,
         );
     }
-    /// Copies `rect` of `other`'s raw strategy bytes into the same rect of
-    /// this image: how the encoder's concurrent tile tasks take their tile
-    /// from the frame's image and return it (port ADR 0003, "Concurrent
-    /// encoder tasks").
-    pub(crate) fn copy_rect_from(&mut self, other: &Self, rect: Rect) {
-        for y in rect.y0()..rect.y0() + rect.ysize() {
-            self.layers.row_mut(y)[rect.x0()..rect.x0() + rect.xsize()]
-                .copy_from_slice(&other.layers.row(y)[rect.x0()..rect.x0() + rect.xsize()]);
-        }
-    }
     pub fn fill_dct8_full(&mut self) {
         self.fill_dct8(Rect::new(0, 0, self.layers.xsize(), self.layers.ysize()));
     }
