@@ -280,11 +280,14 @@ output was most recently built with optional features.
 
 ## Standalone AOM crate
 
-`crates/aom` translates the portable libaom 3.15.2 archive (166 C units, built
-without VMAF tuning, ADR 0057). The reference boundary, the original test
-inventories, and the consumer bridge are described in the docstrings of
-`tools/build_aom.py` and `tools/build_aom_consumers.py`; the acceptance policy is
-ADR 0048. The reference commands:
+`crates/aom` contains the owned Rust translation of portable libaom 3.15.2
+(166 C units, built without VMAF tuning, ADR 0057). [ADR 0063](docs/adr/0063-translate-libaom-once-into-one-owned-source.md)
+records the one-tree freeze and its reproduction tools. `tools/transpile_aom.py`
+reproduces the former per-profile trees from a checkout before that freeze.
+The docstrings of `tools/build_aom.py` and `tools/build_aom_consumers.py`
+describe the reference boundary, original test inventories, and consumer
+bridge. ADR 0048 sets the acceptance policy. Build and verify the reference
+with the following commands.
 
 ```sh
 python3 tools/import_aom.py --fetch
@@ -293,8 +296,7 @@ python3 tools/generate_licenses.py --check
 python3 tools/build_aom.py --debug
 python3 tools/build_aom.py
 python3 tools/fetch_aom_test_data.py
-python3 tools/transpile_aom.py
-python3 tools/transpile_aom.py --release
+python3 tools/check_translation.py
 python3 tools/build_aom_consumers.py --debug
 python3 tools/build_aom_consumers.py
 python3 tools/check_aom_linkage.py --debug
