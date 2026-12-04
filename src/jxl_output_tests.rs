@@ -13,7 +13,6 @@ use crate::jxl_sink::{
     lossy_codec_reservation_bytes_for_frame,
 };
 use crate::memory::MemoryBudget;
-use crate::pipeline::Threads;
 use crate::pipeline::{AvifOptions, JpegXlLossless, JpegXlLossy, OutputGeometry, OutputSettings};
 use crate::pipeline::{ChromaSubsampling, JpegXlOptions, ProcessingErrorKind, TransformOptions};
 
@@ -67,23 +66,12 @@ fn encode(
 fn rejects_requests_outside_the_admitted_profile_before_allocating() {
     let budget = MemoryBudget::new(1 << 20);
     let size = Size::new(8, 8).unwrap();
-    for (changed, expected) in [
-        (
-            options(8, 8).with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
-                JpegXlLossless::default().with_effort(7),
-            ))),
-            "effort",
-        ),
-        (
-            options(8, 8)
-                .with_encoder_threads(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())),
-            "serial",
-        ),
-    ] {
-        let error = JxlSink::new(size, &changed, &budget).err().unwrap();
-        assert!(matches!(error, Error::UnsupportedEncoderProfile(_)));
-        assert!(error.to_string().contains(expected), "{error}");
-    }
+    let changed = options(8, 8).with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+        JpegXlLossless::default().with_effort(7),
+    )));
+    let error = JxlSink::new(size, &changed, &budget).err().unwrap();
+    assert!(matches!(error, Error::UnsupportedEncoderProfile(_)));
+    assert!(error.to_string().contains("effort"), "{error}");
     // Another output's settings never reach this sink; it refuses them.
     let chroma = options(8, 8).with_output(OutputSettings::Avif(
         AvifOptions::default().with_chroma(ChromaSubsampling::Yuv420),
@@ -600,17 +588,12 @@ fn lossless_output_equals_the_original_cjxl_bytes() {
 fn facade_rejects_unadmitted_settings_before_decoding() {
     // Invalid compressed input proves the check precedes opening a decoder.
     let garbage = b"not an image";
-    for options in [
-        options(8, 8).with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
-            JpegXlLossless::default().with_effort(3),
-        ))),
-        options(8, 8).with_encoder_threads(Threads::Automatic),
-    ] {
-        let error =
-            crate::pipeline::transcode(garbage, crate::pipeline::ImageFormat::JpegXl, &options)
-                .unwrap_err();
-        assert_eq!(error.kind(), ProcessingErrorKind::InvalidOptions, "{error}");
-    }
+    let options = options(8, 8).with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+        JpegXlLossless::default().with_effort(3),
+    )));
+    let error = crate::pipeline::transcode(garbage, crate::pipeline::ImageFormat::JpegXl, &options)
+        .unwrap_err();
+    assert_eq!(error.kind(), ProcessingErrorKind::InvalidOptions, "{error}");
 }
 
 /// Cross-checks with jxl-oxide, an independent decoder that is a test-only

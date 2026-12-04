@@ -17,7 +17,8 @@
 //!   `ferrisma-jxl-encoder` bridge: `VarDCT` in XYB at effort 7, distance
 //!   0.05 to below 3.0, patches off, 8-bit RGB with enum sRGB and, when any
 //!   alpha sample is below 255, one straight 8-bit alpha channel coded
-//!   losslessly; one frame, raw codestream, serial. The result equals
+//!   losslessly; one frame, raw codestream, with optional parallel tile
+//!   analysis. The result equals
 //!   `cjxl --patches=0 -e 7 -d <distance> -x color_space=RGB_D65_SRG_Rel_SRG`
 //!   on the finished rows (byte-identical with pinned libjxl in the port's
 //!   own oracle tests; the color hint selects the relative rendering intent
@@ -45,7 +46,7 @@ use crate::output_depth::OutputRow;
 fn sample_bytes(depth: u8) -> usize {
     if depth > 8 { 2 } else { 1 }
 }
-use crate::pipeline::{JpegXlOptions, OutputFormat, OutputSettings, Threads, TransformOptions};
+use crate::pipeline::{JpegXlOptions, OutputFormat, OutputSettings, TransformOptions};
 
 /// Level 5 dimension and area limits (ISO/IEC 18181-2, Annex A). The raw
 /// codestream carries no `jxll` level box, so admitted images must also fit
@@ -470,6 +471,7 @@ pub(crate) struct JxlSink {
     budget: MemoryBudget,
     has_alpha: bool,
     mode: Mode,
+    encoder_threads: usize,
     max_output_bytes: usize,
 }
 
@@ -478,12 +480,6 @@ impl JxlSink {
     /// the facade calls this before it opens the input.
     pub(crate) fn validate(options: &TransformOptions) -> Result<(), Error> {
         Self::mode(options)?;
-        // The port has no parallel runner (encoder step 13); it is serial.
-        if options.encoder_threads() != Threads::ONE {
-            return Err(Error::UnsupportedEncoderProfile(
-                "the workspace encoder is serial; set encoder_threads to 1",
-            ));
-        }
         if options.max_output_bytes() == 0 {
             return Err(Error::InvalidEncodeOptions);
         }
@@ -580,8 +576,15 @@ impl JxlSink {
             budget: budget.clone(),
             has_alpha: false,
             mode,
+            encoder_threads: 1,
             max_output_bytes: options.max_output_bytes(),
         })
+    }
+
+    /// Apply the thread ceiling already resolved by the facade.
+    pub(crate) fn with_encoder_threads(mut self, threads: usize) -> Self {
+        self.encoder_threads = threads;
+        self
     }
 
     /// One 8-bit row (the contract of the 8-bit tests).
@@ -659,7 +662,12 @@ impl JxlSink {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<EncodedImage, Error> {
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> Result<EncodedImage, Error> {
+        self.finish_with_threads().map(|(image, _)| image)
+    }
+
+    pub(crate) fn finish_with_threads(mut self) -> Result<(EncodedImage, usize), Error> {
         if self.next_y != self.height {
             return Err(Error::IncompleteOutput);
         }
@@ -673,7 +681,7 @@ impl JxlSink {
         }
         let samples = pixels * channels;
         match self.mode {
-            Mode::Lossless => self.finish_lossless(samples),
+            Mode::Lossless => self.finish_lossless(samples).map(|image| (image, 1)),
             Mode::Lossy { distance } => self.finish_lossy(samples, distance),
         }
     }
@@ -725,7 +733,11 @@ impl JxlSink {
         ))
     }
 
-    fn finish_lossy(&self, samples: usize, distance: f32) -> Result<EncodedImage, Error> {
+    fn finish_lossy(&self, samples: usize, distance: f32) -> Result<(EncodedImage, usize), Error> {
+        let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
+        let parallel_bytes = image
+            .estimated_parallel_lossy_bytes(self.encoder_threads)
+            .ok_or(Error::GeometryOverflow)?;
         let codec_bytes = lossy_codec_reservation_bytes_for_frame(
             self.width,
             self.height,
@@ -733,45 +745,56 @@ impl JxlSink {
             self.depth,
             self.frame.allocated_bytes(),
         )?;
-        let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
-        let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
+        let _codec_frames: ExternalReservation = self.budget.reserve_external(
+            codec_bytes
+                .checked_add(parallel_bytes)
+                .ok_or(Error::GeometryOverflow)?,
+        )?;
         let mut bytes = Vec::new();
-        // Patches off, always: see the module documentation.
-        let frame_options = bridge::FrameOptions::with_distance(distance).with_patches(false);
-        let result = match &self.frame {
-            FrameBuffer::U8(frame) => bridge::encode(
-                image,
-                frame_options,
-                &frame.as_slice()[..samples],
-                &mut bytes,
-                self.max_output_bytes,
+        let threads = self
+            .encode_lossy(image, samples, distance, &mut bytes)
+            .map_err(|error| match error {
+                // Not reachable for the admitted request (patches off, 8-to-16-bit
+                // straight alpha, enum sRGB); kept typed, never a fallback.
+                bridge::Error::NotAdmitted(_) => Error::UnsupportedEncoderProfile(
+                    "the workspace encoder does not admit this lossy request",
+                ),
+                bridge::Error::OutputLimit { limit } => Error::OutputLimitExceeded {
+                    needed: limit.saturating_add(1),
+                    limit,
+                },
+                bridge::Error::OutOfMemory => Error::AllocationFailed,
+                bridge::Error::ThreadSpawn => Error::ThreadSpawnFailed,
+                _ => Error::EncodeFailed,
+            })?;
+        Ok((
+            EncodedImage::new(
+                OutputFormat::JpegXl,
+                bytes,
+                self.frame.allocated_bytes() + codec_bytes,
+                true,
             ),
-            FrameBuffer::U16(frame) => bridge::encode_u16(
-                image,
-                frame_options,
-                &frame.as_slice()[..samples],
-                &mut bytes,
-                self.max_output_bytes,
-            ),
-        };
-        result.map_err(|error| match error {
-            // Not reachable for the admitted request (patches off, 8-to-16-bit
-            // straight alpha, enum sRGB); kept typed, never a fallback.
-            bridge::Error::NotAdmitted(_) => Error::UnsupportedEncoderProfile(
-                "the workspace encoder does not admit this lossy request",
-            ),
-            bridge::Error::OutputLimit { limit } => Error::OutputLimitExceeded {
-                needed: limit.saturating_add(1),
-                limit,
-            },
-            bridge::Error::OutOfMemory => Error::AllocationFailed,
-            _ => Error::EncodeFailed,
-        })?;
-        Ok(EncodedImage::new(
-            OutputFormat::JpegXl,
-            bytes,
-            self.frame.allocated_bytes() + codec_bytes,
-            true,
+            threads,
         ))
+    }
+
+    fn encode_lossy(
+        &self,
+        image: bridge::ImageInfo,
+        samples: usize,
+        distance: f32,
+        bytes: &mut Vec<u8>,
+    ) -> Result<usize, bridge::Error> {
+        let mut encoder = bridge::Encoder::new_lossy_with_threads(image, self.encoder_threads)?;
+        // Patches off, always: see the module documentation.
+        encoder
+            .set_frame_options(bridge::FrameOptions::with_distance(distance).with_patches(false))?;
+        match &self.frame {
+            FrameBuffer::U8(frame) => encoder.add_frame(&frame.as_slice()[..samples])?,
+            FrameBuffer::U16(frame) => encoder.add_frame_u16(&frame.as_slice()[..samples])?,
+        }
+        encoder.close_input();
+        encoder.process_output_into(bytes, self.max_output_bytes)?;
+        Ok(encoder.encoder_threads())
     }
 }

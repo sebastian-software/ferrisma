@@ -170,6 +170,11 @@ independent fixtures. See [ADR-0019](adr/0019-source-side-orientation.md),
 
 [ADR-0022](adr/0022-parallel-row-pipeline-and-engine.md): with `transform_threads > 1` the f32 executor runs a row pipeline (except on the 1:1 sRGB identity pass-through, which streams rows directly on the decoder callback thread and reports `transform_threads = 1` while preserving the decoder and orientation thread allowance). The thread that drives the decoder copies each needed source row and submits it to workers, which linearize it and run the horizontal kernel; output rows whose horizontal inputs all exist are submitted for the vertical pass and quantization; a reorder buffer hands finished rows to the sink in order. A bounded job queue applies backpressure to the decoder, horizontal rows are released by the same rule as the sequential ring, and every buffer is charged to the shared budget. The output is byte-identical to the sequential path. `Engine::transcode_batch` schedules whole images across scoped workers instead, each with one transform and one encoder thread.
 
+The built-in JPEG XL writer uses `encoder_threads` as a ceiling for concurrent
+lossy tile analysis ([ADR-0039](adr/0039-jpeg-xl-output-through-the-workspace-encoder.md)).
+Lossless encoding and single-tile lossy images use one thread. The engine
+reserves codec scratch for the active worker limit before encoding.
+
 Worker creation is fallible for batch, row, and orientation-gather execution.
 Partial startup closes its queue or start gate before scoped workers are
 joined, and returns `ResourceExhausted`. Batch workers do not start images until

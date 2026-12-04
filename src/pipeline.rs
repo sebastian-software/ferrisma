@@ -1015,9 +1015,10 @@ impl TransformOptions {
         ///   same for every count, and [`ProcessingReport::encoder_threads`]
         ///   says 2. (Until 2026-12-03 WebP output required
         ///   [`Threads::ONE`].)
-        /// - JPEG XL: the encoder is serial and requires [`Threads::ONE`];
-        ///   another count is refused with
-        ///   [`ProcessingErrorKind::InvalidOptions`] before decoding.
+        /// - JPEG XL: the encoder can analyze lossy tiles concurrently, up
+        ///   to the number of tiles available in one frame or streaming DC
+        ///   group. Lossless output and single-tile images use one thread.
+        ///   The thread count does not affect the encoded bytes.
         encoder_threads, with_encoder_threads: Threads
     );
     setting!(
@@ -1252,10 +1253,9 @@ pub struct ProcessingReport {
     pub kernel_level: KernelLevel,
     /// Why `kernel_level` was selected.
     pub kernel_level_reason: KernelLevelReason,
-    /// The most threads the encoder was allowed to run: the resolved
-    /// [`TransformOptions::encoder_threads`], and for the built-in WebP
-    /// encoder at most 2, libwebp's limit. An encoder can run fewer when
-    /// the image gives it nothing to split.
+    /// Encoder thread ceiling from [`TransformOptions::encoder_threads`],
+    /// limited to two for built-in WebP. Built-in JPEG XL reports the
+    /// number of runner workers started, or one for caller-thread encoding.
     pub encoder_threads: usize,
     /// Transform pipeline threads actually used; 1 for the sequential path
     /// and the `f64` reference.
@@ -2078,12 +2078,12 @@ impl Sink<'_> {
         }
     }
 
-    fn finish(self) -> Result<EncodedImage, ProcessingError> {
+    fn finish(self, threads: usize) -> Result<(EncodedImage, usize), ProcessingError> {
         match self {
             #[cfg(feature = "webp-write")]
-            Self::WebP(sink) => Ok(sink.finish()?),
+            Self::WebP(sink) => Ok((sink.finish()?, threads)),
             #[cfg(feature = "jpeg-xl-write")]
-            Self::JpegXl(sink) => Ok(sink.finish()?),
+            Self::JpegXl(sink) => Ok(sink.finish_with_threads()?),
             Self::Backend {
                 encoder,
                 frame_reservation,
@@ -2091,7 +2091,7 @@ impl Sink<'_> {
             } => {
                 let image = encoder.finish()?;
                 drop(frame_reservation);
-                Ok(image)
+                Ok((image, threads))
             }
         }
     }
@@ -2131,8 +2131,7 @@ fn run(
     let (transform_threads, encoder_threads) = validate_thread_counts(options)?;
     // libwebp runs at most one thread beside the calling one, whatever the
     // count, so the report states at most two for the built-in WebP encoder
-    // (ADR-0030, amendment of 2026-12-03). The built-in JPEG XL encoder is
-    // serial and refuses another count (`JxlSink::validate`, below).
+    // (ADR-0030, amendment of 2026-12-03).
     #[cfg(feature = "webp-write")]
     let encoder_threads = if backend.is_none() && output_format == OutputFormat::WebP {
         encoder_threads.min(WebpSink::MAX_THREADS)
@@ -2389,13 +2388,16 @@ fn run(
             OutputFormat::JpegXl => {
                 #[cfg(feature = "jpeg-xl-write")]
                 {
-                    Sink::JpegXl(Box::new(JxlSink::with_depth(
-                        target_size,
-                        options,
-                        &budget,
-                        output_depth,
-                        transparent,
-                    )?))
+                    Sink::JpegXl(Box::new(
+                        JxlSink::with_depth(
+                            target_size,
+                            options,
+                            &budget,
+                            output_depth,
+                            transparent,
+                        )?
+                        .with_encoder_threads(encoder_threads),
+                    ))
                 }
                 #[cfg(not(feature = "jpeg-xl-write"))]
                 {
@@ -2525,7 +2527,7 @@ fn run(
             (kernel_level, kernel_level_reason)
         };
     let encode_started = Instant::now();
-    let encoded_image = output_sink.finish()?;
+    let (encoded_image, encoder_threads) = output_sink.finish(encoder_threads)?;
     control.check()?;
     if encoded_image.format != output_format {
         return Err(ProcessingError::new(

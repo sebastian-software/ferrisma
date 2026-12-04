@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-11-30
+- **Last reviewed:** 2026-12-04
 - **Supersedes:** None; settles the separate JPEG XL output gate left open by [0018](0018-optional-codec-and-cms-dependencies.md) and the [M1 plan](../milestones/M1-complete-image-pipeline.md)
 - **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0019](0019-source-side-orientation.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), [0032](0032-jpeg-xl-workspace-decoder-input.md), [0037](0037-selectable-workspace-avif-encoder.md), libjxl-rs [encoder plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md) and [first image path](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/FIRST_IMAGE.md) (both removed since, #91: the plan's steps are issues #105 to #118, its oracle rules are in port ADR 0002), issues [#27](https://github.com/sebastian-software/ferrisma/issues/27), [#249](https://github.com/sebastian-software/ferrisma/issues/249), [#238](https://github.com/sebastian-software/ferrisma/issues/238), [#92](https://github.com/sebastian-software/ferrisma/issues/92), [#102](https://github.com/sebastian-software/ferrisma/issues/102), [#66](https://github.com/sebastian-software/ferrisma/issues/66)
 
@@ -70,8 +70,6 @@ actually admits, and widen it only as the port's steps land.
     (including NaN and infinities): `InvalidOptions` (AVIF `quality`,
     `speed` or `chroma_subsampling` other than their defaults, and WebP
     options, are rejected as mismatched settings);
-  - `encoder_threads` other than 1: `InvalidOptions` (the port has no
-    parallel runner until step 13, #106);
   - output above the level 5 limits, 2^18 pixels per side or 2^28 pixels:
     `InvalidOptions`. The raw codestream carries no `jxll` box, so a decoder
     assumes level 5; the encoder's level 10 parameters are not signaled.
@@ -86,6 +84,19 @@ actually admits, and widen it only as the port's steps land.
   with "lossy JPEG XL with alpha is not supported yet; use lossless" and
   text-like content with "this content needs the JPEG XL encoder's patch
   path"; both errors are removed.)
+
+- **Threading (2026-12-04, #232).** The default is one thread. A larger
+  `encoder_threads` ceiling enables the port's lazy runner for lossy output,
+  limited to the number of 64×64 heuristic tiles in the image or its largest
+  streaming DC group. The tile analysis is concurrent. The port executes
+  other schedules under its exclusive lock (libjxl-rs [ADR 0003](../../codecs/libjxl-rs/docs/adr/0003-rust-representation.md#encoder-schedules-under-a-runner)).
+  Lossless output and single-tile lossy output use the calling thread.
+  `ProcessingReport::encoder_threads` and the CLI report show how many
+  workers started, or one for caller-thread encoding. The default path
+  creates no runner. The encoded bytes stay the same across thread counts.
+  Worker startup failure returns `ResourceExhausted`. Revisit the lossless
+  behavior when the port can run its Modular schedules concurrently. See
+  the [CLI measurement](#2026-12-04-parallel-lossy-cli-measurement-232).
 
 ### Output semantics
 
@@ -125,6 +136,12 @@ linear pass before encoding.
 measured peak model** (`PeakModel` in `src/jxl_sink.rs`,
 [record](../benchmarks/v1.0-jxl-encoder-memory-2026-11-16.md)); the
 paragraphs below are the history it replaces.
+
+With parallel lossy analysis, the sink reserves an additional estimate
+before entering the codec. It includes the AC strategy, chroma and quantization
+working copies and each worker's scratch. The budget reports this reservation
+in `peak_managed_bytes`. Codec memory stays opaque, including worker stacks
+and allocator retention.
 
 Lossy (until 2026-11-16): it reserved `ferrisma_jxl_encoder::estimated_codec_bytes`, an
 **estimate** derived from the port's source, not a measurement: the queued
@@ -208,8 +225,8 @@ by default, and lossless with exact pixels. Lossless files are large (3.2 MB
 for the 2268x1512 test photograph below, 371,465 bytes for its 600x400
 thumbnail); the lossy default writes the same thumbnail in 73,020 bytes.
 No size or quality comparison against other formats or encoders is made
-here. The memory cost per pixel is high, and the serial encoder
-uses one core per image. `TransformOptions` and `EncodeRequest` gain a public
+here. The memory cost per pixel is high. Parallel lossy tile analysis uses
+additional per-worker scratch. `TransformOptions` and `EncodeRequest` gain a public
 field and `OutputFormat` a variant: exhaustive struct literals and matches in
 callers must be updated (experimental API, as in ADR-0037). The lossy
 variant made `JpegXlOptions` `PartialEq` only (its `f32` has no `Eq`), and
@@ -657,6 +674,34 @@ amendment), or the port's encoder starts selecting SIMD by default.
   hosts or allocators.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-11-26 — Opaque-frame 3-channel allocation and linear compaction (#282). When the pipeline guarantees opaque output (`ChannelLayout::Rgb` after gray expansion), `JxlSink` allocates a 3-channel RGB frame (`3 * sample_bytes` per pixel, eliminating the 25 % over-allocation) and writes RGB directly in `write_output_row`, skipping both the per-row alpha scan and finish-time compaction. When the input carries an alpha channel and every pixel turns out opaque, `compact_rgba_to_rgb` compacts in place with a single linear safe pass instead of per-pixel `copy_within`. The codec reservation remains `PeakModel - frame_bytes` against the committed 2026-11-16 measured peak model; before/after sink time and peak-memory measurements are recorded in [2026-11-26: opaque 3-channel sink and linear compaction measurement (#282)](#2026-11-26-opaque-3-channel-sink-and-linear-compaction-measurement-282).
+
+## 2026-12-04: Parallel lossy CLI measurement (#232)
+
+Build the Ferrisma CLI in release mode. Alternate one and four encoder
+threads with the following command, keeping decode and transform on one
+thread. The reported `encode_us` is the measured stage. Use the process's
+peak RSS from `wait4` (`ru_maxrss`, in bytes on macOS).
+
+```sh
+cargo build --release --locked -p ferrisma --features cli --bin ferrisma
+target/release/ferrisma \
+  codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg \
+  /tmp/ferrisma-threads.jxl 4096 3072 --use-rendered-icc \
+  --transform-threads=1 --encoder-threads=1
+# Repeat with --encoder-threads=4.
+```
+
+On macOS ARM64 (Apple M1 Ultra, nightly-2026-09-07) each count had one
+warmup and three measured runs.
+The one-minute load average was 5.82 at the start and 9.88 at the end.
+
+| Reported encoder threads | Median encode | Median peak RSS | Managed peak |
+| ---: | ---: | ---: | ---: |
+| 1 | 4030 ms | 486.5 MiB | 784.0 MiB |
+| 4 | 2125 ms | 509.3 MiB | 807.5 MiB |
+
+All eight outputs had SHA-256
+`299ff8f1eebc5655d4d56f8395e1c465abc64c86f033933c4ff07d272e9eeec8`.
 
 ## 2026-11-26: opaque 3-channel sink and linear compaction measurement (#282)
 

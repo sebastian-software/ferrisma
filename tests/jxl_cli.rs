@@ -27,7 +27,7 @@ fn write_webp(path: &Path, width: usize, height: usize, rgba: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-fn ferrisma(args: &[&str]) {
+fn ferrisma(args: &[&str]) -> String {
     let result = Command::new(env!("CARGO_BIN_EXE_ferrisma"))
         .args(args)
         .output()
@@ -37,6 +37,7 @@ fn ferrisma(args: &[&str]) {
         "{args:?}: {}",
         String::from_utf8_lossy(&result.stderr)
     );
+    String::from_utf8(result.stdout).unwrap()
 }
 
 /// A gradient with an alpha ramp and fully transparent stripes.
@@ -167,4 +168,30 @@ fn transparent_and_text_like_input_encode_to_lossy_jpeg_xl_by_default() {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+#[test]
+fn jpeg_xl_encoder_threads_are_reported_without_changing_the_bytes() {
+    let input = temp("threads.webp");
+    let output = temp("threads.jxl");
+    write_webp(&input, 96, 64, &translucent(96, 64));
+    for depth in ["--jxl-depth=8", "--jxl-depth=16"] {
+        let mut args = vec![
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "96",
+            "64",
+            "--assume-srgb",
+            depth,
+        ];
+        let report = ferrisma(&args);
+        assert!(report.contains(" encoder_threads=1 "), "{report}");
+        let serial = std::fs::read(&output).unwrap();
+        args.push("--encoder-threads=4");
+        let report = ferrisma(&args);
+        assert!(report.contains(" encoder_threads=2 "), "{report}");
+        assert_eq!(std::fs::read(&output).unwrap(), serial, "{depth}");
+    }
+    std::fs::remove_file(input).unwrap();
+    std::fs::remove_file(output).unwrap();
 }
