@@ -13,155 +13,66 @@ source algorithms and behavior before any redesign or additional optimization.
 The crate builds on stable Rust 1.94 or later (`rust-version`), on its own and
 independent of the Ferrisma engine's 1.99 ([minimum Rust versions](../../docs/supported-matrix.md#minimum-rust-versions)).
 
-**The first complete lossless image path is implemented in Rust.** The fixed
-Thunder configuration encodes 8-/16-bit grayscale or RGB buffers into complete
-raw JPEG XL codestreams. Rust parses their global metadata and frames and
-recovers the original integer pixels. Encoded bytes, metadata, samples, and
-error paths are compared with pinned libjxl, including cross-decoding in both
-directions. See the [first-image evidence](docs/FIRST_IMAGE.md). General encoder
-configurations and the encoder C ABI remain unported. The public encoder API's
-lifecycle, setters and input queueing are translated and return explicit
-admission results where the original would enter an untranslated branch, so it
-encodes no pixels yet.
+## Scope
 
-**The first complete VarDCT decode path is also implemented.** `decode_vardct`
-parses raw original codestreams through DC/AC groups, dequantization and scalar
-inverse transforms to exact sRGB float and integer pixels. Its admitted profile
-includes gray/RGB, 8/16-bit samples, optional full-resolution alpha, progressive
-AC passes and optional Gaborish. See [the VarDCT milestone](docs/VARDCT_IMAGE.md)
-for the precise configuration, source mapping, evidence and remaining scope.
+The port covers the core codec, the public C API and the thread runners of the
+pinned libjxl. This section says what the code does today. Open work is
+tracked in the [open JPEG XL issues](https://github.com/sebastian-software/ferrisma/issues?q=is%3Aissue+is%3Aopen+label%3A%22codec%3A+jxl%22),
+not in this repository.
 
-**The public decoder API is ported to Rust.** `jxl::jxl::decode` translates
-`decode.cc`: incremental input, raw codestreams and containers with their
-boxes, events, output buffers and callbacks, progressive output, color and
-HDR output through the translated default CMS, and JPEG reconstruction. Caller
-histories, including every test in the pinned `decode_test.cc`, compare exactly
-with the original public API. The thread and resizable runners are ported, and
+**Decoder.** `jxl::jxl::decode` translates `decode.cc`: incremental input, raw
+codestreams and containers with their boxes, events, output buffers and
+callbacks, progressive output, color and HDR output through the translated
+default CMS, and JPEG reconstruction. Caller histories, including every test
+in the pinned `decode_test.cc`
+([inventory](tests/parity/decode_test_inventory.rs)), compare exactly with the
+original public API. The thread and resizable runners are ported, and
 `jxl_decoder_set_parallel_runner` runs the decoder's parallel schedules through
-them; the task bodies still run one at a time. See [the port status](docs/PORT_STATUS.md#public-incremental-decoder-api-2026-11-04).
+them: the DC and AC group tasks decode and render concurrently, while the row
+loops and frames with a CMS, spot-color or tone-mapping stage stay serialized
+([ADR 0003](docs/adr/0003-rust-representation.md), "Concurrent decoder
+tasks"). The decoder selects NEON on AArch64 and AVX2 on x86-64 by default
+([ADR 0004](docs/adr/0004-simd-paths.md)).
 
-**The decoder and runner C ABI is exported.** The crate's static and dynamic
-libraries (`libjxl.a`, `libjxl.so` or `libjxl.dylib`) export the functions of
-the pinned `decode.h`, `thread_parallel_runner.h` and
-`resizable_parallel_runner.h` under their original names, so a C program
-written against those headers can link the Rust library instead of libjxl and
-libjxl_threads. `JxlGetDefaultCms` comes from the separate original `jxl_cms`
-library. A C driver linked against either library compares every public
-decoder history exactly, with and without parallel runners. See [the port status](docs/PORT_STATUS.md#exported-decoder-c-abi-2026-11-04).
+**Decoder and runner C ABI.** The crate's static and dynamic libraries
+(`libjxl.a`, `libjxl.so` or `libjxl.dylib`) export the functions of the pinned
+`decode.h`, `thread_parallel_runner.h` and `resizable_parallel_runner.h` under
+their original names, so a C program written against those headers can link
+the Rust library instead of libjxl and libjxl_threads. `JxlGetDefaultCms`
+comes from the separate original `jxl_cms` library. A C driver linked against
+either library compares every public decoder history exactly, with and without
+parallel runners ([ADR 0002](docs/adr/0002-differential-oracle.md)).
 
-## Port checklist
+**Encoder.** The public encoder API of `encode.cc` is translated with run-time
+admission ([ADR 0001](docs/adr/0001-mechanical-port.md)): a request that would
+enter a branch of the original that is not translated yet returns
+`JXL_ENC_ERROR` with `JXL_ENC_ERR_NOT_SUPPORTED` at that source checkpoint. The
+admitted profile is lossy VarDCT at effort 7 below distance 3.0 and lossless
+Modular at effort 2, for one gray or RGB frame with optional extra channels,
+written as a raw codestream or a container, from buffers or chunked input, in
+buffer mode or through an output processor. `admitted_frame_profile` in
+[`src/jxl/enc_frame_vardct.rs`](src/jxl/enc_frame_vardct.rs) states it
+exactly, and admitted histories are compared byte for byte with the pinned
+original. The encoder C ABI is not exported while an admission remains.
 
-This checklist tracks the mechanical port of the core codec, public C API and
-thread runners. Checked items are implemented and verified for the scope stated
-below. Open items can already contain translated components; their complete
-integration or acceptance gates remain unfinished. The detailed source mapping
-and evidence live in [PORT_STATUS.md](docs/PORT_STATUS.md).
+**Fixed internal profiles.** Two entry points predate the public APIs and keep
+their own, narrower admission: the lossless Thunder round trip
+(`LosslessThunderConfig`, `decode_lossless_thunder`; see
+[First image path](#first-image-path)) and the first VarDCT decode path
+(`decode_vardct`). Each is described at its entry point in
+[`src/jxl/enc_frame.rs`](src/jxl/enc_frame.rs) and
+[`src/jxl/dec_frame.rs`](src/jxl/dec_frame.rs).
 
-Keep checked items aligned with validated work on `main`. Update this checklist
-in the PR that delivers each milestone, together with its source mapping and
-validation evidence. Split partial milestones into smaller items as needed;
-the items vary in size and do not represent equal amounts of work.
+`jxl_encoder_set_parallel_runner` connects the admitted schedules to the
+thread and resizable runners. Frame-heuristic tiles run concurrently. See
+[ADR 0003](docs/adr/0003-rust-representation.md#encoder-schedules-under-a-runner)
+for the remaining serialized schedules and the differential gate.
 
-### Completed foundations and image paths
-
-- [x] Pin the original source and dependencies, retain license/provenance records,
-  and maintain [living ADRs](docs/adr/README.md).
-- [x] Port bit I/O and the documented field-coding, metadata, frame-header,
-  geometry and section-table boundaries.
-- [x] Port the documented scalar entropy boundaries: ANS/Huffman and prefix
-  coding, hybrid integers, LZ77, histograms and context maps.
-- [x] Encode and decode standalone Modular streams with caller-supplied dimensions
-  and bit depth, including predictors, learned trees, RCT, palettes and Squeeze.
-- [x] Encode and decode complete raw codestreams for the fixed lossless Thunder
-  profile: 8/16-bit gray/RGB and optional full-resolution unassociated alpha.
-  See [the first-image milestone](docs/FIRST_IMAGE.md).
-- [x] Connect VarDCT DC/AC globals, metadata, group scheduling, progressive AC
-  accumulation, dequantization and all 27 scalar inverse-transform strategies.
-- [x] Decode complete raw codestreams for the first VarDCT profile: 8/16-bit
-  gray/RGB, optional full-resolution unassociated alpha, multiple DC/AC groups,
-  progressive AC and optional Gaborish. See [the profile and evidence](docs/VARDCT_IMAGE.md).
-- [x] Connect the original simple rendering pipeline, scalar Gaborish/XYB/sRGB
-  stages and pixel-buffer export for the admitted image profiles.
-- [x] Generate ICC profiles and serialize the documented color-encoding fields.
-- [x] Compare translated boundaries with ordinary and ASan/UBSan original C++
-  references using optimized Rust with overflow checks and debug assertions,
-  with native Linux/macOS CI and a compile check at the declared `rust-version`.
-  Ordinary Rust builds have no external crate dependencies and do not compile
-  or link C/C++.
-
-### Decoder work
-
-The [decoder expansion plan](docs/DECODER_EXPANSION.md) records the delivery
-sequence and acceptance gates for this work.
-
-- [x] Port EPF rendering kernels and integrate them into complete-file decoding;
-  sigma generation is already translated.
-- [x] Complete noise decoding and rendering.
-- [x] Complete patch decoding and rendering.
-- [x] Complete spline decoding and rendering.
-- [x] Expand complete-file Modular decoding beyond the fixed Thunder profile.
-- [x] Support reference/DC frames, blending, animation and previews.
-- [x] Connect chroma subsampling, cropping, resampling and orientation in general
-  complete-image decoding.
-- [x] Support associated/subsampled alpha and the remaining extra-channel types.
-- [x] Connect alternate color profiles and HDR/tone-mapping paths beyond the
-  admitted sRGB profiles, including CMS output conversions through the
-  public decoder.
-- [x] Reconstruct original JPEG bitstreams and restore their Exif/XMP metadata.
-- [x] Port the public decoder API from `decode.cc` to Rust, including incremental
-  input, events, callbacks and progressive output.
-
-### Remaining encoder work
-
-The [encoder expansion plan](docs/ENCODER_EXPANSION.md) records the delivery
-sequence and acceptance gates for this work, including the encoder items
-under shared runtime below.
-
-- [ ] Complete the VarDCT encoder, including strategy selection, perceptual
-  quantization, coefficient-order orchestration and progressive coefficient splitting.
-- [ ] Complete general Modular image/frame encoding beyond the fixed Thunder profile.
-- [ ] Support JPEG input and lossless JPEG recompression encoding.
-- [ ] Port the public encoder API, queued frames, input callbacks and output
-  processors.
-
-### Shared runtime and full-port acceptance
-
-- [ ] Complete the remaining core helpers and source boundaries listed in
-  [the source mapping](docs/PORT_STATUS.md).
-- [x] Read JPEG XL containers and their boxes.
-- [ ] Write JPEG XL containers and their boxes.
-- [x] Connect the translated default CMS backend (the skcms branch of
-  `jxl_cms.cc`) and incremental ICC parsing to the public decoder.
-- [x] Port the low-memory rendering pipeline and select it as `decode.cc` does.
-- [x] Route the caller's memory manager through every decoder owner, including
-  the ICC reader, codec state, image bundle and frame owners.
-- [ ] Route the memory manager through the encoder's owners with the public
-  encoder API.
-- [x] Port the thread and resizable runners and `JxlDecoderSetParallelRunner`,
-  with the decoder's parallel schedules. Its task bodies run serialized under
-  a runner, without a parallel speedup yet.
-- [ ] Port `JxlEncoderSetParallelRunner` with the encoder's parallel schedules.
-  The setter and the pool through every schedule of the admitted profiles are
-  ported; the frame heuristics' tiles run concurrently under a runner, the
-  other task bodies serialized. The global modular transforms keep a null
-  pool, and concurrent coefficient, token and group tasks are open (ADR 0003).
-- [ ] Run the decoder's parallel task bodies concurrently, with thread-safe
-  owners and measured performance.
-- [x] Export the public decoder C ABI of `decode.h`, including
-  `JxlDecoderSetParallelRunner`, and the `JxlThreadParallelRunner*` and
-  `JxlResizableParallelRunner*` C ABI of the ported runners.
-- [ ] Export the public encoder C ABI.
-- [ ] Translate the remaining original SIMD target specializations and dispatch,
-  and accept the translated skcms SKX engine on an AVX-512 host.
-- [ ] Pass the full upstream-derived test inventory and codec conformance corpus,
-  including image samples, metadata, frame sequences, JPEG reconstruction,
-  encoder bitstreams and public API transitions.
-- [ ] Complete fuzzing, applicable sanitizer gates and the supported platform/CPU matrix.
-- [ ] Measure performance and memory use and complete release validation.
-
-Tools, examples, plugins and third-party library ports are separate boundaries
-under the [porting contract](docs/PORTING.md). Redesign and additional
-optimization follow the mechanical port.
+Ordinary Rust builds have no external crate dependencies and do not compile or
+link C or C++; the original is built only as the test oracle. Tools, examples,
+plugins and third-party library ports are separate boundaries under the
+[porting contract](docs/PORTING.md). Redesign and additional optimization
+follow the mechanical port.
 
 ## Build and verify
 
@@ -232,7 +143,7 @@ decoder API.
 ## Project records
 
 - [Porting contract](docs/PORTING.md): scope, invariants, and gates.
-- [Port status](docs/PORT_STATUS.md): implemented units and remaining work.
+- [Open issues](https://github.com/sebastian-software/ferrisma/issues?q=is%3Aissue+is%3Aopen+label%3A%22codec%3A+jxl%22): remaining work.
 - [Conformance](docs/CONFORMANCE.md): the external JPEG XL conformance corpus run.
 - [Living ADRs](docs/adr/README.md): current decisions and rationale.
 - [Provenance](docs/PROVENANCE.md): source and test origins.

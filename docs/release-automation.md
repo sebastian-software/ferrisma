@@ -44,8 +44,9 @@ Ferrisma differs from the blueprint repositories in four ways that matter:
    lists `"."` in `members`. ferromark has the same root-package shape but
    does not list `"."`; ferrugo has a virtual root.
 2. **Fifteen packages ship** in the order in
-   [the bootstrap script](../scripts/publish-initial-crates.py). Two members
-   stay internal (`ferrisma-xtask` and `ferrisma-avif-adapter`).
+   [the bootstrap script](../scripts/publish-initial-crates.py). Three members
+   stay internal (`ferrisma-xtask`, `ferrisma-unsafe-ratchet` and
+   `ferrisma-avif-adapter`).
 3. **Several first-party dependencies were renamed** when these drafts were
    written: `webp = { package = "libwebp-rs" }` and
    `jxl = { package = "libjxl-rs" }` in the engine, `jxl = { package =
@@ -298,8 +299,9 @@ Manifest, [`publishing/release-please/manifest-per-port.json`](../publishing/rel
 `ferrisma-libavif` is internal but depends on the engine, so `cargo-workspace`
 would bump it on its own (the rehearsal showed `0.0.1`, `0.0.2`); listing it
 in the engine group with `skip-github-release` and `skip-changelog` keeps it on
-the engine version without a tag or release. `ferrisma-xtask` has no
-first-party dependency and is never touched in B.
+the engine version without a tag or release. `ferrisma-xtask` and
+`ferrisma-unsafe-ratchet` have no first-party dependency and are never
+touched in B.
 
 What B implies:
 

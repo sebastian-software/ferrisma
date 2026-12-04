@@ -87,6 +87,7 @@ pub mod field_encodings;
 pub mod fields;
 pub mod frame_dimensions;
 pub mod frame_header;
+pub mod gain_map;
 pub mod headers;
 pub mod huffman_table;
 // Highway operations of the NEON and AVX2 SIMD paths (ADR 0004).

@@ -19,6 +19,7 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | WebP | `ferrisma-libwebp` | `codecs/libwebp-rs` |
 | JPEG XL | `ferrisma-libjxl` | `codecs/libjxl-rs` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
+| Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
 | AVIF, AOM, dav1d, SharpYUV | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv` | `codecs/libavif-rs` |
 
 ## Setup

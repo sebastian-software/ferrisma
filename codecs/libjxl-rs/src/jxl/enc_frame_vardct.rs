@@ -135,16 +135,33 @@ fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
     Err(EncodeFrameError::Admission(checkpoint))
 }
 
-/// The admitted profile of encoder steps 1 and 2, decided on the resolved
-/// parameters at the point where EncodeFrame chooses EncodeFrameStreaming or
-/// EncodeFrameOneShot:
-/// effort 7 (kSquirrel) lossy VarDCT with XYB at distances below
-/// kMinButteraugliForDots, gray or RGB enum sRGB or linear sRGB with the
-/// extra channels of [`admitted_extra_channels`], a single displayed full-size frame without blending or
-/// names (a reference slot only on the last frame), the default memory manager, with or without a parallel
-/// runner (encoder step 13: the runner changes no byte), raw codestream output and
-/// default perceptual and progressive options; the patches option at its
-/// default or off.
+/// The admitted profile of the public encoder (ADR 0001), decided on the
+/// resolved parameters at the point where EncodeFrame chooses
+/// EncodeFrameStreaming or EncodeFrameOneShot. A Modular request is decided
+/// by `admitted_lossless_profile`; the lossy profile is:
+///
+/// - effort 7 (kSquirrel), VarDCT with XYB (`uses_original_profile = false`)
+///   at distances from kMinButteraugliDistance (0.05) to below
+///   kMinButteraugliForDots (3.0), the default 1.0 included;
+/// - gray or RGB with an enum sRGB or linear sRGB encoding and no ICC
+///   profile, with the extra channels of [`admitted_extra_channels`];
+/// - one frame, the last one, displayed at full size, without crop,
+///   blending, duration, timecode or name (a reference slot only on the last
+///   frame), in an image without animation or preview;
+/// - the default memory manager, with or without a parallel runner;
+/// - default perceptual, progressive, dot, noise, Gaborish, EPF, resampling
+///   and group-order options, and the patches option at its default or off.
+///   With patches at the default, content that FindTextLikePatches turns into
+///   patches returns [`FrameAdmission::PatchDictionary`]; with
+///   `JXL_ENC_FRAME_SETTING_PATCHES` = 0 every image encodes;
+/// - any size, on the one-shot path (at most 8 groups, or buffering 0) or on
+///   the streaming path, in output modes 0, 1 and 2.
+///
+/// Settings whose branches are translated but not yet compared with the
+/// original (other efforts, option overrides) are outside the profile too:
+/// the gate sits at EncodeFrame's path choice, before the first untranslated
+/// branch, and widens only with oracle evidence (ADR 0001, amendment of
+/// 2026-11-12).
 pub fn admitted_frame_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
@@ -227,8 +244,9 @@ pub fn admitted_frame_profile(
         && frame_data.channels().len() > m.num_extra_channels as usize
 }
 
-/// The admitted extra channels (encoder step 4): none, or one alpha channel
-/// at full resolution, straight or premultiplied, lossless (the default
+/// The admitted extra channels: any number of extra channels of every type
+/// except black (CMYK), each at full resolution (`dim_shift` 0). Alpha is
+/// straight or premultiplied; a channel is lossless (the default
 /// extra-channel distance 0) or lossy (JxlEncoderSetExtraChannelDistance),
 /// with any `keep_invisible`.
 fn admitted_extra_channels(m: &ImageMetadata) -> bool {

@@ -3,8 +3,8 @@
 This record covers the decoder side of issue #95: the public JPEG XL
 conformance corpus, run against the Rust port with the corpus's own runner and
 tolerance rules. It complements the `decode_test.cc` inventory, which compares
-the port with the pinned C++ decoder exactly (see
-[PORT_STATUS.md](PORT_STATUS.md#public-decoder-api-test-inventory-2026-11-04)).
+the port with the pinned C++ decoder exactly (see the module doc of
+[`tests/parity/decode_test_inventory.rs`](../tests/parity/decode_test_inventory.rs)).
 The inventory compares against the original implementation; this corpus
 compares against independently published reference images.
 

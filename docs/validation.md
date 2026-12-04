@@ -38,10 +38,12 @@ pull requests (at most 15 minutes per job, blocks the merge), the nightly
 partitions, checked for completeness), and the
 [deep tier](../.github/workflows/deep.yml) (Sunday and before every release
 candidate; only what the nightly does not run: JXL's photograph-scale gates
-and macOS sanitized matrix, the M1 fuzz campaign). The nightly and the deep
+and macOS sanitized matrix, AVIF's complete Linux libaom compile run with the
+independent C oracles, fault sweeps and ABI layouts, the M1 fuzz campaign).
+The nightly and the deep
 tier block a release, not a merge; a scheduled run opens or updates one issue
 per failed job (`Nightly: <job> failed`, `Deep: <job> failed`).
-Exhaustive AOM original-consumer, recovery and translation workflows remain
+The AOM original-consumer and recovery workflows remain
 manual. Changes to oracle pins, goldens, unsafe ABI, SIMD or floating-point
 semantics require the relevant deep branch run or equivalent recorded native
 evidence before acceptance. A missing required live oracle is an error, not a

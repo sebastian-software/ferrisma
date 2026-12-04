@@ -102,7 +102,8 @@ engine reaches sits in a separate package whose safe API the engine calls.
 - No line-by-line soundness audit of any crate, including the bridges.
 - No Miri, sanitizer, or fuzz run as part of this review; the existing
   sanitizer and fuzz evidence is recorded in [fuzzing](fuzzing.md) and the
-  codec validation tiers.
+  codec validation tiers, the JPEG XL port's Miri results since 2026-12-03 in
+  [fuzzing](fuzzing.md#miri-2026-12-03).
 - No review of linked-binary contents (which `no_mangle` symbols survive
   linking, which assembly is selected at run time).
 - No independent review of third-party unsafe code, including `rav1e`

@@ -26,6 +26,21 @@ name: 'AVIF: Generate native Linux libaom profiles'
         - satd
         - warp-affine
         default: all
+  # The deep tier (nightly-family.yml with tier: deep) calls the complete
+  # compile run: the consumers and their oracles, both fault sweeps, the named
+  # ABI layouts and the two oracle jobs below (ADR 0059's nightly tier). It
+  # takes about three hours of runner time, more than the nightly tier's 60
+  # minutes per job (engine ADR-0027).
+  workflow_call:
+    inputs:
+      mode:
+        description: compile, macros, dsp or oracles (generate and verify are retired, ADR 0063)
+        type: string
+        default: compile
+      oracle_suite:
+        description: Original DSP family for mode=oracles; all runs every reviewed family
+        type: string
+        default: all
 permissions:
   contents: read
 jobs:

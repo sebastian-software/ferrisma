@@ -1,4 +1,6 @@
 //! Typed mapping of the original setjmp targets; never call libc setjmp in Rust.
+// No `unsafe` region outside the tests (ADR 0059, `cargo xtask aom-unsafe`).
+#![cfg_attr(not(test), forbid(unsafe_code))]
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 #[derive(Debug)]

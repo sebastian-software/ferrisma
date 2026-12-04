@@ -26,6 +26,18 @@ headers, the Debug-only blocks of `debug_blocks.json`), and
 `TRANSLATION.json` records the presentation, both targets' dispatch and every
 unit; `tools/aom_manifest.py` reads it.
 
+## `unsafe`
+
+[UNSAFE.md](UNSAFE.md) reports the safe share of the function-body lines of
+`src` and the `unsafe` regions of each module; `unsafe-baseline.txt` holds the
+numbers no change may make worse (ADR 0059, amendment of 2026-12-03). Both are
+generated:
+
+```sh
+cargo xtask aom-unsafe          # measure and compare with both files
+cargo xtask aom-unsafe --write  # record progress; refuses a regression
+```
+
 ## SIMD dispatch
 
 Hand-translated kernels live in `src/simd` at their original paths and are

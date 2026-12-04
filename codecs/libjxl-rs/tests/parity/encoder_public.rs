@@ -138,13 +138,9 @@ macro_rules! runner_gates {
     };
 }
 
-/// Whether the gate repeats a history with a runner: the default memory
-/// manager (the runner's pool is one more allocation, which would move a
-/// counted allocation failure and the allocator log; the allocator history
-/// is a separate part of step 13), no state checkpoint (`S` prints whether a
-/// pool is set) and no runner operation of its own. Families without any
-/// eligible history have no runner gate; the `runners` modules name them
-/// under "No runner evidence yet".
+/// The gate repeats histories with the default memory manager and no runner
+/// operation of their own. A custom allocator would observe the new pool
+/// allocation, which belongs to the separate allocator-history gate.
 fn runner_eligible(request: &str) -> bool {
     let mut fields = request.split_whitespace();
     fields.next() == Some("epub-run")
@@ -153,7 +149,7 @@ fn runner_eligible(request: &str) -> bool {
         && !request
             .split_whitespace()
             .skip(3)
-            .any(|op| op.starts_with('S') || op.starts_with('@'))
+            .any(|op| op.starts_with('@'))
 }
 
 /// The history with the runner operation first.
@@ -168,14 +164,44 @@ fn with_runner(request: &str, runner: &str) -> String {
     format!("{command} {manager} {fail} {runner} {ops}")
 }
 
-/// An observation without its runner operation's result, which must be a
-/// success.
-fn without_runner_result(history: &str, request: &str) -> String {
-    let mut tokens: Vec<&str> = history.split(' ').collect();
-    assert_eq!(tokens[0], "create:1", "the encoder exists: {request}");
-    assert_eq!(tokens[1], "@:0/0", "the runner is set: {request}");
-    tokens.remove(1);
-    tokens.join(" ")
+/// Compare the state checkpoint with the serial run after verifying that its
+/// runner bit tracks the successful setter and any subsequent reset.
+fn without_runner_state(history: &str, request: &str) -> String {
+    // The comma-separated scalars at the start of State() in both observers.
+    const THREAD_POOL_FIELD: usize = 14;
+
+    let mut tokens = history.split(' ');
+    assert_eq!(
+        tokens.next(),
+        Some("create:1"),
+        "the encoder exists: {request}"
+    );
+    assert_eq!(tokens.next(), Some("@:0/0"), "the runner is set: {request}");
+    let mut normalized = String::from("create:1");
+    let mut runner_set = true;
+    for token in tokens {
+        normalized.push(' ');
+        if token.starts_with("x:0/") {
+            runner_set = false;
+        }
+        let Some(state) = token.strip_prefix("S:0;") else {
+            normalized.push_str(token);
+            continue;
+        };
+        let (scalars, remaining) = state.split_once(';').expect("state checkpoint scalars");
+        let mut fields: Vec<&str> = scalars.split(',').collect();
+        assert_eq!(
+            fields[THREAD_POOL_FIELD],
+            if runner_set { "1" } else { "0" },
+            "state checkpoint runner bit: {request}"
+        );
+        fields[THREAD_POOL_FIELD] = "0";
+        normalized.push_str("S:0;");
+        normalized.push_str(&fields.join(","));
+        normalized.push(';');
+        normalized.push_str(remaining);
+    }
+    normalized
 }
 
 /// The gate of encoder step 13 for one family: every eligible history
@@ -183,7 +209,8 @@ fn without_runner_result(history: &str, request: &str) -> String {
 /// original (the pinned reference with its own thread and resizable runners)
 /// and on the port (with the translated runners), and both observations
 /// must equal the original's runner-free observation token for token, apart
-/// from the runner operation's own result. A history whose Rust run returns
+/// from the runner operation's own result and the checked runner bit in state
+/// observations. A history whose Rust run returns
 /// an admission result compares up to that call, as in the plain
 /// comparison, and is not counted as exact. Histories that are not eligible
 /// take the plain comparison. Returns the number of exact histories, as the
@@ -253,11 +280,11 @@ fn compare_with_runners(
         for _ in runners {
             let ((request, cpp), rust) = observations.next().expect("one run per runner");
             assert_eq!(
-                &without_runner_result(&cpp, request),
+                &without_runner_state(&cpp, request),
                 base,
                 "the runner changes the original's history: {request}"
             );
-            let text = without_runner_result(&rust.text, request);
+            let text = without_runner_state(&rust.text, request);
             match rust.admission {
                 None => assert_eq!(
                     &text, base,
@@ -3083,17 +3110,10 @@ fn public_encoder_runners_multi_group_smoke_matches_original() {
 /// threads. RoundtripResample2MT is not applicable: effort 3 with resampling
 /// 2 is outside the admitted profiles.
 ///
-/// No runner evidence yet: public_encoder_output_processor_matches_original
-/// and public_encoder_chunked_frame_matches_original have no runner gate.
-/// Every history of both families ends with the `S` state checkpoint, which
-/// prints whether a pool is set, so none is eligible ([`runner_eligible`])
-/// and a gate would repeat nothing. Their output processor and chunked input
-/// paths are the streaming paths a runner can affect; a runner variant of
-/// these histories without the checkpoint is the follow-up (issue #106).
-/// Histories of other gated families that end with `S` are likewise
-/// compared without a runner.
 mod runners {
     runner_gates! {
+        public_encoder_output_processor_matches_original;
+        public_encoder_chunked_frame_matches_original;
         public_encoder_lossy_vardct_small_sizes_match_original;
         public_encoder_lossy_vardct_large_sizes_match_original;
         public_encoder_lossy_vardct_d05_and_settings_match_original;

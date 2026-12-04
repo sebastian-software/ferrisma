@@ -627,20 +627,14 @@ DEEP_TESTS = [
 # public_encoder_lossless_runners_multi_group_smoke_matches_original,
 # public_encoder_parallel_runner_setter_matches_original, and
 # tests/encoder_runners.rs without the oracle).
-# No runner evidence yet: the output processor, chunked frame and frame index
-# families (encoder_public's public_encoder_output_processor_matches_original
-# and public_encoder_chunked_frame_matches_original, encoder_container's
-# public_encoder_container_output_processor_matches_original,
-# public_encoder_container_frame_index_matches_original and
-# upstream_encode_test_container_cases_match_original, encoder_lossless's
-# public_encoder_lossless_chunked_frame_matches_original) have no runner gate:
-# every history ends with the `S` checkpoint, which prints whether a pool is
-# set, so none is eligible. The output processor histories of
-# public_encoder_output_mode_2_matches_original end with it too; its gate
-# repeats only the buffer histories. A runner variant without the checkpoint
-# is the follow-up.
 # The family tests with a runner gate, by their own names:
 RUNNER_GATE_FAMILIES = [
+    "encoder_public::public_encoder_output_processor_matches_original",
+    "encoder_public::public_encoder_chunked_frame_matches_original",
+    "encoder_public::encoder_container::public_encoder_container_output_processor_matches_original",
+    "encoder_public::encoder_container::public_encoder_container_frame_index_matches_original",
+    "encoder_public::encoder_container::upstream_encode_test_container_cases_match_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_chunked_frame_matches_original",
     "encoder_public::public_encoder_lossy_vardct_small_sizes_match_original",
     "encoder_public::public_encoder_lossy_vardct_large_sizes_match_original",
     "encoder_public::public_encoder_lossy_vardct_d05_and_settings_match_original",
