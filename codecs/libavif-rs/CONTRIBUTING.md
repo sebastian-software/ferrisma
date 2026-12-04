@@ -234,8 +234,10 @@ Install Meson 1.7.2 in an isolated environment if Meson is unavailable. The
 original checkasm framework also needs NASM on GNU Linux x86-64; that assembler
 builds test infrastructure only, and codec assembly stays disabled. The static
 fault-fuzzer bridge needs GNU objcopy on Linux or LLVM objcopy under
-`LIBAVIF_RS_LLVM_PREFIX` on macOS (the task-local LLVM 16 prefix by default); its
-AddressSanitizer mode currently targets macOS ARM64.
+`LIBAVIF_RS_LLVM_PREFIX` on macOS (the task-local LLVM 16 prefix by default).
+AddressSanitizer mode uses Clang 16 and the selected Rust nightly's runtime on
+macOS ARM64 and GNU Linux x86-64. The `AVIF: Portable dav1d` workflow offers a
+`linux-fault-asan` tier for running the Linux check on its own.
 
 ```sh
 python3 -m venv build/dav1d-tools

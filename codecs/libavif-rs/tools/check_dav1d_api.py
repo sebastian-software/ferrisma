@@ -8,18 +8,19 @@ from pathlib import Path
 import subprocess
 import sys
 
+from aom_sanitizer import llvm_prefix, native_runtime
 from check_abi import compiler_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def instrumented_libraries(work):
-    if sys.platform != 'darwin':
-        raise SystemExit('The sanitizer runtime mapping currently targets macOS ARM64')
-    prefix = Path(os.environ.get('LIBAVIF_RS_LLVM_PREFIX', ROOT / 'build/toolchain/llvm@16/16.0.6_1'))
+    triple, runtime, link = native_runtime()
+    prefix = llvm_prefix()
     compiler = str(prefix / 'bin/clang')
     environment = os.environ.copy()
-    environment['DYLD_LIBRARY_PATH'] = str(prefix / 'lib') + ':/opt/homebrew/lib'
+    if sys.platform == 'darwin':
+        environment['DYLD_LIBRARY_PATH'] = str(prefix / 'lib') + ':/opt/homebrew/lib'
     database = ROOT / 'build/dav1d-reference-release/compile_commands.json'
     entries = [entry for entry in json.loads(database.read_text()) if entry['output'].startswith('src/libdav1d')]
     if len(entries) != 51:
@@ -42,23 +43,21 @@ def instrumented_libraries(work):
         objects.append(output)
     reference = work / 'libdav1d-reference.a'
     subprocess.run(['ar', 'rcs', reference, *objects], check=True)
-    sysroot = Path(subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip())
-    runtime = sysroot / 'lib/rustlib/aarch64-apple-darwin/lib'
-    if not (runtime / 'librustc-nightly_rt.asan.dylib').exists():
-        raise SystemExit('Missing matching Rust ASan runtime')
     rust_environment = environment.copy()
     rust_environment.pop('DYLD_LIBRARY_PATH', None)
     rust_environment.pop('RUSTFLAGS', None)
-    rust_environment['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([
+    rust_flags = [
         '-Zsanitizer=address', '-Zexternal-clangrt', '-Cforce-frame-pointers=yes',
-        '-Lnative=' + str(runtime), '-ldylib=rustc-nightly_rt.asan',
-        '-Clink-arg=-Wl,-rpath,' + str(runtime), '--cfg', 'libavif_rs_asan'])
+        '--cfg', 'libavif_rs_asan']
+    if sys.platform == 'darwin':
+        rust_flags += ['-Lnative=' + str(runtime.parent), '-ldylib=rustc-nightly_rt.asan',
+                       '-Clink-arg=-Wl,-rpath,' + str(runtime.parent)]
+        link += ['-liconv', '-lresolv', '-lpthread']
+    rust_environment['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(rust_flags)
     subprocess.run(['cargo', 'build', '-p', 'ferrisma-dav1d', '--release', '--locked',
-                    '--target', 'aarch64-apple-darwin', '--target-dir', work / 'target'],
+                    '--target', triple, '--target-dir', work / 'target'],
                    cwd=ROOT, env=rust_environment, check=True)
-    candidate = work / 'target/aarch64-apple-darwin/release/libdav1d.a'
-    link = ['-fno-sanitize=address', '-L' + str(runtime), '-lrustc-nightly_rt.asan',
-            '-Wl,-rpath,' + str(runtime), '-liconv', '-lresolv', '-lpthread']
+    candidate = work / 'target' / triple / 'release/libdav1d.a'
     return reference, candidate, compiler, environment, link
 
 

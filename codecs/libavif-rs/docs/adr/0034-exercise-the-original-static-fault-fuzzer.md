@@ -17,3 +17,13 @@ original malloc hook still reaches it; production objects remain unchanged.
 Reject explicit source `calloc` calls until their hook contract is reviewed.
 Require observed calls and failures in all five classes in each implementation;
 concurrent random-hook event ordering is recorded without an equality claim.
+
+## Amendment 2026-12-04
+
+GNU Linux x86-64 uses the same `--asan` mode and original Release
+preprocessing as macOS ARM64. Each Linux consumer links the selected Rust
+nightly's static AddressSanitizer runtime once. Each macOS consumer links
+the corresponding dylib. The check verifies the presence of instrumentation
+in the decoder objects before running the existing paired scenarios. The
+full Linux dav1d tier runs this check in a dedicated job, which can also be
+dispatched on its own with `tier: linux-fault-asan` (#148).
