@@ -745,6 +745,7 @@ units; this is the map:
 | `decode.c:1179–1524,1719–1980` | `stream_switch`, `distance`, `command`, `ringbuffer`, `stream_blocks`, `stream_output`: source fast/safe kernels, raw output checkpoints and ring ownership |
 | `decode.c:1982–2900` | `stream_commands`, `stream_header`, `stream_tables`, `stream_input`, `stream`: complete command kernels and streaming state machine |
 | `decode.c` constructor/settings/getters/metadata/output APIs, `decode.h`, `state.h` | `instance`, `stream_api`, `status`, `running`: retained owner, callable fields, actual native callback handles and raw cursors |
+| `c/dec/decode.c:2381–2404` | `one_shot`: `BrotliDecoderDecompress` and its Rust slice wrapper; reference captures from `tools/brotli_one_shot_reference.py` |
 
 `tools/brotli_tables_sources.json` records exact generator inputs. The
 generator checks the pinned source hashes and retains all 122,784 dictionary
@@ -755,6 +756,7 @@ keeps the identity of the original static data, with no byte change and no
 runtime initialization. Dedicated original observers and their standalone
 runners are test infrastructure. Their genuine encoder streams and source
 capture request/response pairs are independent of Rust decoding.
+
 The JPEG reconstruction integration translates the JPEG branch of
 DecodeGroupImpl in dec_group.cc and its reached InitFrameOutput,
 DecodeGlobalDCInfo, ProcessACGlobal, ProcessACGroup, FinalizeDC and FinalizeFrame

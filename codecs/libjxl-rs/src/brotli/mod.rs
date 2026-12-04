@@ -6,7 +6,8 @@
 //! The retained streaming decoder uses the actual callback-owned allocations.
 //! [`instance::DecoderInstance`] owns its state; raw streaming cursors and
 //! borrowed dictionaries retain their documented source lifetime and aliasing
-//! requirements. The source-distinct stack-owned one-shot entry is separate.
+//! requirements. The one-shot BrotliDecoderDecompress entry (`one_shot`) runs
+//! the same decoder on a state that no allocator callback produces.
 //! The state's packed flag word is zeroed when the state is created and then
 //! read and written with plain integer operations, so no representation is
 //! tied to an architecture (owner decision of 2026-11-16; port ADR 0003,
@@ -30,6 +31,7 @@ pub mod layout;
 pub mod memory;
 pub mod metablock;
 pub mod mtf;
+pub mod one_shot;
 pub mod raw_bytes;
 pub mod raw_transform;
 pub mod reader_copy;

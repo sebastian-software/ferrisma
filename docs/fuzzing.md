@@ -690,6 +690,8 @@ JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
   --test brotli_bit_reader --test brotli_memory --test decoder_state --test decoder_api \
   --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
   --test external_image --test cms
+JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
+  --test brotli_registered registered_one_shot_small_reference_cases_match_original
 ```
 
 The unit tests of the thread runner first failed under Stacked Borrows: the
@@ -699,7 +701,12 @@ whole storage, to destroy it while its workers still held `&self` inside
 it was given and does not do this; the tests now keep one raw pointer for the
 runner's life.
 
-Open findings, not fixed here and not in the subset:
+The Brotli one-shot test replays small retained reference cases through the
+safe slice API. The context-map and tree-group splitters now borrow disjoint
+fields directly from the shared header arena, fixing their Stacked Borrows
+failures without changing the layout or the decoded bytes.
+
+Open findings outside the subset:
 
 - **Integer to function pointer** (`src/brotli/stream.rs`, metadata start
   callback; `src/brotli/stream_blocks.rs`, metadata chunk callback): the
@@ -709,12 +716,6 @@ Open findings, not fixed here and not in the subset:
   (`original_callback_getters_observe_same_live_native_storage`),
   `brotli_stream` and `brotli_stream_api_retention`. The JPEG XL decoder sets
   no metadata callbacks, so only direct users of the brotli API reach it.
-- **Stacked Borrows only** (`src/brotli/context_map.rs`,
-  `split_context_map`): `split_header(header)` reborrows the whole header
-  after the raw pointer `actual` was taken from it, and the later field
-  projections through `actual` use a popped tag. Tree Borrows accepts it.
-  Found by `brotli_stream` (`original_client_input_storage_replacement`) and
-  `brotli_stream_api_retention`.
 - **Test support** (`tests/support/decoder_input.rs`): the allocator callback
   forms `&mut Allocator` from its opaque pointer while the test still writes
   the allocator directly; rejected under both models

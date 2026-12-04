@@ -4,6 +4,7 @@
 // compiled streaming packet. No duplicated decoder modules occur in this test.
 use jxl::brotli::compound_dictionary::CompoundDictionaryBindings;
 use jxl::brotli::instance::DecoderInstance;
+use jxl::brotli::one_shot;
 
 fn bytes(text: &str) -> Vec<u8> {
     if text == "-" {
@@ -98,4 +99,46 @@ fn registered_decoder_matches_original_stream_cursors_statuses_and_pixels() {
         cases += 1;
     }
     assert_eq!(cases, 7);
+}
+
+const ONE_SHOT_CAPTURE: &str = include_str!("../tools/captures/brotli_one_shot.tsv");
+
+fn compare_one_shot_slices(rows: impl Iterator<Item = &'static str>) -> usize {
+    let mut cases = 0;
+    for row in rows {
+        let fields: Vec<_> = row.splitn(3, '\t').collect();
+        let mut args = fields[1].split_whitespace().skip(1);
+        let kind: u32 = args.next().unwrap().parse().unwrap();
+        let capacity: usize = args.next().unwrap().parse().unwrap();
+        // Only caller buffers whose bytes the capture spells out.
+        if kind != 0 || capacity > 4096 {
+            continue;
+        }
+        let input = bytes(args.next().unwrap());
+        let mut output = vec![0xcc; capacity];
+        let (result, size) = one_shot::decompress(&input, &mut output);
+        let hex: String = output.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = if hex.is_empty() { "-".into() } else { hex };
+        assert_eq!(
+            format!("R{result}:{size}:{hex}"),
+            fields[2],
+            "{}",
+            fields[1]
+        );
+        cases += 1;
+    }
+    cases
+}
+
+#[test]
+fn registered_one_shot_slices_match_original_responses() {
+    assert!(compare_one_shot_slices(ONE_SHOT_CAPTURE.lines()) > 0);
+}
+
+#[test]
+fn registered_one_shot_small_reference_cases_match_original() {
+    let cases = ONE_SHOT_CAPTURE
+        .lines()
+        .filter(|row| row.starts_with("exact\toneshot 0 256 "));
+    assert_eq!(compare_one_shot_slices(cases), 6);
 }

@@ -1,0 +1,24 @@
+{
+  "source_pin": "db24a98aed38a16de78cc05ca15cdd8dc2a0d92d",
+  "observer": "tools/oracle/brotli_one_shot.cc",
+  "encoder": "tools/oracle/brotli_stream.cc",
+  "recorder": "tools/brotli_one_shot_reference.py",
+  "source_binary_sha256": "409d6bd7102cf605174641b0088b2052d70fccd96a905503f6dc9d2b55f68a03",
+  "compile_commands_sha256": "8a92ea27a141ebaa7826bdc7231cbcfefd7aa86977d3e9fb63d3f63e41168022",
+  "both_original_graphs_byte_identical": true,
+  "capture_sha256": "e58a11b44a738c14cce846250cc052554c9021e25defbd62c8e1babbc4cff4c0",
+  "requests": 714,
+  "groups": {
+    "exact": 38,
+    "larger": 72,
+    "trailing": 182,
+    "small": 104,
+    "truncated": 90,
+    "corrupt": 180,
+    "empty": 6,
+    "null": 9,
+    "metadata": 18,
+    "window": 12,
+    "dictionary": 3
+  }
+}

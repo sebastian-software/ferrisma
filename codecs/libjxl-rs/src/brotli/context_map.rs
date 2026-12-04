@@ -5,7 +5,7 @@
 
 use super::bit_reader::{BitReader, Reg};
 use super::huffman_reader::{
-    HuffmanHeaderFields, context_map_output, read_huffman_code, split_header,
+    HuffmanHeaderFields, borrow_huffman_fields, context_map_output, read_huffman_code,
 };
 use super::layout::{HeaderArenaStorage, HuffmanCodeStorage};
 use super::metablock::decode_var_len_uint8;
@@ -24,27 +24,14 @@ pub struct ContextMapHeaderFields<'a> {
     pub huffman: HuffmanHeaderFields<'a>,
 }
 
-/// Eighteen disjoint actual header fields, including the existing sealed
-/// thirteen-field Huffman loan. No whole-header reference survives this split.
 pub fn split_context_map(header: &mut HeaderArenaStorage) -> ContextMapHeaderFields<'_> {
-    let actual = std::ptr::from_mut(header);
-    let (huffman, table) = split_header(header);
-    // SAFETY: frozen split_header retains exactly substate_huffman,
-    // sub_loop_counter, repeat_code_len, prev_code_len, symbol, repeat, space,
-    // table, symbol_lists, symbols_lists_array, next_symbol,
-    // code_length_code_lengths, code_length_histo, and context_map_table.
-    // The four addr_of_mut projections below are disjoint from those fourteen
-    // fields and each other. The original exclusive owner pointer is retained
-    // only for these projections; no whole-header reference is recreated.
-    unsafe {
-        ContextMapHeaderFields {
-            substate: &mut *std::ptr::addr_of_mut!((*actual).substate_context_map),
-            index: &mut *std::ptr::addr_of_mut!((*actual).context_index),
-            max_run_length_prefix: &mut *std::ptr::addr_of_mut!((*actual).max_run_length_prefix),
-            code: &mut *std::ptr::addr_of_mut!((*actual).code),
-            table,
-            huffman,
-        }
+    ContextMapHeaderFields {
+        substate: &mut header.substate_context_map,
+        index: &mut header.context_index,
+        max_run_length_prefix: &mut header.max_run_length_prefix,
+        code: &mut header.code,
+        table: &mut header.context_map_table,
+        huffman: borrow_huffman_fields!(header),
     }
 }
 
