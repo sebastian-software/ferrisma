@@ -5,7 +5,7 @@
 - **Audience:** Ferrisma maintainers and contributors
 - **Horizon:** The next coherent product milestone, not a date-driven release commitment
 - **Scope:** Correct, usable **SDR** image transformation ending in **AVIF**
-- **Companion research:** [Encoder and color-management candidates](../research/2026-10-31-encoder-and-cms-candidates.md)
+- **Companion research:** [Encoder and color-management candidates](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-10-31-encoder-and-cms-candidates.md) (removed 2026-12-03, last commit; folded into [ADR-0018](../adr/0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes))
 - **Architecture direction:** [ADR-0016](../adr/0016-working-color-space-and-transform-boundaries.md) (Proposed)
 
 For the current implementation and remaining gates, see [status](../status.md) and [M1 evidence](M1-evidence-and-gates.md). The acceptance contract below remains the release criterion.

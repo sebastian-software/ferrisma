@@ -4,7 +4,7 @@
 - **Date:** 2026-10-31
 - **Last reviewed:** 2026-11-26
 - **Supersedes:** None
-- **Related:** [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [experiment notes](../design/planar-surface-experiment.md)
+- **Related:** [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [experiment notes](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/design/planar-surface-experiment.md) (removed 2026-12-03, last commit)
 
 ## Context
 
@@ -48,3 +48,4 @@ The first real decoder requires packed/tiled data or a shorter borrowing lifetim
 
 - 2026-10-31 — Introduced a narrow borrowed YUV420P10 source and crop-only experiment. Retain broader codec and color negotiation decisions as Proposed under ADR-0005.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-12-03 — The experiment notes are removed (issue #52); the Related line links their last commit. Their contract is this record's Decision and the module documentation of `src/surface.rs` and `src/planar.rs` (plane strides, little-endian samples, `ceil` chroma dimensions, even-origin crops). Their follow-up on chroma-aware planar processing is issue #57.
