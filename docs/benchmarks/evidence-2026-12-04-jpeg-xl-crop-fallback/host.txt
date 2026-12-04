@@ -1,0 +1,44 @@
+phase: before
+2026-12-04T14:10:35Z
+ 14:10:35 up 3 min,  0 user,  load average: 3.11, 1.94, 0.81
+cpus: 4
+Architecture:                            x86_64
+Model name:                              Intel(R) Xeon(R) 6975P-C
+Mem:           15701        1253       12313          46        2485       14447
+rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)
+binary: rustc
+commit-hash: 5a2be9f5f075d31e3ca5526b5b029881ce441253
+commit-date: 2026-09-06
+host: x86_64-unknown-linux-gnu
+release: 1.100.0-nightly
+LLVM version: 23.1.1
+85008841ac5dcdd2bd4dcb344f439bcbe01f723c
+procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu
+ 1  0      0 12614480  64392 2481140    0    0  2716 18667 3843    5 54  3 36  7  0  0
+ 0  0      0 12623524  64392 2481328    0    0     0     0  293  406  0  0 100  0  0  0
+ 0  0      0 12631336  64392 2481396    0    0     0     0  201  356  1  0 99  0  0  0
+ 0  0      0 12647820  64392 2481396    0    0     0     0  184  401  0  0 100  0  0  0
+ 0  0      0 12667312  64392 2481396    0    0     0     0  178  337  0  0 100  0  0  0
+phase: after
+2026-12-04T14:11:17Z
+ 14:11:17 up 4 min,  0 user,  load average: 2.03, 1.81, 0.82
+cpus: 4
+Architecture:                            x86_64
+Model name:                              Intel(R) Xeon(R) 6975P-C
+Mem:           15701        1215       12343          46        2494       14485
+rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)
+binary: rustc
+commit-hash: 5a2be9f5f075d31e3ca5526b5b029881ce441253
+commit-date: 2026-09-06
+host: x86_64-unknown-linux-gnu
+release: 1.100.0-nightly
+LLVM version: 23.1.1
+85008841ac5dcdd2bd4dcb344f439bcbe01f723c
+procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu
+ 2  0      0 12631904  65160 2489212    0    0  2306 16343 3558    4 50  3 41  6  0  0
+ 0  0      0 12653236  65160 2489256    0    0     0     0  257  323  0  0 100  0  0  0
+ 0  0      0 12674928  65160 2489256    0    0     0     0  123  257  0  0 100  0  0  0
+ 0  0      0 12706932  65160 2489256    0    0     0     0  133  319  0  0 100  0  0  0
+ 0  0      0 12719508  65160 2489336    0    0     0     0  200  334  1  0 99  0  0  0
