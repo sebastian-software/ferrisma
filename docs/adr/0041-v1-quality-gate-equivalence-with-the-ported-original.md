@@ -295,7 +295,8 @@ their source; "never run" names a check that exists but has no result.
 Sources: the [quality gate guide](../quality-gate.md); libwebp-rs
 `tools/check.py`, `tools/build_oracle.py`, port ADR 0008 and
 `docs/SIMD-STATUS.md`; libjxl-rs `tools/check.py`, port ADR 0002 and 0004 and
-`docs/PORT_STATUS.md`; libavif-rs `tools/build_aom.py`,
+its [status record](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/PORT_STATUS.md)
+(removed since, #91); libavif-rs `tools/build_aom.py`,
 `tools/check_aom_simd_original.py` and port ADR 0056, 0058 and 0059; the
 status comments of 2026-11-13 on #196 and #241; #252 for the first hosted
 Linux x86-64 run (nightly 43401560676). No port meets the full gate on both
@@ -317,8 +318,9 @@ branch where that branch is not `main`.
 
 Sources: the [quality gate guide](../quality-gate.md) and the
 [status page](../status.md); libwebp-rs `docs/SIMD-STATUS.md` and
-`tools/check.py`; libjxl-rs `tools/check.py`, `CONTRIBUTING.md`,
-`docs/PORT_STATUS.md` and port ADR 0004, on `main` and, for the
+`tools/check.py`; libjxl-rs `tools/check.py`, `CONTRIBUTING.md`, its
+[status record](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/PORT_STATUS.md)
+(removed since, #91) and port ADR 0004, on `main` and, for the
 dispatch-build oracle, on branch `v1/jxl-avx2-merge`; libavif-rs port ADR
 0054 and 0056 amendments; #204, #252; the job logs of runs 43471093624 and
 43558043274 (`gh run view --log`). No port meets the full gate on both

@@ -108,6 +108,38 @@ jobs:
             codecs/libjpeg-turbo-rs/fuzz/corpus/decode/
           if-no-files-found: ignore
 
+  jxl-port:
+    # The JPEG XL port's own target: upstream's djxl_fuzzer over the port's
+    # decoder API (issue #94, docs/fuzzing.md "JPEG XL port target").
+    if: inputs.campaign != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: codecs/libjxl-rs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned fuzz driver
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Seed the corpus from the port's and the engine's JPEG XL files
+        run: python3 fuzz/seed_corpus.py fuzz/corpus/djxl
+      - name: Run the driver's tests and every seed
+        env:
+          LIBJXL_FUZZ_SEEDS: ${{ github.workspace }}/codecs/libjxl-rs/fuzz/corpus/djxl
+        run: cargo test --locked --manifest-path fuzz/Cargo.toml --lib -- --nocapture
+      - name: Run bounded JPEG XL port fuzz smoke
+        run: |
+          cargo fuzz run djxl -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
+      - name: Upload reproducible fuzz artifacts if the target crashes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1-fuzz-artifacts-jxl-port
+          path: |
+            codecs/libjxl-rs/fuzz/artifacts/djxl/
+            codecs/libjxl-rs/fuzz/corpus/djxl/
+          if-no-files-found: ignore
+
   campaign:
     if: inputs.campaign == true
     uses: ./.github/workflows/m1-fuzz-campaign.yml

@@ -78,6 +78,40 @@ class CompleteCaseOutcomes(unittest.TestCase):
         removed = self.xml_output.replace('[  SKIPPED ] Original.Second (2 ms)\n', '')
         self.assertNotEqual(self.xml_records(self.xml_output), self.xml_records(removed))
 
+    marker = '...\n[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]\n'
+
+    def test_a_line_cut_by_ctest_is_not_a_skip(self):
+        complete = '[==========] Running 2 tests from 1 test suite.\n[  SKIPPED ] Original.First (0 ms)\n'
+        for cut in ['[  SKIPPED ', '[  SKIPPED ] ', '']:
+            with self.subTest(cut=cut):
+                self.assertEqual(self.xml_records(complete + cut + self.marker)['gtest_skipped'],
+                                 ['Original.First'])
+
+    def compare_cli(self, c_xml, rust_xml, rust_body):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for implementation, output, body in [('c', c_xml, self.body), ('rust', rust_xml, rust_body)]:
+                (work / f'{implementation}.xml').write_text(
+                    '<testsuite><testcase name="original" status="run"><system-out>'
+                    + output + '</system-out></testcase></testsuite>')
+                (work / implementation).write_bytes(b'1/1 Testing: original\n'
+                    b'[==========] Running 2 tests from 1 test suite.\n' + body)
+            return subprocess.run([sys.executable, ROOT / 'tools/compare_results.py',
+                '--baseline', work / 'c.xml', '--port', work / 'rust.xml', '--baseline-log', work / 'c',
+                '--port-log', work / 'rust', '--report', work / 'report.json'], text=True, capture_output=True)
+
+    def test_different_ctest_cut_points_rest_on_the_complete_logs(self):
+        prefix = '[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Original.First\n'
+        result = self.compare_cli(prefix + '[       OK ] Original.First (138 ms)\n[  SKIPPED ...\n'
+                                  + self.marker.removeprefix('...\n'),
+                                  prefix + '[       OK ] Original.First (66 ms)\n[  SKIPPED ] ' + self.marker,
+                                  self.body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        changed = self.body.replace(b'[  SKIPPED ] Original.Second (0 ms)', b'[       OK ] Original.Second (8 ms)')
+        result = self.compare_cli(prefix + self.marker, prefix + '[  SKIPPED ] ' + self.marker, changed)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('dynamic skips differ', result.stderr)
+
     def test_passing_truncated_xml_cannot_hide_different_skips_from_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

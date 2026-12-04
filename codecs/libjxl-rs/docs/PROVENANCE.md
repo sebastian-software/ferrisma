@@ -24,7 +24,8 @@ real source routines and the default original ICC/CMS branch. The source/native
 whole-file corpus also invokes the public C++ decoder on both encoder outputs.
 Generated complete images, prefix/corruption cases, and the exhaustive native
 16-bit image are local test infrastructure. They satisfy the fixed
-[first-image gate](FIRST_IMAGE.md), not the full upstream image-test inventory.
+first-image gate of [ADR 0001](adr/0001-mechanical-port.md), not the full
+upstream image-test inventory.
 
 `dec_external_image.cc`, its used scalar Highway NearestInt/DemoteTo, and the
 UnpremultiplyAlpha loop in `alpha.cc` supply integer and floating buffer export,
@@ -172,7 +173,9 @@ error corpora and native ICC-lifetime tests are local infrastructure.
 - `libjxl/libjxl` at `a16d32d0ac113f5e54125e49bb571281c5d0b704`:
   `dec_bit_reader`, `enc_bit_writer`, `field_encodings`, `fields`, `enc_fields`,
   `headers`, the relevant `base/status` semantics, writer storage, alignment,
-  and layer accounting. See [PORT_STATUS.md](PORT_STATUS.md) for partial units.
+  and layer accounting. Each module's doc comment names its source and what
+  it leaves untranslated; the partial units are tracked in
+  [issue #97](https://github.com/sebastian-software/ferrisma/issues/97).
 - Upstream `bit_reader_test.cc`, `enc_bit_writer_test.cc`, and `fields_test.cc`:
   fixed cases, test scenarios, and old/new bundle fixtures translated into Rust.
   Generated Rust test sequences use a local deterministic generator rather than
@@ -666,8 +669,9 @@ byte-for-byte from commit `71e353827499a0dba9d95833854d1b347ff54065`, their orig
 encoder options and pixel-input hashes, and separately captured original gray
 fields/bundle bytes. The source-only capture script validates those bytes against
 both complete reference graphs and records actual binary/symbol/source evidence.
-The fixtures do not make cjpeg a Rust build or test dependency. The unported
-Brotli decoder remains an explicit dependency boundary rather than an FFI fallback.
+The fixtures do not make cjpeg a Rust build or test dependency. Brotli
+decoding is the translated `src/brotli` module described below, not an FFI
+fallback.
 The skcms transfer/matrix boundary derives from dependency revision
 `96d9171c94b937a1b5f0293de7309ac16311b722`, as pinned by libjxl. Its original
 BSD notice is retained verbatim in `licenses/SKCMS-BSD-3-Clause.txt` and checked
@@ -727,11 +731,28 @@ neither compile nor link these C++ observers.
 
 The Brotli dependency translation in `src/brotli` derives from pinned revision
 `db24a98aed38a16de78cc05ca15cdd8dc2a0d92d`, with its MIT notice in
-[licenses/BROTLI-MIT.txt](../licenses/BROTLI-MIT.txt). Module headers and the
-[status source map](PORT_STATUS.md#brotli-streaming-decoder-dependency) identify
-the original units. `tools/brotli_tables_sources.json` records exact generator
-inputs; generated dictionary/static tables are crate-owned and require no
-runtime source checkout. Dedicated original observers and their standalone
+[licenses/BROTLI-MIT.txt](../licenses/BROTLI-MIT.txt). It adds no crate
+dependency and no runtime C or C++ code. Module headers identify the original
+units; this is the map:
+
+| Original source | Rust modules under `src/brotli/` |
+| --- | --- |
+| `c/common/platform.c`, `c/dec/state.{h,c}` | `memory`, `default_memory`, `layout`, `bitfield`, `state`: actual allocator-returned blocks, native layout and source-order field/allocation/free checkpoints |
+| `c/common/{constants,context,dictionary,transform}.*`, `c/dec/{prefix,static_init}.*` | `tables`, `constants`, `dictionary`, `static_descriptors`, `transform`, `raw_transform`, `raw_bytes`: exact static bytes, named backing identity, initialized-prefix/tail behavior |
+| `c/common/shared_dictionary.*`, `decode.c:1526–1718` | `shared_dictionary`, `compound_dictionary`, `stream_api`: caller-backed raw views and exact partial attachment/copy state |
+| `c/dec/bit_reader.*`, `huffman.*`, `decode.c:361–1175` | `bit_reader`, `reader_copy`, `symbols`, `huffman`, `huffman_reader`, `block_length`, `mtf`, `context_map`, `tree_group`: complete reached scalar readers and header state |
+| `decode.c` window, variable-byte and metablock-header readers | `metablock`: field loans reference the actual native owner |
+| `decode.c:1179–1524,1719–1980` | `stream_switch`, `distance`, `command`, `ringbuffer`, `stream_blocks`, `stream_output`: source fast/safe kernels, raw output checkpoints and ring ownership |
+| `decode.c:1982–2900` | `stream_commands`, `stream_header`, `stream_tables`, `stream_input`, `stream`: complete command kernels and streaming state machine |
+| `decode.c` constructor/settings/getters/metadata/output APIs, `decode.h`, `state.h` | `instance`, `stream_api`, `status`, `running`: retained owner, callable fields, actual native callback handles and raw cursors |
+
+`tools/brotli_tables_sources.json` records exact generator inputs. The
+generator checks the pinned source hashes and retains all 122,784 dictionary
+bytes, 2,048 context bytes, 704 command entries and the built-in prefix,
+suffix and transform tables. Generated dictionary/static tables are
+crate-owned and require no runtime source checkout; named static storage
+keeps the identity of the original static data, with no byte change and no
+runtime initialization. Dedicated original observers and their standalone
 runners are test infrastructure. Their genuine encoder streams and source
 capture request/response pairs are independent of Rust decoding.
 The JPEG reconstruction integration translates the JPEG branch of
@@ -764,9 +785,10 @@ MakeUsableAsDestination/SingleCurve and approximate profile/TRC predicates.
 src/Transform_inl.h baseline N=4 stages, native NEON/SSE arithmetic,
 loads/stores, tables, CLUT interpolation and vector tails. `transform_x86.rs`
 translates the same header as included by src/skcms_TransformHsw.cc (N=8,
-AVX2/F16C) and src/skcms_TransformSkx.cc (N=16, AVX-512F/DQ). Rust 1.85 lacks
-stable AVX-512 intrinsics, so SKX issues each 512-bit lane operation as two
-256-bit AVX/FMA/F16C operations with identical per-lane results.
+AVX2/F16C) and src/skcms_TransformSkx.cc (N=16, AVX-512F/DQ). SKX issues each
+512-bit lane operation as two 256-bit AVX/FMA/F16C operations with identical
+per-lane results; the split dates from an earlier minimum Rust version without
+stable AVX-512 intrinsics ([ADR 0003](adr/0003-rust-representation.md)).
 
 The source oracle uses the actual unchanged CMS archive, never SKCMS_PORTABLE.
 third_party/skcms.cmake keeps SKCMS_DISABLE_HSW/SKCMS_DISABLE_SKX only off
@@ -824,3 +846,36 @@ positive/negative quiet/signaling NaNs at each of the 27 cell/product positions.
 both actual original CMS archives. Its manifest records the original bindings,
 numerical options and compiler-command/object hashes. The captured words were not generated by Rust.
 All 71,226 earlier matrix requests and source flags remain unchanged.
+
+### Gain map bundle
+
+`src/jxl/gain_map.rs` translates `lib/extras/gain_map.cc` in full: the three
+functions that `lib/include/jxl/gain_map.h` declares, and the header's
+`JxlGainMapBundle`. At the pinned revision upstream compiles that file into its
+extras library (`JPEGXL_INTERNAL_EXTRAS_SOURCES` in `lib/jxl_lists.cmake`), not
+into libjxl; nothing else of `lib/extras` is translated. The functions reach
+the translated `ColorEncoding` bundle through `Bundle::CanEncode`,
+`Bundle::Write` and `Bundle::Read` with `BitWriter` and `BitReader`. The ICC
+profile of a bundle is already compressed, so they call neither `icc_codec.cc`
+nor the untranslated `enc_icc_codec.cc`. The port does not export them as C
+symbols, and no decoder or encoder entry point reads or writes a `jhgm` box
+through them.
+
+The module comment lists the four representation deviations. One depends on
+the C++ object layout: `JxlGainMapWriteBundle` lends its bit writer a stack
+buffer of `sizeof(jxl::ColorEncoding)` bytes, where the port allocates. The
+oracle adapter asserts at compile time that this buffer holds the writer's one
+request, so the original cannot fail there.
+
+`tools/oracle/gain_map.cc` compiles the pristine `gain_map.cc` into the oracle
+as its own source file and only builds inputs and prints outputs.
+`tests/parity/gain_map.rs` compares results, sizes, out-parameters, written
+bytes and read fields for well-formed and malformed bundles; the retained
+capture of the original's answers and its inventory are described in
+[tests/data/README.md](../tests/data/README.md) ("Gain map bundles").
+`tests/gain_map.rs` translates the four cases of `lib/extras/gain_map_test.cc`.
+Upstream's helper `GetCompressedIccTestProfile` calls `WriteICC`; the test
+takes those 136 bytes from the capture and checks with the translated ICC
+decoder that they restore the pinned profile. The golden constants are
+upstream's own. The comparison is for 64-bit targets: the header's `size_t`
+sums wrap at 32 bits, which the port mirrors and no test reaches.

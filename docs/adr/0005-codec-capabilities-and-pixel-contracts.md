@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** None
 - **Related:** [0001](0001-project-thesis.md), [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0011](0011-borrowed-planar-surface-contract.md)
 
@@ -74,3 +74,26 @@ The sRGB-alpha experiment exposed a concrete architectural ambiguity: `Interleav
 
 [ADR-0015](0015-typed-output-color-signals.md) adds code point classification and no-allocation ICC header inspection to distinguish sRGB, Display P3, BT.2100 PQ/HLG and untrusted/dual profile signals. Its planning result only describes **requirements**, not a working CMM. Decoder adapters must describe emitted samples after any codec-level color conversion. The decision about a full working-space, ICC precedence and HDR reference luminance remains Proposed.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-12-03 — Moved the three capability levels and the anti-patterns here from the removed `docs/research/format-capabilities.md` (issue #52). No decision changes.
+
+## 2026-12-03: capability levels and anti-patterns moved from the research notes
+
+These two lists come unchanged from the format capability checklist of 2026-10-31. The rest of that checklist is covered by the Validation section above and by the distinctions in [ADR-0003](0003-demand-driven-regions.md).
+
+Every adapter record distinguishes three levels:
+
+1. **Format capability**: what the bitstream could permit.
+2. **Decoder capability**: what the actual library can expose.
+3. **Pipeline exploitation**: what the planner can use without changing output semantics.
+
+For progressive decoding, distinguish fast previews from final quality. For cropping, distinguish *not emitting* pixels from *not decoding* pixels. For YUV-native processing, verify chroma siting, alpha handling, color ranges and transfer functions before calling an operation equivalent to an RGB path.
+
+Architectural anti-patterns:
+
+- A forced `RGBA8` intermediate between every stage.
+- A hard-coded tile size based on one codec.
+- Assuming that random access or partial decode is available merely because the file format supports it.
+- Comparing codecs at unequal quality settings and calling it a pipeline speedup.
+- Treating an encoder's opaque memory use as if the engine's allocator could enforce it.
+
+The checklist's per-format table is not carried over. Its JPEG XL and AVIF cells were questions to investigate, answered since by [ADR-0032](0032-jpeg-xl-workspace-decoder-input.md) and [ADR-0031](0031-workspace-libavif-input-experiment.md) (both readers reconstruct the full frame). Its WebP cells are superseded by the measured crop row work in [ADR-0029](0029-webp-still-input.md).

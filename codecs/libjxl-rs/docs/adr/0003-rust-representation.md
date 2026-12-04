@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-10-31
-- Updated: 2026-11-14
+- Updated: 2026-12-03 (records the simple pipeline's two undefined inputs, moved from the removed status document; before: 2026-11-14)
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** Representations kept only to reproduce the original's NaN payloads or NaN operand order (out-of-line per-operation helpers, the AArch64-only row kernels and the `pre_r1` render stages off AArch64) are no longer required by the comparison: NaN payload bits are not part of the gate, except on copy-only paths, which keep bit-exact NaNs. Finite words, infinities and signed zeros stay bit-identical, and target-specific contraction stays as the original's. The decisions below remain until the code changes; each such change is checked against ADR-0041's gate on both targets.
 
@@ -710,6 +710,20 @@ returns, including on errors. RenderPadding views the per-thread out-of-frame
 image directly. GroupBorderAssigner keeps its atomic counters and the source's
 sequentially consistent operations. The pinned NDEBUG graph omits the
 debug-build ring-slot tracking and JXL_DASSERTs, so neither is translated.
+
+Two inputs have no defined result in the original simple pipeline, and the
+port defines neither. A CMS stage: the simple pipeline calls
+`PrepareForThreads` before its first `SetInputSizes`, so
+`CmsStage::PrepareForThreads` initializes the CMS with an indeterminate
+`xsize_`. Preparation returns `Unsupported` at that checkpoint when the
+simple pipeline is selected (`dec_frame.rs`, and `prepare_pipeline` in
+`dec_cache.rs`); the low-memory pipeline sets input sizes first, and
+`decode.cc` always selects it. A frame entirely right of or below the image:
+the sizes of the simple pipeline's foreground copy wrap and the reference
+build crashes, so those files are compared with the low-memory pipeline only
+(`tests/parity/low_memory_pipeline.rs`). For frames entirely left of or above
+the image the two original pipelines keep different samples, and each Rust
+pipeline reproduces its original.
 
 The scalar upsampling stage keeps three vectors of aligned temporary owners,
 with the original resize/allocation order and byte counts. Existing u32 views
@@ -2579,8 +2593,8 @@ boundary; their arithmetic bodies remain unchanged. Source memcmp paths still
 require every byte actually compared to be initialized.
 
 The baseline engine retains four lanes, native NEON/SSE arithmetic and the
-original zeroed 64-byte tail scratch schedule. Stable Rust, including the 1.95
-minimum version, cannot promise Clang's musttail ABI. Stage dispatch therefore follows the original interpreter
+original zeroed 64-byte tail scratch schedule. Stable Rust, at the minimum
+version and later, cannot promise Clang's musttail ABI. Stage dispatch therefore follows the original interpreter
 traversal while retaining the selected baseline operations and load/store
 branches. This is a language-required call-dispatch mapping, not a new scalar
 algorithm or a claim of equivalent call-stack/performance behavior. Native

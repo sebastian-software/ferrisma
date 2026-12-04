@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-10-31
+- **Last reviewed:** 2026-12-03
 - **Supersedes:** None
 - **Related:** [0002](0002-semantic-graph-and-planner.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0007](0007-correctness-and-performance-evidence.md)
 
@@ -42,6 +42,13 @@ The initial vertical slice must compute a region of a transformed image without 
 
 User-facing workloads demonstrate that eager full-frame processing is consistently simpler *and* measurably superior, or the chosen abstraction makes basic format adapters unreasonably complex.
 
+## Not prioritized initially (2026-10-31)
+
+Moved here unchanged on 2026-12-03 from the former roadmap (issue #52): historical JPEG output tuning, compatibility with the complete libvips or Sharp surface, hundreds of image operations, generalized image editing, custom codecs, FFI-heavy dependencies, and a universal compute DSL.
+
+The list says what the decision above leaves out; it is not a plan. JPEG stays input-only ([ADR-0018](0018-optional-codec-and-cms-dependencies.md)). The codec ports of [ADR-0026](0026-codecs-in-one-repository-and-workspace.md) are translations of the formats' reference codecs, not codecs of Ferrisma's own design.
+
 ## Amendment log
 
 - 2026-10-31 — Accepted the initial project direction.
+- 2026-12-03 — Added the 2026-10-31 list of what is not prioritized, moved unchanged from the removed `docs/roadmap.md` (issue #52). No decision changes.

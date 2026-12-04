@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
-# CI-only, deterministic performance feasibility smoke on a synthetic SDR image.
-# This is NOT a color- or perceptual-quality-matched Sharp/libvips benchmark.
+# Deterministic performance feasibility smoke on a synthetic SDR image, run by
+# .github/workflows/m1-performance-smoke.yml (Linux, libvips and Sharp
+# installed). This is NOT a color- or perceptual-quality-matched Sharp/libvips
+# benchmark.
+#
+# Ferrisma runs with the engine's current defaults: AVIF output through the
+# workspace libavif/AOM writer (the only AVIF encoder since rav1e left on
+# 2026-11-15). Smoke results recorded before that day encoded with rav1e
+# (ravif) and are rav1e-only (docs/benchmarks/M1-protocol.md).
+#
+# It also runs on a developer machine: without libvips the input JPEG comes
+# from cjpeg (libjpeg-turbo) and the libvips rows are left out; on macOS peak
+# RSS comes from BSD time -l. Rows of such a run are not comparable with the
+# workflow's.
 set -euo pipefail
 export LC_ALL=C
 
-command -v vipsthumbnail >/dev/null || { echo "vipsthumbnail required" >&2; exit 2; }
-command -v vips >/dev/null || { echo "libvips required" >&2; exit 2; }
 command -v cargo >/dev/null || { echo "Rust cargo required" >&2; exit 2; }
-[[ -x /usr/bin/time ]] || { echo "GNU time required" >&2; exit 2; }
+[[ -x /usr/bin/time ]] || { echo "/usr/bin/time required" >&2; exit 2; }
+vips_available=0
+if command -v vips >/dev/null && command -v vipsthumbnail >/dev/null; then
+    vips_available=1
+elif ! command -v cjpeg >/dev/null; then
+    echo "libvips (vips, vipsthumbnail) or cjpeg required to make the input" >&2
+    exit 2
+fi
 
-repo_dir=$(pwd)
+repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$repo_dir/target"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -29,24 +46,50 @@ with Path(sys.argv[1]).open("wb") as file:
             line[i + 2] = ((x * x // 71) + y) & 255
         file.write(line)
 PY
-vips copy "$tmp/source.ppm" "$tmp/source.jpg[Q=90]"
+if [[ $vips_available == 1 ]]; then
+    vips copy "$tmp/source.ppm" "$tmp/source.jpg[Q=90]"
+    jpeg_maker="vips copy Q=90"
+else
+    cjpeg -quality 90 -outfile "$tmp/source.jpg" "$tmp/source.ppm"
+    jpeg_maker="cjpeg -quality 90 (no libvips; not the workflow's input bytes)"
+fi
+
+# Runs a command under /usr/bin/time into the file $1 as "elapsed,peak_rss_kib".
+timed() {
+    local out=$1
+    shift
+    if [[ "$(uname)" == Darwin ]]; then
+        /usr/bin/time -l "$@" 2> "$out.raw" || { cat "$out.raw" >&2; return 1; }
+        awk '/ real /{elapsed = $1} /maximum resident set size/{rss = int($1 / 1024)}
+            END {printf "%s,%d\n", elapsed, rss}' "$out.raw" > "$out"
+    else
+        /usr/bin/time -f '%e,%M' -o "$out" "$@"
+    fi
+}
 
 {
     echo "# M1 synthetic performance smoke; NOT equivalent image fidelity"
-    echo "# Synthetic input: 1280x853 deterministic gradient; JPEG Q=90"
+    echo "# Synthetic input: 1280x853 deterministic gradient; JPEG Q=90 ($jpeg_maker)"
     echo "# Output 640x427, 2 iterations each; encoder quality labels not comparable"
+    echo "# Ferrisma: git $(git -C "$repo_dir" rev-parse --short HEAD 2>/dev/null || echo unknown);" \
+        "AVIF output through libavif-rs/AOM (workspace), speed 10, 10-bit"
     uname -a
     rustc --version
-    vips --version
-    echo "# CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
+    if [[ $vips_available == 1 ]]; then vips --version; else echo "libvips: not available"; fi
+    if [[ -r /proc/cpuinfo ]]; then
+        echo "# CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
+    else
+        echo "# CPU: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)"
+    fi
 } > "$repo_dir/target/m1-benchmark-environment.txt"
 
-cargo build --release --features cli
+(cd "$repo_dir" && cargo build --release --locked -p ferrisma --features cli --bin ferrisma)
+bin=${CARGO_TARGET_DIR:-$repo_dir/target}/release/ferrisma
 csv="$repo_dir/target/m1-benchmark-smoke.csv"
 echo "backend,iteration,elapsed_seconds,peak_rss_kib,output_bytes,comparable_quality" > "$csv"
 for iteration in 1 2; do
-    /usr/bin/time -f '%e,%M' -o "$tmp/ferrisma-time" \
-        "$repo_dir/target/release/ferrisma" \
+    timed "$tmp/ferrisma-time" \
+        "$bin" \
         "$tmp/source.jpg" "$tmp/ferrisma.avif" 640 427 \
         --assume-srgb --avif-quality=80 --avif-speed=10 --avif-depth=10 --budget-mb=192 \
         > "$tmp/ferrisma-log"
@@ -56,7 +99,9 @@ for iteration in 1 2; do
 
     # libvips uses a different filter, color pipeline and AV1 encoder.
     # The result is useful as a feasibility comparator only.
-    if /usr/bin/time -f '%e,%M' -o "$tmp/vips-time" \
+    if [[ $vips_available == 0 ]]; then
+        echo "libvips not installed; no libvips rows" >&2
+    elif timed "$tmp/vips-time" \
         vipsthumbnail "$tmp/source.jpg" --linear --size=640x427 \
         --output="$tmp/vips.avif[Q=80,effort=0]" \
         > "$tmp/vips-log" 2>&1; then
@@ -66,7 +111,7 @@ for iteration in 1 2; do
     else
         echo "libvips AVIF output unavailable; collecting resize-only PNG baseline:" >&2
         cat "$tmp/vips-log" >&2
-        /usr/bin/time -f '%e,%M' -o "$tmp/vips-png-time" \
+        timed "$tmp/vips-png-time" \
             vipsthumbnail "$tmp/source.jpg" --linear --size=640x427 \
             --output="$tmp/vips-resized.png" \
             > "$tmp/vips-png-log" 2>&1
@@ -78,7 +123,7 @@ for iteration in 1 2; do
 
     if [[ -n "${M1_SHARP_NODE_MODULES:-}" ]] \
         && NODE_PATH="$M1_SHARP_NODE_MODULES" \
-            /usr/bin/time -f '%e,%M' -o "$tmp/sharp-time" \
+            timed "$tmp/sharp-time" \
             node "$repo_dir/scripts/m1-sharp-smoke.cjs" \
                 "$tmp/source.jpg" "$tmp/sharp.avif" \
                 > "$tmp/sharp-log" 2>&1; then

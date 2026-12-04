@@ -44,7 +44,7 @@ src/webp/ utils/ dsp/ dec/ enc/ demux/ mux/ sharpyuv/
 src/api/                      the safe Rust APIs (ADR 0006, ADR 0007)
 abi/                          package ferrisma-libwebp-abi, library webp_abi (rlib, staticlib, cdylib):
                               the C ABI for the upstream tools and its tests (ADR 0004)
-tools/units.json              upstream unit -> module -> package, dependencies, exceptions
+tools/units.json              upstream unit -> module -> package, allowed references, exceptions
 tools/check.py                the checks; tools/build_oracle.py the oracle variants
 tools/oracle/                 the oracle's CMake project, probe helpers and probes per package
 tests/<wp>_*.rs               differential tests per package; tests/support/ the helpers
@@ -80,7 +80,7 @@ python3 tools/check.py --oracle
 runs the quality gate of [ADR 0008](docs/adr/0008-simd-modules.md): it builds
 the `release` oracle (libwebp with `WEBP_ENABLE_SIMD=OFF`) and the
 `release-simd` oracle (libwebp with its SIMD code) with `tools/build_oracle.py`,
-checks that the dependencies, exceptions and reviewed includes in
+checks that the allowed references, exceptions and reviewed includes in
 `tools/units.json` cover the oracle's cross-unit references
 (`tools/unit_dependencies.py --check`), points `LIBWEBP_ORACLE_DIR` at each and
 runs the tests with the `oracle` feature, so a test that cannot reach the oracle

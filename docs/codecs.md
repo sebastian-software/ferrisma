@@ -20,6 +20,7 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | WebP C ABI for the port's upstream test harnesses (never published, never an engine dependency) | `ferrisma-libwebp-abi` | `codecs/libwebp-rs/abi` |
 | JPEG XL | `ferrisma-libjxl` | `codecs/libjxl-rs` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
+| Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
 | AVIF, AOM, dav1d, SharpYUV | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv` | `codecs/libavif-rs` |
 
 ## Setup

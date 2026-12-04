@@ -1,7 +1,7 @@
 /*
  * How one port is made, worked through the JPEG XL decoder. Every statement
  * is recorded in codecs/libjxl-rs (upstream.json, docs/PROVENANCE.md, ADR 0001,
- * ADR 0004, PORT_STATUS.md) or in docs/quality-gate.md; the comment above each
+ * ADR 0004) or in docs/quality-gate.md; the comment above each
  * step names its source.
  */
 import type { ArdoMetaFunction } from "ardo/runtime";

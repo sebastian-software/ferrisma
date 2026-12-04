@@ -10,6 +10,7 @@ members = [
     "crates/ferrisma-jxl-encoder",
     "crates/libsharpyuv-core",
     "tools/xtask",
+    "tools/unsafe-ratchet",
     "codecs/libjpeg-turbo-rs",
     "codecs/libwebp-rs",
     # The C ABI for the WebP port's upstream test harnesses (port ADR 0004):

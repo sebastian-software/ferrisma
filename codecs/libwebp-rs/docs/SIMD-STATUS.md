@@ -115,9 +115,16 @@ the test stage of run 43471093624.
   faults, so only the hosted runs can show an alignment defect.
 - Issue #89 (WP19): every gate item is done (translation, dispatch, the
   per-level gate under Rosetta and natively, the whole-pipeline `cwebp`
-  gate in SIMD builds); only the encoder benchmark table is open:
-  `examples/dsp_bench` has no x86 encoder cases, and nothing was measured
-  for it.
+  gate in SIMD builds); only the encoder benchmark table is open.
+  `examples/dsp_bench` has the x86 encoder cases since 2026-12-03
+  (`enc_x86.rs`: the modules `enc_x86`, `cost_x86`, `lossless_enc_x86`,
+  `ssim_x86` and `sharpyuv_x86`, each function at the C level and at every
+  x86 level that selects another variant; the harness checks that each level
+  sets exactly its CPU features). They ran under Rosetta 2 only to show that
+  every case executes; nothing was measured. The table comes from the
+  non-gating `WEBP: Bench (ubuntu)` job, which runs every module, or from
+  `cargo run --release --example dsp_bench -- enc_x86 cost_x86
+  lossless_enc_x86 ssim_x86 sharpyuv_x86` on a quiet x86-64 host.
 - On the x86-64 cross build on macOS the oracle's tools read no PNG, JPEG, TIFF
   or GIF (the host's libraries are ARM64 only); the tool tests pick their
   inputs by what the oracle's `cwebp` reads.

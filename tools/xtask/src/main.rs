@@ -271,6 +271,21 @@ fn run(dir: &Path, command: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+/// The safety ratchet of libavif-rs ADR 0059 for the libaom translation.
+/// The measurement needs a Rust parser, so it is a tool of its own
+/// (`tools/unsafe-ratchet`) and this runner, which stays on the standard
+/// library (ADR-0027), only starts it. An optimized build measures the crate
+/// in seconds; an unoptimized one takes about ten times as long.
+fn aom_unsafe(args: &[String], offline: bool) -> Result<()> {
+    validate_args(args, &["--base"], &["--write"])?;
+    let mut command = vec!["cargo", "run", "--locked"];
+    if offline {
+        command.push("--offline");
+    }
+    command.extend(["--release", "-p", "ferrisma-unsafe-ratchet", "--"]);
+    command.extend(args.iter().map(String::as_str));
+    run(&root(), &command)
+}
 fn codecs(args: &[String]) -> Result<()> {
     validate_args(args, &["--codec", "--stage"], &["--tests-only"])?;
     let codec = option(args, "--codec")?.ok_or("missing --codec")?;
@@ -330,6 +345,7 @@ fn codecs(args: &[String]) -> Result<()> {
             ] {
                 run(&dir, cmd)?;
             }
+            aom_unsafe(&[], true)?;
         }
         if stage == "test" || stage == "pr" {
             run(
@@ -511,7 +527,8 @@ fn main() -> ExitCode {
         Some("assembly") => {
             validate_args(&args[1..], &[], &[]).and_then(|()| assembly::check(&root()))
         }
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] | assembly".into()),
+        Some("aom-unsafe") => aom_unsafe(&args[1..], false),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] | assembly | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -645,6 +662,13 @@ mod tests {
                 && selection.avif
                 && selection.workspace
         );
+    }
+    #[test]
+    fn aom_unsafe_refuses_arguments_the_tool_does_not_have() {
+        for args in [&["--check"][..], &["--base"], &["--base", "--write"]] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            assert!(aom_unsafe(&args, true).is_err(), "{args:?}");
+        }
     }
     #[test]
     fn failed_subcommand_propagates() {

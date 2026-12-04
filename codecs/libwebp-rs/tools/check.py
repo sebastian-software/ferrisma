@@ -11,8 +11,8 @@ Stages:
 scalar build against the scalar original and the port's SIMD build against the
 original's SIMD build at the same instruction-set level. It builds the C
 oracle variants release and release-simd (tools/build_oracle.py, with the
-consumer builds against the Rust static library), checks that the declared
-package dependencies cover the oracle's cross-unit references
+consumer builds against the Rust static library), checks that the allowed
+package references in tools/units.json cover the oracle's cross-unit references
 (tools/unit_dependencies.py --check), sets LIBWEBP_ORACLE_DIR and enables the
 `oracle` feature, so that differential tests fail instead of skipping when
 they cannot run. The checks cover both packages of the port: the library
