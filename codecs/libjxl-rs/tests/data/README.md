@@ -258,6 +258,48 @@ Authors under the Creative Commons Attribution 4.0 International license; see
 was used; it is not needed to run the tests. `tests/parity/decode_test_inventory.rs`
 passes the files to the oracle and replays the test histories on them.
 
+## Gain map bundles
+
+`gain-map.requests` holds the 946 protocol lines of `tests/parity/gain_map.rs`
+and `gain-map.observations` the answer of the pinned original to each of them,
+revision `a16d32d0ac113f5e54125e49bb571281c5d0b704`, captured on 2026-12-03 on
+native AArch64 macOS (Apple clang 21.0.0) through `tools/oracle/gain_map.cc`.
+The adapter calls the unmodified `lib/extras/gain_map.cc` and, for the second
+line, the original `WriteICC` on `decode-test/scRGB-v2.icc`, as upstream's test
+helper `GetCompressedIccTestProfile` does. Rust produced none of the answers
+and none was edited.
+
+| File | SHA-256 |
+| --- | --- |
+| `gain-map.requests` | `517ff7c1b781499ab529d2fbb153a385a96bd047ab75f3f127558ef3cddbe989` |
+| `gain-map.observations` | `8dcf850e97b7468ad9b63751d3b6626a249b152bc2b23cd21176875ee741c06d` |
+
+The lines are the struct layout, that compressed profile, 290 size and write
+calls and 654 reads. The writes are the four bundles of upstream's
+`GainMapRoundtrip`, every output buffer size of a small bundle from empty to
+too large, external color encodings that the original accepts and refuses,
+versions, empty parts, the largest declared sizes and null pointers. The reads
+are upstream's golden bundles whole and cut, every prefix of a small bundle,
+versions, declared sizes that pass the end of the buffer, every first byte and
+seeded random bytes of a color encoding, seeded random buffers, null pointers,
+and buffers of 2^32 + 7 and 2^32 + 8 zero bytes on either side of the 32-bit
+`gain_map_size` limit. An answer names the result, the out-parameters with a
+marker value where the original left them unassigned, the written buffer over
+a fill byte, and every field of the bundle after a read, with pointers as
+offsets into the input.
+
+`tests/gain_map.rs` replays the lines without compiling, linking or invoking
+C++ and takes the compressed profile of upstream's golden bundle from the
+second answer. With the oracle, the parity test sends the same lines to the
+live original and fails if either file differs from what it generates and
+receives. To renew the capture after an upstream migration, write it to a new
+directory and review the difference:
+
+```sh
+JXL_GAIN_MAP_CAPTURE=NEW_DIRECTORY cargo test -p ferrisma-libjxl --locked --offline \
+  --profile checked --features cpp-oracle --test parity gain_map_ -- --nocapture
+```
+
 ## Encoder step 1 upstream fixtures
 
 <!-- encoder step 1 -->
