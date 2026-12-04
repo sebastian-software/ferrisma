@@ -31,6 +31,7 @@ struct Options {
     input: String,
     output: String,
     quality: i32,
+    alpha_quality: Option<i32>,
     speed: i32,
     threads: i32,
     depth: u32,
@@ -46,6 +47,7 @@ fn parse() -> Options {
         input: String::new(),
         output: String::new(),
         quality: 56,
+        alpha_quality: None,
         speed: 6,
         threads: 1,
         depth: 10,
@@ -58,6 +60,7 @@ fn parse() -> Options {
         let (key, value) = argument.split_once('=').unwrap_or((&argument, ""));
         match key {
             "--quality" => options.quality = value.parse().expect("quality"),
+            "--alpha-quality" => options.alpha_quality = Some(value.parse().expect("alpha quality")),
             "--speed" => options.speed = value.parse().expect("speed"),
             "--threads" => options.threads = value.parse().expect("threads"),
             "--depth" => options.depth = value.parse().expect("depth"),
@@ -147,7 +150,7 @@ fn main() {
             let encoder = write::avifEncoderCreate();
             assert!(!encoder.is_null());
             (*encoder).quality = options.quality;
-            (*encoder).qualityAlpha = options.quality;
+            (*encoder).qualityAlpha = options.alpha_quality.unwrap_or(options.quality);
             (*encoder).speed = options.speed;
             (*encoder).maxThreads = options.threads;
             (*encoder).autoTiling = i32::from(options.threads != 1);

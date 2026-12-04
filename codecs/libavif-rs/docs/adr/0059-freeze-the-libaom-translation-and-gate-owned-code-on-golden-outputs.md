@@ -265,6 +265,17 @@ hosted run under `hosted_confirmation`; no expected output changed. The
 earlier nightly dispatch 42810092564 (job 129899769568) also passed on
 `macos-26`.
 
+**Ferrisma settings (2026-12-04, #126).** The corpus covers the facade's
+default speed 6, quality 60 for color and alpha, 4:4:4, and one encoder
+thread at each output depth. It also checks a separate alpha quality and
+the previously untested speed and quality floor. One 4096×2736 frame is a
+deterministic mirror of the pinned `weld` photograph. It exercises the
+default settings at 12-bit depth on an 11.2 MP frame. The first 62 cases
+retain their original input and output hashes. The C reference records the
+same six additions. AOM-specific tuning modes are outside Ferrisma's AVIF
+settings. Revisit the corpus when the facade exposes another encoder
+setting or changes a default.
+
 ## Amendment: how owned code changes (2026-11-15)
 
 Owner decision of 2026-11-15 on O8 of engine ADR-0041 (#250). The question
