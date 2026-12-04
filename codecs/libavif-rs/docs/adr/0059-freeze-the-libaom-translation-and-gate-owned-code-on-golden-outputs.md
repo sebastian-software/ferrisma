@@ -58,13 +58,27 @@ AVIF files.
 
 ### Freeze
 
-The translated libaom sources are frozen at libaom 3.15.2 after one final
-regeneration. That run includes the x86 dispatch of ADR 0058 and any further
-still-image scope reduction through upstream switches that is decided before
-it. After that, the committed Rust is the source of truth: it is reviewed and
-changed like any other code. `tools/transpile_aom.py` and the translation
-workflows are kept for reproducing the frozen state, not for producing new
-code.
+The libaom 3.15.2 freeze landed in
+[`2816e928`](https://github.com/sebastian-software/ferrisma/commit/2816e92846ec59083a0ff815231ee93bc776b99c)
+under [ADR 0063](0063-translate-libaom-once-into-one-owned-source.md). The
+frozen configuration includes the x86 dispatch of ADR 0058 and keeps the
+combined encoder and decoder, high-bit-depth support, and threading.
+`CONFIG_REALTIME_ONLY` and `CONFIG_TUNE_VMAF` are off. The commit retains
+the C configuration used by the original acceptance suites. An encode-only
+or decode-only configuration needs its own validation ([#152](https://github.com/sebastian-software/ferrisma/issues/152)).
+
+Every translated unit in `crates/aom/src/libaom` is owned Rust. The
+[`TRANSLATION.json` inventory](../../crates/aom/TRANSLATION.json) records
+all 166 units, their committed digests, and the original C configuration
+for both targets and build profiles. CI checks the inventory and the
+recorded digests with `tools/check_translation.py`. Changes use the
+tool-backed checks in the 2026-11-15 amendment below.
+
+ADR 0063 records how to reproduce the one-tree freeze. The legacy
+`tools/transpile_aom.py` command reproduces the former, separate trees
+from a checkout predating the freeze. Current Linux workflows validate
+the committed tree against the C reference and offer the existing macro
+and DSP checks.
 
 ### Reference and golden outputs
 
@@ -264,6 +278,17 @@ archive hashes and compiler build), so it keeps those values and lists the
 hosted run under `hosted_confirmation`; no expected output changed. The
 earlier nightly dispatch 42810092564 (job 129899769568) also passed on
 `macos-26`.
+
+**Ferrisma settings (2026-12-04, #126).** The corpus covers the facade's
+default speed 6, quality 60 for color and alpha, 4:4:4, and one encoder
+thread at each output depth. It also checks a separate alpha quality and
+the previously untested speed and quality floor. One 4096×2736 frame is a
+deterministic mirror of the pinned `weld` photograph. It exercises the
+default settings at 12-bit depth on an 11.2 MP frame. The first 62 cases
+retain their original input and output hashes. The C reference records the
+same six additions. AOM-specific tuning modes are outside Ferrisma's AVIF
+settings. Revisit the corpus when the facade exposes another encoder
+setting or changes a default.
 
 ## Amendment: how owned code changes (2026-11-15)
 
@@ -559,8 +584,6 @@ No issue tracks these; they are open.
   benchmark needs repeated paired runs (`main` and the pull request on the
   same runner) to stay below that noise (`bench-v1-perf.yml` has no threshold
   logic yet).
-- Which further upstream switches the final regeneration uses: whether the
-  decoder, real-time paths or other units can be dropped for Ferrisma's use.
 - Whether the end-to-end corpus needs more images or settings once Ferrisma's
   settings settle. The first corpus is described in the amendment above.
 
@@ -569,6 +592,8 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
 
 ## Amendment log
 
+- 2026-12-04 — Recorded the freeze commit, retained C configuration,
+  owned-unit inventory, and reproduction boundary from ADR 0063 (#129).
 - 2026-12-03 — The safety ratchet of "Safety target" exists
   (`cargo xtask aom-unsafe`, `tools/unsafe-ratchet`, #133): definitions,
   the baseline of 0.06 % safe function-body lines and 10,842 `unsafe`

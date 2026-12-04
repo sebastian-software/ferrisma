@@ -154,5 +154,12 @@ The [supported matrix](supported-matrix.md) lists what each format accepts and
 rejects, the default and explicit backends, feature flags, toolchains and
 examples of rejected inputs with the error to expect.
 
+For small, whole-image JPEG thumbnails, `--jpeg-shrink-on-load` allows
+half-resolution JPEG decoding before the linear-light resize. It applies
+to even-sized sequential JPEGs with at least a 2× downscale remaining in
+each direction. This changes the rendered samples. The `decoder_work:` line
+shows `decode_scaling_requested` and `decode_scaling_achieved`. See the
+[measured quality trade-off](adr/0023-decode-side-work-and-scaling-policy.md#2026-12-04-jpeg-half-scale-policy).
+
 For codec source setup and the contributor checks, see [codec development](codecs.md)
 and [validation](validation.md).

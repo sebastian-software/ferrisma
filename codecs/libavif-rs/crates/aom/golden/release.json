@@ -5,17 +5,18 @@
   "dispatch": "RTCD defaults detected at run time; SIMD equals C by tools/check_aom_simd_identity.py",
   "profiles": {
     "macos-aarch64-release": {
-      "translation": "crates/aom/TRANSLATION-macos-release.json",
-      "translation_sha256": "331fe624c2d46e0a5624859054ac7de041430e42103c5de2b2216d5af7b4a2eb",
+      "translation": "crates/aom/TRANSLATION.json",
+      "translation_sha256": "94a5996b10abf9373419cb2bd0d4e304c4c9f74122b80f69b34525c40b577f74",
       "cargo_profile": "release",
       "rustc": "rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)",
       "host": {
-        "system": "macOS-27.0.1-arm64-arm-64bit",
+        "system": "macOS-27.2.1-arm64-arm-64bit",
         "machine": "arm64"
       },
       "rtcd": {
-        "simd(neon)": 62
-      }
+        "simd(neon)": 68
+      },
+      "evidence": "local"
     },
     "linux-x86_64-release": {
       "translation": "crates/aom/TRANSLATION-linux-release.json",
@@ -35,23 +36,24 @@
   "c_reference": {
     "macos-aarch64-release": {
       "harness": "tools/encode_still.c",
-      "harness_sha256": "6eadf62773c20767e91f991da085346129a374b14ce21650822dd502ff3b6369",
+      "harness_sha256": "e0b2faec328b01c7f60ca72fb1c0613f03743a25033a2f04ffc62d0c4c4033a9",
       "archives": {
-        "build/root-c-macos-release-encoder/libavif.a": "ce6d7ece1cc67e180ffa416901e45ed6f39fab56b01e146cb58a0b9e474546e6",
-        "build/aom-native-release/libaom.a": "55ce8efd501f0da359d73111abf5accf2ce46c1468393155b15b39a8db386d45",
-        "build/root-references-aarch64-apple-darwin-release/sharpyuv/libsharpyuv.a": "e728a8a6874dda725d490e0be61b8e90e24ab689e52ed6c9e4acf249aad19df9"
+        "build/root-c-macos-release-default/libavif.a": "081f42688eef39a26114cbc5fdc2e4612089c830953ec145098c3930fdba350e",
+        "build/aom-native-release/libaom.a": "e58ad5b936e312ba5d46103f563508afc5fc0885e66bcbdd42d95946d0e60f1c",
+        "build/root-references-aarch64-apple-darwin-release/dav1d/src/libdav1d.a": "f7d254447e0c5aae4daebd7c99aa7a06dc0178c2ad773b6da61a980100583379",
+        "build/root-references-aarch64-apple-darwin-release/sharpyuv/libsharpyuv.a": "c0c284aa7d8e8200cdab0dcd8307fc6331e45731e43dfe3983d8b98edf124295"
       },
       "libavif_options": {
         "AVIF_CODEC_AOM": "SYSTEM",
         "AVIF_CODEC_AOM_DECODE": "ON",
         "AVIF_CODEC_AOM_ENCODE": "ON",
         "AVIF_CODEC_AVM": "OFF",
-        "AVIF_CODEC_DAV1D": "OFF",
+        "AVIF_CODEC_DAV1D": "SYSTEM",
         "AVIF_CODEC_LIBGAV1": "OFF",
         "AVIF_CODEC_RAV1E": "OFF",
         "AVIF_CODEC_SVT": "OFF",
         "AVIF_LIBSHARPYUV": "SYSTEM",
-        "AVIF_LIBXML2": "OFF",
+        "AVIF_LIBXML2": "SYSTEM",
         "AVIF_LIBYUV": "OFF"
       },
       "libaom": {
@@ -62,12 +64,12 @@
           "-DENABLE_DOCS=OFF"
         ],
         "c_flags": "-ffp-contract=off -fmacro-prefix-map=<source>=upstream/aom",
-        "compiler": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+        "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
         "config_sha256": "c1acff879c872dcbced66f96d4fb2cbcf9be0ffb2c10415d5185765b70409259"
       },
-      "compiler": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+      "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
       "host": {
-        "system": "macOS-27.0.1-arm64-arm-64bit",
+        "system": "macOS-27.2.1-arm64-arm-64bit",
         "machine": "arm64"
       },
       "evidence": "local",
@@ -186,6 +188,21 @@
       "operations": [],
       "purpose": "synthetic text and flat areas with alpha",
       "bmp_sha256": "2449d5dea68485be365c984b43011b98b391836d065c93d839bb80281c9f4c08"
+    },
+    {
+      "name": "weld-4096x2736",
+      "source": "upstream/libavif/tests/data/weld_16bit.png",
+      "source_sha256": "dee7609273276c6c367bec71052d8389084af2434c5e9d345cf1f5d841fc784d",
+      "operations": [
+        [
+          "mirror2x2"
+        ],
+        [
+          "mirror2x2"
+        ]
+      ],
+      "purpose": "11.2-megapixel frame for the default quality, speed, and chroma at 12-bit depth",
+      "bmp_sha256": "cc7f5ea68bf8578f094073b531196512026109ac4da5009ee556b4f2479d0625"
     }
   ],
   "cases": [
@@ -742,6 +759,18 @@
       "c_reference_sha256": "c36700dfd8e13922d901d9301d669785d9df70e32bd95906ae50c0e1d593f78c"
     },
     {
+      "image": "paris-403x302",
+      "speed": 0,
+      "depth": 8,
+      "yuv444": true,
+      "quality": 0,
+      "threads": 1,
+      "alpha": false,
+      "bytes": 1399,
+      "avif_sha256": "b0212d1001d976a356752a14dbdc1e8954e5c4417c8879545dd6950db2aa0f38",
+      "c_reference_sha256": "b0212d1001d976a356752a14dbdc1e8954e5c4417c8879545dd6950db2aa0f38"
+    },
+    {
       "image": "abc-512x256",
       "speed": 6,
       "depth": 8,
@@ -932,6 +961,67 @@
       "bytes": 6638,
       "avif_sha256": "f49dfa143750e736d147b7346d820a491118d22c13b842a5af5265332041bda8",
       "c_reference_sha256": "f49dfa143750e736d147b7346d820a491118d22c13b842a5af5265332041bda8"
+    },
+    {
+      "image": "abc-512x256",
+      "speed": 6,
+      "depth": 8,
+      "yuv444": true,
+      "quality": 60,
+      "threads": 1,
+      "alpha": true,
+      "bytes": 3046,
+      "avif_sha256": "3df6b79f4c47cc8df070018e42fbcd2c7a8fe650d9e8f648bf39cbea5fd3ff34",
+      "c_reference_sha256": "3df6b79f4c47cc8df070018e42fbcd2c7a8fe650d9e8f648bf39cbea5fd3ff34"
+    },
+    {
+      "image": "abc-512x256",
+      "speed": 6,
+      "depth": 10,
+      "yuv444": true,
+      "quality": 60,
+      "threads": 1,
+      "alpha": true,
+      "bytes": 3091,
+      "avif_sha256": "b4e9b7b2e6f3ee410ee47ae21c8862d9c9deca2f337758eacd3953c609b4acf8",
+      "c_reference_sha256": "b4e9b7b2e6f3ee410ee47ae21c8862d9c9deca2f337758eacd3953c609b4acf8"
+    },
+    {
+      "image": "abc-512x256",
+      "speed": 6,
+      "depth": 12,
+      "yuv444": true,
+      "quality": 60,
+      "threads": 1,
+      "alpha": true,
+      "bytes": 2975,
+      "avif_sha256": "a9a677533549e8de485825bd6e36d388b367690581f23de5c07208b601b07feb",
+      "c_reference_sha256": "a9a677533549e8de485825bd6e36d388b367690581f23de5c07208b601b07feb"
+    },
+    {
+      "image": "abc-512x256",
+      "speed": 6,
+      "depth": 8,
+      "yuv444": true,
+      "quality": 60,
+      "threads": 1,
+      "alpha": true,
+      "alpha_quality": 90,
+      "bytes": 3573,
+      "avif_sha256": "8c424efbd02ed384949c39229c9f013a5f2adf40f37ae248f8c6f589070d3e95",
+      "c_reference_sha256": "8c424efbd02ed384949c39229c9f013a5f2adf40f37ae248f8c6f589070d3e95"
+    },
+    {
+      "image": "weld-4096x2736",
+      "speed": 6,
+      "depth": 12,
+      "yuv444": true,
+      "quality": 60,
+      "threads": 1,
+      "alpha": false,
+      "bytes": 706789,
+      "avif_sha256": "e70a106618c7637ca1f4220b4f9ed76b256a5e85037ea9a47c03ac8bc2b59023",
+      "c_reference_sha256": "e70a106618c7637ca1f4220b4f9ed76b256a5e85037ea9a47c03ac8bc2b59023"
     }
   ]
 }

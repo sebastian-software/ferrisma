@@ -1,0 +1,1318 @@
+{
+  "plan": {
+    "group": "jpeg-large-input-stage-2026-12-04",
+    "reps": 7,
+    "warmups": 1,
+    "revision": "ca3c3b721b5889edfa06906e180bc39e853771ae",
+    "build": [
+      "cargo",
+      "build",
+      "--locked",
+      "--release",
+      "--features",
+      "cli",
+      "--bin",
+      "ferrisma"
+    ],
+    "candidates": [
+      {
+        "id": "elcito-serial",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-elcito.jpg",
+          "target/bench-jpeg-234/elcito-serial.avif",
+          "1600",
+          "1067",
+          "--assume-srgb",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "target/bench-jpeg-234/elcito-serial.avif",
+        "meta": {
+          "input": {
+            "id": "elcito",
+            "path": "ferrisma-elcito.jpg",
+            "sha256": "1c40fab3ee7f5f98e8d64bf3daf8dd96c625fb6b6695b86cbd559f71cce1a49d",
+            "source": "https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg",
+            "license": "CC BY-SA 4.0, U9POI57 at Italian Wikipedia; https://creativecommons.org/licenses/by-sa/4.0/",
+            "role": "photo",
+            "description": "7952x5304 JPEG, orientation 1, no ICC; EXIF ColorSpace sRGB, photograph by U9POI57"
+          },
+          "source_size": [
+            7952,
+            5304
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      },
+      {
+        "id": "elcito-auto-transform",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-elcito.jpg",
+          "target/bench-jpeg-234/elcito-auto-transform.avif",
+          "1600",
+          "1067",
+          "--assume-srgb",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=0",
+          "--encoder-threads=1"
+        ],
+        "output": "target/bench-jpeg-234/elcito-auto-transform.avif",
+        "meta": {
+          "input": {
+            "id": "elcito",
+            "path": "ferrisma-elcito.jpg",
+            "sha256": "1c40fab3ee7f5f98e8d64bf3daf8dd96c625fb6b6695b86cbd559f71cce1a49d",
+            "source": "https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg",
+            "license": "CC BY-SA 4.0, U9POI57 at Italian Wikipedia; https://creativecommons.org/licenses/by-sa/4.0/",
+            "role": "photo",
+            "description": "7952x5304 JPEG, orientation 1, no ICC; EXIF ColorSpace sRGB, photograph by U9POI57"
+          },
+          "source_size": [
+            7952,
+            5304
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      },
+      {
+        "id": "elcito-all-cores",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-elcito.jpg",
+          "target/bench-jpeg-234/elcito-all-cores.avif",
+          "1600",
+          "1067",
+          "--assume-srgb",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=0",
+          "--encoder-threads=0"
+        ],
+        "output": "target/bench-jpeg-234/elcito-all-cores.avif",
+        "meta": {
+          "input": {
+            "id": "elcito",
+            "path": "ferrisma-elcito.jpg",
+            "sha256": "1c40fab3ee7f5f98e8d64bf3daf8dd96c625fb6b6695b86cbd559f71cce1a49d",
+            "source": "https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg",
+            "license": "CC BY-SA 4.0, U9POI57 at Italian Wikipedia; https://creativecommons.org/licenses/by-sa/4.0/",
+            "role": "photo",
+            "description": "7952x5304 JPEG, orientation 1, no ICC; EXIF ColorSpace sRGB, photograph by U9POI57"
+          },
+          "source_size": [
+            7952,
+            5304
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      },
+      {
+        "id": "beach-serial",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-beach-volleyball-53458847235.jpg",
+          "target/bench-jpeg-234/beach-serial.avif",
+          "1600",
+          "1067",
+          "--use-rendered-icc",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=1",
+          "--encoder-threads=1"
+        ],
+        "output": "target/bench-jpeg-234/beach-serial.avif",
+        "meta": {
+          "input": {
+            "id": "beach-volleyball-sunset",
+            "path": "ferrisma-beach-volleyball-53458847235.jpg",
+            "sha256": "f3194042c19e9f76cdd6c5e3f32abaeb97822fd2f4eb368edc66a28e9ec732fe",
+            "source": "https://commons.wikimedia.org/wiki/File:Beach_volleyball_sunset_(53458847235).jpg",
+            "license": "CC BY-SA 2.0, Joseph Gage; https://creativecommons.org/licenses/by-sa/2.0/",
+            "role": "photo",
+            "description": "9504x6336 JPEG, 60.2 MP, embedded ICC; photographed by Joseph Gage with a Sony A7R IV"
+          },
+          "source_size": [
+            9504,
+            6336
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      },
+      {
+        "id": "beach-auto-transform",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-beach-volleyball-53458847235.jpg",
+          "target/bench-jpeg-234/beach-auto-transform.avif",
+          "1600",
+          "1067",
+          "--use-rendered-icc",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=0",
+          "--encoder-threads=1"
+        ],
+        "output": "target/bench-jpeg-234/beach-auto-transform.avif",
+        "meta": {
+          "input": {
+            "id": "beach-volleyball-sunset",
+            "path": "ferrisma-beach-volleyball-53458847235.jpg",
+            "sha256": "f3194042c19e9f76cdd6c5e3f32abaeb97822fd2f4eb368edc66a28e9ec732fe",
+            "source": "https://commons.wikimedia.org/wiki/File:Beach_volleyball_sunset_(53458847235).jpg",
+            "license": "CC BY-SA 2.0, Joseph Gage; https://creativecommons.org/licenses/by-sa/2.0/",
+            "role": "photo",
+            "description": "9504x6336 JPEG, 60.2 MP, embedded ICC; photographed by Joseph Gage with a Sony A7R IV"
+          },
+          "source_size": [
+            9504,
+            6336
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      },
+      {
+        "id": "beach-all-cores",
+        "cmd": [
+          "target/release/ferrisma",
+          "target/bench-jpeg-234/ferrisma-beach-volleyball-53458847235.jpg",
+          "target/bench-jpeg-234/beach-all-cores.avif",
+          "1600",
+          "1067",
+          "--use-rendered-icc",
+          "--avif-quality=55",
+          "--avif-speed=6",
+          "--avif-depth=10",
+          "--avif-chroma=444",
+          "--transform-threads=0",
+          "--encoder-threads=0"
+        ],
+        "output": "target/bench-jpeg-234/beach-all-cores.avif",
+        "meta": {
+          "input": {
+            "id": "beach-volleyball-sunset",
+            "path": "ferrisma-beach-volleyball-53458847235.jpg",
+            "sha256": "f3194042c19e9f76cdd6c5e3f32abaeb97822fd2f4eb368edc66a28e9ec732fe",
+            "source": "https://commons.wikimedia.org/wiki/File:Beach_volleyball_sunset_(53458847235).jpg",
+            "license": "CC BY-SA 2.0, Joseph Gage; https://creativecommons.org/licenses/by-sa/2.0/",
+            "role": "photo",
+            "description": "9504x6336 JPEG, 60.2 MP, embedded ICC; photographed by Joseph Gage with a Sony A7R IV"
+          },
+          "source_size": [
+            9504,
+            6336
+          ],
+          "output_size": [
+            1600,
+            1067
+          ]
+        }
+      }
+    ]
+  },
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpus": 20,
+  "uptime_before": "15:01  up 4 days,  2:12, 1 user, load averages: 12.70 8.29 6.30",
+  "uptime_after": "15:01  up 4 days,  2:13, 1 user, load averages: 7.70 7.75 6.23",
+  "order": "alternating forward/reverse per repetition, fresh process per sample",
+  "complete": true,
+  "summary": {
+    "elcito-serial": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 1.6383702920000012,
+      "wall_min_s": 1.576538124999999,
+      "wall_max_s": 1.8008799590000004,
+      "load_min": 8.1923828125,
+      "load_max": 13.947265625,
+      "rss_median_bytes": 129171456,
+      "rss_max_bytes": 130957312,
+      "internal_median_ms": 1612.54,
+      "internal_min_ms": 1554.218,
+      "internal_max_ms": 1764.696,
+      "report_median": {
+        "open_us": 113,
+        "decode_us": 284784,
+        "transform_us": 112912,
+        "encode_us": 1211163,
+        "total_us": 1612540,
+        "output_bytes": 91710,
+        "peak_managed_bytes": 38572752,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf"
+      ],
+      "output_bytes": [
+        91710
+      ]
+    },
+    "elcito-auto-transform": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 1.5351156669999995,
+      "wall_min_s": 1.4774224579999995,
+      "wall_max_s": 1.556822958000005,
+      "load_min": 8.1923828125,
+      "load_max": 13.947265625,
+      "rss_median_bytes": 132055040,
+      "rss_max_bytes": 137183232,
+      "internal_median_ms": 1506.817,
+      "internal_min_ms": 1454.837,
+      "internal_max_ms": 1533.227,
+      "report_median": {
+        "open_us": 130,
+        "decode_us": 284702,
+        "transform_us": 5749,
+        "encode_us": 1186256,
+        "total_us": 1506817,
+        "output_bytes": 91710,
+        "peak_managed_bytes": 42741456,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 1,
+        "transform_threads": 20,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf"
+      ],
+      "output_bytes": [
+        91710
+      ]
+    },
+    "elcito-all-cores": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.48969195800000165,
+      "wall_min_s": 0.4827389999999987,
+      "wall_max_s": 0.5013392500000009,
+      "load_min": 8.1923828125,
+      "load_max": 13.947265625,
+      "rss_median_bytes": 148717568,
+      "rss_max_bytes": 151584768,
+      "internal_median_ms": 469.422,
+      "internal_min_ms": 462.435,
+      "internal_max_ms": 479.506,
+      "report_median": {
+        "open_us": 132,
+        "decode_us": 283796,
+        "transform_us": 4751,
+        "encode_us": 177315,
+        "total_us": 469422,
+        "output_bytes": 91899,
+        "peak_managed_bytes": 42741456,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 20,
+        "transform_threads": 20,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e"
+      ],
+      "output_bytes": [
+        91899
+      ]
+    },
+    "beach-serial": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 1.3330545419999993,
+      "wall_min_s": 1.3249989170000003,
+      "wall_max_s": 1.3876202920000011,
+      "load_min": 7.6962890625,
+      "load_max": 13.947265625,
+      "rss_median_bytes": 111378432,
+      "rss_max_bytes": 111722496,
+      "internal_median_ms": 1313.104,
+      "internal_min_ms": 1305.298,
+      "internal_max_ms": 1367.988,
+      "report_median": {
+        "open_us": 280,
+        "decode_us": 240327,
+        "transform_us": 178388,
+        "encode_us": 892819,
+        "total_us": 1313104,
+        "output_bytes": 156413,
+        "peak_managed_bytes": 43568728,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 1,
+        "transform_threads": 1,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9"
+      ],
+      "output_bytes": [
+        156413
+      ]
+    },
+    "beach-auto-transform": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 1.1986844590000008,
+      "wall_min_s": 1.158579916999999,
+      "wall_max_s": 1.2210512079999987,
+      "load_min": 7.6962890625,
+      "load_max": 12.91015625,
+      "rss_median_bytes": 115507200,
+      "rss_max_bytes": 119341056,
+      "internal_median_ms": 1173.209,
+      "internal_min_ms": 1141.035,
+      "internal_max_ms": 1194.818,
+      "report_median": {
+        "open_us": 311,
+        "decode_us": 247948,
+        "transform_us": 7031,
+        "encode_us": 915024,
+        "total_us": 1173209,
+        "output_bytes": 156413,
+        "peak_managed_bytes": 48627032,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 1,
+        "transform_threads": 20,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9"
+      ],
+      "output_bytes": [
+        156413
+      ]
+    },
+    "beach-all-cores": {
+      "n": 7,
+      "failed": 0,
+      "wall_median_s": 0.39081016700000504,
+      "wall_min_s": 0.38941308400000096,
+      "wall_max_s": 0.40733812500000255,
+      "load_min": 7.6962890625,
+      "load_max": 12.91015625,
+      "rss_median_bytes": 132481024,
+      "rss_max_bytes": 135626752,
+      "internal_median_ms": 371.647,
+      "internal_min_ms": 370.776,
+      "internal_max_ms": 382.405,
+      "report_median": {
+        "open_us": 304,
+        "decode_us": 245105,
+        "transform_us": 5520,
+        "encode_us": 118052,
+        "total_us": 371647,
+        "output_bytes": 156930,
+        "peak_managed_bytes": 48627032,
+        "encoder_frame_bytes": 10262400,
+        "orientation_buffer_bytes": 0,
+        "decoder_requests": 1,
+        "decoder_full_frames": 0,
+        "encoder_threads": 20,
+        "transform_threads": 20,
+        "input_depth": 8,
+        "depth": 10
+      },
+      "output_sha256": [
+        "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b"
+      ],
+      "output_bytes": [
+        156930
+      ]
+    }
+  },
+  "samples": [
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.45153620799999994,
+      "load_before": 12.7041015625,
+      "load_after": 12.7041015625,
+      "returncode": 0,
+      "max_rss_bytes": 136577024,
+      "internal_ms": 409.945,
+      "stdout": [
+        "report: open_us=791 decode_us=264429 transform_us=12410 encode_us=129238 total_us=409945 output_bytes=156930 peak_managed_bytes=48855128 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.185295917,
+      "load_before": 12.7041015625,
+      "load_after": 11.7666015625,
+      "returncode": 0,
+      "max_rss_bytes": 119308288,
+      "internal_ms": 1165.638,
+      "stdout": [
+        "report: open_us=372 decode_us=245845 transform_us=7310 encode_us=909057 total_us=1165638 output_bytes=156413 peak_managed_bytes=48601432 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3429561669999999,
+      "load_before": 11.7666015625,
+      "load_after": 11.7666015625,
+      "returncode": 0,
+      "max_rss_bytes": 111443968,
+      "internal_ms": 1323.817,
+      "stdout": [
+        "report: open_us=290 decode_us=239066 transform_us=177554 encode_us=904428 total_us=1323817 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.48919349999999984,
+      "load_before": 11.7666015625,
+      "load_after": 11.7666015625,
+      "returncode": 0,
+      "max_rss_bytes": 148406272,
+      "internal_ms": 467.607,
+      "stdout": [
+        "report: open_us=162 decode_us=282202 transform_us=4926 encode_us=177852 total_us=467607 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.494614625,
+      "load_before": 11.7666015625,
+      "load_after": 11.7666015625,
+      "returncode": 0,
+      "max_rss_bytes": 133988352,
+      "internal_ms": 1475.014,
+      "stdout": [
+        "report: open_us=131 decode_us=280966 transform_us=4709 encode_us=1186715 total_us=1475014 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.8295634170000001,
+      "load_before": 11.7666015625,
+      "load_after": 13.947265625,
+      "returncode": 0,
+      "max_rss_bytes": 130924544,
+      "internal_ms": 1801.67,
+      "stdout": [
+        "report: open_us=115 decode_us=299424 transform_us=113988 encode_us=1386048 total_us=1801670 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": -1,
+      "warmup": true
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.8008799590000004,
+      "load_before": 13.947265625,
+      "load_after": 13.947265625,
+      "returncode": 0,
+      "max_rss_bytes": 130957312,
+      "internal_ms": 1764.696,
+      "stdout": [
+        "report: open_us=136 decode_us=325677 transform_us=140748 encode_us=1295582 total_us=1764696 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.5351156669999995,
+      "load_before": 13.947265625,
+      "load_after": 13.947265625,
+      "returncode": 0,
+      "max_rss_bytes": 137183232,
+      "internal_ms": 1506.817,
+      "stdout": [
+        "report: open_us=206 decode_us=307510 transform_us=9850 encode_us=1186256 total_us=1506817 output_bytes=91710 peak_managed_bytes=44221648 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.4839133750000002,
+      "load_before": 13.947265625,
+      "load_after": 13.947265625,
+      "returncode": 0,
+      "max_rss_bytes": 148439040,
+      "internal_ms": 464.103,
+      "stdout": [
+        "report: open_us=134 decode_us=279710 transform_us=4406 encode_us=177401 total_us=464103 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3249989170000003,
+      "load_before": 13.947265625,
+      "load_after": 12.91015625,
+      "returncode": 0,
+      "max_rss_bytes": 111378432,
+      "internal_ms": 1305.298,
+      "stdout": [
+        "report: open_us=296 decode_us=238228 transform_us=177330 encode_us=887018 total_us=1305298 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.158579916999999,
+      "load_before": 12.91015625,
+      "load_after": 12.91015625,
+      "returncode": 0,
+      "max_rss_bytes": 115408896,
+      "internal_ms": 1141.035,
+      "stdout": [
+        "report: open_us=317 decode_us=244546 transform_us=5217 encode_us=888139 total_us=1141035 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.38951074999999946,
+      "load_before": 12.91015625,
+      "load_after": 12.91015625,
+      "returncode": 0,
+      "max_rss_bytes": 132087808,
+      "internal_ms": 371.212,
+      "stdout": [
+        "report: open_us=287 decode_us=244729 transform_us=5200 encode_us=118052 total_us=371212 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 0,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.38941308400000096,
+      "load_before": 12.91015625,
+      "load_after": 12.91015625,
+      "returncode": 0,
+      "max_rss_bytes": 132481024,
+      "internal_ms": 371.647,
+      "stdout": [
+        "report: open_us=309 decode_us=245271 transform_us=5439 encode_us=117796 total_us=371647 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.1986844590000008,
+      "load_before": 12.91015625,
+      "load_after": 12.91015625,
+      "returncode": 0,
+      "max_rss_bytes": 115392512,
+      "internal_ms": 1173.209,
+      "stdout": [
+        "report: open_us=286 decode_us=247948 transform_us=7031 encode_us=915024 total_us=1173209 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3876202920000011,
+      "load_before": 12.91015625,
+      "load_after": 12.0361328125,
+      "returncode": 0,
+      "max_rss_bytes": 111443968,
+      "internal_ms": 1367.988,
+      "stdout": [
+        "report: open_us=277 decode_us=244419 transform_us=182946 encode_us=937911 total_us=1367988 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.48969195800000165,
+      "load_before": 12.0361328125,
+      "load_after": 12.0361328125,
+      "returncode": 0,
+      "max_rss_bytes": 148717568,
+      "internal_ms": 469.521,
+      "stdout": [
+        "report: open_us=133 decode_us=285312 transform_us=4221 encode_us=177315 total_us=469521 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.491131708000001,
+      "load_before": 12.0361328125,
+      "load_after": 12.0361328125,
+      "returncode": 0,
+      "max_rss_bytes": 132022272,
+      "internal_ms": 1471.184,
+      "stdout": [
+        "report: open_us=129 decode_us=279480 transform_us=4125 encode_us=1185007 total_us=1471184 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.6250663749999994,
+      "load_before": 12.0361328125,
+      "load_after": 12.0361328125,
+      "returncode": 0,
+      "max_rss_bytes": 129171456,
+      "internal_ms": 1599.178,
+      "stdout": [
+        "report: open_us=120 decode_us=285358 transform_us=112912 encode_us=1198507 total_us=1599178 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 1,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.6383702920000012,
+      "load_before": 12.0361328125,
+      "load_after": 11.15234375,
+      "returncode": 0,
+      "max_rss_bytes": 129368064,
+      "internal_ms": 1612.54,
+      "stdout": [
+        "report: open_us=113 decode_us=284784 transform_us=114214 encode_us=1211163 total_us=1612540 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.4851234170000005,
+      "load_before": 11.15234375,
+      "load_after": 11.15234375,
+      "returncode": 0,
+      "max_rss_bytes": 131923968,
+      "internal_ms": 1458.956,
+      "stdout": [
+        "report: open_us=130 decode_us=283039 transform_us=5749 encode_us=1167553 total_us=1458956 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.49740500000000054,
+      "load_before": 11.15234375,
+      "load_after": 11.15234375,
+      "returncode": 0,
+      "max_rss_bytes": 151584768,
+      "internal_ms": 469.422,
+      "stdout": [
+        "report: open_us=123 decode_us=283796 transform_us=6285 encode_us=176626 total_us=469422 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3330545419999993,
+      "load_before": 11.15234375,
+      "load_after": 11.15234375,
+      "returncode": 0,
+      "max_rss_bytes": 111378432,
+      "internal_ms": 1313.104,
+      "stdout": [
+        "report: open_us=302 decode_us=240327 transform_us=178388 encode_us=891617 total_us=1313104 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.2137271669999983,
+      "load_before": 11.15234375,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 119341056,
+      "internal_ms": 1190.578,
+      "stdout": [
+        "report: open_us=315 decode_us=250801 transform_us=7392 encode_us=929034 total_us=1190578 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.39026520799999886,
+      "load_before": 10.33935546875,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 132022272,
+      "internal_ms": 370.776,
+      "stdout": [
+        "report: open_us=289 decode_us=245105 transform_us=5080 encode_us=117482 total_us=370776 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 2,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.3941007919999997,
+      "load_before": 10.33935546875,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 132595712,
+      "internal_ms": 376.291,
+      "stdout": [
+        "report: open_us=305 decode_us=244967 transform_us=5520 encode_us=122661 total_us=376291 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.2082660419999982,
+      "load_before": 10.33935546875,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 119324672,
+      "internal_ms": 1187.415,
+      "stdout": [
+        "report: open_us=299 decode_us=246937 transform_us=6244 encode_us=931073 total_us=1187415 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3273596249999997,
+      "load_before": 10.33935546875,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 111345664,
+      "internal_ms": 1309.591,
+      "stdout": [
+        "report: open_us=273 decode_us=237717 transform_us=176361 encode_us=892819 total_us=1309591 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.4827389999999987,
+      "load_before": 10.33935546875,
+      "load_after": 10.33935546875,
+      "returncode": 0,
+      "max_rss_bytes": 148733952,
+      "internal_ms": 462.435,
+      "stdout": [
+        "report: open_us=132 decode_us=279382 transform_us=4108 encode_us=176303 total_us=462435 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.4774224579999995,
+      "load_before": 10.33935546875,
+      "load_after": 9.59130859375,
+      "returncode": 0,
+      "max_rss_bytes": 132022272,
+      "internal_ms": 1454.837,
+      "stdout": [
+        "report: open_us=148 decode_us=279508 transform_us=4293 encode_us=1168368 total_us=1454837 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.6087148750000004,
+      "load_before": 9.59130859375,
+      "load_after": 9.59130859375,
+      "returncode": 0,
+      "max_rss_bytes": 128827392,
+      "internal_ms": 1589.168,
+      "stdout": [
+        "report: open_us=115 decode_us=274853 transform_us=108313 encode_us=1203773 total_us=1589168 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 3,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.655812124999997,
+      "load_before": 9.59130859375,
+      "load_after": 9.59130859375,
+      "returncode": 0,
+      "max_rss_bytes": 129908736,
+      "internal_ms": 1635.668,
+      "stdout": [
+        "report: open_us=109 decode_us=289738 transform_us=115223 encode_us=1228394 total_us=1635668 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.547453959000002,
+      "load_before": 9.59130859375,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 132055040,
+      "internal_ms": 1521.565,
+      "stdout": [
+        "report: open_us=124 decode_us=288792 transform_us=7187 encode_us=1222916 total_us=1521565 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.5013392500000009,
+      "load_before": 9.1435546875,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 147701760,
+      "internal_ms": 479.506,
+      "stdout": [
+        "report: open_us=125 decode_us=288283 transform_us=7065 encode_us=181530 total_us=479506 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3853243750000033,
+      "load_before": 9.1435546875,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 111345664,
+      "internal_ms": 1366.151,
+      "stdout": [
+        "report: open_us=280 decode_us=246634 transform_us=183431 encode_us=933197 total_us=1366151 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.1966902919999995,
+      "load_before": 9.1435546875,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 115507200,
+      "internal_ms": 1172.704,
+      "stdout": [
+        "report: open_us=308 decode_us=251828 transform_us=7238 encode_us=910416 total_us=1172704 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.40733812500000255,
+      "load_before": 9.1435546875,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 135626752,
+      "internal_ms": 381.22,
+      "stdout": [
+        "report: open_us=315 decode_us=247386 transform_us=8799 encode_us=121646 total_us=381220 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 4,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.4047388749999996,
+      "load_before": 9.1435546875,
+      "load_after": 9.1435546875,
+      "returncode": 0,
+      "max_rss_bytes": 132743168,
+      "internal_ms": 382.405,
+      "stdout": [
+        "report: open_us=304 decode_us=249546 transform_us=8258 encode_us=121078 total_us=382405 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.2210512079999987,
+      "load_before": 9.1435546875,
+      "load_after": 8.7314453125,
+      "returncode": 0,
+      "max_rss_bytes": 115507200,
+      "internal_ms": 1194.818,
+      "stdout": [
+        "report: open_us=313 decode_us=249530 transform_us=8428 encode_us=933645 total_us=1194818 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3809266660000006,
+      "load_before": 8.7314453125,
+      "load_after": 8.7314453125,
+      "returncode": 0,
+      "max_rss_bytes": 111722496,
+      "internal_ms": 1362.676,
+      "stdout": [
+        "report: open_us=270 decode_us=246788 transform_us=184253 encode_us=928854 total_us=1362676 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.4934888330000007,
+      "load_before": 8.7314453125,
+      "load_after": 8.7314453125,
+      "returncode": 0,
+      "max_rss_bytes": 149602304,
+      "internal_ms": 474.227,
+      "stdout": [
+        "report: open_us=131 decode_us=286267 transform_us=5581 encode_us=179737 total_us=474227 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.556822958000005,
+      "load_before": 8.7314453125,
+      "load_after": 8.7314453125,
+      "returncode": 0,
+      "max_rss_bytes": 132333568,
+      "internal_ms": 1533.227,
+      "stdout": [
+        "report: open_us=128 decode_us=293066 transform_us=13123 encode_us=1224277 total_us=1533227 output_bytes=91710 peak_managed_bytes=43085904 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.576538124999999,
+      "load_before": 8.7314453125,
+      "load_after": 8.1923828125,
+      "returncode": 0,
+      "max_rss_bytes": 128794624,
+      "internal_ms": 1554.218,
+      "stdout": [
+        "report: open_us=108 decode_us=275469 transform_us=108510 encode_us=1168049 total_us=1554218 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 5,
+      "warmup": false
+    },
+    {
+      "id": "elcito-serial",
+      "wall_s": 1.640397292000003,
+      "load_before": 8.1923828125,
+      "load_after": 8.1923828125,
+      "returncode": 0,
+      "max_rss_bytes": 128876544,
+      "internal_ms": 1613.834,
+      "stdout": [
+        "report: open_us=102 decode_us=280354 transform_us=111020 encode_us=1220159 total_us=1613834 output_bytes=91710 peak_managed_bytes=38572752 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "elcito-auto-transform",
+      "wall_s": 1.5503759170000038,
+      "load_before": 8.1923828125,
+      "load_after": 8.1923828125,
+      "returncode": 0,
+      "max_rss_bytes": 135135232,
+      "internal_ms": 1529.911,
+      "stdout": [
+        "report: open_us=138 decode_us=284702 transform_us=5076 encode_us=1237419 total_us=1529911 output_bytes=91710 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91710,
+      "output_sha256": "e34c9d26c0a42a89c51c02c4cba92acfaab0b54027b85de78a06fa38fcdf2fbf",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "elcito-all-cores",
+      "wall_s": 0.48779679100000095,
+      "load_before": 8.1923828125,
+      "load_after": 8.1923828125,
+      "returncode": 0,
+      "max_rss_bytes": 148471808,
+      "internal_ms": 466.485,
+      "stdout": [
+        "report: open_us=133 decode_us=282382 transform_us=4751 encode_us=176714 total_us=466485 output_bytes=91899 peak_managed_bytes=42741456 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=assumed-srgb input_depth=8 depth=10 discarded=gain-map,exif",
+        "decoder_work: crop=7952x5304+0+0 requested=7952x5304+0+0 codec_request=7952x5304+0+0 codec_output=7952x5304+0+0 overfetch_pixels=0 reconstructed_pixels=>=42177408 entropy_rows=5304 delivered_rows=5304 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 91899,
+      "output_sha256": "988ef168a2deb190ff7ef01b64fafcef409c875559393d01ae1e50acee36070e",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "beach-serial",
+      "wall_s": 1.3267593749999946,
+      "load_before": 8.1923828125,
+      "load_after": 7.6962890625,
+      "returncode": 0,
+      "max_rss_bytes": 111427584,
+      "internal_ms": 1307.286,
+      "stdout": [
+        "report: open_us=302 decode_us=238699 transform_us=177291 encode_us=888571 total_us=1307286 output_bytes=156413 peak_managed_bytes=43568728 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=1 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "beach-auto-transform",
+      "wall_s": 1.175469833000001,
+      "load_before": 7.6962890625,
+      "load_after": 7.6962890625,
+      "returncode": 0,
+      "max_rss_bytes": 115458048,
+      "internal_ms": 1156.816,
+      "stdout": [
+        "report: open_us=311 decode_us=244984 transform_us=5682 encode_us=902954 total_us=1156816 output_bytes=156413 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=1 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156413,
+      "output_sha256": "b30bd568b613d571d0ccb5fcdab2d341a559079739428ebe06b5116fb93b7bc9",
+      "rep": 6,
+      "warmup": false
+    },
+    {
+      "id": "beach-all-cores",
+      "wall_s": 0.39081016700000504,
+      "load_before": 7.6962890625,
+      "load_after": 7.6962890625,
+      "returncode": 0,
+      "max_rss_bytes": 132071424,
+      "internal_ms": 371.342,
+      "stdout": [
+        "report: open_us=292 decode_us=244710 transform_us=5657 encode_us=117800 total_us=371342 output_bytes=156930 peak_managed_bytes=48627032 encoder_frame_bytes=10262400 orientation_buffer_bytes=0 decoder_requests=1 decoder_full_frames=0 precision=f32 encoder_threads=20 kernel_level=neon transform_threads=20 encoder=libavif/aom decoder=libjpeg-turbo color_signal=rendered-icc input_depth=8 depth=10 discarded=exif,xmp,other-metadata,icc-profile",
+        "decoder_work: crop=9504x6336+0+0 requested=9504x6336+0+0 codec_request=9504x6336+0+0 codec_output=9504x6336+0+0 overfetch_pixels=0 reconstructed_pixels=>=60217344 entropy_rows=6336 delivered_rows=6336 wrapper_copied_bytes=0"
+      ],
+      "output_bytes": 156930,
+      "output_sha256": "e2851b6f36fe5cf9dac226fd572b0f0737656b5d6cbe351830e701f2c735374b",
+      "rep": 6,
+      "warmup": false
+    }
+  ],
+  "host_verification": {
+    "hardware": "Apple M1 Ultra, Mac13,2, 20 cores, 64 GiB",
+    "os": "macOS 27.2.1 (26B131)",
+    "toolchain": "rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)",
+    "binary_sha256": "cbd040e336e3e0ce93b352f926a20ef89919d5797865c8eda6f3444a2cea11ed",
+    "top_snapshot_command": "top -l 4 -s 1 -n 0",
+    "before": [
+      "Load Avg: 13.55, 8.38, 6.32 ",
+      "CPU usage: 11.82% user, 7.69% sys, 80.47% idle ",
+      "Load Avg: 12.70, 8.29, 6.30 ",
+      "CPU usage: 8.32% user, 5.16% sys, 86.51% idle ",
+      "Load Avg: 12.70, 8.29, 6.30 ",
+      "CPU usage: 29.86% user, 16.35% sys, 53.77% idle ",
+      "Load Avg: 12.70, 8.29, 6.30 ",
+      "CPU usage: 45.37% user, 23.62% sys, 30.99% idle "
+    ],
+    "after": [
+      "Load Avg: 7.70, 7.75, 6.23 ",
+      "CPU usage: 1.52% user, 5.0% sys, 93.47% idle ",
+      "Load Avg: 7.70, 7.75, 6.23 ",
+      "CPU usage: 0.92% user, 1.68% sys, 97.38% idle ",
+      "Load Avg: 7.24, 7.65, 6.20 ",
+      "CPU usage: 2.52% user, 2.48% sys, 94.98% idle ",
+      "Load Avg: 7.24, 7.65, 6.20 ",
+      "CPU usage: 2.32% user, 1.89% sys, 95.77% idle "
+    ]
+  }
+}

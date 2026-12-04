@@ -888,6 +888,12 @@ as its own source file and only builds inputs and prints outputs.
 bytes and read fields for well-formed and malformed bundles; the retained
 capture of the original's answers and its inventory are described in
 [tests/data/README.md](../tests/data/README.md) ("Gain map bundles").
+When UBSan instruments the original, the 78 writes that reach its empty
+color span run as separate source-boundary probes. The native Linux run must
+report the diagnostic at `lib/extras/gain_map.cc:135`. Those writes still
+check Rust against the retained ordinary observations. The other cases run
+the live differential comparison against the same pinned source, and the
+ordinary comparison retains every original observation.
 `tests/gain_map.rs` translates the four cases of `lib/extras/gain_map_test.cc`.
 Upstream's helper `GetCompressedIccTestProfile` calls `WriteICC`; the test
 takes those 136 bytes from the capture and checks with the translated ICC

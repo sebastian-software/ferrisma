@@ -1,0 +1,11 @@
+Command: sample <running all-core Ferrisma process> 2 1 -mayDie
+Main-thread sample count, then the WebP writer frame for each of three independent runs.
+Run 1
+    56 Thread DispatchQueue: com.apple.main-thread  (serial)
+                    +       45 <ferrisma::webp_sink::WebpSink>::finish  (in ferrisma) + 620
+Run 2
+    156 Thread DispatchQueue: com.apple.main-thread  (serial)
+                    +       151 <ferrisma::webp_sink::WebpSink>::finish  (in ferrisma) + 620
+Run 3
+    157 Thread DispatchQueue: com.apple.main-thread  (serial)
+                    +       151 <ferrisma::webp_sink::WebpSink>::finish  (in ferrisma) + 620

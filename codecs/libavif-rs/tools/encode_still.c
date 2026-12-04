@@ -108,12 +108,14 @@ int main(int argc, char ** argv)
 {
     const char * positional[2];
     int count = 0;
-    int quality = 56, speed = 6, threads = 1, yuv444 = 0, alpha = 0, repeat = 1, report_rtcd = 0;
+    int quality = 56, alpha_quality = -1, speed = 6, threads = 1, yuv444 = 0, alpha = 0, repeat = 1, report_rtcd = 0;
     uint32_t depth = 10;
     for (int i = 1; i < argc; ++i) {
         const char * argument = argv[i];
         if (!strncmp(argument, "--quality=", 10)) {
             quality = atoi(argument + 10);
+        } else if (!strncmp(argument, "--alpha-quality=", 16)) {
+            alpha_quality = atoi(argument + 16);
         } else if (!strncmp(argument, "--speed=", 8)) {
             speed = atoi(argument + 8);
         } else if (!strncmp(argument, "--threads=", 10)) {
@@ -171,7 +173,7 @@ int main(int argc, char ** argv)
             fail("avifEncoderCreate");
         }
         encoder->quality = quality;
-        encoder->qualityAlpha = quality;
+        encoder->qualityAlpha = (alpha_quality >= 0) ? alpha_quality : quality;
         encoder->speed = speed;
         encoder->maxThreads = threads;
         encoder->autoTiling = threads != 1;

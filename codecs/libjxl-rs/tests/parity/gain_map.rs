@@ -4,7 +4,9 @@
 // gain_map.cc), and the retained capture of the same requests that
 // tests/gain_map.rs replays without the oracle.
 use super::gain_map_protocol::{self as protocol, double, hex};
-use super::{assert_parity, original_observations};
+use super::{assert_parity, oracle_path, original_observations, program_observations};
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 pub(super) fn handles(kind: &str) -> bool {
     protocol::handles(kind)
@@ -590,19 +592,60 @@ fn read_requests(compressed_icc: &[u8]) -> Vec<String> {
     requests
 }
 
+fn original_writes_absent_color_encoding(request: &str) -> bool {
+    let fields: Vec<_> = request.split_ascii_whitespace().collect();
+    let ["gm-write", "0", _, _, capacity, _, metadata, "0", ..] = fields.as_slice() else {
+        return false;
+    };
+    let metadata_bytes = metadata
+        .strip_prefix('z')
+        .map_or_else(|| metadata.len() / 2, |size| size.parse::<usize>().unwrap());
+    // The writer reaches the empty color span after the version, metadata
+    // length and bytes, and color length have fit into the caller's buffer.
+    capacity.parse::<usize>().unwrap() >= 4 + metadata_bytes
+}
+
+fn check_original_absent_color_boundary(request: &str) -> bool {
+    let mut child = Command::new(oracle_path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the instrumented original");
+    writeln!(child.stdin.take().unwrap(), "{request}").expect("write the gain-map request");
+    let output = child.wait_with_output().expect("wait for the original");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let diagnosed = !output.status.success()
+        && stderr.contains("gain_map.cc:135:34: runtime error: null pointer passed as argument 2, which is declared to never be null")
+        && stderr.contains("SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior ");
+    if cfg!(target_os = "linux") || !output.status.success() {
+        assert!(
+            diagnosed,
+            "unexpected gain-map source behavior: {request}\n{stderr}"
+        );
+    } else {
+        assert!(
+            stderr.is_empty(),
+            "unexpected original diagnostic: {stderr}"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    }
+    diagnosed
+}
+
 /// The whole corpus. Its first two lines are the struct layout and the
 /// original's compression of the pinned test profile, as upstream's
 /// GetCompressedIccTestProfile obtains it; the bundles that carry an ICC
 /// profile are built from that answer.
-fn corpus() -> (Vec<String>, Vec<String>) {
+fn corpus() -> (Vec<String>, Vec<Option<String>>) {
     let profile = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/decode-test/scRGB-v2.icc"),
     )
     .unwrap();
     let mut requests = vec!["gm-layout".to_owned(), format!("gm-icc {}", hex(&profile))];
-    let mut original = original_observations(&requests);
-    let compressed_icc = original[1]
+    let initial = original_observations(&requests);
+    let compressed_icc = initial[1]
         .strip_prefix("ok=1 compressed=")
         .expect("the original compresses the test profile")
         .to_owned();
@@ -610,7 +653,36 @@ fn corpus() -> (Vec<String>, Vec<String>) {
         .into_iter()
         .chain(read_requests(&protocol::unhex(&compressed_icc)))
         .collect();
-    original.extend(original_observations(&rest));
+    let mut original: Vec<_> = initial.into_iter().map(Some).collect();
+    let instrumented =
+        program_observations(&oracle_path(), &["patch-sanitizers".to_owned()])[0] == "1";
+    if instrumented {
+        let boundaries: Vec<_> = rest
+            .iter()
+            .map(|request| original_writes_absent_color_encoding(request))
+            .collect();
+        let defined: Vec<_> = rest
+            .iter()
+            .zip(&boundaries)
+            .filter(|(_, boundary)| !*boundary)
+            .map(|(request, _)| request.clone())
+            .collect();
+        let mut observations = original_observations(&defined).into_iter();
+        let mut diagnosed = 0;
+        for (request, boundary) in rest.iter().zip(&boundaries) {
+            if *boundary {
+                diagnosed += usize::from(check_original_absent_color_boundary(request));
+                original.push(None);
+            } else {
+                original.push(Some(observations.next().unwrap()));
+            }
+        }
+        let checked = boundaries.iter().filter(|&&boundary| boundary).count();
+        assert_eq!(checked, 78);
+        println!("Checked {checked} original undefined gain-map boundaries; {diagnosed} diagnosed");
+    } else {
+        original.extend(original_observations(&rest).into_iter().map(Some));
+    }
     requests.extend(rest);
     (requests, original)
 }
@@ -632,19 +704,16 @@ fn retained(name: &str) -> Vec<String> {
 #[test]
 fn gain_map_bundles_match_original_and_the_retained_capture() {
     let (requests, original) = corpus();
-    let mut compared = 0;
-    for (request, cpp) in requests.iter().zip(&original) {
-        let kind = request.split_whitespace().next().unwrap();
-        if handles(kind) {
-            assert_parity(request, &super::observe(request), cpp);
-            compared += 1;
-        }
-    }
-    println!(
-        "{compared} C++/Rust differential cases matched ({} original-only)",
-        requests.len() - compared
-    );
     if let Some(directory) = std::env::var_os("JXL_GAIN_MAP_CAPTURE") {
+        let original: Vec<_> = original
+            .into_iter()
+            .collect::<Option<_>>()
+            .expect("record retained observations with the ordinary original");
+        for (request, cpp) in requests.iter().zip(&original) {
+            if handles(request.split_whitespace().next().unwrap()) {
+                assert_parity(request, &super::observe(request), cpp);
+            }
+        }
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir(&directory).expect("the capture directory must be new");
         for (name, lines) in [
@@ -673,14 +742,30 @@ fn gain_map_bundles_match_original_and_the_retained_capture() {
         original.len(),
         "retained answer count"
     );
-    for (index, request) in requests.iter().enumerate() {
+    let mut compared = 0;
+    let mut historical = 0;
+    for (index, (request, cpp)) in requests.iter().zip(&original).enumerate() {
         assert_eq!(
             &retained_requests[index], request,
             "retained request {index}"
         );
-        assert_eq!(
-            retained_observations[index], original[index],
-            "retained answer to request {index}: {request}"
-        );
+        if let Some(cpp) = cpp {
+            assert_eq!(
+                &retained_observations[index], cpp,
+                "retained answer to request {index}: {request}"
+            );
+            if handles(request.split_whitespace().next().unwrap()) {
+                assert_parity(request, &super::observe(request), cpp);
+                compared += 1;
+            }
+        } else {
+            // The retained ordinary observation still checks the Rust writer.
+            // The instrumented original has no defined result for this call.
+            assert_eq!(super::observe(request), retained_observations[index]);
+            historical += 1;
+        }
     }
+    println!(
+        "{compared} C++/Rust differential cases matched; {historical} Rust-only retained checks"
+    );
 }

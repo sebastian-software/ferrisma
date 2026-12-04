@@ -280,20 +280,24 @@ fn hdr_transfer_is_refused_with_its_reason_under_every_policy() {
     }
 }
 
-/// AVIF PQ CICP (no ICC) is named as HDR under every policy, also where the
-/// rendered-ICC policy finds no profile to convert.
+/// AVIF PQ and HLG CICP without an ICC report the same HDR reason under
+/// every policy, including when requested ICC conversion finds no profile.
 #[cfg(feature = "avif-read")]
 #[test]
-fn avif_pq_is_refused_as_hdr_under_every_policy() {
-    for policy in POLICIES {
-        assert_eq!(
-            avif_refusal(&avif("colors_hdr_rec2020.avif"), policy),
-            (
-                ProcessingErrorKind::UnsupportedColor,
-                Some(RefusalReason::HdrTransfer)
-            ),
-            "{policy:?}"
-        );
+fn avif_pq_and_hlg_are_refused_as_hdr_under_every_policy() {
+    let pq = avif("colors_hdr_rec2020.avif");
+    let hlg = include_bytes!("fixtures/avif-color/cicp-hlg.avif");
+    for (name, bytes) in [("PQ", pq.as_slice()), ("HLG", hlg.as_slice())] {
+        for policy in POLICIES {
+            assert_eq!(
+                avif_refusal(bytes, policy),
+                (
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::HdrTransfer)
+                ),
+                "{name} under {policy:?}"
+            );
+        }
     }
 }
 
