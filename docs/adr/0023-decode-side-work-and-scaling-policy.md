@@ -1,8 +1,8 @@
 # ADR-0023: Decode-side work, shrink-on-load and native layouts
 
-- **Status:** Accepted (decisions 1 and 2 implemented; 3 and 4 not implemented)
+- **Status:** Accepted (decisions 1 and 2 implemented; JPEG half-scale opt-in implemented under decision 3; native AVIF layouts pending)
 - **Date:** 2026-11-06
-- **Last reviewed:** 2026-11-27
+- **Last reviewed:** 2026-12-04
 - **Supersedes:** None
 - **Related:** [0012](0012-codec-source-contract.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [codec capability audit](../research/2026-11-05-decode-scaling-and-encoder-capabilities.md), [M2 milestone](../milestones/M2-performance-architecture.md) work package 5
 
@@ -26,7 +26,7 @@ Verified facts from the [codec capability audit](../research/2026-11-05-decode-s
    - The ICC adapter converts to **linear-light sRGB** directly (sRGB primaries, identity transfer; reported as CICP `[1, 8, 0, 1]`, which is already the graph's working-space signal). The color contract treats that signal as transfer-ready, the reference executor decodes it with the identity, and the fast executor copies it. This removes an encode and a decode of the transfer curve per sample and their rounding.
    - Measure the orientation wrapper on real photographs before changing ADR-0019; a streaming path is possible for mirror-only orientations but not for rotations.
    - Take the per-row work of source wrappers off the thread that drives the decoder. A wrapper may hand its stateless per-row conversion to the executor (`DecodeSource::defer_conversion`, a `RowConversion`), which runs it where it linearizes the row, on the row-pipeline workers when parallel; the ICC adapter does this, and the reference executor keeps converting inside the adapter with the same function. The orientation wrapper gathers upright rows from its stored-order buffer in blocks on the transform threads and emits them in order. Both produce the same values as before for every thread count.
-3. **Shrink-on-load is a separate, explicit quality policy, not a planner optimization.** A `DecodeScaling` option (not implemented; its route is the libjpeg-turbo port, ADR-0025) may let the caller accept DCT-domain scaling (1/2, 1/4, 1/8, chosen so that at least a 2× residual linear-light resize remains, as libvips does). It is off by default, reported in the processing report, and must come with a measured quality delta (SSIMULACRA2 against the full-decode result on a real-photo corpus). It needs a scaled-IDCT path in `zune-jpeg`, which is an upstream contribution or a maintained fork; that choice is the maintainer's, outside this ADR.
+3. **Shrink-on-load requires an explicit quality policy.** `DecodeScaling::JpegHalf` (`--jpeg-shrink-on-load` in the CLI) permits half-size IDCT in the workspace libjpeg-turbo port (ADR-0025). It applies to even-sized sequential JPEGs with no explicit crop and a resolved whole-frame crop. Both upright axes must still downsample by at least 2× after the JPEG decode. The original upright frame determines output geometry, and the original size applies to the input pixel limit. The report distinguishes requested and achieved decode resolution for every adapter. Other cases decode at full resolution. The [2026-12-04 amendment](#2026-12-04-jpeg-half-scale-policy) records the evidence for offering only half-scale.
 4. **JPEG XL threads and AVIF native layouts are measured before they are enabled.** The `jxl-oxide` threading half is moot (jxl-oxide left the runtime). A native YUV path for AVIF to AVIF is not implemented and waits for a measurement on real inputs.
 
 ## Consequences
@@ -34,7 +34,7 @@ Verified facts from the [codec capability audit](../research/2026-11-05-decode-s
 + The common real-photo case (ICC-tagged JPEG) loses a full per-sample `powf` pass and a rounding step.
 + Linear-light sRGB becomes a first-class rendered signal, so a JPEG XL decoder that emits linear sRGB is now accepted too.
 - The JPEG decoder runs the port's SIMD code; its output may differ from the scalar decoder by rounding (JPEG decoding is not bit-exact across implementations).
-- Without shrink-on-load, Ferrisma decodes every source pixel for a thumbnail; a non-linear Sharp default with shrink-on-load does less decode work for strong downscales. Comparisons must say which mode each side ran (see the Sharp comparison).
+- The JPEG half-scale opt-in reduces the number of reconstructed samples before color conversion and orientation. It still parses the original JPEG entropy data. Comparisons must say which decode policy each side ran.
 - The ICC matrix-shaper path now retains out-of-sRGB-gamut linear samples until final output quantization. LUT-profile behavior remains unchanged and has no extended-range guarantee.
 
 ## Alternatives considered
@@ -53,7 +53,7 @@ Verified facts from the [codec capability audit](../research/2026-11-05-decode-s
 
 ## Review when
 
-The workspace JPEG adapter gains an explicit scaled-IDCT quality policy; moxcms changes its extended-range matrix-shaper or LUT behavior; a real-photo corpus shows the orientation buffer as a dominant cost; (fired 2026-11-11 and 2026-11-15: the ports replaced the interim decoders, ADR-0018).
+A broader photo corpus supports quarter- or eighth-scale, or tests establish the pixel mapping and failure behavior for cropped, odd-sized or progressive JPEGs. Review again when moxcms changes its extended-range matrix-shaper or LUT behavior, or a real-photo corpus shows the orientation buffer as a dominant cost. The port replacements triggered earlier reviews on 2026-11-11 and 2026-11-15 (ADR-0018).
 
 ## Amendment log
 
@@ -143,3 +143,27 @@ The ICC adapter (`src/cms.rs`) now runs ADR-0015's bounded header check before m
 
 In 10-image `Engine::transcode_batch` runs sharing one ICC profile (`examples/icc_orientation_bench.rs`, byte-identical to single-image `transcode`, batch-scoped `MemoryBudget`-backed cache accounting for `Vec` capacity, `Arc` headers, profile keys and lookup tables — never `moxcms` executors or ineligible LUT profiles — bounded by `batch_icc_cache_allowance` defaulting to `min(512 KiB, smallest_item_budget / 16)` on multi-item batches, observable via `ProcessingReport::batch_icc_cache_peak_bytes`, and dropped before returning so `Engine` retains 0 bytes between calls): `paris-420` + Display P3 (`403×302`, `t=1`) dropped aggregate `open` time from 1.76 ms (10 uncached calls) to 0.36 ms (batch); `1600×1200` + Display P3 (`t=1`) dropped `open` from 1.87 ms to 0.42 ms; `gray-gray-icc` (`t=1`) dropped `open` from 3.27 ms to 0.47 ms, total batch time 4.48 → 1.57 ms. Orientation 24–48 MP results are recorded in [ADR-0019](0019-source-side-orientation.md).
 - 2026-11-27 — `JxlSource` now implements `DecodeSource::set_decode_threads`, wiring `ferrisma-jxl-decoder` to `libjxl-rs`'s `JxlThreadParallelRunner` when `threads > 1` (no runner is created for `threads <= 1`) with an atomic `RegionSink` for concurrent region callbacks, a ThreadSanitizer CI gate, and bit-identical output across thread counts (issue #100; benchmarks and RSS evidence in [ADR-0032](0032-jpeg-xl-workspace-decoder-input.md)).
+
+## 2026-12-04: JPEG half-scale policy
+
+The [JPEG thumbnail experiment](../benchmarks/jpeg-shrink-on-load-2026-12-02.md)
+compared 1/2, 1/4 and 1/8 IDCT against full-resolution decode on two camera
+photographs. Half-scale reduced pipeline time by 10–42% and scored 92.6 or
+higher on SSIMULACRA2 across six thumbnails. The quarter- and eighth-scale
+outputs lost more detail. At 1/8, the 24 MP landscape's 240×160 thumbnail
+scored 80.9, and peak RSS stayed about 17 MiB despite the reduction in
+Ferrisma's managed buffers. These scores describe the sampled photographs.
+
+The initial opt-in uses half-scale. DCT scaling filters gamma-encoded samples
+before color conversion, so its output can differ from the linear-light
+reference. The two photographs cover an ICC-tagged camera image rotated
+by EXIF and an untagged landscape, both at even dimensions. Crops, odd sizes
+and progressive files keep full-resolution decode pending quality evidence
+for those cases. A codec error uses the existing failure path.
+
+`DecoderWork.crop` describes the original upright crop. `requested`,
+`codec_request` and `codec_output` describe the achieved decode grid in
+their respective coordinate frames. `entropy_rows` counts original stored
+rows. The same managed budget covers the smaller scanline and orientation
+buffers. `tests/jpeg_shrink.rs` exercises the admission boundary, orientation
+and sizing, fallback, input limits and malformed input.

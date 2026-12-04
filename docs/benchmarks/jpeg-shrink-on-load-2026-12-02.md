@@ -63,6 +63,11 @@ validation before an opt-in is exposed.
 
 ## Reproduce
 
+The engine now exposes the half-scale lane through `--jpeg-shrink-on-load`.
+With the checked-in camera JPEG, the CLI reproduced the recorded WebP hashes
+at all three sizes, both with the default and with the flag. The historical
+procedure below also reproduces quarter- and eighth-scale experimental lanes.
+
 1. Build the unmodified CLI with
    `cargo build --locked --release --features cli --bin ferrisma` and save
    the binary. In a disposable checkout, add the following at the start of

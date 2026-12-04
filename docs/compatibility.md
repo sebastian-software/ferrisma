@@ -342,7 +342,10 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   `libwebp-rs`, `libjxl-rs` and `libavif-rs/aom`), so renaming a package
   does not change them; experimental values. The `decoder_work:` line
   prints rectangles as `WxH+X+Y` and counts as a number or `>=` and a lower
-  bound. The other output lines are for people and may change.
+  bound. Its `decode_scaling_requested` and `decode_scaling_achieved` values
+  are `full-resolution` or `jpeg-half`. `crop` uses original upright
+  coordinates and the decoder's rectangles use the achieved grid. The other
+  output lines are for people and may change.
 
 ## Deprecation and upgrades
 

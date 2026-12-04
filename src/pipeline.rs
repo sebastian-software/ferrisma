@@ -750,8 +750,8 @@ impl Threads {
     }
 }
 
-/// A rectangle in upright display coordinates, after orientation: the crop
-/// of [`TransformOptions::crop`], and the rectangles of [`DecoderWork`].
+/// A rectangle in pixels. [`TransformOptions::crop`] uses original upright
+/// display coordinates. Each [`DecoderWork`] rectangle documents its frame.
 /// Constructed with [`Crop::new`] and read through its getters (since
 /// 2026-11-16; public fields before).
 ///
@@ -845,6 +845,22 @@ pub enum OutputGeometry {
     Resize(ResizeOptions),
 }
 
+/// Decode resolution policy, before color management and linear-light resize
+/// ([ADR-0023](https://github.com/sebastian-software/ferrisma/blob/main/docs/adr/0023-decode-side-work-and-scaling-policy.md)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DecodeScaling {
+    /// Decode at the original resolution.
+    #[default]
+    FullResolution,
+    /// Allow half-resolution JPEG IDCT for an uncropped, even-sized,
+    /// sequential JPEG when at least a 2× linear-light resize remains on
+    /// both axes. It changes the samples that reach the linear-light filter.
+    /// Other requests decode at full resolution. See [`DecoderWork`] for
+    /// the policy that was requested and the scale actually used.
+    JpegHalf,
+}
+
 /// Everything one transcode is asked to do: the output and its encoder
 /// settings, the geometry, the color policy, the execution and the limits.
 /// Encoder scratch allocations are opaque and not constrained by the budget.
@@ -873,6 +889,7 @@ pub struct TransformOptions {
     output: OutputSettings,
     geometry: OutputGeometry,
     crop: Option<Crop>,
+    decode_scaling: DecodeScaling,
     filter: ResizeFilter,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
@@ -897,7 +914,8 @@ impl TransformOptions {
     pub(crate) const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
     /// The options for `geometry` with every other setting at its default:
-    /// AVIF at `avifenc`'s defaults, no crop, Lanczos3, the `f32` executor,
+    /// AVIF at `avifenc`'s defaults, no crop, full-resolution decode,
+    /// Lanczos3, the `f32` executor,
     /// the default kernel ceiling, automatic transform threads, one encoder
     /// thread, the strict color policy, the dav1d AVIF decoder, and the
     /// default limits (a 2 GiB
@@ -909,6 +927,7 @@ impl TransformOptions {
             output: OutputSettings::default(),
             geometry,
             crop: None,
+            decode_scaling: DecodeScaling::FullResolution,
             filter: ResizeFilter::Lanczos3,
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
@@ -989,6 +1008,11 @@ impl TransformOptions {
         /// How missing or rendered ICC color is handled; default
         /// [`InputProfilePolicy::Strict`].
         profile_policy, with_profile_policy: InputProfilePolicy
+    );
+    setting!(
+        /// The resolution the decoder may use, defaulting to
+        /// [`DecodeScaling::FullResolution`].
+        decode_scaling, with_decode_scaling: DecodeScaling
     );
     setting!(
         /// The AV1 decoder for AVIF input; default [`AvifDecoder::Dav1d`]
@@ -1114,14 +1138,13 @@ pub struct StageTimings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecoderWork {
-    /// The upright source crop that feeds the resize, in display
-    /// coordinates; the whole image when no crop was requested.
+    /// The upright source crop in original display coordinates. This is
+    /// the whole original image for a half-resolution JPEG decode.
     pub crop: Crop,
     /// The upright rectangle the executor requested from the source. Today
-    /// the filters clamp at the crop's
-    /// edges and the executor sends one request, so it equals `crop`: there
-    /// is no filter halo beyond the crop. That describes this release, not
-    /// a promise; a later executor may request the crop in parts.
+    /// the filters clamp to the crop and the executor sends one request.
+    /// The rectangle equals `crop` at full resolution and uses half-size
+    /// coordinates when the JPEG decoder produces a smaller image.
     pub requested: Crop,
     /// The rectangle whose samples the codec adapter delivers, in the codec's
     /// own frame: stored order when the engine reorients (JPEG, WebP, AVIF;
@@ -1129,7 +1152,8 @@ pub struct DecoderWork {
     /// orientation itself (both JPEG XL backends). Context an adapter adds
     /// to its codec call, such as the JPEG adapter's extra column on each
     /// side for chroma upsampling, is not part of it; it appears in
-    /// `codec_output` and therefore in `overfetch_pixels`.
+    /// `codec_output` and therefore in `overfetch_pixels`. Both codec
+    /// rectangles use the achieved decode resolution.
     pub codec_request: Crop,
     /// The rectangle the codec actually wrote, in the same frame as
     /// `codec_request`, including alignment, filter context and full-frame
@@ -1139,7 +1163,7 @@ pub struct DecoderWork {
     pub overfetch_pixels: u64,
     /// Pixels the codec reconstructed, as far as the adapter can establish.
     pub reconstructed_pixels: WorkCount,
-    /// Stored rows whose compressed data the codec parsed.
+    /// Original stored rows whose compressed data the codec parsed.
     pub entropy_rows: WorkCount,
     /// Rows the source handed to the executor. Equal to `requested.height`
     /// when no source row is decoded or delivered twice.
@@ -1147,6 +1171,10 @@ pub struct DecoderWork {
     /// Sample bytes copied between engine buffers by source wrappers; the
     /// reorientation fill and gather each copy the region once (ADR-0019).
     pub wrapper_copied_bytes: u64,
+    /// The resolution policy selected in [`TransformOptions`].
+    pub decode_scaling_requested: DecodeScaling,
+    /// The resolution the codec actually used for this image.
+    pub decode_scaling_achieved: DecodeScaling,
 }
 
 fn public_rect(rect: Rect) -> Crop {
@@ -1613,6 +1641,72 @@ impl DecodeSource for ExplicitSrgb<'_> {
     ) -> Result<DecodeReport, Error> {
         self.decoder.read_region(rect, budget, sink)
     }
+}
+
+struct HalfScaleGeometry {
+    original_crop: Rect,
+    target: Size,
+}
+
+fn resolve_target(crop: Rect, geometry: &OutputGeometry) -> Result<(Rect, Size), Error> {
+    match geometry {
+        OutputGeometry::Exact { width, height } => Ok((crop, Size::new(*width, *height)?)),
+        OutputGeometry::Resize(resize) => crate::resize_geometry::resolve(crop, resize),
+    }
+}
+
+#[cfg(feature = "jpeg-read")]
+fn jpeg_half_geometry(
+    source: &crate::codecs::jpeg::JpegSource<'_>,
+    options: &TransformOptions,
+) -> Result<Option<HalfScaleGeometry>, Error> {
+    let upright = source.orientation().display_size(source.info().size)?;
+    let frame = Rect::new(0, 0, upright.width, upright.height)?;
+    // Let the usual full-resolution path report an invalid geometry. The
+    // opt-in must not change its precedence relative to color or input limits.
+    let Ok((crop, target)) = resolve_target(frame, &options.geometry) else {
+        return Ok(None);
+    };
+    Ok(
+        (crop == frame && target.width <= frame.width / 4 && target.height <= frame.height / 4)
+            .then_some(HalfScaleGeometry {
+                original_crop: frame,
+                target,
+            }),
+    )
+}
+
+struct OpenedSource<'a> {
+    source: Box<dyn DecodeSource + 'a>,
+    half_scale: Option<HalfScaleGeometry>,
+}
+
+fn open_transform_source<'a>(
+    bytes: &'a [u8],
+    format: ImageFormat,
+    options: &TransformOptions,
+) -> Result<OpenedSource<'a>, ProcessingError> {
+    #[cfg(feature = "jpeg-read")]
+    if format == ImageFormat::Jpeg
+        && options.decode_scaling == DecodeScaling::JpegHalf
+        && options.crop.is_none()
+    {
+        let mut source = crate::codecs::jpeg::JpegSource::new(bytes)?;
+        let half_scale = jpeg_half_geometry(&source, options)?.filter(|_| source.try_half_scale());
+        return Ok(OpenedSource {
+            source: Box::new(source),
+            half_scale,
+        });
+    }
+    Ok(OpenedSource {
+        source: open_source(
+            bytes,
+            format,
+            options.max_input_pixels,
+            options.avif_decoder,
+        )?,
+        half_scale: None,
+    })
 }
 
 fn open_source<'a>(
@@ -2191,12 +2285,7 @@ fn run(
         deadline: options.deadline(),
     };
     control.check()?;
-    let source = open_source(
-        encoded,
-        format,
-        options.max_input_pixels,
-        options.avif_decoder,
-    )?;
+    let OpenedSource { source, half_scale } = open_transform_source(encoded, format, options)?;
     control.check()?;
     let mut source = control.wrap_source(source);
     // Alpha is processed straight (ADR-0014); an association the reader
@@ -2233,7 +2322,10 @@ fn run(
         Box::new(OrientedSource::new(source)?.with_threads(transform_threads))
     };
     let dimensions = source.info().size;
-    let pixels = u64::from(dimensions.width) * u64::from(dimensions.height);
+    let pixels = half_scale.as_ref().map_or_else(
+        || u64::from(dimensions.width) * u64::from(dimensions.height),
+        |scale| u64::from(scale.original_crop.width) * u64::from(scale.original_crop.height),
+    );
     if pixels > options.max_input_pixels {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InputLimitExceeded,
@@ -2326,9 +2418,9 @@ fn run(
     if !crop.fits(size) {
         return Err(Error::OutOfBounds.into());
     }
-    let (crop, target_size) = match &options.geometry {
-        OutputGeometry::Exact { width, height } => (crop, Size::new(*width, *height)?),
-        OutputGeometry::Resize(resize) => crate::resize_geometry::resolve(crop, resize)?,
+    let (crop, target_size) = match &half_scale {
+        Some(scale) => (crop, scale.target),
+        None => resolve_target(crop, &options.geometry)?,
     };
 
     let mut graph = Graph::new();
@@ -2565,7 +2657,11 @@ fn run(
         opaque_decoder_memory: processed.decoder.opaque_codec_memory_unbounded,
         opaque_encoder_memory: encoded_image.opaque_memory,
         decoder_work: DecoderWork {
-            crop: public_rect(crop),
+            crop: public_rect(
+                half_scale
+                    .as_ref()
+                    .map_or(crop, |scale| scale.original_crop),
+            ),
             requested: public_rect(processed.decoder.requested),
             codec_request: public_rect(processed.decoder.work.request),
             codec_output: public_rect(processed.decoder.work.codec_output),
@@ -2574,6 +2670,12 @@ fn run(
             entropy_rows: processed.decoder.work.entropy_rows,
             delivered_rows: processed.decoder.rows,
             wrapper_copied_bytes: processed.decoder.engine_copied_bytes,
+            decode_scaling_requested: options.decode_scaling,
+            decode_scaling_achieved: if half_scale.is_some() {
+                DecodeScaling::JpegHalf
+            } else {
+                DecodeScaling::FullResolution
+            },
         },
         color_signal,
         working_precision: options.precision,
