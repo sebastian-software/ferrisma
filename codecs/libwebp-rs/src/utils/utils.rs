@@ -37,7 +37,7 @@
 //!
 //! Not translated here, with the reason:
 //! - `WebPMalloc` and `WebPFree` hand memory to C callers; they belong to the C
-//!   ABI module (ADR 0004, `src/abi/types.rs`, WP12).
+//!   ABI crate (ADR 0004, `abi/src/types.rs`, WP12).
 //! - `WebPSafeFree` only frees; the owner of a `Vec` drops it instead.
 //! - `WebPLog2FloorC` and `WebPLogTable8bit` are the fallback of `BitsLog2Floor`
 //!   and `BitsCtz`, which GCC and Clang never compile; they use the builtins.

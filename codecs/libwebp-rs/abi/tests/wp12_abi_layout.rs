@@ -1,18 +1,18 @@
 //! WP12 differential test: size, alignment and field offsets of the `repr(C)`
-//! mirrors in `src/abi/decode.rs` against the C compiler, through the probe
+//! mirrors in `abi/src/decode.rs` against the C compiler, through the probe
 //! `tools/oracle/probes/wp12/layout.c` (ADR 0004).
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of};
 
 use oracle::Oracle;
-use webp::abi::decode::{
+use webp::webp::decode::{VP8StatusCode, WEBP_CSP_MODE, WebPBitstreamFeatures, WebPDecoderOptions};
+use webp_abi::decode::{
     WebPDecBuffer, WebPDecBufferUnion, WebPDecoderConfig, WebPRGBABuffer, WebPYUVABuffer,
 };
-use webp::webp::decode::{VP8StatusCode, WEBP_CSP_MODE, WebPBitstreamFeatures, WebPDecoderOptions};
 
 #[test]
 fn abi_mirrors_match_the_c_layout() {

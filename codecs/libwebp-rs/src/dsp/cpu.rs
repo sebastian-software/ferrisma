@@ -72,7 +72,8 @@
 use core::arch::x86::__cpuid_count;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::__cpuid_count;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 // upstream: src/dsp/cpu.h CPUFeature
 /// A CPU feature that the query reports on. The C enumeration has no negative
@@ -267,6 +268,108 @@ pub fn vp8_get_cpu_info(_feature: CPUFeature) -> bool {
 }
 
 //------------------------------------------------------------------------------
+// The selected query. In C this is the writable pointer `VP8GetCPUInfo`: the
+// tools store `NULL` for `-noasm`, and a caller may store a query of its own.
+// The pointer itself exists only at the C ABI, in the separate crate `abi/`
+// (ADR 0004), which brings this selection in line with it on every call. No C
+// counterpart as functions.
+
+/// What stands for the value of C's `VP8GetCPUInfo` pointer.
+#[derive(Clone, Copy)]
+enum CpuQuery {
+    /// `NULL`, the tools' `-noasm`: the query answers no feature.
+    Disabled,
+    /// The translation's own query, [`vp8_get_cpu_info`].
+    Builtin,
+    /// A caller's query. It only restricts: a feature is reported when the
+    /// caller's function and the translation's own query both report it.
+    Restricted(VP8CPUInfo),
+}
+
+/// The selected query and the token of that selection.
+struct Selection {
+    query: CpuQuery,
+    token: u32,
+}
+
+/// The process-wide selection. Written by the three functions below, read
+/// when the feature record is recomputed ([`refresh_features`]).
+static CPU_QUERY: Mutex<Selection> = Mutex::new(Selection {
+    query: CpuQuery::Builtin,
+    token: 0,
+});
+
+/// The token of the current selection, for the cache test that is inlined
+/// into the dispatch functions ([`features`]). Every selection gets a new
+/// token, so a cached record is never taken for another selection's (a token
+/// repeats only after 2^32 selections).
+static CPU_QUERY_TOKEN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether this build and target have a query of their own: on x86, and with
+/// the `simd` feature on 64-bit ARM. Elsewhere the reference configuration's
+/// pointer is `NULL`.
+const HAS_BUILTIN_QUERY: bool = cfg!(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(feature = "simd", target_arch = "aarch64")
+));
+
+fn select_cpu_query(query: CpuQuery) {
+    let mut selection = CPU_QUERY.lock().unwrap_or_else(PoisonError::into_inner);
+    selection.query = query;
+    selection.token = selection.token.wrapping_add(1);
+    CPU_QUERY_TOKEN.store(selection.token, Ordering::Release);
+}
+
+/// Disables the CPU query, as the C tools' `-noasm` option does by storing
+/// `NULL` in `VP8GetCPUInfo`.
+///
+/// This changes the process-wide dispatch selection, and takes effect at the
+/// next call of a dispatch function. Coordinate changes with codec use when a
+/// particular mode must apply to a complete operation.
+pub fn disable_cpu_query() {
+    select_cpu_query(CpuQuery::Disabled);
+}
+
+/// Restores the built-in query for this build and target, the initial
+/// selection. On targets without a built-in query this answers no feature,
+/// like [`disable_cpu_query`].
+///
+/// This changes the process-wide dispatch selection, and takes effect at the
+/// next call of a dispatch function. Coordinate changes with codec use when a
+/// particular mode must apply to a complete operation.
+pub fn use_builtin_cpu_query() {
+    select_cpu_query(CpuQuery::Builtin);
+}
+
+/// Selects a caller's query, as a C caller does by storing a function in
+/// `VP8GetCPUInfo`, for example to cap the selection at SSE2.
+///
+/// The caller's function can only restrict the selection: a feature is
+/// reported when `query` and the translation's own query
+/// ([`vp8_get_cpu_info`]) both report it. The SIMD variants are therefore
+/// selected only for instruction sets that the running CPU has, whatever
+/// `query` answers, which is why this function is safe (ADR 0004). `query`
+/// is called when the feature record is recomputed, possibly from several
+/// codec threads at once.
+///
+/// This changes the process-wide dispatch selection, and takes effect at the
+/// next call of a dispatch function. Coordinate changes with codec use when a
+/// particular mode must apply to a complete operation.
+pub fn restrict_cpu_query(query: VP8CPUInfo) {
+    select_cpu_query(CpuQuery::Restricted(query));
+}
+
+/// Whether the selected query can report a feature: `false` after
+/// [`disable_cpu_query`] (C: a `NULL` pointer) and on targets without a
+/// built-in query.
+#[must_use]
+pub fn cpu_query_is_installed() -> bool {
+    let selection = CPU_QUERY.lock().unwrap_or_else(PoisonError::into_inner);
+    HAS_BUILTIN_QUERY && !matches!(selection.query, CpuQuery::Disabled)
+}
+
+//------------------------------------------------------------------------------
 // Runtime selection of the SIMD variants (ADR 0008). No C counterpart as a
 // function: C's `WEBP_DSP_INIT` re-runs an `Init` function when `VP8GetCPUInfo`
 // changed since its last run, and the `Init` function assigns the dispatch
@@ -274,11 +377,12 @@ pub fn vp8_get_cpu_info(_feature: CPUFeature) -> bool {
 
 /// The CPU features that the dispatch functions select the SIMD variants by
 /// (ADR 0008). Each x86 flag answers as the `Init` functions' queries do,
-/// through the query behind the C ABI's `VP8GetCPUInfo` pointer: `false` for a
-/// `NULL` pointer (`-noasm`), `cpuid` for the translation's own query, and the
-/// caller's function for a query it installed. `neon` is true on 64-bit ARM
-/// whatever the pointer says, where upstream compiles the NEON code in and
-/// omits the C code it replaces (`WEBP_NEON_OMIT_C_CODE`).
+/// through the selected query, which stands for C's `VP8GetCPUInfo` pointer:
+/// `false` for the disabled query (`NULL`, `-noasm`), `cpuid` for the
+/// translation's own query, and for a caller's query what it and `cpuid` both
+/// report. `neon` is true on 64-bit ARM whatever the selection, where
+/// upstream compiles the NEON code in and omits the C code it replaces
+/// (`WEBP_NEON_OMIT_C_CODE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -352,24 +456,25 @@ impl Features {
     }
 }
 
-/// The cached record: the token of the `VP8GetCPUInfo` pointer it was computed
-/// for in the high word, the feature bits with [`Features::VALID`] in the low
-/// word. One atomic word, so a reader never pairs a token with another
-/// pointer's bits.
+/// The cached record: the token of the selected query it was computed for in
+/// the high word, the feature bits with [`Features::VALID`] in the low word.
+/// One atomic word, so a reader never pairs a token with another selection's
+/// bits.
 static FEATURES_CACHE: AtomicU64 = AtomicU64::new(0);
 
 /// The features the dispatch functions select by (ADR 0008), computed on the
-/// first call and again whenever the C ABI's `VP8GetCPUInfo` pointer has
-/// changed since, as `WEBP_DSP_INIT` re-runs the `Init` functions then.
+/// first call and again whenever the selected query has changed since (C: the
+/// `VP8GetCPUInfo` pointer), as `WEBP_DSP_INIT` re-runs the `Init` functions
+/// then.
 ///
 /// The test of the cached record is inlined into each dispatch function, so a
-/// call with an unchanged pointer reads the pointer and the cache word and
+/// call with an unchanged selection reads its token and the cache word and
 /// tests the one flag it selects by, where upstream reads its dispatch
 /// pointer; the computation runs out of line ([`refresh_features`]).
 #[inline]
 #[must_use]
 pub fn features() -> Features {
-    let token = crate::abi::decode::cpu_query_token();
+    let token = CPU_QUERY_TOKEN.load(Ordering::Acquire);
     let cached = FEATURES_CACHE.load(Ordering::Relaxed);
     #[expect(
         clippy::cast_possible_truncation,
@@ -380,15 +485,21 @@ pub fn features() -> Features {
     if cached_token == token && bits & Features::VALID != 0 {
         return Features::from_bits(bits);
     }
-    refresh_features(token)
+    refresh_features()
 }
 
-/// Computes the record for the pointer of `token` and caches it: the first
-/// call of [`features`], and the first after the pointer changed.
+/// Computes the record for the selected query and caches it under that
+/// selection's token: the first call of [`features`], and the first after the
+/// selection changed. The query and its token are read together, and the
+/// query runs after the lock is released.
 #[cold]
 #[inline(never)]
-fn refresh_features(token: u32) -> Features {
-    let computed = compute_features();
+fn refresh_features() -> Features {
+    let (query, token) = {
+        let selection = CPU_QUERY.lock().unwrap_or_else(PoisonError::into_inner);
+        (selection.query, selection.token)
+    };
+    let computed = compute_features(query);
     FEATURES_CACHE.store(
         (u64::from(token) << 32) | u64::from(computed.bits() | Features::VALID),
         Ordering::Relaxed,
@@ -396,10 +507,16 @@ fn refresh_features(token: u32) -> Features {
     computed
 }
 
-/// The record for the current `VP8GetCPUInfo` pointer.
-fn compute_features() -> Features {
-    let query =
-        |feature: CPUFeature| crate::abi::decode::cpu_feature_query(feature).unwrap_or(false);
+/// The record for the selected query: no feature for the disabled query (C:
+/// `NULL`), the translation's own answers for the built-in query, and for a
+/// caller's query the features that it and the translation's own query both
+/// report.
+fn compute_features(selected: CpuQuery) -> Features {
+    let query = |feature: CPUFeature| match selected {
+        CpuQuery::Disabled => false,
+        CpuQuery::Builtin => vp8_get_cpu_info(feature),
+        CpuQuery::Restricted(caller) => caller(feature) && vp8_get_cpu_info(feature),
+    };
     Features {
         sse2: query(CPUFeature::kSSE2),
         sse3: query(CPUFeature::kSSE3),

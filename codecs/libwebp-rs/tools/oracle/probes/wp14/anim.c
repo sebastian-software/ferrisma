@@ -1,7 +1,7 @@
 // WP14 probe: the animation decoder of src/demux/anim_decode.c and the demux
 // API around it (ADR 0002). It uses only the public headers, so it also builds
 // against the Rust library as anim_rs (probes/wp14/oracle.cmake), which runs the
-// same commands through the C ABI of src/abi/demux.rs. Commands on standard
+// same commands through the C ABI of abi/src/demux.rs. Commands on standard
 // input, one per line:
 //
 //   version
@@ -32,7 +32,7 @@
 //
 // Each command starts with a `command=N` line. tests/wp14_anim_decode.rs
 // generates the commands and reproduces the anim output with the Rust
-// translation; tests/wp14_abi.rs compares this probe with anim_rs.
+// translation; abi/tests/wp14_abi.rs compares this probe with anim_rs.
 
 #include <stdio.h>
 #include <stdlib.h>

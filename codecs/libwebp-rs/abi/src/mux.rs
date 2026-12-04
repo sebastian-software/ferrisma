@@ -36,10 +36,10 @@
 //!   caller's `WebPData` is needed: the mux borrows the bytes, not the struct.
 //!   Bytes given with copying are lent only for the call, which copies them.
 //! - `WebPMuxFrameInfo` is mirrored with C's field order and reuses the public
-//!   `WebPData` mirror of `src/abi/demux.rs`; `WebPMuxAnimParams` and
+//!   `WebPData` mirror of `abi/src/demux.rs`; `WebPMuxAnimParams` and
 //!   `WebPAnimEncoderOptions` have no pointers and are shared with
 //!   `src/webp/mux.rs`; `WebPMuxError` and `WebPChunkId` are the newtypes of
-//!   `src/webp/mux.rs` over C's enum types. `tests/wp15_abi_layout.rs` checks
+//!   `src/webp/mux.rs` over C's enum types. `abi/tests/wp15_abi_layout.rs` checks
 //!   the layouts.
 //! - Data that C allocates for the caller (`WebPMuxAssemble()`,
 //!   `WebPMuxGetFrame()`, `WebPAnimEncoderAssemble()`) is a block of the
@@ -48,7 +48,7 @@
 //!   (`WebPMuxGetChunk()`, `WebPAnimEncoderGetChunk()`) points into the mux; C's
 //!   `NULL` bytes of an empty copied chunk are a null pointer.
 //! - `WebPAnimEncoderAdd()` converts the caller's frame for the call as
-//!   `src/abi/encode.rs` converts pictures (`with_picture`), lending the ARGB
+//!   `abi/src/encode.rs` converts pictures (`with_picture`), lending the ARGB
 //!   plane, or the YUVA planes that the conversion to ARGB reads, and writes
 //!   the results back: the error code and, after a conversion, the new ARGB
 //!   plane. The frame's progress hook is called with the frame's pointer, where
@@ -63,7 +63,7 @@
 //! Bytes lent to a mux are an immutable Rust slice while the mux may read
 //! them, so they must not change then; C would read the changed bytes. A
 //! frame's progress hook must not touch the frame (see the module
-//! documentation of `src/abi/encode.rs`).
+//! documentation of `abi/src/encode.rs`).
 //!
 //! # Deviations from upstream
 //!
@@ -71,8 +71,8 @@
 //! side cannot reproduce exactly. Each records the reason.
 //!
 //! 1. **C ABI frames.** `WebPAnimEncoderAdd` converts the frame with
-//!    `with_picture` of `src/abi/encode.rs`; a frame that it cannot lend (the
-//!    rejected layouts of `src/abi/encode.rs`: a negative stride over several
+//!    `with_picture` of `abi/src/encode.rs`; a frame that it cannot lend (the
+//!    rejected layouts of `abi/src/encode.rs`: a negative stride over several
 //!    rows, overlapping planes, a misaligned ARGB plane) records
 //!    `VP8_ENC_ERROR_INVALID_CONFIGURATION` and the error string "ERROR adding
 //!    frame: the C ABI cannot lend the frame's planes.", where C would encode
@@ -81,7 +81,7 @@
 //!    `user_data` from the frame into the canvas copy (`anim_encode.c` lines
 //!    834 and 835) and calls the hook with its sub-frame view's pointer:
 //!    `user_data` matches, the pointer identity does not. A hook must not touch
-//!    the frame (see the module documentation of `src/abi/encode.rs`).
+//!    the frame (see the module documentation of `abi/src/encode.rs`).
 //!
 //! # Checks not applicable
 //!
@@ -100,25 +100,25 @@ use core::ptr;
 use core::slice;
 use std::borrow::Cow;
 
-use crate::abi::demux::WebPData;
-use crate::abi::encode::{Mode, WebPPicture, progress_closure, with_picture};
-use crate::abi::types::malloc_copy;
-use crate::mux::anim_encode::{self as anim, WebPAnimEncoder as RsAnimEncoder};
-use crate::mux::muxedit as edit;
-use crate::mux::muxi::{CHUNK_INDEX, WebPMux as RsMux};
-use crate::mux::muxinternal::{self as internal, chunk_get_index_from_four_cc};
-use crate::mux::muxread as read;
-use crate::webp::encode::WebPConfig;
-use crate::webp::format_constants::MAX_CHUNK_PAYLOAD;
-use crate::webp::mux::{
+use crate::demux::WebPData;
+use crate::encode::{Mode, WebPPicture, progress_closure, with_picture};
+use crate::types::malloc_copy;
+use webp::mux::anim_encode::{self as anim, WebPAnimEncoder as RsAnimEncoder};
+use webp::mux::muxedit as edit;
+use webp::mux::muxi::{CHUNK_INDEX, WebPMux as RsMux};
+use webp::mux::muxinternal::{self as internal, chunk_get_index_from_four_cc};
+use webp::mux::muxread as read;
+use webp::webp::encode::WebPConfig;
+use webp::webp::format_constants::MAX_CHUNK_PAYLOAD;
+use webp::webp::mux::{
     WEBP_MUX_ABI_VERSION, WebPAnimEncoderOptions, WebPChunkId, WebPMuxAnimParams, WebPMuxError,
     WebPMuxFrameInfo as RsFrameInfo,
 };
-use crate::webp::mux_types::{WebPData as RsData, WebPMuxAnimBlend, WebPMuxAnimDispose};
-use crate::webp::types::webp_abi_is_incompatible;
+use webp::webp::mux_types::{WebPData as RsData, WebPMuxAnimBlend, WebPMuxAnimDispose};
+use webp::webp::types::webp_abi_is_incompatible;
 
 // upstream: src/webp/format_constants.h MAX_IMAGE_AREA
-const MAX_IMAGE_AREA: u64 = crate::webp::format_constants::MAX_IMAGE_AREA;
+const MAX_IMAGE_AREA: u64 = webp::webp::format_constants::MAX_IMAGE_AREA;
 // upstream: src/mux/anim_encode.c ERROR_STR_MAX_LENGTH
 const ERROR_STR_MAX_LENGTH: usize = 100;
 
@@ -210,7 +210,7 @@ unsafe fn lend(data: &WebPData) -> RsData<'static> {
 /// empty copy), the bytes' address otherwise.
 fn data_to_c(data: &RsData<'_>) -> WebPData {
     WebPData {
-        bytes: if crate::mux::muxi::data_is_null(data) {
+        bytes: if webp::mux::muxi::data_is_null(data) {
             ptr::null()
         } else {
             data.bytes.as_ptr()
@@ -284,6 +284,7 @@ fn code<T>(result: &Result<T, WebPMuxError>) -> WebPMuxError {
 #[unsafe(export_name = "WebPGetMuxVersion")]
 #[must_use]
 pub extern "C" fn webp_get_mux_version() -> c_int {
+    crate::decode::sync_cpu_query();
     internal::webp_get_mux_version()
 }
 
@@ -293,6 +294,7 @@ pub extern "C" fn webp_get_mux_version() -> c_int {
 #[unsafe(export_name = "WebPNewInternal")]
 #[must_use]
 pub extern "C" fn webp_new_internal(version: c_int) -> *mut WebPMux {
+    crate::decode::sync_cpu_query();
     match edit::webp_new_internal(version) {
         Some(mux) => Box::into_raw(Box::new(mux)),
         None => ptr::null_mut(),
@@ -307,6 +309,7 @@ pub extern "C" fn webp_new_internal(version: c_int) -> *mut WebPMux {
 /// `mux` is null or a mux of this library that is not used again.
 #[unsafe(export_name = "WebPMuxDelete")]
 pub unsafe extern "C" fn webp_mux_delete(mux: *mut WebPMux) {
+    crate::decode::sync_cpu_query();
     if mux.is_null() {
         return;
     }
@@ -335,6 +338,7 @@ pub unsafe extern "C" fn webp_mux_create_internal(
     copy_data: c_int,
     version: c_int,
 ) -> *mut WebPMux {
+    crate::decode::sync_cpu_query();
     if webp_abi_is_incompatible(version, WEBP_MUX_ABI_VERSION) {
         return ptr::null_mut(); // version mismatch
     }
@@ -377,6 +381,7 @@ pub unsafe extern "C" fn webp_mux_set_chunk(
     chunk_data: *const WebPData,
     copy_data: c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let mux = unsafe { mux_mut(mux) };
     // SAFETY: null or a valid `WebPData` (caller's contract).
@@ -414,6 +419,7 @@ pub unsafe extern "C" fn webp_mux_get_chunk(
     fourcc: *const c_char,
     chunk_data: *mut WebPData,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -473,6 +479,7 @@ pub unsafe extern "C" fn webp_mux_delete_chunk(
     mux: *mut WebPMux,
     fourcc: *const c_char,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_mut(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -506,6 +513,7 @@ pub unsafe extern "C" fn webp_mux_set_image(
     bitstream: *const WebPData,
     copy_data: c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let mux = unsafe { mux_mut(mux) };
     // SAFETY: null or a valid `WebPData` (caller's contract).
@@ -540,6 +548,7 @@ pub unsafe extern "C" fn webp_mux_push_frame(
     frame: *const WebPMuxFrameInfo,
     copy_data: c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let mux = unsafe { mux_mut(mux) };
     // SAFETY: null or a valid frame (caller's contract).
@@ -585,6 +594,7 @@ pub unsafe extern "C" fn webp_mux_get_frame(
     nth: u32,
     frame: *mut WebPMuxFrameInfo,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -644,6 +654,7 @@ pub unsafe extern "C" fn webp_mux_get_frame(
 #[unsafe(export_name = "WebPMuxDeleteFrame")]
 #[must_use]
 pub unsafe extern "C" fn webp_mux_delete_frame(mux: *mut WebPMux, nth: u32) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_mut(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -667,6 +678,7 @@ pub unsafe extern "C" fn webp_mux_set_animation_params(
     mux: *mut WebPMux,
     params: *const WebPMuxAnimParams,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let mux = unsafe { mux_mut(mux) };
     // SAFETY: null or valid (caller's contract).
@@ -689,6 +701,7 @@ pub unsafe extern "C" fn webp_mux_get_animation_params(
     mux: *const WebPMux,
     params: *mut WebPMuxAnimParams,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -723,6 +736,7 @@ pub unsafe extern "C" fn webp_mux_set_canvas_size(
     width: c_int,
     height: c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_mut(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -744,6 +758,7 @@ pub unsafe extern "C" fn webp_mux_get_canvas_size(
     width: *mut c_int,
     height: *mut c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -775,6 +790,7 @@ pub unsafe extern "C" fn webp_mux_get_features(
     mux: *const WebPMux,
     flags: *mut u32,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -806,6 +822,7 @@ pub unsafe extern "C" fn webp_mux_num_chunks(
     id: WebPChunkId,
     num_elements: *mut c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live mux (caller's contract).
     let Some(mux) = (unsafe { mux_ref(mux) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -838,6 +855,7 @@ pub unsafe extern "C" fn webp_mux_assemble(
     mux: *mut WebPMux,
     assembled_data: *mut WebPData,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     if assembled_data.is_null() {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
     }
@@ -881,6 +899,7 @@ pub unsafe extern "C" fn webp_anim_encoder_options_init_internal(
     enc_options: *mut WebPAnimEncoderOptions,
     abi_version: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if enc_options.is_null() {
         return 0;
     }
@@ -979,6 +998,7 @@ pub unsafe extern "C" fn webp_anim_encoder_new_internal(
     enc_options: *const WebPAnimEncoderOptions,
     abi_version: c_int,
 ) -> *mut WebPAnimEncoder {
+    crate::decode::sync_cpu_query();
     // C reads the options only once these checks have passed.
     if webp_abi_is_incompatible(abi_version, WEBP_MUX_ABI_VERSION)
         || width <= 0
@@ -1010,7 +1030,7 @@ pub unsafe extern "C" fn webp_anim_encoder_new_internal(
 /// Optimizes the given frame for WebP, encodes it and adds it to the encoder;
 /// a null frame ends the sequence. Returns false on error, with
 /// `frame->error_code` set. A frame whose planes this module cannot lend (see
-/// `src/abi/encode.rs`) records `VP8_ENC_ERROR_INVALID_CONFIGURATION` and an
+/// `abi/src/encode.rs`) records `VP8_ENC_ERROR_INVALID_CONFIGURATION` and an
 /// error string, where C would encode it.
 ///
 /// # Safety
@@ -1027,6 +1047,7 @@ pub unsafe extern "C" fn webp_anim_encoder_add(
     timestamp: c_int,
     encoder_config: *const WebPConfig,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { encoder(enc) }) else {
         return 0;
@@ -1059,7 +1080,7 @@ pub unsafe extern "C" fn webp_anim_encoder_add(
             if let Some((ok, written)) = result {
                 ok && written
             } else {
-                anim::mark_error(
+                webp::abi_internals::anim_encoder_mark_error(
                     &mut handle.enc,
                     "ERROR adding frame: the C ABI cannot lend the frame's planes",
                 );
@@ -1090,12 +1111,16 @@ pub unsafe extern "C" fn webp_anim_encoder_assemble(
     enc: *mut WebPAnimEncoder,
     webp_data: *mut WebPData,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { encoder(enc) }) else {
         return 0;
     };
     if webp_data.is_null() {
-        anim::mark_error(&mut handle.enc, "ERROR assembling: NULL input");
+        webp::abi_internals::anim_encoder_mark_error(
+            &mut handle.enc,
+            "ERROR assembling: NULL input",
+        );
         handle.sync_error();
         return 0;
     }
@@ -1137,6 +1162,7 @@ pub unsafe extern "C" fn webp_anim_encoder_assemble(
 #[unsafe(export_name = "WebPAnimEncoderGetError")]
 #[must_use]
 pub unsafe extern "C" fn webp_anim_encoder_get_error(enc: *mut WebPAnimEncoder) -> *const c_char {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { encoder(enc) }) else {
         return ptr::null();
@@ -1153,6 +1179,7 @@ pub unsafe extern "C" fn webp_anim_encoder_get_error(enc: *mut WebPAnimEncoder) 
 /// `enc` is null or an encoder of this library that is not used again.
 #[unsafe(export_name = "WebPAnimEncoderDelete")]
 pub unsafe extern "C" fn webp_anim_encoder_delete(enc: *mut WebPAnimEncoder) {
+    crate::decode::sync_cpu_query();
     if enc.is_null() {
         return;
     }
@@ -1177,6 +1204,7 @@ pub unsafe extern "C" fn webp_anim_encoder_set_chunk(
     chunk_data: *const WebPData,
     copy_data: c_int,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { encoder(enc) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -1218,6 +1246,7 @@ pub unsafe extern "C" fn webp_anim_encoder_get_chunk(
     fourcc: *const c_char,
     chunk_data: *mut WebPData,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { enc.as_ref() }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;
@@ -1250,6 +1279,7 @@ pub unsafe extern "C" fn webp_anim_encoder_delete_chunk(
     enc: *mut WebPAnimEncoder,
     fourcc: *const c_char,
 ) -> WebPMuxError {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live encoder (caller's contract).
     let Some(handle) = (unsafe { encoder(enc) }) else {
         return WebPMuxError::WEBP_MUX_INVALID_ARGUMENT;

@@ -442,31 +442,22 @@ fn codecs(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let package = match codec.as_str() {
-        "jpeg" => "ferrisma-libjpeg-turbo",
-        "webp" => "ferrisma-libwebp",
-        _ => "ferrisma-libjxl",
+    // The WebP port has a second package: the C ABI crate for its upstream
+    // test harnesses (port ADR 0004). Each package is tested by itself, so
+    // the library is tested as it ships, without the feature that crate enables.
+    let packages: &[&str] = match codec.as_str() {
+        "jpeg" => &["ferrisma-libjpeg-turbo"],
+        "webp" => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
+        _ => &["ferrisma-libjxl"],
     };
+    let package = packages[0];
     if !tests_only {
         run(
             &dir,
             &["python3", "tools/check.py", "--stage", "static", "--msrv"],
         )?;
     }
-    run(
-        &dir,
-        &[
-            "cargo",
-            "test",
-            "--locked",
-            "--offline",
-            "-p",
-            package,
-            "--profile",
-            "checked",
-        ],
-    )?;
-    if codec != "jxl" {
+    for package in packages {
         run(
             &dir,
             &[
@@ -478,9 +469,26 @@ fn codecs(args: &[String]) -> Result<()> {
                 package,
                 "--profile",
                 "checked",
-                "--no-default-features",
             ],
         )?;
+    }
+    if codec != "jxl" {
+        for package in packages {
+            run(
+                &dir,
+                &[
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    package,
+                    "--profile",
+                    "checked",
+                    "--no-default-features",
+                ],
+            )?;
+        }
     } else if tests_only {
         let mut names = Vec::new();
         for entry in fs::read_dir(dir.join("tests"))? {

@@ -17,7 +17,7 @@
 //! 1. **The largest vectors in the debug matrix.** The translation's
 //!    still-image test decodes the vectors of at most 200,000 pixels; all of
 //!    them go through the Rust library's C ABI in
-//!    `abi_animation_decoder_matches_the_c_library` (`tests/wp14_abi.rs`).
+//!    `abi_animation_decoder_matches_the_c_library` (`abi/tests/wp14_abi.rs`).
 
 #[path = "support/oracle.rs"]
 mod oracle;

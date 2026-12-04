@@ -1,7 +1,7 @@
 // WP15 probe: the animation encoder of src/mux/anim_encode.c (ADR 0002). It
 // uses only the public headers, so it also builds against the Rust library as
 // anim_enc_rs (probes/wp15/oracle.cmake), which runs the same commands through
-// the C ABI of src/abi/mux.rs.
+// the C ABI of abi/src/mux.rs.
 //
 // Commands on standard input, one per line, on one encoder (initially none):
 //
@@ -38,7 +38,7 @@
 // calls it again in WebPAnimEncoderAssemble() (src/mux/anim_encode.rs,
 // "Deviations from upstream", item 2).
 // tests/wp15_anim_encode.rs reproduces the output with the Rust translation,
-// except for `nulls`; tests/wp15_abi.rs compares this probe with anim_enc_rs.
+// except for `nulls`; abi/tests/wp15_abi.rs compares this probe with anim_enc_rs.
 
 #include <stddef.h>
 #include <stdio.h>

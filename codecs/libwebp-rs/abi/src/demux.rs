@@ -44,7 +44,7 @@
 //!   from the demuxer's input at that position.
 //! - `WebPAnimDecoderOptions` and `WebPAnimInfo` have no pointers and are shared
 //!   with `src/webp/demux.rs`; `WebPDemuxState` and `WebPFormatFeature` are WP1's
-//!   newtypes over C's enum type. `tests/wp14_abi_layout.rs` checks the layouts.
+//!   newtypes over C's enum type. `abi/tests/wp14_abi_layout.rs` checks the layouts.
 //!
 //! # Restrictions
 //!
@@ -60,8 +60,8 @@
 //! side cannot reproduce exactly. Each records the reason.
 //!
 //! 1. **`WebPData` mirror.** `mux_types.h` has no ABI module, so
-//!    `src/abi/demux.rs` defines the `repr(C)` `WebPData` (public, for
-//!    `src/abi/mux.rs`).
+//!    `abi/src/demux.rs` defines the `repr(C)` `WebPData` (public, for
+//!    `abi/src/mux.rs`).
 //! 2. **C ABI iterators.** `Next` and `Prev` rebuild the Rust iterator from
 //!    `frame_num` (or `chunk_num`) and `private_` and write back the fields
 //!    that C writes on success (none on failure); `pad` and `private_` are
@@ -95,15 +95,15 @@ use core::ptr;
 use core::slice;
 use std::borrow::Cow;
 
-use crate::demux::anim_decode::{self as anim, WebPAnimDecoder as RsAnimDecoder};
-use crate::demux::demux::{self as dmx, WebPDemuxer as RsDemuxer};
-use crate::webp::demux::{
+use webp::demux::anim_decode::{self as anim, WebPAnimDecoder as RsAnimDecoder};
+use webp::demux::demux::{self as dmx, WebPDemuxer as RsDemuxer};
+use webp::webp::demux::{
     WEBP_DEMUX_ABI_VERSION, WebPAnimDecoderOptions, WebPAnimInfo,
     WebPChunkIterator as RsChunkIterator, WebPDemuxState, WebPFormatFeature,
     WebPIterator as RsIterator,
 };
-use crate::webp::mux_types::{WebPData as RsData, WebPMuxAnimBlend, WebPMuxAnimDispose};
-use crate::webp::types::webp_abi_is_incompatible;
+use webp::webp::mux_types::{WebPData as RsData, WebPMuxAnimBlend, WebPMuxAnimDispose};
+use webp::webp::types::webp_abi_is_incompatible;
 
 // upstream: src/webp/format_constants.h CHUNK_HEADER_SIZE
 const CHUNK_HEADER_SIZE: usize = 8;
@@ -306,22 +306,21 @@ fn iterator_to_c(it: &RsIterator<'_>, c: &mut WebPIterator) {
 /// The Rust iterator over `dmux` at the C iterator's frame, as `Next` and `Prev`
 /// read it: only `frame_num` and the demuxer matter to them.
 fn iterator_to_rust<'d>(c: &WebPIterator, dmux: &'d RsDemuxer<'d>) -> RsIterator<'d> {
-    RsIterator {
-        frame_num: c.frame_num,
-        num_frames: c.num_frames,
-        x_offset: c.x_offset,
-        y_offset: c.y_offset,
-        width: c.width,
-        height: c.height,
-        duration: c.duration,
-        dispose_method: c.dispose_method,
-        complete: c.complete,
-        fragment: RsData::default(),
-        has_alpha: c.has_alpha,
-        blend_method: c.blend_method,
-        pad: c.pad,
-        dmux,
-    }
+    // The demuxer is a crate-private field of the library's iterator.
+    let mut it = webp::abi_internals::iterator(dmux);
+    it.frame_num = c.frame_num;
+    it.num_frames = c.num_frames;
+    it.x_offset = c.x_offset;
+    it.y_offset = c.y_offset;
+    it.width = c.width;
+    it.height = c.height;
+    it.duration = c.duration;
+    it.dispose_method = c.dispose_method;
+    it.complete = c.complete;
+    it.has_alpha = c.has_alpha;
+    it.blend_method = c.blend_method;
+    it.pad = c.pad;
+    it
 }
 
 /// Writes the fields that C's `SetChunk` writes.
@@ -338,7 +337,7 @@ fn chunk_iterator_to_c(it: &RsChunkIterator<'_>, c: &mut WebPChunkIterator) {
 /// read outside the input, which is undefined (the module documentation,
 /// `# Excluded undefined behavior`, item 1).
 fn chunk_tag(c: &WebPChunkIterator, dmux: &RsDemuxer<'_>) -> Option<[u8; TAG_SIZE]> {
-    let input = dmux.input();
+    let input = webp::abi_internals::demuxer_input(dmux);
     if c.chunk.bytes.is_null() {
         return None;
     }
@@ -356,14 +355,13 @@ fn chunk_iterator_to_rust<'d>(
     dmux: &'d RsDemuxer<'d>,
     fourcc: [u8; TAG_SIZE],
 ) -> RsChunkIterator<'d> {
-    RsChunkIterator {
-        chunk_num: c.chunk_num,
-        num_chunks: c.num_chunks,
-        chunk: RsData::default(),
-        pad: c.pad,
-        dmux,
-        fourcc,
-    }
+    // The demuxer and the tag are crate-private fields of the library's
+    // iterator.
+    let mut it = webp::abi_internals::chunk_iterator(dmux, fourcc);
+    it.chunk_num = c.chunk_num;
+    it.num_chunks = c.num_chunks;
+    it.pad = c.pad;
+    it
 }
 
 //------------------------------------------------------------------------------
@@ -375,6 +373,7 @@ fn chunk_iterator_to_rust<'d>(
 #[unsafe(export_name = "WebPGetDemuxVersion")]
 #[must_use]
 pub extern "C" fn webp_get_demux_version() -> c_int {
+    crate::decode::sync_cpu_query();
     dmx::webp_get_demux_version()
 }
 
@@ -393,6 +392,7 @@ pub unsafe extern "C" fn webp_demux_internal(
     state: *mut WebPDemuxState,
     version: c_int,
 ) -> *mut WebPDemuxer {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or writable (caller's contract).
     unsafe { set(state, WebPDemuxState::WEBP_DEMUX_PARSE_ERROR) };
 
@@ -437,6 +437,7 @@ pub unsafe extern "C" fn webp_demux_internal(
 /// not used again (not one of `WebPAnimDecoderGetDemuxer()`).
 #[unsafe(export_name = "WebPDemuxDelete")]
 pub unsafe extern "C" fn webp_demux_delete(dmux: *mut WebPDemuxer) {
+    crate::decode::sync_cpu_query();
     if dmux.is_null() {
         return;
     }
@@ -462,6 +463,7 @@ pub unsafe extern "C" fn webp_demux_get_i(
     dmux: *const WebPDemuxer,
     feature: WebPFormatFeature,
 ) -> u32 {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live demuxer (caller's contract).
     let Some(dmux) = (unsafe { demuxer(dmux) }) else {
         return 0;
@@ -484,6 +486,7 @@ pub unsafe extern "C" fn webp_demux_get_frame(
     frame: c_int,
     iter: *mut WebPIterator,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if iter.is_null() {
         return 0;
     }
@@ -536,6 +539,7 @@ unsafe fn step_frame(iter: *mut WebPIterator, step: fn(&mut RsIterator<'_>) -> b
 #[unsafe(export_name = "WebPDemuxNextFrame")]
 #[must_use]
 pub unsafe extern "C" fn webp_demux_next_frame(iter: *mut WebPIterator) -> c_int {
+    crate::decode::sync_cpu_query();
     // C: SetFrame(iter->frame_num + 1, iter). The `int` sum overflows for
     // INT_MAX, which is undefined; wrapped, it is negative and fails.
     // SAFETY: null or a valid iterator (caller's contract).
@@ -558,6 +562,7 @@ pub unsafe extern "C" fn webp_demux_next_frame(iter: *mut WebPIterator) -> c_int
 #[unsafe(export_name = "WebPDemuxPrevFrame")]
 #[must_use]
 pub unsafe extern "C" fn webp_demux_prev_frame(iter: *mut WebPIterator) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid iterator (caller's contract).
     let Some(c) = (unsafe { iter.as_ref() }) else {
         return 0;
@@ -573,6 +578,7 @@ pub unsafe extern "C" fn webp_demux_prev_frame(iter: *mut WebPIterator) -> c_int
 /// Releases any memory associated with `iter`. C frees nothing.
 #[unsafe(export_name = "WebPDemuxReleaseIterator")]
 pub extern "C" fn webp_demux_release_iterator(iter: *mut WebPIterator) {
+    crate::decode::sync_cpu_query();
     let _ = iter;
 }
 
@@ -593,6 +599,7 @@ pub unsafe extern "C" fn webp_demux_get_chunk(
     chunk_number: c_int,
     iter: *mut WebPChunkIterator,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if iter.is_null() {
         return 0;
     }
@@ -651,6 +658,7 @@ unsafe fn step_chunk(
 #[unsafe(export_name = "WebPDemuxNextChunk")]
 #[must_use]
 pub unsafe extern "C" fn webp_demux_next_chunk(iter: *mut WebPChunkIterator) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid iterator (caller's contract).
     let Some(c) = (unsafe { iter.as_mut() }) else {
         return 0;
@@ -675,6 +683,7 @@ pub unsafe extern "C" fn webp_demux_next_chunk(iter: *mut WebPChunkIterator) -> 
 #[unsafe(export_name = "WebPDemuxPrevChunk")]
 #[must_use]
 pub unsafe extern "C" fn webp_demux_prev_chunk(iter: *mut WebPChunkIterator) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid iterator (caller's contract).
     let Some(c) = (unsafe { iter.as_mut() }) else {
         return 0;
@@ -690,6 +699,7 @@ pub unsafe extern "C" fn webp_demux_prev_chunk(iter: *mut WebPChunkIterator) -> 
 /// Releases any memory associated with `iter`. C frees nothing.
 #[unsafe(export_name = "WebPDemuxReleaseChunkIterator")]
 pub extern "C" fn webp_demux_release_chunk_iterator(iter: *mut WebPChunkIterator) {
+    crate::decode::sync_cpu_query();
     let _ = iter;
 }
 
@@ -709,6 +719,7 @@ pub unsafe extern "C" fn webp_anim_decoder_options_init_internal(
     dec_options: *mut WebPAnimDecoderOptions,
     abi_version: c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if dec_options.is_null() {
         return 0;
     }
@@ -744,6 +755,7 @@ pub unsafe extern "C" fn webp_anim_decoder_new_internal(
     dec_options: *const WebPAnimDecoderOptions,
     abi_version: c_int,
 ) -> *mut WebPAnimDecoder {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a valid `WebPData` (caller's contract).
     let Some(data) = (unsafe { webp_data.as_ref() }) else {
         return ptr::null_mut();
@@ -808,6 +820,7 @@ pub unsafe extern "C" fn webp_anim_decoder_get_info(
     dec: *const WebPAnimDecoder,
     info: *mut WebPAnimInfo,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live decoder (caller's contract).
     let Some(dec) = (unsafe { dec.as_ref() }) else {
         return 0;
@@ -836,6 +849,7 @@ pub unsafe extern "C" fn webp_anim_decoder_get_next(
     buf: *mut *mut u8,
     timestamp: *mut c_int,
 ) -> c_int {
+    crate::decode::sync_cpu_query();
     if dec.is_null() || buf.is_null() || timestamp.is_null() {
         return 0;
     }
@@ -846,7 +860,7 @@ pub unsafe extern "C" fn webp_anim_decoder_get_next(
     let Some((_, ts)) = anim::webp_anim_decoder_get_next(&mut decoder.dec) else {
         return 0;
     };
-    let canvas = decoder.dec.canvas_mut().as_mut_ptr();
+    let canvas = webp::abi_internals::anim_decoder_canvas_mut(&mut decoder.dec).as_mut_ptr();
     // SAFETY: writable (checked non-null). The canvas stays at this address
     // until the decoder is deleted; C may read it until the next call.
     unsafe { buf.write(canvas) };
@@ -864,6 +878,7 @@ pub unsafe extern "C" fn webp_anim_decoder_get_next(
 #[unsafe(export_name = "WebPAnimDecoderHasMoreFrames")]
 #[must_use]
 pub unsafe extern "C" fn webp_anim_decoder_has_more_frames(dec: *const WebPAnimDecoder) -> c_int {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live decoder (caller's contract).
     let Some(dec) = (unsafe { dec.as_ref() }) else {
         return 0;
@@ -880,6 +895,7 @@ pub unsafe extern "C" fn webp_anim_decoder_has_more_frames(dec: *const WebPAnimD
 /// `dec` is null or a live decoder of this library.
 #[unsafe(export_name = "WebPAnimDecoderReset")]
 pub unsafe extern "C" fn webp_anim_decoder_reset(dec: *mut WebPAnimDecoder) {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live decoder (caller's contract).
     if let Some(dec) = unsafe { dec.as_mut() } {
         anim::webp_anim_decoder_reset(&mut dec.dec);
@@ -898,6 +914,7 @@ pub unsafe extern "C" fn webp_anim_decoder_reset(dec: *mut WebPAnimDecoder) {
 pub unsafe extern "C" fn webp_anim_decoder_get_demuxer(
     dec: *const WebPAnimDecoder,
 ) -> *const WebPDemuxer {
+    crate::decode::sync_cpu_query();
     // SAFETY: null or a live decoder (caller's contract).
     let Some(dec) = (unsafe { dec.as_ref() }) else {
         return ptr::null();
@@ -915,6 +932,7 @@ pub unsafe extern "C" fn webp_anim_decoder_get_demuxer(
 /// neither is its demuxer.
 #[unsafe(export_name = "WebPAnimDecoderDelete")]
 pub unsafe extern "C" fn webp_anim_decoder_delete(dec: *mut WebPAnimDecoder) {
+    crate::decode::sync_cpu_query();
     if dec.is_null() {
         return;
     }

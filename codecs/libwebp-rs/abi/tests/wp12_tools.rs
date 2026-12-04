@@ -15,7 +15,7 @@
 //!   matrix (pixel formats, cropping, resizing, flipping, threads, dithering,
 //!   incremental decoding, caller memory).
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
 
 use std::path::{Path, PathBuf};

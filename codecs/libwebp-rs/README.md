@@ -8,12 +8,12 @@ and licenses still apply.
 A mechanical, behavior-preserving Rust port of [libwebp](https://chromium.googlesource.com/webm/libwebp)
 v1.6.0, the WebP reference implementation: decoder, demuxer, animation
 decoder, encoder, muxer, animation encoder and SharpYUV, in safe Rust except
-for an audited C ABI module and the SIMD modules. It is maintained alongside [libjpeg-turbo-rs](../libjpeg-turbo-rs),
+for the SIMD modules. It is maintained alongside [libjpeg-turbo-rs](../libjpeg-turbo-rs),
 [libavif-rs](../libavif-rs), and [libjxl-rs](../libjxl-rs).
 
 **Port status:** the portable decoder, encoder, container, animation and
 SharpYUV translations have differential evidence against libwebp v1.6.0.
-The C ABI is used to run upstream tools; safe Rust APIs cover decoding and
+A separate crate (`abi/`) exports the C ABI to run upstream tools; safe Rust APIs cover decoding and
 encoding. SIMD implementations and their exceptions are documented in
 [ADR 0008](docs/adr/0008-simd-modules.md): the scalar build matches libwebp's
 scalar build and the SIMD build matches libwebp's SIMD build at the same
@@ -43,8 +43,9 @@ The safe API is `webp::api`:
 The differential suite compares results with libwebp v1.6.0 for its tested
 inputs and configurations; it is not proof for every possible input. The
 translated modules (`webp::dec`, `webp::enc`, `webp::dsp`, ...) are public but
-mirror the C library's shapes; `webp::abi` exports the C API for the upstream
-tools and is not meant for Rust callers. What the library promises Ferrisma is
+mirror the C library's shapes. The C API for the upstream tools is not part of
+the library: the crate in `abi/` (`ferrisma-libwebp-abi`, never published)
+exports it for the port's own test harnesses. What the library promises Ferrisma is
 [ADR 0010](docs/adr/0010-ferrisma-adoption.md).
 
 ## How it works
@@ -56,11 +57,13 @@ tools and is not meant for Rust callers. What the library promises Ferrisma is
   configuration and run in separate processes
   ([ADR 0002](docs/adr/0002-differential-oracle.md)); upstream's own test
   scripts run with its unmodified tools linked against this library.
-- `#![deny(unsafe_code)]` applies everywhere except `src/abi`, which exports
-  the C API ([ADR 0004](docs/adr/0004-c-abi-boundary.md),
-  [ADR 0005](docs/adr/0005-toolchain-and-unsafe-policy.md)), and the SIMD
+- `#![deny(unsafe_code)]` applies to the whole library except the SIMD
   modules, which may load and store vectors and call target-feature functions
-  ([ADR 0008](docs/adr/0008-simd-modules.md)).
+  ([ADR 0005](docs/adr/0005-toolchain-and-unsafe-policy.md),
+  [ADR 0008](docs/adr/0008-simd-modules.md)). The C API, with the `unsafe`
+  code a C boundary needs, is the separate crate `abi/`, which builds the
+  static library that the upstream tools link and which no Rust program
+  depends on ([ADR 0004](docs/adr/0004-c-abi-boundary.md)).
 - Ordinary builds compile and link no C. The only library dependency is the
   workspace's small, safe `ferrisma-sharpyuv` conversion crate, shared with
   AVIF through a separate adapter ([ADR-0033](../../docs/adr/0033-shared-sharpyuv-conversion-core.md)). The crate

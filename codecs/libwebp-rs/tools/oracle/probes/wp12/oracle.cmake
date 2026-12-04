@@ -14,7 +14,7 @@
 # functions that imageio/webpdec.c references). The tools land in probes/wp12/
 # next to the probes, as dwebp and webpinfo.
 set(LIBWEBP_RS_STATICLIB "" CACHE FILEPATH
-    "Rust static library (libwebp.a) for the WP12 consumer build")
+    "Rust static library (libwebp_abi.a, the C ABI crate in abi/) for the consumer builds")
 set(LIBWEBP_RS_NATIVE_LIBS "" CACHE STRING
     "Native libraries that the Rust static library needs")
 
@@ -86,7 +86,7 @@ if(LIBWEBP_RS_STATICLIB)
   list(APPEND ALL_PROBES rs_dwebp rs_webpinfo)
 
   # The decode probe linked against the Rust library: the same commands
-  # through the C ABI (src/abi/decode.rs) as through the C library.
+  # through the C ABI (abi/src/decode.rs) as through the C library.
   add_executable(rs_decode "${package_dir}/decode.c"
                  "${CMAKE_CURRENT_SOURCE_DIR}/probe_support/probe_support.c")
   target_include_directories(rs_decode PRIVATE

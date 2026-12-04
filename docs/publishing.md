@@ -85,10 +85,10 @@ come from the corresponding crates.io release records.
 
 All published packages build with stable Rust. Their licenses and vendored
 notices are recorded in the [license audit](license-audit.md). The compatibility
-adapter `ferrisma-avif-adapter` and the tooling `ferrisma-xtask` and
-`ferrisma-unsafe-ratchet` are internal workspace members with
-`publish = false`. The isolated fuzz and benchmark workspaces also stay
-internal.
+adapter `ferrisma-avif-adapter`, the tooling `ferrisma-xtask` and
+`ferrisma-unsafe-ratchet`, and the WebP upstream test harness crate
+`ferrisma-libwebp-abi` are internal workspace members with `publish = false`.
+The isolated fuzz and benchmark workspaces also stay internal.
 
 ## Blockers before the first functional publication
 

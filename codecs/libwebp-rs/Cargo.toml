@@ -16,10 +16,8 @@ ferrisma-sharpyuv = { path = "../../crates/libsharpyuv-core", version = "0.1.0" 
 
 [lib]
 name = "webp"
-# The rlib serves Rust callers and the tests. The static and dynamic libraries
-# will export the C ABI of the public headers (src/abi, ADR 0004) for the
-# unmodified upstream tools. Building them compiles and links no C.
-crate-type = ["rlib", "staticlib", "cdylib"]
+# A Rust library only. The C ABI of the public headers, which the unmodified
+# upstream tools link, is the separate crate in abi/ (ADR 0004).
 
 [features]
 # The SIMD variants of src/dsp and src/sharpyuv (SSE2, SSE4.1, AVX2 on x86 and
@@ -34,3 +32,9 @@ simd = []
 # the oracle skips with a message when LIBWEBP_ORACLE_DIR is unset; with it, the
 # test fails instead. tools/check.py --oracle builds the oracle and enables it.
 oracle = []
+
+# Not part of the API and without a compatibility promise: opens the
+# crate-private accessors that the C ABI crate in abi/ needs, as the
+# doc-hidden module `webp::abi_internals` (ADR 0004). Only that crate, which
+# is test tooling and never published, enables it.
+abi-internals = []

@@ -2,7 +2,7 @@
 // only, so that the same probe also links against the Rust library
 // (probes/wp13/encode_rs, oracle.cmake) and runs the matrix through the C ABI.
 // tests/wp13_encode.rs replays every record with the Rust translation;
-// tests/wp13_abi.rs compares this probe with encode_rs (ADR 0002).
+// abi/tests/wp13_abi.rs compares this probe with encode_rs (ADR 0002).
 //
 // Standard input is a sequence of binary records, all fields little-endian
 // 32-bit values:

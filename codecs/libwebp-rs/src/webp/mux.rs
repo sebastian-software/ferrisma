@@ -24,7 +24,7 @@
 //! it in `anim_encode.c`). `WebPMuxAnimParams` and `WebPAnimEncoderOptions`
 //! hold no pointers, so they are `repr(C)` and shared with the C ABI;
 //! `WebPMuxFrameInfo` holds a [`WebPData`] and has a `repr(C)` mirror in
-//! `src/abi/mux.rs`.
+//! `abi/src/mux.rs`.
 //!
 //! Functions that C writes through output pointers return `Result<T,
 //! WebPMuxError>`, whose `Err` never holds `WEBP_MUX_OK` (ADR 0003, "Errors").

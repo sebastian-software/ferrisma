@@ -1,4 +1,4 @@
-//! WP15 differential tests of the C ABI of `mux.h` (`src/abi/mux.rs`): the
+//! WP15 differential tests of the C ABI of `mux.h` (`abi/src/mux.rs`): the
 //! probes `mux.c` and `anim_enc.c`, built once against the C library and once
 //! against the Rust library (`mux_rs`, `anim_enc_rs`), run the same scripts
 //! and must print the same standard output and error and exit alike. The
@@ -8,13 +8,13 @@
 //! failed encoder, version mismatches, verbose encoders (their messages go to
 //! standard error) and YUV frames, which the ABI converts per call.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
-#[path = "wp14_support/mod.rs"]
+#[path = "../../tests/wp14_support/mod.rs"]
 mod wp14_support;
-#[path = "wp15_support/mod.rs"]
+#[path = "../../tests/wp15_support/mod.rs"]
 mod wp15_support;
-#[path = "wp8_support/mod.rs"]
+#[path = "../../tests/wp8_support/mod.rs"]
 mod wp8_support;
 
 use std::path::Path;

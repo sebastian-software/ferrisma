@@ -21,7 +21,7 @@ if(LIBWEBP_RS_STATICLIB)
   list(APPEND ALL_PROBES rs_cwebp)
 
   # The probes that use only encode.h, linked against the Rust library: the
-  # same records through the C ABI (src/abi/encode.rs) as through the C library.
+  # same records through the C ABI (abi/src/encode.rs) as through the C library.
   foreach(name encode api picture)
     if(EXISTS "${package_dir}/${name}.c")
       add_executable(wp13_${name}_rs "${package_dir}/${name}.c"

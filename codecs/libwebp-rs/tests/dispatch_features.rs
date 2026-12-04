@@ -1,22 +1,28 @@
 //! The runtime selection record of ADR 0008: `webp::dsp::cpu::features()`
-//! answers as the `Init` functions' queries do, follows the C ABI's
-//! `VP8GetCPUInfo` pointer (`NULL` is `-noasm`: no x86 feature), and recomputes
-//! its cache when the pointer changes. With `simd` on 64-bit ARM the pointer
-//! is the translation's `armCPUInfo` (WP20); in the scalar build there it is
-//! `NULL`, as in the reference configuration.
+//! answers as the `Init` functions' queries do, follows the selected query,
+//! which stands for C's `VP8GetCPUInfo` pointer (disabled is `NULL`, `-noasm`:
+//! no x86 feature), and recomputes its cache when the selection changes. With
+//! `simd` on 64-bit ARM the built-in query is the translation's `armCPUInfo`
+//! (WP20); in the scalar build there is none, as in the reference
+//! configuration, whose pointer is `NULL`. The pointer itself is tested with
+//! the C ABI crate (`abi/tests/cpu_query.rs`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use webp::abi::decode::{
-    cpu_query_is_installed, disable_cpu_query, set_cpu_query_callback, use_builtin_cpu_query,
+use webp::dsp::cpu::{
+    CPUFeature, Features, cpu_query_is_installed, disable_cpu_query, features, restrict_cpu_query,
+    use_builtin_cpu_query,
 };
-use webp::dsp::cpu::{CPUFeature, Features, features};
 
 static QUERY_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-extern "C" fn no_features(_: CPUFeature) -> i32 {
+fn no_features(_: CPUFeature) -> bool {
     QUERY_CALLS.fetch_add(1, Ordering::Relaxed);
-    0
+    false
+}
+
+fn every_feature(_: CPUFeature) -> bool {
+    true
 }
 
 /// The gate level of `tools/check.py --oracle` (ADR 0008), with the `oracle`
@@ -70,9 +76,9 @@ fn features_follow_the_query_and_the_noasm_pointer() {
     }
     assert_eq!(detected.neon, cfg!(target_arch = "aarch64"));
 
-    // The pointer of the configuration: the translation's query on x86 and,
-    // with `simd`, on 64-bit ARM (`armCPUInfo`, WP20); `NULL` in the scalar
-    // build on 64-bit ARM, as in the reference configuration.
+    // The query of the configuration: the translation's own on x86 and,
+    // with `simd`, on 64-bit ARM (`armCPUInfo`, WP20); none in the scalar
+    // build on 64-bit ARM, as in the reference configuration (C: `NULL`).
     let installed = cpu_query_is_installed();
     assert_eq!(
         installed,
@@ -90,7 +96,7 @@ fn features_follow_the_query_and_the_noasm_pointer() {
         cfg!(all(feature = "simd", target_arch = "aarch64"))
     );
 
-    // -noasm: the tools set the pointer to NULL before any call; every x86
+    // -noasm: the tools set C's pointer to NULL before any call; every x86
     // feature and the query's kNEON answer are off, NEON on AArch64 stays,
     // as upstream compiles it in.
     disable_cpu_query();
@@ -105,15 +111,19 @@ fn features_follow_the_query_and_the_noasm_pointer() {
     );
     assert!(!off.query_neon);
 
-    // A typed custom query is called by the dispatcher and can select the
-    // scalar path without handing safe code a raw writable pointer.
-    // SAFETY: this static callback never claims an unsupported feature and
-    // this test binary does not dispatch concurrently.
-    unsafe { set_cpu_query_callback(no_features) };
+    // A caller's query is called by the dispatcher and can select the scalar
+    // path.
+    restrict_cpu_query(no_features);
     assert_eq!(features(), off);
     assert!(QUERY_CALLS.load(Ordering::Relaxed) > 0);
+
+    // It can only restrict: a query that claims every feature selects what
+    // the translation's own query reports, never an instruction set that the
+    // running CPU lacks.
+    restrict_cpu_query(every_feature);
+    assert_eq!(features(), detected);
     use_builtin_cpu_query();
 
-    // The cache follows the pointer back.
+    // The cache follows the selection back.
     assert_eq!(features(), detected);
 }

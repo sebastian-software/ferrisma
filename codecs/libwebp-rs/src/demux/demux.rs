@@ -91,7 +91,7 @@
 //!    the other iterator calls, `WebPDemuxDelete(NULL)`, and the state pointer.
 //!    References make these unrepresentable. The empty-data case of
 //!    `WebPDemuxInternal` (C's `data->size == 0`) is the empty slice. The C ABI
-//!    module (`src/abi/demux.rs`) keeps the `NULL` results.
+//!    crate (`abi/src/demux.rs`) keeps the `NULL` results.
 //! 2. **`WebPSafeFree`.** Drops the frame and chunk values that C frees.
 //! 3. **`assert(IsValidSimpleFormat(dmux))`** in `CreateRawImageDemuxer` is a
 //!    `debug_assert!`, as ADR 0003 maps `assert`.
@@ -637,6 +637,7 @@ impl MasterChunk {
     }
 }
 
+#[cfg(feature = "abi-internals")]
 impl<'a> WebPDemuxer<'a> {
     /// The input that the demuxer parsed (C: `mem.buf`). The C ABI (WP14) needs it
     /// to locate the tag four bytes before a chunk iterator's payload, which C

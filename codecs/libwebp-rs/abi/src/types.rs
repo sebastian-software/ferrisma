@@ -35,7 +35,7 @@
 
 use core::ffi::c_void;
 
-use crate::utils::utils::webp_safe_malloc;
+use webp::utils::utils::webp_safe_malloc;
 
 // The platform allocator of the C library that Rust's standard library links
 // already (ADR 0004).
@@ -82,6 +82,7 @@ pub(crate) fn malloc_copy(bytes: &[u8]) -> *mut u8 {
 #[unsafe(export_name = "WebPMalloc")]
 #[must_use]
 pub extern "C" fn webp_malloc(size: usize) -> *mut c_void {
+    crate::decode::sync_cpu_query();
     // The size test of WebPSafeMalloc(1, size): the reservation of one byte
     // that the helper makes is released at once.
     if webp_safe_malloc::<u8>(1, size).is_none() {
@@ -100,6 +101,7 @@ pub extern "C" fn webp_malloc(size: usize) -> *mut c_void {
 /// again.
 #[unsafe(export_name = "WebPFree")]
 pub unsafe extern "C" fn webp_free(ptr: *mut c_void) {
+    crate::decode::sync_cpu_query();
     // C: WebPSafeFree(ptr), which is free() without PRINT_MEM_INFO.
     // SAFETY: the caller passes null or a live block of this library, which
     // comes from the platform `malloc`.

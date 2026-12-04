@@ -12,7 +12,7 @@
 //! with their padding. A view's source is compared separately: the
 //! translation leaves it untouched where C writes through the view
 //! (`src/enc/webp_enc.rs`, `# Deviations from upstream`, item 1). The case
-//! groups are in `support/wp13_matrix.rs`; `tests/wp13_abi.rs` runs them
+//! groups are in `support/wp13_matrix.rs`; `abi/tests/wp13_abi.rs` runs them
 //! through the C ABI.
 //!
 //! # Excluded undefined behavior

@@ -26,7 +26,7 @@
 //!
 //! 1. **`NULL` pointers** exist only at the C ABI (PORTING rule 8); every
 //!    `NULL` case of `decode.h` is compared there
-//!    (`abi_answers_null_and_invalid_arguments_as_c` in `tests/wp12_abi.rs`).
+//!    (`abi_answers_null_and_invalid_arguments_as_c` in `abi/tests/wp12_abi.rs`).
 
 #[path = "support/oracle.rs"]
 mod oracle;

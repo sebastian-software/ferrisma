@@ -1,6 +1,6 @@
 // WP13 probe: the encode.h API apart from WebPEncode's matrix, through the
 // public header only, so that it also links against the Rust library
-// (probes/wp13/api_rs, oracle.cmake). tests/wp13_abi.rs compares api with
+// (probes/wp13/api_rs, oracle.cmake). abi/tests/wp13_abi.rs compares api with
 // api_rs; tests/wp13_api.rs compares the simple API and the configuration
 // with the Rust translation (ADR 0002).
 //

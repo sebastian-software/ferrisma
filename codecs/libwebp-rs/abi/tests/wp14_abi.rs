@@ -1,4 +1,4 @@
-//! WP14 differential test of the C ABI (`src/abi/demux.rs`, ADR 0004): the
+//! WP14 differential test of the C ABI (`abi/src/demux.rs`, ADR 0004): the
 //! probes that use only `demux.h` run once against the C library and once
 //! against the Rust static library, with the same commands, and their outputs
 //! must be identical.
@@ -16,11 +16,11 @@
 //! The Rust-linked probes exist when the oracle was built with
 //! `tools/build_oracle.py --rust-lib`, as `tools/check.py --oracle` does.
 
-#[path = "support/oracle.rs"]
+#[path = "../../tests/support/oracle.rs"]
 mod oracle;
-#[path = "wp14_support/mod.rs"]
+#[path = "../../tests/wp14_support/mod.rs"]
 mod wp14_support;
-#[path = "wp8_support/mod.rs"]
+#[path = "../../tests/wp8_support/mod.rs"]
 mod wp8_support;
 
 use std::path::PathBuf;

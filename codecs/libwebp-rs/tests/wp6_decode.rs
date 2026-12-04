@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use oracle::Oracle;
-use webp::abi::decode::{disable_cpu_query, use_builtin_cpu_query};
 use webp::dec::alpha_dec::vp8_decompress_alpha_rows;
 use webp::dec::frame_dec::{vp8_enter_critical, vp8_init_dithering, vp8_init_frame};
 use webp::dec::tree_dec::vp8_parse_intra_mode_row;
@@ -48,6 +47,7 @@ use webp::dec::vp8_dec::{
 };
 use webp::dec::vp8i_dec::VP8AlphaPlane;
 use webp::dec::webp_dec::webp_io_init_from_options;
+use webp::dsp::cpu::{disable_cpu_query, use_builtin_cpu_query};
 use webp::webp::decode::{WEBP_CSP_MODE, WebPDecoderOptions};
 use wp6_support::{
     Rng, compare, find_chunk, hex, lossy_vectors, print_digest, print_headers, print_io,

@@ -105,7 +105,7 @@ if(LIBWEBP_RS_STATICLIB)
   list(APPEND ALL_PROBES wp15_img2webp_rs)
 
   # The probes that use only the public API, linked against the Rust library:
-  # the same commands through the C ABI (src/abi/mux.rs) as through the C
+  # the same commands through the C ABI (abi/src/mux.rs) as through the C
   # library.
   foreach(name mux anim_enc)
     add_executable(wp15_${name}_rs "${package_dir}/${name}.c"

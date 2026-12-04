@@ -1,8 +1,8 @@
 // WP13 probe: size, alignment and field offsets of the encode.h structs:
-// WebPPicture and WebPMemoryWriter, which src/abi/encode.rs mirrors with
+// WebPPicture and WebPMemoryWriter, which abi/src/encode.rs mirrors with
 // repr(C), and WebPConfig and WebPAuxStats, which the C ABI shares with
 // src/webp/encode.rs (ADR 0004); and the sizes of the enums and callback
-// pointers. Prints one line per struct and member; tests/wp13_abi_layout.rs
+// pointers. Prints one line per struct and member; abi/tests/wp13_abi_layout.rs
 // compares them with the Rust types.
 
 #include <stddef.h>
