@@ -47,6 +47,13 @@ binary, and an `unsafe` count says nothing about soundness.
 The engine crate itself contains no `unsafe`. Every unsafe operation the
 engine reaches sits in a separate package whose safe API the engine calls.
 
+The JPEG XL encoder bridge now owns the port's lazy runner (#232,
+2026-12-04). The raw encoder is destroyed before the runner, so the
+registered callback and context stay live for every synchronous call. The
+bridge calls the port's own callback and transfers no caller buffers to the
+worker pool. Runner and encoder allocations have separate owners, including
+if registering the runner fails.
+
 ## Third-party registry code (screen only)
 
 | Package | Unsafe/native content in the screen | Reached through |

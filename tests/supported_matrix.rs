@@ -1030,8 +1030,7 @@ fn default_budget_rejects_lossless_jpeg_xl_above_about_126_megapixels() {
 
 /// (Until 2026-12-03 this test was
 /// `thread_counts_above_256_and_parallel_webp_encoding_are_invalid`: WebP
-/// output refused every encoder thread count but one, as JPEG XL output
-/// still does.)
+/// and JPEG XL output refused every encoder thread count but one.)
 #[test]
 fn thread_counts_above_256_are_invalid_and_each_encoder_uses_what_it_can() {
     for (transform, encoder) in [(257, 1), (1, 257)] {
@@ -1063,19 +1062,65 @@ fn thread_counts_above_256_are_invalid_and_each_encoder_uses_what_it_can() {
         assert_eq!(threaded.bytes, serial.bytes, "{threads}");
         assert_eq!(threaded.report.encoder_threads, 2, "{threads}");
     }
-    // JPEG XL: the port has no parallel runner (#106), so the encoder is
-    // serial and another count is refused before decoding (the input here
-    // is not an image).
-    for threads in [
-        Threads::Count(std::num::NonZeroUsize::new(2).unwrap()),
-        Threads::Automatic,
+    // JPEG XL: two 64x64 tiles can run concurrently in a 128x64 lossy
+    // image. Lossless output and single-tile lossy output run on the caller.
+    for (width, height, output, ceiling) in [
+        (128, 64, JpegXlOptions::default(), 2),
+        (64, 64, JpegXlOptions::default(), 1),
+        (
+            128,
+            64,
+            JpegXlOptions::Lossless(JpegXlLossless::default()),
+            1,
+        ),
     ] {
-        let options = options(OutputFormat::JpegXl, ASSUME).with_encoder_threads(threads);
-        rejected(
-            transcode(b"not an image", ImageFormat::Jpeg, &options),
-            ProcessingErrorKind::InvalidOptions,
-            "JPEG XL encoder profile: the workspace encoder is serial; set encoder_threads to 1",
-        );
+        let options = options(OutputFormat::JpegXl, ASSUME)
+            .with_geometry(OutputGeometry::Exact { width, height })
+            .with_output(OutputSettings::JpegXl(output));
+        let run = |threads| {
+            transcode(
+                SAMPLE_JPEG,
+                ImageFormat::Jpeg,
+                &options.clone().with_encoder_threads(threads),
+            )
+            .unwrap()
+        };
+        let serial = run(Threads::ONE);
+        assert_eq!(serial.report.encoder_threads, 1);
+        if ceiling > 1 {
+            rejected(
+                transcode(
+                    SAMPLE_JPEG,
+                    ImageFormat::Jpeg,
+                    &options
+                        .clone()
+                        .with_encoder_threads(Threads::Count(
+                            std::num::NonZeroUsize::new(8).unwrap(),
+                        ))
+                        .with_max_managed_bytes(serial.report.peak_managed_bytes),
+                ),
+                ProcessingErrorKind::ResourceExhausted,
+                "managed buffer needs ",
+            );
+        }
+        for (requested, threads) in [
+            (8, Threads::Count(std::num::NonZeroUsize::new(8).unwrap())),
+            (
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+                Threads::Automatic,
+            ),
+        ] {
+            let threaded = run(threads);
+            assert_eq!(
+                threaded.bytes, serial.bytes,
+                "{width}x{height}, cap {ceiling}"
+            );
+            assert_eq!(threaded.report.encoder_threads, requested.min(ceiling));
+            if requested.min(ceiling) > 1 {
+                assert!(threaded.report.peak_managed_bytes > serial.report.peak_managed_bytes);
+            }
+            assert!(threaded.report.opaque_encoder_memory);
+        }
     }
 }
 

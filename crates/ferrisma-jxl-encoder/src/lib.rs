@@ -13,12 +13,12 @@
 //! its `src/jxl/enc_frame_vardct.rs`): effort 7, VarDCT with XYB, distance in
 //! [`MIN_DISTANCE`]`..`[`MAX_ADMITTED_DISTANCE`], gray or RGB, optionally with
 //! one straight alpha channel coded losslessly, enum sRGB or linear sRGB,
-//! one frame, serial, default memory manager. Samples are 8-bit, or (since
+//! one frame, optional parallel tile analysis, default memory manager. Samples are 8-bit, or (since
 //! 2026-11-15) 9 to 16 bits as `uint16` with `JXL_BIT_DEPTH_FROM_CODESTREAM`,
 //! alpha at the color depth, as `cjxl` passes a PNM of that `maxval`. Patches
 //! are off by default ([`FrameOptions::patches`]); with them off the port
 //! encodes every image. This bridge exposes nothing outside the profile
-//! except the distance and the patches switch, so that the port's admission
+//! except the distance, patches switch and worker limit, so that the port's admission
 //! checkpoint can be inferred (see [`Admission`]).
 //!
 //! The admitted lossless profile ([`encode_lossless`], issue #223) is the
@@ -42,16 +42,23 @@
 //! problem 7).
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use std::ffi::c_void;
 use std::fmt;
 use std::ptr::{self, NonNull};
 
 use jxl::jxl::codestream_header::{JxlBasicInfo, JxlOrientation};
 use jxl::jxl::color_encoding::JxlColorEncoding;
+use jxl::jxl::enc_params::ENC_TILE_DIM;
 use jxl::jxl::encode::{
     self as api, JxlEncoder, JxlEncoderError, JxlEncoderFrameSettingId as Id,
     JxlEncoderFrameSettings, JxlEncoderStatus as Status,
 };
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
+use jxl::threads::thread_parallel_runner::{
+    RunnerError, jxl_thread_parallel_runner, jxl_thread_parallel_runner_create_lazy,
+    jxl_thread_parallel_runner_destroy, jxl_thread_parallel_runner_last_error,
+    jxl_thread_parallel_runner_spawned_threads,
+};
 
 /// libjxl's `kMinButteraugliDistance`; smaller positive distances are
 /// clamped to it by `JxlEncoderSetFrameDistance`.
@@ -68,6 +75,7 @@ const EFFORT: i64 = 7;
 pub const LOSSLESS_EFFORT: i64 = 2;
 const GROUP_DIM: usize = 256;
 const BLOCK_DIM: usize = 8;
+const MAX_THREADS: usize = 256;
 /// `CanDoStreamingEncoding` selects the streaming frame encode above this
 /// many groups (with default buffering); patches are searched only below it.
 const MAX_ONE_SHOT_GROUPS: usize = 8;
@@ -106,6 +114,7 @@ pub enum Admission {
 #[non_exhaustive]
 pub enum Stage {
     Create,
+    ParallelRunner,
     BasicInfo,
     ColorEncoding,
     FrameSettings,
@@ -127,6 +136,8 @@ pub enum Error {
     OutputLimit { limit: usize },
     /// An encoder allocation or the output vector's reservation failed.
     OutOfMemory,
+    /// The OS could not start a parallel runner worker.
+    ThreadSpawn,
     /// Any other encoder failure (`JXL_ENC_ERR_GENERIC`, `BAD_INPUT`, or an
     /// error status without a code).
     Failed(Stage),
@@ -151,6 +162,7 @@ impl fmt::Display for Error {
                 write!(f, "encoded output exceeds the {limit}-byte limit")
             }
             Self::OutOfMemory => write!(f, "encoder allocation failed"),
+            Self::ThreadSpawn => write!(f, "could not start a JPEG XL encoder worker"),
             Self::Failed(stage) => write!(f, "encoder failed at {stage:?}"),
         }
     }
@@ -301,6 +313,59 @@ impl ImageInfo {
         self.num_groups()
             .is_none_or(|groups| groups > MAX_ONE_SHOT_GROUPS)
     }
+
+    // Streaming VarDCT analyzes one DC group at a time (8 AC groups per side).
+    fn lossy_analysis_dims(&self) -> Option<(usize, usize)> {
+        let (width, height) = self.dims()?;
+        if self.streaming() {
+            let dc_group_dim = GROUP_DIM * BLOCK_DIM;
+            Some((width.min(dc_group_dim), height.min(dc_group_dim)))
+        } else {
+            Some((width, height))
+        }
+    }
+
+    fn lossy_workers(&self, requested: usize) -> Option<usize> {
+        let (width, height) = self.lossy_analysis_dims()?;
+        let tiles = width
+            .div_ceil(ENC_TILE_DIM)
+            .checked_mul(height.div_ceil(ENC_TILE_DIM))?;
+        Some(requested.min(tiles).clamp(1, MAX_THREADS))
+    }
+
+    /// Estimated extra bytes for parallel lossy analysis at this worker limit.
+    /// The serial estimate and the engine's frame are accounted for separately.
+    #[must_use]
+    pub fn estimated_parallel_lossy_bytes(&self, requested: usize) -> Option<usize> {
+        let workers = self.lossy_workers(requested)?;
+        if workers == 1 {
+            return Some(0);
+        }
+        let (width, height) = self.lossy_analysis_dims()?;
+        let (bx, by) = (width.div_ceil(BLOCK_DIM), height.div_ceil(BLOCK_DIM));
+        let (tx, ty) = (width.div_ceil(ENC_TILE_DIM), height.div_ceil(ENC_TILE_DIM));
+        // TileThread's working copies: one byte-sized AC strategy plane,
+        // two 32-bit quantization planes, two byte-sized color tile maps,
+        // and four 32-bit rows of CfL DC values. Allow for SIMD row padding
+        // and libjxl's aligned allocation, including at the frame edges.
+        let plane = |w: usize, h: usize, sample_bytes: usize| {
+            w.checked_mul(sample_bytes)?
+                .checked_add(384)?
+                .checked_mul(h)
+        };
+        let block_planes = plane(bx, by, 1)?.checked_add(plane(bx, by, 4)?.checked_mul(2)?)?;
+        let tile_maps = plane(tx, ty, 1)?.checked_mul(2)?;
+        let dc_storage = plane(bx.checked_mul(by)?, 4, 4)?;
+        // Allow 4 MiB per worker for the AC strategy and CfL coefficient
+        // scratch (about 3.1 MiB), allocation overhead, and smaller
+        // workspaces in the port's other schedules. This models codec heap
+        // memory; worker stacks and allocator retention remain opaque.
+        (4_usize << 20)
+            .checked_add(block_planes)?
+            .checked_add(tile_maps)?
+            .checked_add(dc_storage)?
+            .checked_mul(workers)
+    }
 }
 
 /// Per-frame settings. Every value the bridge sets on the port is applied in
@@ -389,10 +454,52 @@ impl Drop for Raw {
     }
 }
 
+/// Sole owner of an optional, lazily started encoder worker pool.
+struct ParallelRunner(NonNull<c_void>);
+
+impl ParallelRunner {
+    fn new(workers: usize) -> Result<Self, Error> {
+        // SAFETY: Null selects libjxl's default memory manager. A successful
+        // call transfers sole ownership to this wrapper.
+        let raw = unsafe { jxl_thread_parallel_runner_create_lazy(ptr::null(), workers) }
+            .map_err(Self::error)?;
+        Ok(Self(NonNull::new(raw).ok_or(Error::OutOfMemory)?))
+    }
+
+    fn error(error: RunnerError) -> Error {
+        match error {
+            RunnerError::Allocation => Error::OutOfMemory,
+            RunnerError::ThreadSpawn => Error::ThreadSpawn,
+            RunnerError::InvalidMemoryManager => Error::Failed(Stage::ParallelRunner),
+        }
+    }
+
+    fn last_error(&self) -> Option<Error> {
+        // SAFETY: The pointer refers to our live runner.
+        unsafe { jxl_thread_parallel_runner_last_error(self.0.as_ptr()) }.map(Self::error)
+    }
+
+    fn spawned_threads(&self) -> usize {
+        // SAFETY: The pointer refers to our live runner.
+        unsafe { jxl_thread_parallel_runner_spawned_threads(self.0.as_ptr()) }
+    }
+}
+
+impl Drop for ParallelRunner {
+    fn drop(&mut self) {
+        // SAFETY: The preceding Encoder::raw field is already dropped,
+        // and the encoder's synchronous runner calls have returned.
+        unsafe { jxl_thread_parallel_runner_destroy(self.0.as_ptr()) };
+    }
+}
+
 /// One encoder with one frame settings object (the port's default memory
-/// manager, serial, raw codestream output in buffer mode).
+/// manager and buffer output).
 pub struct Encoder {
     raw: Raw,
+    // Rust drops fields in declaration order. The encoder's retained runner
+    // pointer stays valid until Raw has destroyed the encoder.
+    runner: Option<ParallelRunner>,
     /// Owned by the encoder; valid until `raw` is dropped.
     settings: NonNull<JxlEncoderFrameSettings>,
     image: Option<ImageInfo>,
@@ -410,6 +517,38 @@ impl Encoder {
     /// # Errors
     /// [`Error::OutOfMemory`] when either allocation fails.
     pub fn new() -> Result<Self, Error> {
+        Self::new_with_runner(None)
+    }
+
+    /// Set up a lossy image and a lazy runner when several tiles can run
+    /// concurrently. `requested` is the maximum number of active workers
+    /// (clamped to 1 through 256).
+    ///
+    /// # Errors
+    /// As for [`Encoder::new`] and [`Encoder::set_image`].
+    pub fn new_lossy_with_threads(image: ImageInfo, requested: usize) -> Result<Self, Error> {
+        let workers = image
+            .lossy_workers(requested)
+            .ok_or(Error::Misuse("image dimensions overflow"))?;
+        let runner = (workers > 1)
+            .then(|| ParallelRunner::new(workers))
+            .transpose()?;
+        let mut encoder = Self::new_with_runner(runner)?;
+        encoder.set_image(image)?;
+        Ok(encoder)
+    }
+
+    /// Number of workers started by the runner, or one for caller-thread
+    /// encoding. The caller waits for worker ranges instead of joining them.
+    #[must_use]
+    pub fn encoder_threads(&self) -> usize {
+        self.runner
+            .as_ref()
+            .map_or(1, ParallelRunner::spawned_threads)
+            .max(1)
+    }
+
+    fn new_with_runner(runner: Option<ParallelRunner>) -> Result<Self, Error> {
         // SAFETY: A null manager selects the default allocator; the returned
         // pointer is uniquely owned by `Raw` and destroyed in its Drop.
         let raw = Raw(
@@ -422,8 +561,9 @@ impl Encoder {
         let settings =
             unsafe { api::jxl_encoder_frame_settings_create(raw.0.as_ptr(), ptr::null()) };
         let settings = NonNull::new(settings).ok_or(Error::OutOfMemory)?;
-        Ok(Self {
+        let mut encoder = Self {
             raw,
+            runner,
             settings,
             image: None,
             options: None,
@@ -432,7 +572,24 @@ impl Encoder {
             input_closed: false,
             finished: false,
             failed: false,
-        })
+        };
+        if let Some(runner) = encoder.runner.as_ref() {
+            let runner_ptr = runner.0.as_ptr();
+            // SAFETY: The port's callback obeys the synchronous runner
+            // contract. The uniquely owned runner outlives Raw and the
+            // borrowed encoder is accessed exclusively.
+            if unsafe {
+                api::jxl_encoder_set_parallel_runner(
+                    encoder.enc(),
+                    Some(jxl_thread_parallel_runner),
+                    runner_ptr,
+                )
+            } != Status::SUCCESS
+            {
+                return Err(encoder.fail(Stage::ParallelRunner));
+            }
+        }
+        Ok(encoder)
     }
 
     fn enc(&mut self) -> &mut JxlEncoder {
@@ -455,6 +612,9 @@ impl Encoder {
     /// Record a failed call and classify the port's error code.
     fn fail(&mut self, stage: Stage) -> Error {
         self.failed = true;
+        if let Some(error) = self.runner.as_ref().and_then(ParallelRunner::last_error) {
+            return error;
+        }
         match api::jxl_encoder_get_error(self.enc()) {
             JxlEncoderError::NOT_SUPPORTED => Error::NotAdmitted(self.admission(stage)),
             JxlEncoderError::API_USAGE => Error::ApiUsage(stage),
