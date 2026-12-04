@@ -139,7 +139,7 @@ def jpeg_source_review(package: dict, source_hash: str) -> str | None:
     revision = package["version"], source_hash
     if revision == ("0.1.0", "62924c6c7d228dca1398d1ad6578be75f1246003885af73c48b5e6e57d2d603d"):
         return "docs/license-audit.md#jpeg-source-bound-evidence"
-    if revision == ("0.2.0", "55e7c57b835d76e5a0decad3d107ea11d9e43224d7d964e02da570abe45658ff"):
+    if revision == ("0.2.0", "522aab1adc09aba5bbacc6f616d4e672a60744b96f79324cb34951f31013f1de"):
         return "docs/license-audit.md#020-publishing-review"
     return None
 

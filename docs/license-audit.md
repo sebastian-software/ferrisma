@@ -226,7 +226,7 @@ the same review evidence to this exact hash.
 #### 0.2.0 publishing review
 
 The candidate's tracked JPEG port hash is
-`55e7c57b835d76e5a0decad3d107ea11d9e43224d7d964e02da570abe45658ff`.
+`522aab1adc09aba5bbacc6f616d4e672a60744b96f79324cb34951f31013f1de`.
 Compared with the published 0.1.0 source, [#315](https://github.com/sebastian-software/ferrisma/pull/315)
 adds a scan limit to the Rust wrapper using the port's existing progress
 callback. The diff also updates the port version and fuzz lockfile.
