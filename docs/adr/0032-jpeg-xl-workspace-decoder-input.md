@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-27
+- **Last reviewed:** 2026-12-04
 - **Supersedes:** None; adds a backend alongside the interim reader in [0018](0018-optional-codec-and-cms-dependencies.md). It became the default on 2026-11-12, was confirmed by the owner on 2026-11-13, and is the only reader since 2026-11-15.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the default is confirmed; comparisons with jxl-oxide are context, not a gate); the owner decision of 2026-11-15 recorded [below](#the-only-reader-2026-11-15-owner-decision) (the workspace decoder is the only JPEG XL reader; jxl-oxide leaves the runtime)
 - **Related:** [0015](0015-typed-output-color-signals.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -163,13 +163,25 @@ regression is `MalformedInput` without a reason (as libjxl), not
 jxl-oxide family and its dependencies); the root lockfile keeps them for the
 dev-dependency.
 
+## Crop strategy (2026-12-04)
+
+Keep the full-frame fallback for JPEG XL crops. The workspace decoder reconstructs
+the whole frame and the adapter retains only the requested upright rectangle in
+engine-managed memory. Report whole-frame codec work and opaque codec memory even
+when the retained rectangle is small. The [current photograph measurement](../benchmarks/jpeg-xl-crop-fallback-2026-12-04.md)
+quantifies the time and memory trade-off after SIMD dispatch and decoder threading.
+
+A codec-local region path would also need the neighboring groups used by the
+restoration filters and any reference-frame dependencies. Revisit it when libjxl
+offers a region decode API or representative crop workloads justify a port-local
+path with bit-exact oracle evidence for those dependencies.
+
 ## Review when
 
-Review after a change to the port's image-out callback contract or write stage, the timing phase after #96 and #100, realistic-image time/RSS comparisons, a libjxl region-decode API, a color or alpha mismatch, or a supported input that requires additional extra channels. Re-evaluate the default switch if the owner rejects the trade-off, if the idle-host timing shows a full-decode gap the owner does not accept, or if x86-64 conformance fails.
-
-## Open questions
-
-- A codec-local region API for the JPEG XL decoder: #197.
+Review after a change to the port's image-out callback contract or write stage,
+a color or alpha mismatch, or a supported input that requires additional extra
+channels. Re-evaluate the selected reader if the owner rejects its expected
+trade-off or x86-64 conformance fails.
 
 ## Amendment log
 
@@ -196,3 +208,4 @@ Review after a change to the port's image-out callback contract or write stage, 
   | Lossless modular `full` (`decode_into`) | 756.5 (327.9 MiB) | 370.1 (338.4 MiB) | 216.7 (348.9 MiB) | 120.9 (370.6 MiB) | 6.25× | `28d267c713a3d608` |
   | Lossless modular `crop` 50% (`decode_region_into`) | 710.1 (219.2 MiB) | 481.0 (226.9 MiB) | 226.3 (246.6 MiB) | 116.6 (253.4 MiB) | 6.09× | `2af5042039a9ef94` |
   | Lossless modular `pipeline-full` (`transcode_with`) | 737.0 (328.3 MiB) | 517.1 (336.9 MiB) | 325.1 (349.2 MiB) | 220.5 (361.3 MiB) | 3.34× | `f4aef5bd58e28090` |
+- 2026-12-04 — Rechecked the fallback for #197 using the current threaded CLI and recorded the accepted crop strategy and its review conditions.
