@@ -22,7 +22,7 @@ Verify that a small immutable image graph can be planned backward from output de
 - **No strict process memory cap**: only allocations made via `MemoryBudget` count. Graph/planner metadata, source/decoder internals, sink-retained output, allocator overhead and OS/GPU allocations are excluded.
 - **No universal zero-copy**: crop simply rebases the owned region; resize allocates an output region and reads from the current input. Where full materialization is necessary, the future planner must make it visible.
 - **No multi-consumer caching**: a graph chain is executed sequentially. Repeated source footprints are regenerated, not cached. A future scheduler must measure caching versus redundant work.
-- **No sparse horizontal region set**: horizontal sampling footprints are bounded by one rectangle, potentially generating more pixels than a sparse sampler would need.
+- **No sparse horizontal region set**: horizontal sampling footprints are bounded by one rectangle, potentially generating more pixels than a sparse sampler would need. Measured on 2026-12-03 (issue #46): 28,704 generated pixels for 256 sampled ones at 2,048 → 8 columns. The gap is specific to this two-tap filter; the pipeline's Area and Lanczos3 filters weight every column, so it keeps one span per row ([ADR-0003](../adr/0003-demand-driven-regions.md#2026-12-03-sparse-horizontal-footprints-save-no-work-issue-46)).
 - **No global quality guarantees**: the scalar Gray8 baseline is distinct from high-quality, color-managed resizing and should not be silently promoted to a production resampler.
 - **No GPU, SIMD, threading or async scheduling**: adding these must not change the semantic graph contract.
 
