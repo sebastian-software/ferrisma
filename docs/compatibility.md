@@ -6,7 +6,8 @@ accepted the [ADR-0040 compatibility policy](adr/0040-stable-public-contract-and
 on November 26, 2026. Its stable tiers bind from 1.0.0. Cargo allows breaking
 changes between 0.x minor versions.
 
-[ADR-0045](adr/0045-recipe-api.md) describes the planned recipe API. The
+The 0.2.0 preview uses the current Rust facade and CLI.
+[ADR-0045](adr/0045-recipe-api.md) describes the recipe API planned for 1.0. The
 [1.0 owner review](adr/0040-stable-public-contract-and-compatibility-policy.md#open-questions)
 tracks which current entry points, flags, and outputs will remain public.
 
