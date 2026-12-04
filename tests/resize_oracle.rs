@@ -558,6 +558,51 @@ fn engine_matches_independent_oracle_across_geometry_sweep() {
     );
 }
 
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_identity_display_p3_matches_the_independent_resize_oracle() {
+    use ferrisma::pipeline::{AvifDecoder, ColorSignal};
+
+    let encoded = include_bytes!("fixtures/avif-color/identity-display-p3.avif");
+    let source = include_bytes!("fixtures/orientation/jpeg-1.rgb");
+    let rgba: Vec<u8> = source
+        .chunks_exact(3)
+        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
+        .collect();
+    let mut request = Request {
+        kernel: Kernel::Area,
+        primaries: Primaries::DisplayP3,
+        crop: (0, 0, 24, 16),
+        output: (11, 7),
+        alpha: false,
+        clip_before_filter: false,
+    };
+    let expected = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
+    request.primaries = Primaries::Srgb;
+    let assumed_srgb = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
+    assert!(compare8(&expected, &assumed_srgb).max_rgb > 1);
+
+    for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+        let capture = Capture(Mutex::new(Vec::new()));
+        let options = TransformOptions::new(OutputGeometry::Exact {
+            width: 11,
+            height: 7,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::WebP))
+        .with_avif_decoder(decoder)
+        .with_filter(ResizeFilter::Area)
+        .with_transform_threads(Threads::ONE);
+        let output = transcode_with(encoded, ImageFormat::Avif, &options, &capture).unwrap();
+        assert_eq!((output.width, output.height), (11, 7));
+        assert_eq!(output.report.color_signal, ColorSignal::Cicp);
+        let stats = compare8(&capture.0.into_inner().unwrap(), &expected);
+        assert!(
+            stats.max_rgb <= 1 && stats.max_alpha == 0,
+            "{decoder:?}: {stats:?}"
+        );
+    }
+}
+
 /// The final quantization alone: an identity geometry carries every sRGB8
 /// code through decode, association, both filter passes and the explicit
 /// output encode unchanged.
