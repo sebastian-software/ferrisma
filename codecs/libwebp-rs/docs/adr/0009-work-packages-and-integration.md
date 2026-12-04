@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-09
-- Updated: 2026-11-10
+- Updated: 2026-12-03
 
 ## Context
 
@@ -15,9 +15,10 @@ sub-waves. That plan, the research plan it came from, a status aggregate and
 one status page per package were planning and status documents; the
 maintainer removed them on 10 November 2026 so that the repository holds the
 code, its documentation, the contract and the decisions, and the open work
-lives in GitHub issues. This record keeps the rules that proved themselves and
-the lessons, so that the remaining packages (the SIMD variants,
-[ADR 0008](0008-simd-modules.md)) and later work follow them. Three lessons
+lives in GitHub issues. The last packages, the SIMD variants
+([ADR 0008](0008-simd-modules.md)), were merged by 23 November 2026. This
+record keeps the rules that proved themselves and the lessons, so that later
+work follows them. Three lessons
 shaped the rules: two pull requests that were each green on their own branch
 did not compile together (PR 8 and PR 9); a check that ran in a package
 session's worktree while that session was rebuilding failed spuriously; and a
@@ -27,14 +28,22 @@ runs had passed.
 ## Decision
 
 **Packages and ownership.** `tools/units.json` assigns every upstream unit to
-one Rust module ([ADR 0001](0001-mechanical-port.md)) and every module to one
-package, with the function- and type-level exceptions that break the C call
-graph's cycles; `tools/unit_dependencies.py --check` verifies the declared
-dependencies against the oracle's object files, and `tools/units.py` verifies
-the module skeleton. A package edits only its own modules, its probes and
-tests, and the exception items it is assigned; whoever later owns a module
-keeps other packages' exception items unchanged. A change to a module another
-package owns, and any interface change to a merged module, goes in its own
+one Rust module ([ADR 0001](0001-mechanical-port.md)) and every module to the
+package that translated it, with the function- and type-level exceptions that
+break the C call graph's cycles. With every package merged, the package is
+provenance: each module header keeps its `Work package:` line, which names who
+translated the module, and the packages serve the reference check as groups of
+units. Each package lists in `references` the packages whose units its units
+may reference, transitively; `tools/unit_dependencies.py --check` verifies
+that against the oracle's object files and the upstream includes, and
+`tools/units.py` verifies the module skeleton. The sub-waves that ordered the
+packages during the port are no longer recorded. A new cross-package
+reference, for example after an upstream migration, goes into the referring
+package's `references`, an exception or a reviewed include in the same change,
+with the reason in the commit message. A package edits only its own modules,
+its probes and tests, and the exception items it is assigned; whoever later
+owns a module keeps other packages' exception items unchanged. A change to a
+module another package owns, and any interface change to a merged module, goes in its own
 commit with the reason in the message, after the integrator agreed.
 
 **One package, one session, one branch, one pull request.** A session gets a
