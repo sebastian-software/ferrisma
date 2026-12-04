@@ -194,8 +194,10 @@ pub fn jxl_gain_map_get_bundle_size(
 /// result is true only if the bundle fills the buffer exactly.
 ///
 /// # Safety
-/// For each of `gain_map_metadata`, `alt_icc` and `gain_map` whose size is
-/// not zero, the pointer in `map_bundle` is readable for that size.
+/// For each nonempty part (`gain_map_metadata`, `alt_icc`, and `gain_map`),
+/// the pointer must reference that many initialized bytes in one allocation.
+/// The bytes must remain readable and unmodified for the call and must be
+/// disjoint from `output_buffer` and `bytes_written`.
 pub unsafe fn jxl_gain_map_write_bundle(
     map_bundle: Option<&JxlGainMapBundle>,
     output_buffer: &mut [u8],
@@ -304,10 +306,11 @@ pub unsafe fn jxl_gain_map_write_bundle(
 /// `bytes_read` is assigned only on success.
 ///
 /// # Safety
-/// When `input_buffer` is not null and `input_buffer_size` is not zero,
-/// `input_buffer` is readable for `input_buffer_size` initialized bytes for
-/// the whole call. The pointers left in `map_bundle` are derived from
-/// `input_buffer` and are valid only while that buffer is.
+/// When `input_buffer` is non-null and `input_buffer_size` is nonzero, the
+/// input must contain that many initialized bytes in one allocation, with a
+/// size of at most `isize::MAX`. The bytes must stay readable and unmodified
+/// for the call and must be disjoint from `map_bundle` and `bytes_read`.
+/// The returned section pointers borrow the caller's input buffer.
 pub unsafe fn jxl_gain_map_read_bundle(
     map_bundle: Option<&mut JxlGainMapBundle>,
     input_buffer: *const u8,
