@@ -563,9 +563,10 @@ of the frame encoder's units (`enc_frame.cc`, `enc_cache.cc`,
 `enc_heuristics.cc`, `enc_patch_dictionary.cc`, `enc_external_image.cc`,
 `enc_modular.cc`) are translated with encoder step 13: every RunOnPool
 schedule of the admitted profiles receives the caller's pool at the source's
-parameter position. [ADR 0003](adr/0003-rust-representation.md), "Encoder
-schedules under a runner", describes the serialized task bodies and the
-sites that keep a null pool.
+parameter position. The representation of the task bodies (serialized, and
+concurrent for LossyFrameHeuristics' tiles) and the sites that keep a null
+pool are in [ADR 0003](adr/0003-rust-representation.md), "Encoder schedules
+under a runner" and "Concurrent encoder tasks".
 `tools/oracle/encoder_public.cc` calls the original
 JxlEncoderSetParallelRunner with the original thread and resizable runners of
 `lib/threads` for the runner gate; it implements no schedule of its own.

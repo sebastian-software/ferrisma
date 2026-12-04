@@ -1304,17 +1304,22 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
         Ok(())
     }
 
-    pub fn prepare_for_threads(&mut self, num_threads: usize) -> Status {
+    /// PrepareForThreads' `mem_per_thread` floats and `qmem_per_thread`
+    /// words: one thread's part of the two allocations.
+    pub(crate) fn thread_memory_sizes() -> (usize, usize) {
         // encoder selection: MaxVectorSize() is the dispatched target's, so
         // on the encoder's SIMD path the DCT scratch is the target's (port
         // ADR 0004, "Encoder path", condition (b)).
         let max_vector_size =
             super::hwy::encoder_target().map_or(MAX_VECTOR_SIZE, |t| 4 * t.lanes());
         let dct_scratch_size = 3 * (max_vector_size / size_of::<f32>()) * MAX_BLOCK_DIM;
-        self.mem_per_thread = 6 * MAX_COEFF_AREA + dct_scratch_size;
+        (6 * MAX_COEFF_AREA + dct_scratch_size, MAX_COEFF_AREA)
+    }
+
+    pub fn prepare_for_threads(&mut self, num_threads: usize) -> Status {
+        (self.mem_per_thread, self.qmem_per_thread) = Self::thread_memory_sizes();
         let mem_bytes = num_threads * self.mem_per_thread * size_of::<f32>();
         self.mem = Some(AlignedMemory::create(self.memory_manager, mem_bytes, 0)?);
-        self.qmem_per_thread = MAX_COEFF_AREA;
         let qmem_bytes = num_threads * self.qmem_per_thread * size_of::<u32>();
         self.qmem = Some(AlignedMemory::create(self.memory_manager, qmem_bytes, 0)?);
         Ok(())
@@ -1345,7 +1350,6 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
             ac_strategy.fill_dct8(rect);
             return Ok(());
         }
-        let config = AcsConfig::new(&self.config, planes);
         let mem_per_thread = self.mem_per_thread;
         let qmem_per_thread = self.qmem_per_thread;
         let mem = self
@@ -1358,29 +1362,60 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
             .as_mut()
             .ok_or(StatusCode::GenericError)?
             .u32s_mut();
+        Self::process_rect_with(
+            self.cparams,
+            &self.config,
+            rect,
+            cmap,
+            ac_strategy,
+            &mut mem[thread * mem_per_thread..(thread + 1) * mem_per_thread],
+            &mut qmem[thread * qmem_per_thread..(thread + 1) * qmem_per_thread],
+            planes,
+        )
+    }
+
+    /// ProcessRect on one thread's memory: `memory` is its `mem_per_thread`
+    /// floats and `quantized` its `qmem_per_thread` words
+    /// ([`Self::thread_memory_sizes`]). `process_rect` passes the thread's
+    /// part of the heuristics' own allocations; the concurrent tile tasks
+    /// (`enc_heuristics_lossy.rs`) pass memory that their thread owns. Of
+    /// `cparams` the function reads the speed tier, the decoding speed tier
+    /// and the distance.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "ProcessRect's owners, one by one"
+    )]
+    pub(crate) fn process_rect_with(
+        cparams: &CompressParams<'_>,
+        config: &AcsConfigScalars,
+        rect: Rect,
+        cmap: &ColorCorrelationMap,
+        ac_strategy: &mut AcStrategyImage,
+        memory: &mut [f32],
+        quantized: &mut [u32],
+        planes: &AcsPlanes<'_>,
+    ) -> Status {
+        // In Cheetah mode, use DCT8 everywhere and uniform quantization.
+        if cparams.speed_tier >= SpeedTier::Cheetah {
+            ac_strategy.fill_dct8(rect);
+            return Ok(());
+        }
+        let config = AcsConfig::new(config, planes);
         // HWY_DYNAMIC_DISPATCH(ProcessRectACS): the encoder's own selection,
         // off by default (port ADR 0004, "Encoder path").
         if let Some(target) = super::hwy::encoder_target() {
             return super::enc_ac_strategy_simd::process_rect_acs_simd(
                 target,
-                self.cparams,
+                cparams,
                 &config,
                 rect,
                 cmap,
-                &mut mem[thread * mem_per_thread..(thread + 1) * mem_per_thread],
-                &mut qmem[thread * qmem_per_thread..(thread + 1) * qmem_per_thread],
+                memory,
+                quantized,
                 ac_strategy,
             );
         }
-        process_rect_acs(
-            self.cparams,
-            &config,
-            rect,
-            cmap,
-            &mut mem[thread * mem_per_thread..(thread + 1) * mem_per_thread],
-            &mut qmem[thread * qmem_per_thread..(thread + 1) * qmem_per_thread],
-            ac_strategy,
-        )
+        process_rect_acs(cparams, &config, rect, cmap, memory, quantized, ac_strategy)
     }
 
     pub fn finalize(
