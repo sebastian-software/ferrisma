@@ -144,9 +144,14 @@ through unchanged, and the facade exposes it as `ProcessingReport::decoder_work`
   the format cannot skip (sequential VP8/VP8L rows, the JPEG entropy pass).
   An adapter reports `Exact` only for work it controls. A returned crop is never
   an upper bound; the access class keeps its meaning.
-- `requested` and `crop`: resize filters clamp at the crop's edges, so the
-  executor's request equals the crop; there is no filter halo beyond it and the
-  one request delivers each row once (`delivered_rows`). The tests pin this.
+- `requested` and `crop`: resize filters clamp at the crop's edges. At full
+  resolution the executor's request equals the crop. With JPEG half-scale,
+  `crop` is the original upright frame and `requested` and the codec
+  rectangles are in the achieved decode grid (ADR-0023). One request delivers
+  each row of that grid once (`delivered_rows`).
+- `decode_scaling_requested` and `decode_scaling_achieved` report the caller's
+  decode policy and the actual decode resolution. `entropy_rows` counts
+  original stored rows, including for half-scale JPEG.
 
 Per adapter (all pinned by `tests/decoder_work.rs` and the adapter tests):
 

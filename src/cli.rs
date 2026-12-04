@@ -10,11 +10,11 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, Crop, EncoderBackend, ImageFormat,
-    InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
-    Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, Threads, TransformOptions, WebpLossless, WebpOptions,
-    WorkingPrecision, transcode, transcode_with,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, Crop, DecodeScaling, EncoderBackend,
+    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
+    KernelLevelReason, Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
+    ProcessingErrorKind, RefusalReason, ResizeFilter, Threads, TransformOptions, WebpLossless,
+    WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
 mod destination;
@@ -170,6 +170,7 @@ fn apply_option(
     Ok(match option {
         "--assume-srgb" => options.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         "--use-rendered-icc" => options.with_profile_policy(InputProfilePolicy::UseRenderedIcc),
+        "--jpeg-shrink-on-load" => options.with_decode_scaling(DecodeScaling::JpegHalf),
         "--area" => options.with_filter(ResizeFilter::Area),
         "--reference" => options.with_precision(WorkingPrecision::F64Reference),
         // The format-independent looking encoder flags were removed on
@@ -364,7 +365,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--area] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: 1 only)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--area] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: 1 only)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -577,15 +578,15 @@ pub fn run(
         timings.total.as_secs_f64() * 1e3,
     );
     println!("{}", report_line(&output));
-    // Decoder work as rectangles `WxH+X+Y`; `>=` marks a lower bound. `crop`
-    // and `requested` are upright display coordinates; `codec_request` and
-    // `codec_output` are in the codec's frame (stored order, or display
-    // order for the JPEG XL decoders, which orient themselves).
+    // Decoder work uses rectangles `WxH+X+Y`. A `>=` count is a lower bound. `crop`
+    // is in original display coordinates. `requested` uses upright decode
+    // coordinates. `codec_request` and `codec_output` use the codec's frame.
     let work = &output.report.decoder_work;
     let rect = |r: Crop| format!("{}x{}+{}+{}", r.width(), r.height(), r.x(), r.y());
     println!(
         "decoder_work: crop={} requested={} codec_request={} codec_output={} overfetch_pixels={} \
-         reconstructed_pixels={} entropy_rows={} delivered_rows={} wrapper_copied_bytes={}",
+         reconstructed_pixels={} entropy_rows={} delivered_rows={} wrapper_copied_bytes={} \
+         decode_scaling_requested={} decode_scaling_achieved={}",
         rect(work.crop),
         rect(work.requested),
         rect(work.codec_request),
@@ -595,6 +596,8 @@ pub fn run(
         work_count_value(work.entropy_rows),
         work.delivered_rows,
         work.wrapper_copied_bytes,
+        decode_scaling_name(work.decode_scaling_requested),
+        decode_scaling_name(work.decode_scaling_achieved),
     );
     if output.report.opaque_decoder_memory || output.report.opaque_encoder_memory {
         eprintln!(
@@ -713,6 +716,13 @@ fn discarded_name(class: crate::pipeline::Discarded) -> &'static str {
         Discarded::HiddenColor => "hidden-color",
         Discarded::Unpremultiplied => "unpremultiplied",
         Discarded::PrecisionReduced => "precision-reduced",
+    }
+}
+
+fn decode_scaling_name(scaling: DecodeScaling) -> &'static str {
+    match scaling {
+        DecodeScaling::FullResolution => "full-resolution",
+        DecodeScaling::JpegHalf => "jpeg-half",
     }
 }
 

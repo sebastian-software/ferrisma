@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use crate::color::AlphaMode;
 use crate::discarded::{Discarded, DiscardedSet};
 use jpeg::decode::{
-    ColorSpace, Decoder, DecoderOptions, OutputOptions, PixelFormat, Scanlines, StartError,
+    ColorSpace, Decoder, DecoderOptions, OutputOptions, PixelFormat, Scale, Scanlines, StartError,
 };
 
 use crate::decoder::{
@@ -26,6 +26,9 @@ pub(crate) struct JpegSource<'a> {
     info: DecoderInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    output: OutputOptions,
+    stored_height: u32,
+    progressive: bool,
 }
 /// RGB for color JPEG; the component itself for grayscale JPEG, which the
 /// pipeline expands to RGB with every other gray input (ADR-0043 D2).
@@ -62,13 +65,13 @@ fn decoder(bytes: &[u8]) -> Result<Decoder<'_>, Error> {
     )
     .map_err(|_| Error::DecodeFailed)
 }
-fn start_scanlines(
-    decoder: Decoder<'_>,
-    layout: ChannelLayout,
+fn start_scanlines<'a>(
+    decoder: Decoder<'a>,
+    output: &OutputOptions,
     max_scans: NonZeroU32,
-) -> Result<Scanlines<'_>, Error> {
+) -> Result<Scanlines<'a>, Error> {
     decoder
-        .start_with_scan_limit(&output_options(layout), max_scans)
+        .start_with_scan_limit(output, max_scans)
         .map_err(|error| match error {
             StartError::ScanLimitExceeded { max_scans } => Error::JpegScanLimitExceeded {
                 limit: max_scans.get(),
@@ -93,11 +96,12 @@ impl<'a> JpegSource<'a> {
         } else {
             ChannelLayout::Rgb
         };
-        let output = decoder
-            .output_info(&output_options(layout))
+        let output = output_options(layout);
+        let info = decoder
+            .output_info(&output)
             .map_err(|_| Error::DecodeFailed)?;
-        let size = Size::new(output.width, output.height)?;
-        if (output.format, output.components) != expected_output(layout) {
+        let size = Size::new(info.width, info.height)?;
+        if (info.format, info.components) != expected_output(layout) {
             return Err(Error::UnsupportedLayout);
         }
         // EXIF orientation describes how the stored samples are displayed;
@@ -116,6 +120,9 @@ impl<'a> JpegSource<'a> {
             bytes,
             orientation,
             discarded,
+            output,
+            stored_height: size.height,
+            progressive: decoder.header().progressive,
             info: DecoderInfo {
                 depth: 8,
                 size,
@@ -127,6 +134,22 @@ impl<'a> JpegSource<'a> {
                 rendered_cicp: None,
             },
         })
+    }
+
+    /// Select half-size scanline output for a whole-frame thumbnail. The
+    /// caller checks the output geometry. The scanline reader verifies that
+    /// libjpeg actually delivers the selected size.
+    pub(crate) fn try_half_scale(&mut self) -> bool {
+        let Size { width, height } = self.info.size;
+        if self.progressive || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return false;
+        }
+        self.output.scale = Scale { num: 1, denom: 2 };
+        self.info.size = Size {
+            width: width / 2,
+            height: height / 2,
+        };
+        true
     }
 }
 /// The metadata segments before the first scan that the output will not
@@ -246,7 +269,7 @@ impl DecodeSource for JpegSource<'_> {
             return Err(Error::OutOfBounds);
         }
         let decoder = decoder(self.bytes)?;
-        let mut scanlines = start_scanlines(decoder, self.info.layout, MAX_JPEG_SCANS)?;
+        let mut scanlines = start_scanlines(decoder, &self.output, MAX_JPEG_SCANS)?;
         let channels = usize::from(self.info.layout.channels());
         if scanlines.info().width != self.info.size.width
             || scanlines.info().height != self.info.size.height
@@ -346,7 +369,7 @@ impl DecodeSource for JpegSource<'_> {
                 // MCU, the last row's read and `finish` consume the tail, and
                 // a progressive start decodes every scan: every row's
                 // compressed data is parsed.
-                entropy_rows: WorkCount::Exact(u64::from(self.info.size.height)),
+                entropy_rows: WorkCount::Exact(u64::from(self.stored_height)),
             },
         })
     }
@@ -467,7 +490,7 @@ mod tests {
         let mut source = JpegSource::new(bytes).unwrap();
         let error = super::start_scanlines(
             super::decoder(bytes).unwrap(),
-            source.info().layout,
+            &source.output,
             NonZeroU32::MIN,
         )
         .err()

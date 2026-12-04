@@ -39,6 +39,7 @@ fn help_prints_the_usage_on_standard_output_and_succeeds() {
             assert!(stdout.starts_with("usage: "), "{stdout}");
             assert!(stdout.contains("--kernel-level=scalar|neon|avx2|avx512"));
             assert!(stdout.contains("--help|-h"));
+            assert!(stdout.contains("--jpeg-shrink-on-load"));
             assert!(result.stderr.is_empty(), "{}", text(&result.stderr));
         }
     }
@@ -46,6 +47,37 @@ fn help_prints_the_usage_on_standard_output_and_succeeds() {
     let version = ferrisma(&["--help", "--version"]);
     assert_eq!(version.status.code(), Some(0));
     assert!(text(&version.stdout).starts_with("ferrisma "));
+}
+
+#[test]
+fn jpeg_shrink_on_load_reports_requested_and_achieved_scales() {
+    let input = format!("{ROOT}/tests/fixtures/orientation/jpeg-6.jpg");
+    let output = temp("jpeg-shrink.webp");
+    for (width, achieved) in [("4", "jpeg-half"), ("5", "full-resolution")] {
+        let result = ferrisma(&[
+            &input,
+            output.to_str().unwrap(),
+            width,
+            "6",
+            "--assume-srgb",
+            "--jpeg-shrink-on-load",
+        ]);
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+        let stdout = text(&result.stdout);
+        let report = stdout
+            .lines()
+            .find(|line| line.starts_with("decoder_work: "))
+            .unwrap();
+        assert!(
+            report.contains("decode_scaling_requested=jpeg-half"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("decode_scaling_achieved={achieved}")),
+            "{report}"
+        );
+    }
+    fs::remove_file(output).unwrap();
 }
 
 #[test]
