@@ -96,6 +96,10 @@ probe now copies the same bytes into aligned rows (2026-11-13).
 
 ## Whole-pipeline gate
 
+The [AArch64 WebP encode measurement](../../../docs/benchmarks/webp-aarch64-encoder-2026-12-04.md)
+records the remaining encoder helper change from #226. Both measured photos
+encode faster and produce identical bytes to the before build and pinned C.
+
 `abi/tests/wp13_tools.rs` runs in every gate mode, so in each `release-simd` mode
 it compares the Rust-linked `cwebp` (the port's SIMD build) with libwebp's
 SIMD `cwebp` at the same capped level: `test_cwebp.sh` in three option sets,

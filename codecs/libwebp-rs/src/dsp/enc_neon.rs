@@ -84,8 +84,8 @@
 //!    compiler inlines them as well. A slice too short for the block then
 //!    panics before the first access instead of at the first row outside
 //!    it; the bytes read and written are unchanged. `ITransformOne_NEON`
-//!    stays a call: `#[inline]` does not get it inlined into its two calls
-//!    in `ITransform_NEON`.
+//!    expands at its two call sites inside the NEON-enabled `ITransform_NEON`.
+//!    Both expansions use the original slice offsets and transform order.
 //!
 //! # Excluded undefined behavior
 //!
@@ -299,20 +299,22 @@ fn transform_pass_neon(rows: &mut int16x8x2_t) {
 }
 
 // upstream: src/dsp/enc_neon.c ITransformOne_NEON
-#[target_feature(enable = "neon")]
-fn i_transform_one_neon(ref_: &[u8], input: &[i16], dst: &mut [u8]) {
-    let mut rows = int16x8x2_t(vld1q_s16(&input[0..]), vld1q_s16(&input[8..]));
-    transform_pass_neon(&mut rows);
-    transform_pass_neon(&mut rows);
-    add4x4_neon(rows.0, rows.1, ref_, dst);
+macro_rules! i_transform_one_neon {
+    ($ref_:expr, $input:expr, $dst:expr) => {{
+        let (ref_, input, dst) = ($ref_, $input, $dst);
+        let mut rows = int16x8x2_t(vld1q_s16(&input[0..]), vld1q_s16(&input[8..]));
+        transform_pass_neon(&mut rows);
+        transform_pass_neon(&mut rows);
+        add4x4_neon(rows.0, rows.1, ref_, dst);
+    }};
 }
 
 // upstream: src/dsp/enc_neon.c ITransform_NEON
 #[target_feature(enable = "neon")]
 fn i_transform_neon(ref_: &[u8], input: &[i16], dst: &mut [u8], do_two: bool) {
-    i_transform_one_neon(ref_, input, dst);
+    i_transform_one_neon!(ref_, input, &mut *dst);
     if do_two {
-        i_transform_one_neon(&ref_[4..], &input[16..], &mut dst[4..]);
+        i_transform_one_neon!(&ref_[4..], &input[16..], &mut dst[4..]);
     }
 }
 
