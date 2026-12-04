@@ -605,6 +605,12 @@ report sets `opaque_decoder_memory`/`opaque_encoder_memory`, and there is no
 process-wide memory cap. Full-frame decoders (libjxl-rs, AVIF, lossless WebP
 internals) need the whole frame for any crop.
 
+The [AVIF input memory measurements](benchmarks/avif-input-memory-2026-12-02.md)
+record managed bytes and peak process RSS for the same 12 and 24 MP inputs
+with dav1d and libaom. RSS includes the process, compressed input, codec
+allocations, and encoding work. The managed peak and the RSS peak can occur at
+different stages, so their difference is unsuitable as a decoder reservation.
+
 ## Native targets
 
 | Target | Engine features on stable (Rust 1.99 or later) | `avif-read`, `avif-write`, `cli` | Verified by |
