@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-libjpeg-turbo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.93"
 # The translated libjpeg API library is under the IJG License; the SIMD

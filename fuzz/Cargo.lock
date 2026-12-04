@@ -60,7 +60,7 @@ checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
 
 [[package]]
 name = "ferrisma"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-avif-read",
  "ferrisma-avif-write",
@@ -75,21 +75,21 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-avif-read"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-libavif",
 ]
 
 [[package]]
 name = "ferrisma-avif-write"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-libavif",
 ]
 
 [[package]]
 name = "ferrisma-dav1d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "c2rust-bitfields",
  "ferrisma-dav1d-kernels",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-dav1d-kernels"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fearless_simd",
 ]
@@ -114,25 +114,25 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-jxl-decoder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-libjxl",
 ]
 
 [[package]]
 name = "ferrisma-jxl-encoder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-libjxl",
 ]
 
 [[package]]
 name = "ferrisma-kernels"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ferrisma-libaom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "c2rust-bitfields",
  "libc",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libavif"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libavif-sharpyuv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-sharpyuv",
  "libc",
@@ -158,22 +158,22 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libjpeg-turbo"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ferrisma-libjxl"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ferrisma-libwebp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ferrisma-sharpyuv",
 ]
 
 [[package]]
 name = "ferrisma-sharpyuv"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "find-msvc-tools"

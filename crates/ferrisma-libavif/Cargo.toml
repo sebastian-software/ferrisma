@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-avif-adapter"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "libavif-rs (Rust AOM) as an output encoder backend for Ferrisma (ADR-0024)"
@@ -18,7 +18,7 @@ cli = ["ferrisma/jpeg-read", "ferrisma/webp-read", "ferrisma/jpeg-xl-read", "fer
 ferrisma = { path = "../..", default-features = false, features = ["avif-write"] }
 
 [dev-dependencies]
-ferrisma-libavif = { path = "../../codecs/libavif-rs", version = "0.1.0" }
+ferrisma-libavif = { path = "../../codecs/libavif-rs", version = "0.2.0" }
 ferrisma = { path = "../..", default-features = false, features = ["jpeg-read"] }
 
 [[bin]]

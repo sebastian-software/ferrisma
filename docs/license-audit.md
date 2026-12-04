@@ -223,6 +223,17 @@ wording and the manifest's crates.io target. The source, packaged file list,
 license expression, and notices are unchanged. The bundle generator binds
 the same review evidence to this exact hash.
 
+#### 0.2.0 publishing review
+
+The candidate's tracked JPEG port hash is
+`55e7c57b835d76e5a0decad3d107ea11d9e43224d7d964e02da570abe45658ff`.
+Compared with the published 0.1.0 source, [#315](https://github.com/sebastian-software/ferrisma/pull/315)
+adds a scan limit to the Rust wrapper using the port's existing progress
+callback. The diff also updates the port version and fuzz lockfile.
+The pinned upstream source, license expression, notices, and package
+file allowlist are identical. The distribution bundle links this evidence
+for this source hash and version.
+
 ## v1.0 distribution inventory (2026-11-12)
 
 Bundles were regenerated for each supported feature set with the tool above,
