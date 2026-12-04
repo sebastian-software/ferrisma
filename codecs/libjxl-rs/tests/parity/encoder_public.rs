@@ -142,7 +142,9 @@ macro_rules! runner_gates {
 /// manager (the runner's pool is one more allocation, which would move a
 /// counted allocation failure and the allocator log; the allocator history
 /// is a separate part of step 13), no state checkpoint (`S` prints whether a
-/// pool is set) and no runner operation of its own.
+/// pool is set) and no runner operation of its own. Families without any
+/// eligible history have no runner gate; the `runners` modules name them
+/// under "No runner evidence yet".
 fn runner_eligible(request: &str) -> bool {
     let mut fields = request.split_whitespace();
     fields.next() == Some("epub-run")
@@ -215,6 +217,11 @@ fn compare_with_runners(
                 probes: plain.2,
             }),
         );
+    }
+    // A batch without an eligible history sends the original nothing: an
+    // empty request list would reach it as one empty line.
+    if repeated.is_empty() {
+        return exact;
     }
     let runner_requests: Vec<String> = repeated
         .iter()
@@ -3075,6 +3082,16 @@ fn public_encoder_runners_multi_group_smoke_matches_original() {
 /// case; the streaming gates repeat multi-group frames of that kind with 8
 /// threads. RoundtripResample2MT is not applicable: effort 3 with resampling
 /// 2 is outside the admitted profiles.
+///
+/// No runner evidence yet: public_encoder_output_processor_matches_original
+/// and public_encoder_chunked_frame_matches_original have no runner gate.
+/// Every history of both families ends with the `S` state checkpoint, which
+/// prints whether a pool is set, so none is eligible ([`runner_eligible`])
+/// and a gate would repeat nothing. Their output processor and chunked input
+/// paths are the streaming paths a runner can affect; a runner variant of
+/// these histories without the checkpoint is the follow-up (issue #106).
+/// Histories of other gated families that end with `S` are likewise
+/// compared without a runner.
 mod runners {
     runner_gates! {
         public_encoder_lossy_vardct_small_sizes_match_original;
@@ -3091,8 +3108,6 @@ mod runners {
         public_encoder_lossy_vardct_patches_off_matches_original;
         public_encoder_lossy_vardct_text_like_default_admission_matches_original;
         public_encoder_lossy_vardct_extra_channel_types_match_original;
-        public_encoder_output_processor_matches_original;
-        public_encoder_chunked_frame_matches_original;
         public_encoder_streaming_suite_instances_match_original;
         public_encoder_streaming_gate_768_matches_original;
         public_encoder_streaming_gate_1024_matches_original;

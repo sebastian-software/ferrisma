@@ -1049,10 +1049,20 @@ fn upstream_roundtrip_test_extra_boxes_matches_original() {
 // encoder runners (encoder step 13)
 /// The runner gates of this file's encoding families: each test repeats the
 /// family test of the same name under `runner_gate`.
+///
+/// No runner evidence yet: public_encoder_container_output_processor_matches_original,
+/// public_encoder_container_frame_index_matches_original and
+/// upstream_encode_test_container_cases_match_original have no runner gate.
+/// Every history of these families ends with the `S` state checkpoint, which
+/// prints whether a pool is set, so none is eligible (`runner_eligible` in
+/// `encoder_public.rs`) and a gate would repeat nothing. Likewise, the gate
+/// of public_encoder_output_mode_2_matches_original repeats only its buffer
+/// histories: its output processor histories (`output-mode-2-processor`)
+/// all end with `S` and have no runner evidence yet. A runner variant of
+/// these histories without the checkpoint is the follow-up (issue #106).
 mod runners {
     runner_gates! {
         public_encoder_container_single_frame_matches_original;
-        public_encoder_container_output_processor_matches_original;
         public_encoder_output_mode_2_matches_original;
         public_encoder_output_mode_2_gate_768_matches_original;
         public_encoder_output_mode_2_gate_1024_matches_original;
@@ -1074,8 +1084,6 @@ mod runners {
         public_encoder_output_mode_2_gate_9x4097_matches_original;
         public_encoder_streaming_suite_container_instances_match_original;
         public_encoder_container_metadata_boxes_match_original;
-        public_encoder_container_frame_index_matches_original;
-        upstream_encode_test_container_cases_match_original;
         public_encoder_alpha_16_bit_and_float_match_original;
         upstream_roundtrip_test_extra_boxes_matches_original;
     }

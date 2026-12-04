@@ -2548,15 +2548,24 @@ generic errors, and the admission results of ADR 0001 are returned before or
 after the schedules, never from a body, so no status changed with this step.
 
 The runner gate (`tests/parity/encoder_public.rs`, `runner_gate`) repeats an
-encoding family's histories with the thread runner and the resizable runner
-at 1, 2, 4 and 8 threads, on the original (with its own runners) and on the
-port (with the translated ones), and requires the original's runner-free
+encoding family's histories with the thread runner and the resizable runner at
+1, 2, 4 and 8 threads, on the original (with its own runners) and on the port
+(with the translated ones), and requires the original's runner-free
 observation each time. It repeats histories with the default memory manager:
-the pool is one more allocation, which moves a counted allocation failure
-and the allocator log, and the allocator history is a separate part of step
-13. `tests/encoder_runners.rs` compares the port with and without a runner
-without the oracle. The admitted frame profiles (ADR 0001) no longer say
-"serial".
+the pool is one more allocation, which moves a counted allocation failure and
+the allocator log, and the allocator history is a separate part of step 13. It
+skips histories with the `S` state checkpoint, which prints whether a pool is
+set. No runner evidence yet: six families end every history with that
+checkpoint and have no runner gate, the output processor, chunked frame and
+frame index families (public_encoder_output_processor,
+public_encoder_chunked_frame, public_encoder_container_output_processor,
+public_encoder_container_frame_index, upstream_encode_test_container_cases and
+public_encoder_lossless_chunked_frame), and the output processor histories of
+public_encoder_output_mode_2 have no runner evidence either. These are
+streaming paths a runner can affect; a runner variant of their histories
+without the checkpoint is open. `tests/encoder_runners.rs` compares the port
+with and without a runner without the oracle. The admitted frame profiles (ADR
+0001) no longer say "serial".
 
 ### Concurrent encoder tasks
 

@@ -561,6 +561,13 @@ fn public_encoder_lossless_runners_multi_group_smoke_matches_original() {
 
 /// The runner gates of this file's encoding families: each test repeats the
 /// family test of the same name under `runner_gate`.
+///
+/// No runner evidence yet: public_encoder_lossless_chunked_frame_matches_original
+/// has no runner gate. Every history of the family ends with the `S` state
+/// checkpoint, which prints whether a pool is set, so none is eligible
+/// (`runner_eligible` in `encoder_public.rs`) and a gate would repeat nothing.
+/// A runner variant of these histories without the checkpoint is the
+/// follow-up (issue #106).
 mod runners {
     runner_gates! {
         public_encoder_lossless_one_shot_matches_original;
@@ -572,7 +579,6 @@ mod runners {
         public_encoder_lossless_gate_257x2049_matches_original;
         public_encoder_lossless_gate_4097x9_matches_original;
         public_encoder_lossless_gate_9x4097_matches_original;
-        public_encoder_lossless_chunked_frame_matches_original;
         public_encoder_lossless_container_matches_original;
         public_encoder_lossless_streaming_takes_the_original_streaming_path;
     }
