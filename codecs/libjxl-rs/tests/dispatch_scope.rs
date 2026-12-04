@@ -49,6 +49,9 @@ static OVERRIDE: Mutex<()> = Mutex::new(());
 
 const WIDTH: u32 = 136;
 const HEIGHT: u32 = 72;
+// AddressSanitizer's stack instrumentation makes the forced SIMD DCT exceed
+// libtest's default test-thread stack on AArch64.
+const ENCODER_TEST_STACK: usize = 64 * 1024 * 1024;
 
 /// A deterministic RGB image with edges, gradients and texture, so that the
 /// encoder's AR heuristics, Gaborish and EPF have work to do.
@@ -377,6 +380,15 @@ fn outside_decoding_the_selection_is_the_scalar_path() {
 
 #[test]
 fn encoder_bytes_and_decoder_target_do_not_depend_on_each_other() {
+    std::thread::Builder::new()
+        .stack_size(ENCODER_TEST_STACK)
+        .spawn(check_encoder_and_decoder_dispatch)
+        .expect("start the dispatch test thread")
+        .join()
+        .unwrap();
+}
+
+fn check_encoder_and_decoder_dispatch() {
     let _guard = OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
     let rgb = pixels();
     let expected = expected_decoder_target();
@@ -512,7 +524,10 @@ fn encoder_bytes_and_decoder_target_do_not_depend_on_each_other() {
 
     // An encode and a decode on two threads at the same time.
     let (encoded, decoded) = std::thread::scope(|s| {
-        let encoder = s.spawn(|| encode(&rgb, 1.0));
+        let encoder = std::thread::Builder::new()
+            .stack_size(ENCODER_TEST_STACK)
+            .spawn_scoped(s, || encode(&rgb, 1.0))
+            .expect("start the concurrent encoder thread");
         let decoder = s.spawn(|| decode(&reference, 2, None));
         (encoder.join().unwrap(), decoder.join().unwrap())
     });
