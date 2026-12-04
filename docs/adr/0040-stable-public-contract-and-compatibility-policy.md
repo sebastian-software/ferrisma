@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the tiers bind from 1.0.0; items marked "Tier not decided" are experimental)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-12-03
+- **Last reviewed:** 2026-12-04
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when version 1.0 may be used and release tooling); [0045](0045-recipe-api.md) (the planned recipe call shape and configuration)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
@@ -146,6 +146,15 @@ command line, not these functions, is the stable CLI contract.
 | Human-readable `Encoded …`, `Timings: …` lines and the stderr memory note | Not stable |
 
 ## Decision
+
+Ferrisma 0.2.0 is a preview of the current Rust facade and CLI. It ships
+the single-image `transcode` and `inspect` entry points, the batch facade,
+and the current command line.
+
+The [recipe API in ADR-0045](0045-recipe-api.md) is the target for 1.0.
+Decide the migration from the current facade and CLI in #271, then verify
+the agreed contract with an external Rust consumer and CLI tests before
+freezing it.
 
 Accepted as the working policy (owner, 2026-11-26). 0.x pre-releases come first (owner, 2026-11-24); the stable tiers bind from 1.0.0 on, and every item marked "Tier not decided" is treated as experimental until the owner decides it (the open questions list them):
 
@@ -947,3 +956,6 @@ the CLI before declaring the 1.0 surface complete.
   serial; set encoder_threads to 1") now succeeds; no call that succeeded
   changes. JPEG XL output still requires `Threads::ONE`. The `--help` text
   describes `--encoder-threads=` per output.
+- 2026-12-04 — Owner decision: release 0.2.0 as a preview of the current
+  Rust and CLI API. ADR-0045 remains the 1.0 API target. The migration and
+  final stability tiers remain in #271.
