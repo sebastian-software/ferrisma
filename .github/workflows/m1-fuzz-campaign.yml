@@ -213,3 +213,103 @@ jobs:
             docs/fuzzing.md
           if-no-files-found: warn
           retention-days: 30
+
+  dav1d-port:
+    # The dav1d port's own targets: upstream's dav1d_fuzzer and dav1d_fuzzer_mt
+    # over the port's C API (issue #150, docs/fuzzing.md "dav1d port target").
+    name: dav1d-port ${{ matrix.target }} (${{ matrix.runner }}, ASan)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: codecs/libavif-rs/crates/dav1d
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15]
+        target: [dav1d, dav1d-mt]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned dav1d test corpus
+        working-directory: codecs/libavif-rs
+        run: python3 tools/import_dav1d.py --fetch
+      - name: Install LLVM coverage tools
+        run: rustup component add llvm-tools-preview
+      - name: Install pinned fuzz driver
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fetch the pinned standalone dependency graph
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Record toolchain and source provenance
+        run: |
+          mkdir -p fuzz/campaign
+          {
+            echo "commit $(git rev-parse HEAD)"
+            echo "tree $(git rev-parse 'HEAD^{tree}')"
+            echo "runner $RUNNER_OS $RUNNER_ARCH"
+            uname -a
+            rustup show active-toolchain
+            rustc -Vv
+            cargo -V
+            cargo fuzz --version
+            shasum -a 256 fuzz/Cargo.lock ../../provenance/dav1d-source.json ../../provenance/dav1d-test-inputs.json
+            shasum -a 256 fuzz/Cargo.lock > fuzz/campaign/lockfiles.sha256
+            echo "sanitizer=address; rustflags=--cfg libavif_rs_asan; seed=1; max_total_time=1800; rss_limit_mb=2048"
+            echo "target=${{ matrix.target }}"
+          } | tee fuzz/campaign/provenance.txt
+      - name: Create and hash the starting corpus
+        run: python3 fuzz/seed_corpus.py fuzz/corpus/${{ matrix.target }} --test-data ../../build/deps/dav1d-test-data | tee fuzz/campaign/seeds.sha256
+      - name: Verify and classify the starting seeds
+        env:
+          DAV1D_FUZZ_SEEDS: ${{ github.workspace }}/codecs/libavif-rs/crates/dav1d/fuzz/corpus/${{ matrix.target }}
+        run: |
+          set -o pipefail
+          cargo test --release --locked --manifest-path fuzz/Cargo.toml --lib -- --nocapture 2>&1 | tee fuzz/campaign/seed-results.log
+          shasum -a 256 -c fuzz/campaign/lockfiles.sha256
+      - name: Run 30-minute mutation campaign
+        env:
+          CARGO_NET_OFFLINE: "true"
+          RUSTFLAGS: --cfg libavif_rs_asan
+        run: |
+          set -o pipefail
+          mkdir -p fuzz/artifacts/${{ matrix.target }}
+          cargo fuzz run --sanitizer address ${{ matrix.target }} -- \
+            -seed=1 -max_total_time=1800 -max_len=524288 -timeout=10 \
+            -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
+          shasum -a 256 -c fuzz/campaign/lockfiles.sha256
+      - name: Replay retained corpus for source coverage
+        timeout-minutes: 40
+        env:
+          CARGO_NET_OFFLINE: "true"
+          RUSTFLAGS: --cfg libavif_rs_asan
+        run: |
+          set -o pipefail
+          cargo fuzz coverage --sanitizer address -j 1 --target-dir "$GITHUB_WORKSPACE/codecs/libavif-rs/crates/dav1d/fuzz/coverage-build" ${{ matrix.target }} -- \
+            -timeout=10 -rss_limit_mb=2048 2>&1 | tee fuzz/campaign/coverage.log
+          shasum -a 256 -c fuzz/campaign/lockfiles.sha256
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          llvm_cov="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-cov"
+          "$llvm_cov" report "fuzz/coverage-build/$host/release/${{ matrix.target }}" \
+            -instr-profile="fuzz/coverage/${{ matrix.target }}/coverage.profdata" \
+            > fuzz/campaign/coverage-report.txt
+      - name: Upload logs, corpus, and crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1-fuzz-campaign-${{ matrix.runner }}-dav1d-port-${{ matrix.target }}
+          path: |
+            codecs/libavif-rs/crates/dav1d/fuzz/campaign/
+            codecs/libavif-rs/crates/dav1d/fuzz/coverage/${{ matrix.target }}/coverage.profdata
+            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/${{ matrix.target }}/
+            codecs/libavif-rs/crates/dav1d/fuzz/corpus/${{ matrix.target }}/
+            codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock
+            codecs/libavif-rs/crates/dav1d/LICENSES/COPYING
+            codecs/libavif-rs/crates/dav1d/LICENSES/doc/PATENTS
+            codecs/libavif-rs/crates/dav1d/NOTICE.md
+            codecs/libavif-rs/build/deps/dav1d-test-data/README.md
+            codecs/libavif-rs/upstream/libavif/LICENSE
+            codecs/libavif-rs/upstream/libavif/tests/data/README.md
+            rust-toolchain.toml
+            docs/fuzzing.md
+          if-no-files-found: warn
+          retention-days: 30

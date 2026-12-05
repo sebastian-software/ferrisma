@@ -140,6 +140,48 @@ jobs:
             codecs/libjxl-rs/fuzz/corpus/djxl/
           if-no-files-found: ignore
 
+  dav1d-port:
+    # The dav1d port's own targets: upstream's dav1d_fuzzer and dav1d_fuzzer_mt
+    # over the port's C API (issue #150, docs/fuzzing.md "dav1d port target").
+    if: inputs.campaign != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: codecs/libavif-rs/crates/dav1d
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned dav1d test corpus
+        working-directory: codecs/libavif-rs
+        run: python3 tools/import_dav1d.py --fetch
+      - name: Install pinned fuzz driver
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Seed the corpus from dav1d-test-data and checked-in AVIF fixtures
+        run: |
+          python3 fuzz/seed_corpus.py fuzz/corpus/dav1d --max-len 65536 --test-data ../../build/deps/dav1d-test-data
+          cp -R fuzz/corpus/dav1d fuzz/corpus/dav1d-mt
+      - name: Run the driver's tests and every seed
+        env:
+          DAV1D_FUZZ_SEEDS: ${{ github.workspace }}/codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d
+        run: cargo test --release --locked --manifest-path fuzz/Cargo.toml --lib -- --nocapture
+      - name: Run bounded dav1d port fuzz smoke
+        env:
+          RUSTFLAGS: --cfg libavif_rs_asan
+        run: |
+          cargo fuzz run dav1d -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
+          cargo fuzz run dav1d-mt -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
+      - name: Upload reproducible fuzz artifacts if a target crashes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1-fuzz-artifacts-dav1d-port
+          path: |
+            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/dav1d/
+            codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d/
+            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/dav1d-mt/
+            codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d-mt/
+          if-no-files-found: ignore
+
   campaign:
     if: inputs.campaign == true
     uses: ./.github/workflows/m1-fuzz-campaign.yml

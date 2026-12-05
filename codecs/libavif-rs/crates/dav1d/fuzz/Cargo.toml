@@ -1,0 +1,54 @@
+# cargo-fuzz targets for ferrisma-dav1d: upstream's `dav1d_fuzzer` and
+# `dav1d_fuzzer_mt` over the port's C API. A separate crate, like the JPEG and
+# JPEG XL ports' fuzz crates: it is not a member of the library's or the
+# monorepo's workspace and never a dependency of the library. Build with
+# `cargo fuzz build` from `codecs/libavif-rs/crates/dav1d` (`fuzz/README.md`).
+[package]
+name = "libavif-dav1d-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "BSD-2-Clause"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libc = "0.2.191"
+libfuzzer-sys = "0.4"
+
+[dependencies.ferrisma-dav1d]
+path = ".."
+
+# Its own workspace, so that the library's and the monorepo's commands never
+# pick it up.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "dav1d"
+path = "fuzz_targets/dav1d.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dav1d-mt"
+path = "fuzz_targets/dav1d_mt.rs"
+test = false
+doc = false
+bench = false
+
+# Mirror the root workspace's generated-code profile settings so tests and
+# cargo-fuzz keep C wrapping arithmetic in the translated decoder and avoid
+# overflowing dav1d's 1 MB worker-thread stacks in debug builds.
+[profile.dev.package.ferrisma-dav1d]
+overflow-checks = false
+[profile.dev.package.ferrisma-dav1d-kernels]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package.fearless_simd]
+opt-level = 1
+debug = "line-tables-only"
+[profile.release.package.ferrisma-dav1d]
+overflow-checks = false

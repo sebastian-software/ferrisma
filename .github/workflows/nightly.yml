@@ -65,7 +65,7 @@ jobs:
     if: (inputs.component == '' || inputs.component == 'all') && (inputs.tier == '' || inputs.tier == 'nightly')
     uses: ./.github/workflows/m1-performance-smoke.yml
   # Deep tier: the sustained 30-minute ASan mutation campaigns (Linux and
-  # macOS) of the engine and the JPEG port.
+  # macOS) of the engine, the JPEG port, and the dav1d port.
   fuzz-campaign:
     if: (inputs.component == '' || inputs.component == 'all') && inputs.tier == 'deep'
     uses: ./.github/workflows/m1-fuzz-campaign.yml
