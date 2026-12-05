@@ -44,9 +44,13 @@ missing stack-buffer alignment.
   after close. They also run under AddressSanitizer with LLVM 16 and the
   matching Rust nightly ASan runtime. That is not complete leak, race, or
   undefined-behavior sanitizer coverage.
-- The optional external Argon conformance corpus is not downloaded. Archived
-  fuzz regressions and bounded original tests do not establish continuous
-  fuzzing.
+- External Argon AV1 conformance (2,763 of 2,763 streams for both stock C dav1d
+  and the port) is recorded in `docs/benchmarks/v1.0-argon-dav1d-2026-11-23.md`.
+- Continuous fuzzing runs the standalone `fuzz/` crate (`dav1d` and `dav1d-mt`,
+  translating upstream `tests/libfuzzer/dav1d_fuzzer.c`) in the daily nightly
+  smoke (`.github/workflows/m1-fuzz-smoke.yml`) and the weekly deep 30-minute
+  ASan campaign on Linux x86-64 and macOS ARM64
+  (`.github/workflows/m1-fuzz-campaign.yml`). See `docs/fuzzing.md`.
 
 ## SIMD kernels
 
@@ -68,7 +72,7 @@ the same level) and `tools/check_dav1d_simd_original.py` (whole decodes
 against `tools/build_dav1d.py --asm`). `dav1d_set_cpu_flags_mask(0)` selects
 the C kernels.
 
-Open work for this crate (the remaining SIMD kernels, safe wrappers, sanitizer coverage, the Argon
-corpus, the fault-fuzzer ASan mode on Linux) is tracked in the GitHub issues.
+Open work for this crate (the remaining SIMD kernels, safe wrappers, broader
+sanitizer coverage) is tracked in the GitHub issues.
 Registry publication is disabled. The BSD-2-Clause license and original authors
 are preserved in `LICENSES/` and indexed by `NOTICE.md`.
