@@ -133,11 +133,13 @@ lanes have not run.
 
 ## Sustained campaign workflow
 
-[M1 Sustained Fuzz Campaign](../.github/workflows/m1-fuzz-campaign.yml) is a
-manually dispatched, four-job experiment: the multi-format driver and the
-[JPEG XL output lane](#jpeg-xl-output-lane) each run on native Linux x86-64 and macOS
-ARM64, plus the [JPEG port's `decode` lane](#jpeg-port-target) on the same two
-runners (six jobs). Until 2026-11-15 there were also the `transcode_own_avif`
+[M1 Sustained Fuzz Campaign](../.github/workflows/m1-fuzz-campaign.yml) runs
+in the weekly deep tier ([Deep validation](../.github/workflows/deep.yml) →
+`nightly.yml` with `tier: deep`) and on `workflow_dispatch`: the multi-format
+driver and the [JPEG XL output lane](#jpeg-xl-output-lane) each run on native
+Linux x86-64 and macOS ARM64, plus the [JPEG port's `decode` lane](#jpeg-port-target)
+and the [dav1d port's `dav1d` and `dav1d-mt` lanes](#dav1d-port-target) on the
+same two runners (ten jobs). Until 2026-11-15 there were also the `transcode_own_avif`
 lane (workspace AVIF/AOM writer) and the opt-in `transcode_own_jxl` lane
 (workspace JPEG XL decoder), merged into the multi-format driver when rav1e and
 jxl-oxide left the runtime; run 43699233171 still had them (ten jobs). The
@@ -541,7 +543,7 @@ by the tests listed in the [silent-drops inventory](silent-drops-audit-2026-11-1
 
 ## CI bounded smoke
 
-The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
+The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. Separate jobs in the same nightly workflow run 3,000 bounded attempts each for the JPEG port (`decode`), the JPEG XL port (`djxl`), and the dav1d port (`dav1d` and `dav1d-mt`). This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
 
 ### Expanded hosted smoke, 2026-11-11
 
@@ -746,3 +748,70 @@ cargo fuzz run --sanitizer address djxl fuzz/corpus/djxl -- \
 
 The decoder C ABI on targets other than 64-bit Linux and macOS needs other
 hardware or cross toolchains and has not been checked.
+
+## dav1d port target
+
+The workspace dav1d 1.5.4 port has its own cargo-fuzz targets, `dav1d` and
+`dav1d-mt`, in
+[codecs/libavif-rs/crates/dav1d/fuzz](../codecs/libavif-rs/crates/dav1d/fuzz/README.md)
+(issue #150), set up like the JPEG and JPEG XL ports' fuzz crates: a separate
+crate with its own workspace and lockfile, never a dependency of the library,
+using only `libfuzzer-sys` and `libc` besides `ferrisma-dav1d`. It translates
+upstream's `tests/libfuzzer/dav1d_fuzzer.c` over `ferrisma-dav1d`'s C API:
+
+- `dav1d` mirrors `dav1d_fuzzer` (`n_threads = 1`, `max_frame_delay = 1`);
+- `dav1d-mt` mirrors `dav1d_fuzzer_mt` (`n_threads = 4`, `max_frame_delay = 4`).
+
+While the engine's `transcode` lanes reach dav1d only through single-still
+ISOBMFF/AVIF frames wrapped by `ferrisma-avif-read`, these targets feed raw IVF
+bitstreams directly into `dav1d_open`, `dav1d_parse_sequence_header`,
+`dav1d_data_create`, `dav1d_send_data`, `dav1d_get_picture`,
+`dav1d_picture_unref`, and `dav1d_close` — covering multi-frame sequences,
+frame and tile threading, film grain, 8/10/12-bit profiles, fresh per-frame
+heap buffers so AddressSanitizer catches over-reads, and releasing a drained
+picture after `dav1d_close`. Both targets keep upstream's
+`DAV1D_FUZZ_MAX_SIZE` (`4096 * 4096` pixels) and silence per-input stderr
+logging (`settings.logger.callback = None`), matching upstream's
+`-Denable_logging=false` fuzz builds.
+
+`seed_corpus.py` builds 12 offline IVF seeds from checked-in BSD-2-Clause
+libavif and Ferrisma AVIF fixtures (8-, 10-, and 12-bit stills plus two
+multi-frame animated sequences) and, with `--test-data`, adds every `.ivf`
+stream and archived `oss-fuzz/` regression (within `--max-len`) from
+VideoLAN's pinned `dav1d-test-data` repository, verified against
+`codecs/libavif-rs/provenance/dav1d-test-inputs.json`. Raw `.obu` streams
+(including the `argon/` files) are excluded because the target consumes IVF
+framing and Argon streams carry no redistribution license.
+
+Both targets run in the daily nightly smoke (`dav1d-port` in
+[m1-fuzz-smoke.yml](../.github/workflows/m1-fuzz-smoke.yml), 3,000 bounded
+attempts each at 64 KiB max input) and in the weekly deep sustained campaign
+(`dav1d-port` in [m1-fuzz-campaign.yml](../.github/workflows/m1-fuzz-campaign.yml),
+30-minute ASan runs on Linux x86-64 and macOS ARM64 with `--cfg libavif_rs_asan`,
+512 KiB max input, 2 GiB RSS cap, and `llvm-cov` source-coverage replay).
+
+### Local ASan run, 2026-12-05
+
+| | `dav1d` | `dav1d-mt` |
+|---|---|---|
+| Seed files (offline AVIF-derived IVF) | 12 (107 KB) | 12 (107 KB) |
+| `-max_total_time` (s) | 60 (wall clock 61 s) | 60 (wall clock 61 s) |
+| Executions | 7,238 (118/s) | 4,743 (77/s) |
+| Coverage at `INITED` | `cov: 15382 ft: 24847` | `cov: 16352 ft: 27328` |
+| Final coverage (`DONE`) | `cov: 22157 ft: 117591` | `cov: 21879 ft: 115530` |
+| Retained corpus | 1,290 files, 15,939 KB | 1,292 files, ~20 MB |
+| libFuzzer peak RSS (MB) | 429 | 452 |
+| Slowest unit (s) | 0 | 0 |
+| Crashes, leaks, timeouts, OOM, sanitizer reports | none | none |
+
+Settings: macOS 27.2.1 arm64 (Apple M1 Ultra); `rustc 1.100.0-nightly
+(5a2be9f5f 2026-09-06)`; cargo-fuzz 0.13.2; `--sanitizer address`,
+`RUSTFLAGS="--cfg libavif_rs_asan"`; `-seed=1 -max_total_time=60
+-max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1`. The
+driver unit tests (`DAV1D_FUZZ_SEEDS=... cargo test --locked --manifest-path
+fuzz/Cargo.toml --lib -- --nocapture`) decoded all 12/12 seeds (24 pictures
+total) in both single- and multi-threaded modes. This is a bounded 60-second
+local smoke on the offline seeds without `dav1d-test-data` or `llvm-cov`
+replay; sustained 30-minute hosted runs on Linux x86-64 and macOS ARM64 with
+the full pinned `dav1d-test-data` corpus await the first scheduled or
+dispatched campaign run.
