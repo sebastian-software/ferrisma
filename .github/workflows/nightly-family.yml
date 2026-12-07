@@ -55,9 +55,19 @@ jobs:
     uses: ./.github/workflows/avif-aom-translate-linux.yml
     with:
       mode: compile
+  # Deep tier: the extra macOS AVIF root feature variants (`mini`,
+  # `extended-pixi`, `mini-extended-pixi`) moved out of the daily nightly
+  # (engine ADR-0027, amendment 2026-12-08); `default` still runs daily.
+  avif-root-deep:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-root.yml
+    with:
+      tier: deep
   gate:
     if: always()
-    needs: [jpeg, webp, jxl, avif, avif-deep]
+    needs: [jpeg, webp, jxl, avif, avif-deep, avif-root-deep]
     runs-on: ubuntu-24.04
     env:
       COMPONENT: ${{ inputs.component }}
@@ -67,6 +77,7 @@ jobs:
       JXL: ${{ needs.jxl.result }}
       AVIF: ${{ needs.avif.result }}
       AVIF_DEEP: ${{ needs.avif-deep.result }}
+      AVIF_ROOT_DEEP: ${{ needs.avif-root-deep.result }}
     steps:
       - run: |
           case "$COMPONENT" in jpeg|webp|jxl|avif) ;; *) exit 1 ;; esac
@@ -81,4 +92,4 @@ jobs:
             fi
           }
           check jpeg nightly "$JPEG" && check webp nightly "$WEBP" && check jxl 'nightly deep' "$JXL" \
-            && check avif nightly "$AVIF" && check avif deep "$AVIF_DEEP"
+            && check avif nightly "$AVIF" && check avif deep "$AVIF_DEEP" && check avif deep "$AVIF_ROOT_DEEP"

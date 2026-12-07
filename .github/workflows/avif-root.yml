@@ -1,8 +1,23 @@
 # Codec checks share the workspace and keep their original oracle tiers.
+# ADR-0027 (amendment 2026-12-08): daily `nightly` runs the full Linux matrix
+# plus the `default` macOS development and production variants; the extra macOS
+# feature variants (`mini`, `extended-pixi`, `mini-extended-pixi`) run weekly
+# in `deep` (and `all` runs every variant on manual dispatch).
 name: 'AVIF: Root platform validation'
 'on':
-  workflow_dispatch: null
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: 'Validation tier: nightly (Linux all + macOS default), deep (extra macOS variants), or all'
+        type: choice
+        options: [nightly, deep, all]
+        default: nightly
   workflow_call:
+    inputs:
+      tier:
+        description: 'Validation tier: nightly, deep, or all'
+        type: string
+        default: nightly
 permissions:
   contents: read
 concurrency:
@@ -10,6 +25,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux-nightly:
+    if: (inputs.tier || 'nightly') != 'deep'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -29,6 +45,7 @@ jobs:
       package: production
     name: 'AVIF: linux-nightly'
   linux-asan-nightly:
+    if: (inputs.tier || 'nightly') != 'deep'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -50,11 +67,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
+        variant: ${{ fromJSON((inputs.tier || 'nightly') == 'deep' && '["mini","extended-pixi","mini-extended-pixi"]' || (inputs.tier || 'nightly') == 'all' && '["default","mini","extended-pixi","mini-extended-pixi"]' || '["default"]') }}
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       runner: macos-26
@@ -67,9 +80,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        variant:
-        - default
-        - mini-extended-pixi
+        variant: ${{ fromJSON((inputs.tier || 'nightly') == 'deep' && '["mini-extended-pixi"]' || (inputs.tier || 'nightly') == 'all' && '["default","mini-extended-pixi"]' || '["default"]') }}
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       runner: macos-26

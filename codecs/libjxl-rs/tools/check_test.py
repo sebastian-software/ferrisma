@@ -19,8 +19,19 @@ import check  # noqa: E402
 
 # A synthetic suite: every named test plus ordinary ones, some of which sort
 # between the named ones.
-NAMES = sorted({*check.HEAVY_TESTS, *check.DEEP_TESTS, *check.RUNNER_GATE_FAMILIES, "a::first", "m::middle",
-                "z::last", "decoder::one", "encoder_public::zz"})
+SIMD_NAMES = sorted({
+    "enc_public_photographs_match_the_original_target",
+    "enc_public_streaming_gate_4000x3000_matches_the_original_target",
+    "enc_public_lossy_small_large_and_settings_match_the_original_target",
+    "enc_public_output_processor_and_chunked_input_match_the_original_target",
+    "enc_public_engine_profile_d1_d2_matches_the_original_target",
+    "enc_public_streaming_gate_sizes_match_the_original_target",
+    "enc_public_streaming_gate_2049x257_matches_the_original_target",
+    "enc_public_streaming_gate_257x2049_matches_the_original_target",
+    "simd_parity::sample",
+})
+NAMES = sorted({*check.HEAVY_TESTS, *check.DEEP_TESTS, *check.RUNNER_GATE_FAMILIES, *SIMD_NAMES, "a::first",
+                "m::middle", "z::last", "decoder::one", "encoder_public::zz"})
 
 
 class Tiers(unittest.TestCase):
@@ -31,6 +42,15 @@ class Tiers(unittest.TestCase):
         self.assertFalse(set(nightly) & set(deep))
         self.assertEqual(sorted(deep), sorted(check.DEEP_TESTS))
         self.assertEqual(check.tier_names(NAMES, "all"), NAMES)
+
+    def test_simd_nightly_and_simd_deep_are_the_whole_simd_suite(self):
+        simd_nightly = check.tier_names(NAMES, "simd-nightly", SIMD_NAMES)
+        simd_deep = check.tier_names(NAMES, "simd-deep", SIMD_NAMES)
+        self.assertEqual(sorted(simd_nightly + simd_deep), SIMD_NAMES)
+        self.assertFalse(set(simd_nightly) & set(simd_deep))
+        self.assertEqual(simd_deep, ["enc_public_photographs_match_the_original_target"])
+        with self.assertRaises(SystemExit):
+            check.tier_names(NAMES, "simd-nightly")
 
     def test_deep_holds_the_decided_parts(self):
         # D2: the 2048x1536 parts; the 4000x3000 lossy parts of the streaming
@@ -74,7 +94,7 @@ class Tiers(unittest.TestCase):
 
     def test_partitions_cover_each_tier_once(self):
         for tier in check.TIERS:
-            chosen = check.tier_names(NAMES, tier)
+            chosen = check.tier_names(NAMES, tier, SIMD_NAMES)
             for count in range(1, 13):
                 parts = [check.partition_names(chosen, index, count) for index in range(1, count + 1)]
                 ran = [name for part in parts for name in part]
@@ -103,62 +123,88 @@ class Tiers(unittest.TestCase):
 
 
 class HostedPlan(unittest.TestCase):
-    def test_every_test_runs_on_every_platform_and_oracle(self):
-        # Over the nightly tier (with its macOS jobs) and the deep tier, each
-        # runner and oracle runs the whole suite.
+    def test_linux_runs_the_whole_suite_and_arm_runners_cover_all_simd_tests(self):
+        # Default lean plan (ADR-0027, amendment 2026-12-08): Linux x86-64 runs
+        # the whole suite (ordinary and sanitized); Linux ARM64 and macOS ARM64
+        # run the full NEON SIMD parity suite across nightly and deep.
         covered = {}
         for tier in ("nightly", "deep"):
             for job in check.ci_plan(tier, macos=True)["parity"]:
+                covered.setdefault((job["os"], job["oracle"]), set()).add(job["tier"])
+        for oracle in ("ordinary", "sanitized"):
+            tiers = covered.get(("ubuntu-latest", oracle), set())
+            names = set()
+            for tier in tiers:
+                names |= set(check.tier_names(NAMES, tier, SIMD_NAMES))
+            self.assertEqual(names, set(NAMES), ("ubuntu-latest", oracle, tiers))
+        for runner in ("ubuntu-24.04-arm", "macos-latest"):
+            tiers = covered.get((runner, "ordinary"), set())
+            names = set()
+            for tier in tiers:
+                names |= set(check.tier_names(NAMES, tier, SIMD_NAMES))
+            self.assertEqual(names, set(SIMD_NAMES), (runner, tiers))
+            self.assertNotIn((runner, "sanitized"), covered)
+
+    def test_macos_full_runs_the_whole_suite_on_macos(self):
+        # Opt-in pre-RC plan (--macos-full): macOS also runs the full scalar
+        # and sanitized matrices and its non-Linux-only audits.
+        covered = {}
+        for tier in ("nightly", "deep"):
+            for job in check.ci_plan(tier, macos=True, macos_full=True)["parity"]:
                 covered.setdefault((job["os"], job["oracle"]), set()).add(job["tier"])
         for runner in ("ubuntu-latest", "macos-latest"):
             for oracle in ("ordinary", "sanitized"):
                 tiers = covered.get((runner, oracle), set())
                 names = set()
                 for tier in tiers:
-                    names |= set(check.tier_names(NAMES, tier))
+                    names |= set(check.tier_names(NAMES, tier, SIMD_NAMES))
                 self.assertEqual(names, set(NAMES), (runner, oracle, tiers))
 
-    def test_macos_sanitized_runs_in_the_deep_tier_only(self):
-        # D4: the macOS sanitized matrix is the deep tier's.
-        nightly = check.ci_plan("nightly", macos=True)["parity"]
+    def test_macos_sanitized_runs_in_the_full_deep_tier_only(self):
+        nightly = check.ci_plan("nightly", macos=True, macos_full=True)["parity"]
         self.assertFalse([job for job in nightly if job["os"] == "macos-latest" and job["oracle"] == "sanitized"])
-        deep = check.ci_plan("deep", macos=False)["parity"]
-        self.assertTrue([job for job in deep if job["os"] == "macos-latest" and job["tier"] == "all"])
+        deep_lean = check.ci_plan("deep", macos=False)["parity"]
+        self.assertFalse([job for job in deep_lean if job["os"] == "macos-latest" and job["oracle"] == "sanitized"])
+        deep_full = check.ci_plan("deep", macos=False, macos_full=True)["parity"]
+        self.assertTrue([job for job in deep_full if job["os"] == "macos-latest" and job["tier"] == "all"])
 
     def test_nightly_without_macos_runs_linux_only(self):
         plan = check.ci_plan("nightly", macos=False)
         self.assertTrue(plan["parity"])
-        self.assertFalse([job for job in plan["parity"] + plan["audit"] if job["os"] != "ubuntu-latest"])
+        self.assertFalse([job for job in plan["parity"] + plan["audit"] if job["os"].startswith("macos-")])
 
     def test_every_partition_is_planned(self):
-        for tier in ("nightly", "deep"):
-            jobs = check.ci_plan(tier, macos=True)["parity"]
-            groups = {}
-            for job in jobs:
-                groups.setdefault(job["group"], []).append((job["shard"], job["shards"]))
-            for group, shards in groups.items():
-                count = shards[0][1]
-                self.assertEqual(sorted(shards), [(index, count) for index in range(1, count + 1)], group)
+        for macos_full in (False, True):
+            for tier in ("nightly", "deep"):
+                jobs = check.ci_plan(tier, macos=True, macos_full=macos_full)["parity"]
+                groups = {}
+                for job in jobs:
+                    groups.setdefault(job["group"], []).append((job["shard"], job["shards"]))
+                for group, shards in groups.items():
+                    count = shards[0][1]
+                    self.assertEqual(sorted(shards), [(index, count) for index in range(1, count + 1)], group)
 
     def test_every_audit_group_runs(self):
-        # Linux runs every audit group nightly; macOS every group but the
-        # Linux-only diagnostics, nightly or deep.
+        # Linux runs every audit group nightly; macOS audits run only with
+        # --macos-full (pre-RC / manual).
         nightly = check.ci_plan("nightly", macos=True)["audit"]
         deep = check.ci_plan("deep", macos=True)["audit"]
         self.assertEqual({job["group"] for job in nightly if job["os"] == "ubuntu-latest"}, set(check.AUDIT_GROUPS))
-        macos = {job["group"] for job in nightly + deep if job["os"] == "macos-latest"}
-        self.assertEqual(macos, set(check.AUDIT_GROUPS) - {"diagnostics"})
+        self.assertEqual([job for job in nightly + deep if job["os"] == "macos-latest"], [])
+        nightly_full = check.ci_plan("nightly", macos=True, macos_full=True)["audit"]
+        deep_full = check.ci_plan("deep", macos=True, macos_full=True)["audit"]
+        macos_full = {job["group"] for job in nightly_full + deep_full if job["os"] == "macos-latest"}
+        self.assertEqual(macos_full, set(check.AUDIT_GROUPS) - {"diagnostics"})
 
     def test_each_replaying_audit_has_both_captures(self):
-        for tier in ("nightly", "deep"):
-            for macos in (False, True):
-                plan = check.ci_plan(tier, macos)
-                for group in ("decoder", "public-decoder"):
-                    self.assertTrue([job for job in plan["audit"] if job["group"] == group], (tier, macos, group))
-                audits = sorted({job["os"] for job in plan["audit"] if job["group"] in ("decoder", "public-decoder")})
-                captures = sorted((job["os"], job["oracle"]) for job in plan["capture"])
-                self.assertEqual(captures, sorted((runner, oracle) for runner in audits
-                                                  for oracle in ("ordinary", "sanitized")))
+        for macos_full in (False, True):
+            for tier in ("nightly", "deep"):
+                for macos in (False, True):
+                    plan = check.ci_plan(tier, macos, macos_full=macos_full)
+                    audits = sorted({job["os"] for job in plan["audit"] if job["group"] in ("decoder", "public-decoder")})
+                    captures = sorted((job["os"], job["oracle"]) for job in plan["capture"])
+                    self.assertEqual(captures, sorted((runner, oracle) for runner in audits
+                                                      for oracle in ("ordinary", "sanitized")))
 
     def test_unknown_hosted_tier_fails(self):
         with self.assertRaises(SystemExit):
@@ -166,11 +212,11 @@ class HostedPlan(unittest.TestCase):
 
 
 class Records(unittest.TestCase):
-    def write(self, directory, tier, macos, drop=None, extra=None):
-        for job in check.ci_plan(tier, macos)["parity"]:
+    def write(self, directory, tier, macos, macos_full=False, drop=None, extra=None):
+        for job in check.ci_plan(tier, macos, macos_full=macos_full)["parity"]:
             if drop == (job["group"], job["shard"]):
                 continue
-            chosen = check.tier_names(NAMES, job["tier"])
+            chosen = check.tier_names(NAMES, job["tier"], SIMD_NAMES)
             selected = check.partition_names(chosen, job["shard"], job["shards"])
             if extra == (job["group"], job["shard"]):
                 selected = selected[1:]
@@ -178,10 +224,11 @@ class Records(unittest.TestCase):
                                (job["shard"], job["shards"]), chosen, selected, len(selected), 0, len(selected))
 
     def test_complete_records_pass(self):
-        for tier in ("nightly", "deep"):
-            with tempfile.TemporaryDirectory() as directory:
-                self.write(directory, tier, True)
-                check.verify_records(directory, tier, True)
+        for macos_full in (False, True):
+            for tier in ("nightly", "deep"):
+                with tempfile.TemporaryDirectory() as directory:
+                    self.write(directory, tier, True, macos_full=macos_full)
+                    check.verify_records(directory, tier, True, macos_full=macos_full)
 
     def test_a_missing_partition_fails(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -198,7 +245,7 @@ class Records(unittest.TestCase):
     def test_an_unaccounted_test_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             self.write(directory, "deep", False)
-            path = Path(directory) / "macos-latest-sanitized-1.json"
+            path = Path(directory) / "ubuntu-latest-sanitized-1.json"
             record = json.loads(path.read_text())
             record["passed"] -= 1
             path.write_text(json.dumps(record))

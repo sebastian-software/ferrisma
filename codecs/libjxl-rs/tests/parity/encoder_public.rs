@@ -250,46 +250,46 @@ fn compare_with_runners(
     if repeated.is_empty() {
         return exact;
     }
-    let runner_requests: Vec<String> = repeated
-        .iter()
-        .flat_map(|(request, _)| runners.iter().map(|runner| with_runner(request, runner)))
-        .collect();
-    // The original and the Rust runs are independent and run concurrently.
-    let (cpp, rust) = std::thread::scope(|scope| {
-        let cpp =
-            scope.spawn(|| super::program_observations(&super::oracle_path(), &runner_requests));
-        let rust: Vec<_> = runner_requests
-            .iter()
-            .map(|request| {
-                let mut args = request.split_whitespace();
-                assert_eq!(args.next(), Some("epub-run"));
-                driver::observe(&mut args)
-            })
-            .collect();
-        (cpp.join().expect("the original"), rust)
-    });
-    assert_eq!(
-        cpp.len(),
-        runner_requests.len(),
-        "one original observation per runner history"
-    );
-    let mut observations = runner_requests.iter().zip(cpp).zip(rust);
     let mut admissions = 0;
-    for (_, base) in &repeated {
+    // Compare one history at a time so large lossless/VarDCT gates do not keep
+    // all histories x all runners in memory at once on 16 GiB hosted runners.
+    for (request, base) in &repeated {
+        let runner_requests: Vec<String> = runners
+            .iter()
+            .map(|runner| with_runner(request, runner))
+            .collect();
+        // The original and the Rust runs are independent and run concurrently.
+        let (cpp, rust) = std::thread::scope(|scope| {
+            let cpp = scope
+                .spawn(|| super::program_observations(&super::oracle_path(), &runner_requests));
+            let rust: Vec<_> = runner_requests
+                .iter()
+                .map(|runner_request| {
+                    let mut args = runner_request.split_whitespace();
+                    assert_eq!(args.next(), Some("epub-run"));
+                    driver::observe(&mut args)
+                })
+                .collect();
+            (cpp.join().expect("the original"), rust)
+        });
+        assert_eq!(
+            cpp.len(),
+            runner_requests.len(),
+            "one original observation per runner history"
+        );
         let mut admitted = false;
-        for _ in runners {
-            let ((request, cpp), rust) = observations.next().expect("one run per runner");
+        for ((runner_request, cpp), rust) in runner_requests.iter().zip(cpp).zip(rust) {
             assert_eq!(
-                &without_runner_state(&cpp, request),
+                &without_runner_state(&cpp, runner_request),
                 base,
-                "the runner changes the original's history: {request}"
+                "the runner changes the original's history: {runner_request}"
             );
-            let text = without_runner_state(&rust.text, request);
+            let text = without_runner_state(&rust.text, runner_request);
             match rust.admission {
                 None => assert_eq!(
                     &text, base,
                     "the Rust history with the runner differs from the original's \
-                     runner-free history: {request}"
+                     runner-free history: {runner_request}"
                 ),
                 Some((index, _)) => {
                     // `index` counts the runner operation; without it the
@@ -300,7 +300,7 @@ fn compare_with_runners(
                     assert_eq!(
                         r[..index],
                         c[..index],
-                        "prefix before the admission: {request}"
+                        "prefix before the admission: {runner_request}"
                     );
                     admitted = true;
                 }

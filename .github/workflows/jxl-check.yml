@@ -1,18 +1,27 @@
 # Codec checks share the workspace and keep their original oracle tiers.
-# Two hosted tiers (ADR-0027, amendment 2026-11-17): `nightly` (tier 2, every
-# job within 60 minutes) runs every test except the deep tier's on Linux with
-# the ordinary and the sanitized oracle and, on the schedule or with `macos`,
-# on macOS with the ordinary oracle; `deep` (tier 3, weekly and before a
-# release candidate) runs the deep tier's tests on both and the whole suite
-# with the sanitized oracle on macOS. tools/check.py holds the tiers and the
-# shards (--plan), and the selection job fails unless the shards together ran
-# every test of the tier.
+# Two hosted tiers (ADR-0027, amendments 2026-11-17 and 2026-12-08):
+# - `nightly` (tier 2, every job within 60 minutes) runs the complete suite
+#   except the deep tier's on Linux x86-64 with the ordinary and the sanitized
+#   oracle (plus all 8 audits), runs the NEON SIMD suite (`simd-nightly`) on
+#   Linux ARM64 (`ubuntu-24.04-arm`), and on the schedule or with `macos` runs
+#   the lean macOS diff (`static` + `simd-nightly` on `macos-latest`).
+# - `deep` (tier 3, weekly and before a release candidate) runs the deep tier's
+#   tests on Linux x86-64 (ordinary and sanitized) and the NEON photograph gate
+#   (`simd-deep`) on Linux ARM64 and macOS ARM64.
+# Passing `macos_full: true` opts into the full macOS scalar, sanitized and
+# audit matrices for pre-RC validation (alongside local Apple Silicon runs per
+# ADR-0041). tools/check.py holds the tiers and shards (--plan), and the
+# selection job fails unless the shards together ran every test of the tier.
 name: 'JXL: Checks'
 'on':
   workflow_dispatch:
     inputs:
       macos:
         description: Also run the hosted macOS jobs of the nightly tier (the deep tier always runs them)
+        type: boolean
+        default: false
+      macos_full:
+        description: Run the full macOS scalar/sanitized/audit matrices instead of the lean NEON/ABI diff (pre-RC)
         type: boolean
         default: false
       tier:
@@ -23,6 +32,10 @@ name: 'JXL: Checks'
     inputs:
       macos:
         description: Also run the hosted macOS jobs of the nightly tier (the deep tier always runs them)
+        type: boolean
+        default: false
+      macos_full:
+        description: Run the full macOS scalar/sanitized/audit matrices instead of the lean NEON/ABI diff (pre-RC)
         type: boolean
         default: false
       tier:
@@ -58,7 +71,8 @@ jobs:
       env:
         TIER: ${{ inputs.tier }}
         MACOS: ${{ github.event_name == 'schedule' || inputs.macos }}
-      run: python3 tools/check.py --plan "$TIER" --macos "$MACOS" | tee -a "$GITHUB_OUTPUT"
+        MACOS_FULL: ${{ inputs.macos_full }}
+      run: python3 tools/check.py --plan "$TIER" --macos "$MACOS" --macos-full "$MACOS_FULL" | tee -a "$GITHUB_OUTPUT"
     defaults:
       run:
         working-directory: codecs/libjxl-rs
@@ -251,7 +265,7 @@ jobs:
     - name: Initialize the pinned testdata for the photographs
       # The deep tier compares photographs of upstream's pinned testdata
       # (tests/data/photographs); check.py verifies them against their record.
-      if: matrix.tier == 'deep'
+      if: matrix.tier == 'deep' || matrix.tier == 'simd-deep'
       run: git -C upstream/libjxl submodule update --init --depth 1 testdata
     - name: Save the oracle build
       if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.event_name
@@ -317,7 +331,8 @@ jobs:
       env:
         TIER: ${{ inputs.tier }}
         MACOS: ${{ github.event_name == 'schedule' || inputs.macos }}
-      run: python3 tools/check.py --plan "$TIER" --macos "$MACOS" --verify-records "$RUNNER_TEMP/selection"
+        MACOS_FULL: ${{ inputs.macos_full }}
+      run: python3 tools/check.py --plan "$TIER" --macos "$MACOS" --macos-full "$MACOS_FULL" --verify-records "$RUNNER_TEMP/selection"
     defaults:
       run:
         working-directory: codecs/libjxl-rs
@@ -330,6 +345,7 @@ jobs:
     # public-decoder audit took 53 and 78 minutes and the decoder audit 42
     # and 57 on ubuntu-latest (runs 44171290082 and 44230182686).
     needs: plan
+    if: needs.plan.outputs.capture != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -365,6 +381,7 @@ jobs:
     needs:
     - plan
     - capture
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.capture.result == 'success' || needs.capture.result == 'skipped') && needs.plan.outputs.audit != '[]' }}
     strategy:
       fail-fast: false
       # The groups per tier are in tools/check.py (CI_AUDIT): the macOS
@@ -575,16 +592,21 @@ jobs:
       env:
         TIER: ${{ inputs.tier }}
         STATIC: ${{ needs.static.result }} ${{ needs.toolchain.result }} ${{ needs.tsan.result }} ${{ needs.miri.result }}
-        RESULTS: ${{ needs.plan.result }} ${{ needs.parity.result }} ${{ needs.selection.result }} ${{ needs.capture.result
-          }} ${{ needs.audit.result }}
+        CORE: ${{ needs.plan.result }} ${{ needs.parity.result }} ${{ needs.selection.result }}
+        CAPTURE: ${{ needs.capture.result }}
+        AUDIT: ${{ needs.audit.result }}
+        CAPTURE_NEEDED: ${{ needs.plan.outputs.capture != '[]' }}
+        AUDIT_NEEDED: ${{ needs.plan.outputs.audit != '[]' }}
       run: |
-        echo "Tier: $TIER; static checks, rust-version, TSan and Miri tests: $STATIC; plan, tests, selection, captures, audits: $RESULTS"
+        echo "Tier: $TIER; static checks, rust-version, TSan and Miri tests: $STATIC; plan, tests, selection: $CORE; captures: $CAPTURE (needed=$CAPTURE_NEEDED); audits: $AUDIT (needed=$AUDIT_NEEDED)"
         case "$TIER" in
           nightly) [ "$STATIC" = "success success success success" ] || exit 1 ;;
           deep) [ "$STATIC" = "skipped skipped skipped skipped" ] || exit 1 ;;
           *) exit 1 ;;
         esac
-        for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+        for result in $CORE; do [ "$result" = success ] || exit 1; done
+        check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
+        check "$CAPTURE_NEEDED" "$CAPTURE" && check "$AUDIT_NEEDED" "$AUDIT"
   report:
     name: 'JXL: Report the nightly failure'
     if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result,
