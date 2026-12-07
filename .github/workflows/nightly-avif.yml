@@ -6,6 +6,8 @@ permissions:
 jobs:
   root:
     uses: ./.github/workflows/avif-root.yml
+    with:
+      tier: nightly
   sharpyuv:
     uses: ./.github/workflows/avif-sharpyuv.yml
     with:

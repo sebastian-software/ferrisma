@@ -38,9 +38,12 @@ pull requests (at most 15 minutes per job, blocks the merge), the nightly
 (daily, at most 60 minutes per job; long oracle stages run in disjoint
 partitions, checked for completeness), and the
 [deep tier](../.github/workflows/deep.yml) (Sunday and before every release
-candidate; only what the nightly does not run: JXL's photograph-scale gates
-and macOS sanitized matrix, AVIF's complete Linux libaom compile run with the
-independent C oracles, fault sweeps and ABI layouts, the M1 fuzz campaign).
+candidate; only what the nightly does not run: JXL's photograph-scale and
+runner gates on Linux plus NEON photograph gates on Linux ARM64 and macOS,
+with the full macOS scalar/sanitized/audit matrices opt-in via `macos_full`,
+AVIF's complete Linux libaom compile run with the independent C oracles, fault
+sweeps and ABI layouts plus extra macOS root feature variants, and the M1 fuzz
+campaign).
 The nightly and the deep
 tier block a release, not a merge; a scheduled run opens or updates one issue
 per failed job (`Nightly: <job> failed`, `Deep: <job> failed`).

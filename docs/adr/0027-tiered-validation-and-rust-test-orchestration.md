@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-11-13
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** The cadence requirement in [0026](0026-codecs-in-one-repository-and-workspace.md), decision 7; the ordinary PR C++ oracle and every-change local macOS requirements in JXL's imported ADR-0002 and PR #61, as described below
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the binding platforms for the v1.0 quality gate)
 - **Related:** [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -236,3 +236,50 @@ measured, a supported host changes, or fixture and live oracle results diverge.
   tier rather than the nightly that libavif-rs ADR 0059 named; see that
   ADR's amendment of this date. The remaining AOM original-consumer and
   recovery workflows stay manual.
+- 2026-12-08 — Owner decision (lean hosted macOS diff + JXL deep Linux OOM fix,
+  issues #360–#365):
+  - **JXL deep Linux OOM and sharding:** After the 77 encoder runner-gate tests
+    (`RUNNER_GATE_TESTS`) joined `DEEP_TESTS` (PR #346), all five `ubuntu-latest`
+    deep shards failed in scheduled deep run
+    [47672832382](https://github.com/sebastian-software/ferrisma/actions/runs/47672832382)
+    with Linux runner shutdown/OOM (`exit 143` / unreadable logs; `sanitized 1/3`
+    ran 299 min before dying), while all ten `macos-latest` shards passed.
+    `compare_with_runners` (`codecs/libjxl-rs/tests/parity/encoder_public.rs`)
+    now runs one history at a time instead of buffering all histories × 8
+    runners at once; `codecs/libjxl-rs/tools/check.py` runs `RUNNER_GATE_TESTS`
+    with `--test-threads=1` (each test already runs C++ and Rust concurrently
+    with up to 8 worker threads) and non-runner deep tests with
+    `--test-threads=2`, deals `public_encoder_lossless_gate_sizes_match_original`
+    and `public_encoder_lossless_gate_2049_matches_original` in `HEAVY_TESTS`,
+    and increases Linux deep shards to 4 ordinary and 8 sanitized.
+  - **Lean hosted macOS validation across all four codec families:** Scheduled
+    GitHub-hosted macOS jobs had grown to 958 min/day in nightly run
+    [47735406749](https://github.com/sebastian-software/ferrisma/actions/runs/47735406749)
+    and ~2,280 min/week in deep run
+    [47672832382](https://github.com/sebastian-software/ferrisma/actions/runs/47672832382)
+    (~150 h/week total), mostly duplicating platform-independent scalar and C++
+    sanitized oracles that already run on Linux. By owner decision on
+    2026-12-08, hosted CI separates AArch64/NEON architecture parity
+    (`ubuntu-24.04-arm`) from the macOS OS/toolchain diff (Apple Clang/`libc++`,
+    Darwin ABI, pthreads, linking), matching ADR-0041's local-first release
+    proof on Apple Silicon:
+    - **JXL:** `ubuntu-latest` keeps 100% of the scalar, sanitized, and audit
+      matrices across nightly and deep. `ubuntu-24.04-arm` and `macos-latest`
+      each run the NEON SIMD parity tiers (`simd-nightly` daily, `simd-deep`
+      weekly); `macos-latest` keeps `static` (including x86-64 O9 cross
+      codegen). The full macOS scalar/sanitized/audit matrices (former D4)
+      remain available via `jxl-check.yml`'s `macos_full: true` input for
+      pre-RC dispatches.
+    - **JPEG:** The partitioned ARM64 release + `asan-ubsan` scalar oracles
+      move from `macos-latest` to `ubuntu-24.04-arm` (2 partitions);
+      `macos-latest` keeps `checks` and `simd` (NEON + scalar + T.83 against
+      Apple Clang).
+    - **WebP:** The ARM64 C oracle suite (`release`, `asan-ubsan`,
+      `release-simd`, `debug`) moves from `macos-latest` to `ubuntu-24.04-arm`;
+      `macos-latest` keeps `checks` (NEON + `--no-simd` Rust builds and tests).
+    - **AVIF:** Daily `avif-root.yml` (`tier: nightly`) runs the full Linux
+      matrix plus `default` development and production builds on `macos-26`;
+      the extra macOS feature variants (`mini`, `extended-pixi`,
+      `mini-extended-pixi`) move to weekly `deep` (`avif-root-deep` in
+      `nightly-family.yml`). `dav1d` NEON, `sharpyuv`, and AOM macOS goldens
+      stay daily.

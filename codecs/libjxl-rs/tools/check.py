@@ -450,7 +450,7 @@ def check_tests(env, partition, filter, target=None, keep_going=False, tier=None
         occurrences = listing()
         names = sorted(set(occurrences))
         check_named_tests(names)
-        chosen = tier_names(names, tier or "all")
+        chosen = tier_names(names, tier or "all", simd)
         selected = partition_names(chosen, index, count)
         print(f"Tier {tier or 'all'}: {len(chosen)} of {len(names)} test names; "
               f"partition {index}/{count}: {len(selected)}", flush=True)
@@ -466,7 +466,17 @@ def check_tests(env, partition, filter, target=None, keep_going=False, tier=None
         expected = (sum(occurrences.count(name) for name in scalar_selected)
                     + sum(simd_occurrences.count(name) for name in simd_selected))
         if scalar_selected:
-            attempt(*test, "--", "--nocapture", "--exact", *scalar_selected, env=env, count=True)
+            # Each runner gate runs C++ and Rust concurrently with up to 8
+            # worker threads each; running them serially prevents 16 GiB Linux
+            # runner OOM kills while keeping all cores busy (issues #360-#365).
+            runner_set = set(RUNNER_GATE_TESTS)
+            plain_scalar = [name for name in scalar_selected if name not in runner_set]
+            runner_scalar = [name for name in scalar_selected if name in runner_set]
+            if plain_scalar:
+                plain_threads = ["--test-threads=2"] if tier == "deep" else []
+                attempt(*test, "--", "--nocapture", *plain_threads, "--exact", *plain_scalar, env=env, count=True)
+            if runner_scalar:
+                attempt(*test, "--", "--nocapture", "--test-threads=1", "--exact", *runner_scalar, env=env, count=True)
         if simd_selected:
             attempt(*simd_test, *SIMD_TEST_ARGS, "--", "--nocapture", "--exact", *simd_selected, env=simd_env,
                     count=True)
@@ -579,6 +589,8 @@ HEAVY_TESTS = [
     "encoder_public::public_encoder_lossy_vardct_d05_and_settings_match_original",
     "enc_public_streaming_gate_sizes_match_the_original_target",
     "encoder_public::encoder_lossless::public_encoder_lossless_gate_4000x3000_matches_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_sizes_match_original",
+    "encoder_public::encoder_lossless::public_encoder_lossless_gate_2049_matches_original",
     "encoder_public::public_encoder_lossy_vardct_alpha_settings_match_original",
     "encoder_public::public_encoder_streaming_gate_2049x257_matches_original",
     "encoder_public::public_encoder_streaming_gate_257x2049_matches_original",
@@ -721,7 +733,7 @@ DEEP_TESTS += RUNNER_GATE_TESTS
 # The gates of the heavy families are heavier still: they are dealt out first.
 HEAVY_TESTS = [*(runner_gate_name(name) for name in HEAVY_TESTS if name in RUNNER_GATE_FAMILIES), *HEAVY_TESTS]
 # end encoder runners
-TIERS = ["nightly", "deep", "all"]
+TIERS = ["nightly", "deep", "all", "simd-nightly", "simd-deep"]
 
 
 def check_named_tests(names):
@@ -743,7 +755,7 @@ def check_named_tests(names):
         raise SystemExit(f"RUNNER_GATE_FAMILIES names family tests that do not exist: {missing}")
 
 
-def tier_names(names, tier):
+def tier_names(names, tier, simd=None):
     """The test names of `tier` among `names`, in their order."""
     if tier == "deep":
         return [name for name in names if name in DEEP_TESTS]
@@ -751,6 +763,13 @@ def tier_names(names, tier):
         return [name for name in names if name not in DEEP_TESTS]
     if tier == "all":
         return list(names)
+    if tier in ("simd-nightly", "simd-deep"):
+        if simd is None:
+            raise SystemExit(f"Tier {tier!r} requires the SIMD test name set")
+        simd_set = set(simd)
+        if tier == "simd-deep":
+            return [name for name in names if name in simd_set and name in DEEP_TESTS]
+        return [name for name in names if name in simd_set and name not in DEEP_TESTS]
     raise SystemExit(f"Unknown tier {tier!r}; expected one of {TIERS}")
 
 
@@ -822,54 +841,74 @@ def prepare_photographs():
 
 
 # The hosted shards per tier (.github/workflows/jxl-check.yml reads them with
-# --plan): (runner, oracle, tier of tests/check.py, partitions). Each job of
-# the nightly tier stays within 60 minutes on the hosted runners (ADR-0027,
-# amendment 2026-11-17), with room for runners about 1.5 times slower than
-# the median (runs 44171290082 and 44230182686: Linux sanitized shards up to
-# 55 minutes in 10 partitions, macOS ordinary up to 51 in 5); the deep tier
-# stays within the hosted job limit (run 44171310103: at most 66 minutes). The
-# macOS jobs of the nightly tier run only on the schedule or with the
-# workflow's `macos` input; the deep tier always runs them, since the macOS
-# sanitized matrix is its own (D4).
+# --plan): (runner, oracle, tier of tests/check.py, partitions).
+# ADR-0027 (amendment 2026-12-08, owner lean-macOS decision & issues #360-#365):
+# - Linux x86-64 (ubuntu-latest) carries the complete scalar + sanitized +
+#   audit matrices across nightly and deep; deep uses 4 ordinary and 8
+#   sanitized shards after the 77 runner-gate tests joined DEEP_TESTS.
+# - Linux ARM64 (ubuntu-24.04-arm) carries the hosted NEON SIMD parity suite
+#   (simd-nightly daily, simd-deep weekly) without macOS runner cost.
+# - macOS (macos-latest) runs the lean OS/ABI/NEON diff by default (simd-nightly
+#   daily, simd-deep weekly, plus static checks); the full macOS scalar,
+#   sanitized and audit matrices stay opt-in via --macos-full for pre-RC runs
+#   (alongside local Apple Silicon validation per ADR-0041).
 CI_PARITY = {
     "nightly": [
         ("ubuntu-latest", "ordinary", "nightly", 4),
         ("ubuntu-latest", "sanitized", "nightly", 12),
+        ("ubuntu-24.04-arm", "ordinary", "simd-nightly", 2),
+        ("macos-latest", "ordinary", "simd-nightly", 2),
+    ],
+    "deep": [
+        ("ubuntu-latest", "ordinary", "deep", 4),
+        ("ubuntu-latest", "sanitized", "deep", 8),
+        ("ubuntu-24.04-arm", "ordinary", "simd-deep", 1),
+        ("macos-latest", "ordinary", "simd-deep", 1),
+    ],
+}
+CI_PARITY_MACOS_FULL = {
+    "nightly": [
         ("macos-latest", "ordinary", "nightly", 6),
     ],
     "deep": [
-        ("ubuntu-latest", "ordinary", "deep", 2),
-        ("ubuntu-latest", "sanitized", "deep", 3),
-        ("macos-latest", "ordinary", "deep", 2),
+        ("macos-latest", "ordinary", "deep", 4),
         ("macos-latest", "sanitized", "all", 8),
     ],
 }
-# The audit groups per tier. The macOS decoder and public-decoder audits use
-# the sanitized oracle beside the ordinary one and take 73 and 108 minutes on
-# the hosted macOS runner (nightly run 44066960183), so they run with the
-# macOS sanitized matrix in the deep tier. Both replay request corpora that
-# the parity tests capture per graph; those captures run as jobs of their own
-# (`capture` below), which keeps the Linux audits within the nightly budget.
+# The audit groups per tier. Linux runs every audit group nightly; the macOS
+# audit groups run only with --macos-full (pre-RC / manual).
 AUDIT_GROUPS = ["decoder", "decoder-state", "public-decoder", "extra-channels", "geometry", "components", "brotli",
                 "diagnostics"]
 CI_AUDIT = {
-    "nightly": [*(("ubuntu-latest", group) for group in AUDIT_GROUPS),
-                *(("macos-latest", group) for group in AUDIT_GROUPS
-                  if group not in ("decoder", "public-decoder", "diagnostics"))],
+    "nightly": [("ubuntu-latest", group) for group in AUDIT_GROUPS],
+    "deep": [],
+}
+CI_AUDIT_MACOS_FULL = {
+    "nightly": [("macos-latest", group) for group in AUDIT_GROUPS
+                if group not in ("decoder", "public-decoder", "diagnostics")],
     "deep": [("macos-latest", "decoder"), ("macos-latest", "public-decoder")],
 }
 
 
-def ci_plan(tier, macos):
+def ci_plan(tier, macos, macos_full=False):
     """The parity and audit matrices of one hosted tier."""
     if tier not in CI_PARITY:
         raise SystemExit(f"Unknown hosted tier {tier!r}; expected one of {sorted(CI_PARITY)}")
-    keep = (lambda runner: True) if macos or tier == "deep" else (lambda runner: runner != "macos-latest")
+    include_macos = macos or macos_full or tier == "deep"
+    parity_rows = [row for row in CI_PARITY[tier] if row[0] != "macos-latest"]
+    if include_macos:
+        if macos_full:
+            parity_rows += CI_PARITY_MACOS_FULL[tier]
+        else:
+            parity_rows += [row for row in CI_PARITY[tier] if row[0] == "macos-latest"]
     parity = [{"os": runner, "oracle": oracle, "tier": selection, "shard": shard, "shards": count,
                "group": f"{runner}-{oracle}"}
-              for runner, oracle, selection, count in CI_PARITY[tier] if keep(runner)
+              for runner, oracle, selection, count in parity_rows
               for shard in range(1, count + 1)]
-    audit = [{"os": runner, "group": group} for runner, group in CI_AUDIT[tier] if keep(runner)]
+    audit_rows = list(CI_AUDIT[tier])
+    if include_macos and macos_full:
+        audit_rows += CI_AUDIT_MACOS_FULL[tier]
+    audit = [{"os": runner, "group": group} for runner, group in audit_rows]
     # The decoder and public-decoder audits' request corpora, captured per
     # graph in jobs of their own (jxl-check.yml, capture).
     runners = sorted({job["os"] for job in audit if job["group"] in ("decoder", "public-decoder")})
@@ -877,7 +916,7 @@ def ci_plan(tier, macos):
     return {"parity": parity, "audit": audit, "capture": capture}
 
 
-def verify_records(directory, tier, macos):
+def verify_records(directory, tier, macos, macos_full=False):
     """The selection records of one hosted run: each planned group has every
     partition, all of them saw the same tier, and together they ran it."""
     records = {}
@@ -889,7 +928,7 @@ def verify_records(directory, tier, macos):
         records[key] = record
     problems = []
     groups = {}
-    for job in ci_plan(tier, macos)["parity"]:
+    for job in ci_plan(tier, macos, macos_full=macos_full)["parity"]:
         groups.setdefault(job["group"], (job["tier"], job["shards"]))
     for group, (selection, count) in groups.items():
         parts = [records.pop((group, index, count), None) for index in range(1, count + 1)]
@@ -957,15 +996,19 @@ def main():
                         help="print the hosted matrices of this tier as GitHub outputs and exit")
     parser.add_argument("--macos", choices=["true", "false"], default="false",
                         help="with --plan or --verify-records: include the macOS jobs of the nightly tier")
+    parser.add_argument("--macos-full", choices=["true", "false"], default="false",
+                        help="with --plan or --verify-records: run the full macOS scalar/sanitized/audit matrix "
+                             "instead of the lean NEON/ABI diff (for pre-RC runs)")
     parser.add_argument("--verify-records", metavar="DIR",
                         help="with --plan: check that the selection records in DIR cover the tier, and exit")
     args = parser.parse_args()
     if args.plan is not None:
         macos = args.macos == "true"
+        macos_full = args.macos_full == "true"
         if args.verify_records is not None:
-            verify_records(args.verify_records, args.plan, macos)
+            verify_records(args.verify_records, args.plan, macos, macos_full=macos_full)
             return
-        for key, value in ci_plan(args.plan, macos).items():
+        for key, value in ci_plan(args.plan, macos, macos_full=macos_full).items():
             print(f"{key}={json.dumps(value, separators=(',', ':'))}")
         return
     if args.verify_records is not None:
@@ -996,7 +1039,7 @@ def main():
         # The SIMD variant has no sanitized twin (ADR 0004).
         env.update(build_simd_oracle(args.target))
     if args.stage in ("all", "test"):
-        if args.tier == "deep":
+        if args.tier in ("deep", "simd-deep"):
             env["JXL_ENCODER_GATE_PHOTOS"] = ":".join(prepare_photographs())
         record = None if args.record is None else (args.record, args.record_group)
         check_tests(env, args.partition, args.filter, args.target, args.no_fail_fast, args.tier, record,
