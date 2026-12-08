@@ -5,11 +5,11 @@
  */
 import { useState } from "ardo/react";
 import type { ArdoMetaFunction } from "ardo/runtime";
+import { ArdoCodeBlock } from "ardo/ui";
 import {
   MonoAction,
   MonoCaption,
   MonoClosing,
-  MonoCode,
   MonoEngraving,
   MonoPassage,
   MonoSection,
@@ -74,19 +74,6 @@ function pctSaved(bytes: number, original: number): string {
   const pct = Math.round((1 - bytes / original) * 100);
   return pct >= 0 ? `−${pct}%` : `+${Math.abs(pct)}%`;
 }
-
-const RECIPE_SNIPPET = `use ferrisma::pipeline::{Engine, InputProfilePolicy, OutputFormat, Threads};
-use ferrisma::recipe::{Crop, Focus, Layout, Quality, Recipe, Source};
-
-let recipe = Recipe::new()
-    .variant(Crop::aspect(16, 9).focus(Focus::Metadata))
-        .layout(Layout::css(480).densities([1, 2, 3]))
-        .formats([OutputFormat::Avif, OutputFormat::WebP])
-        .quality(Quality::High)
-    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
-
-let engine = Engine::new(Threads::Automatic)?;
-let outputs = engine.run(Source::path("hero.jpg"), &recipe)?;`;
 
 function RateDistortionChart() {
   const w = 720;
@@ -742,9 +729,23 @@ export default function QualityCalibrationPage() {
         </div>
 
         <MonoWide>
-          <MonoCode caption="Using calibrated quality and densities in Rust" file="recipe.rs">
-            {RECIPE_SNIPPET}
-          </MonoCode>
+          <ArdoCodeBlock
+            language="rust"
+            title="recipe.rs — Using calibrated quality and densities in Rust"
+          >
+            {`use ferrisma::pipeline::{Engine, InputProfilePolicy, OutputFormat, Threads};
+use ferrisma::recipe::{Crop, Focus, Layout, Quality, Recipe, Source};
+
+let recipe = Recipe::new()
+    .variant(Crop::aspect(16, 9).focus(Focus::Metadata))
+        .layout(Layout::css(480).densities([1, 2, 3]))
+        .formats([OutputFormat::Avif, OutputFormat::WebP])
+        .quality(Quality::High)
+    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+let engine = Engine::new(Threads::Automatic)?;
+let outputs = engine.run(Source::path("hero.jpg"), &recipe)?;`}
+          </ArdoCodeBlock>
         </MonoWide>
 
         <p className="fx-section-link">

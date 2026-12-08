@@ -21,14 +21,11 @@ its integration into the engine, and release acceptance are separate questions.
 
 The optional Rust facade and CLI run this supported SDR path:
 
-```text
-JPEG / WebP / JPEG XL / AVIF
-        ↓
-decode and interpret rendered color
-        ↓
-apply orientation → crop → resize in linear light
-        ↓
-quantize → encode AVIF, still WebP, or JPEG XL (lossy or lossless)
+```mermaid
+flowchart TD
+  In(["JPEG / WebP / JPEG XL / AVIF"]) --> Decode["Decode and interpret rendered color"]
+  Decode --> Geom["Apply orientation, crop, and resize in linear light"]
+  Geom --> Out(["Quantize and encode AVIF, still WebP, or JPEG XL (lossy or lossless)"])
 ```
 
 | Format | Current engine path | Workspace port relationship |

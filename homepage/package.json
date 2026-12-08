@@ -12,7 +12,8 @@
     "test": "node --test scripts/*.test.ts"
   },
   "dependencies": {
-    "ardo": "^6.4.1",
+    "@ferrigura/core": "^0.11.0",
+    "ardo": "^6.9.1",
     "ferramenta-family": "github:sebastian-software/ferramenta#f8f48f77283573754933d4f318fd2880b9c57aa4&path:/packages/family"
   },
   "devDependencies": {

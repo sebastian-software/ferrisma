@@ -135,7 +135,8 @@
 .fx-ledger li::marker {
   color: var(--mono-steel-3);
 }
-.fx-home .mono-code {
+.fx-home .mono-code,
+.fx-home .ardo-code-block {
   margin: 1.5rem 0;
 }
 
@@ -339,4 +340,16 @@
   .fx-cal-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---------- Mermaid diagrams rendered by Ardo + Ferrigura ---------- */
+.mono-prose > svg[id^="fm-mermaid-"] {
+  display: block;
+  height: auto;
+  margin: 24px auto 28px;
+  padding: 16px;
+  background: var(--mono-sheet);
+  border: 1px solid var(--mono-hair-2);
+  border-radius: 2px;
+  box-shadow: var(--ardo-color-codeShadow);
 }

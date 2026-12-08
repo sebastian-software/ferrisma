@@ -7,10 +7,10 @@
  * sources; the arc and the open questions are in DESIGN-NOTES.md.
  */
 import type { ArdoMetaFunction } from "ardo/runtime";
+import { ArdoCodeBlock } from "ardo/ui";
 import { FAMILY_SITE } from "ferramenta-family/registry";
 import {
   MonoAction,
-  MonoCode,
   MonoColophon,
   MonoClosing,
   MonoEngraving,
@@ -33,40 +33,6 @@ export const meta: ArdoMetaFunction = () => [
       "One image pipeline for Rust, every codec included: JPEG, WebP, JPEG XL and AVIF through one API, built by Cargo alone. Crop and resize in linear light, with codecs translated from the originals and held to their output bit for bit. Experimental.",
   },
 ];
-
-/*
- * Verbatim from examples/thumbnail.rs on main (CI compiles every example with
- * `cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features`), without its
- * argument parsing; `jpeg` holds the input file's bytes.
- */
-const RUST_EXAMPLE = `use ferrisma::pipeline::{
-    ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings, ResizeFit,
-    ResizeOptions, TransformOptions, transcode,
-};
-
-let image = transcode(
-    &jpeg,
-    ImageFormat::Jpeg,
-    &TransformOptions::new(OutputGeometry::Exact {
-        width: 1,
-        height: 1,
-    })
-    .with_output(OutputSettings::default_for(OutputFormat::WebP))
-    // Only use this assumption when it is appropriate for the input.
-    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
-    .with_geometry(OutputGeometry::Resize(
-        ResizeOptions::default()
-            .with_width(320)
-            .with_height(320)
-            .with_fit(ResizeFit::Cover)
-            .with_without_enlargement(true),
-    )),
-)?;
-std::fs::write(output, &image.bytes)?;`;
-
-/* Verbatim from docs/getting-started.md. */
-const CLI_EXAMPLE =
-  "cargo run --release --features cli -- \\\n  photo.jpg scaled.avif 1600 900 --assume-srgb --avif-quality=80 --avif-speed=8";
 
 function Opening() {
   return (
@@ -142,9 +108,38 @@ function InUse() {
         square and never enlarges the source:
       </p>
       <MonoWide>
-        <MonoCode caption="From examples/thumbnail.rs, compiled in CI" file="main.rs">
-          {RUST_EXAMPLE}
-        </MonoCode>
+        {/*
+          Verbatim from examples/thumbnail.rs on main (CI compiles every example with
+          `cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features`), without its
+          argument parsing; `jpeg` holds the input file's bytes.
+          Literal children let Ardo's Vite plugin highlight this block at build time with Ferriki.
+        */}
+        <ArdoCodeBlock language="rust" title="main.rs — From examples/thumbnail.rs, compiled in CI">
+          {`use ferrisma::pipeline::{
+    ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings, ResizeFit,
+    ResizeOptions, TransformOptions, transcode,
+};
+
+let image = transcode(
+    &jpeg,
+    ImageFormat::Jpeg,
+    &TransformOptions::new(OutputGeometry::Exact {
+        width: 1,
+        height: 1,
+    })
+    .with_output(OutputSettings::default_for(OutputFormat::WebP))
+    // Only use this assumption when it is appropriate for the input.
+    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+    .with_geometry(OutputGeometry::Resize(
+        ResizeOptions::default()
+            .with_width(320)
+            .with_height(320)
+            .with_fit(ResizeFit::Cover)
+            .with_without_enlargement(true),
+    )),
+)?;
+std::fs::write(output, &image.bytes)?;`}
+        </ArdoCodeBlock>
       </MonoWide>
       <MonoPassage
         note={{
@@ -157,9 +152,14 @@ function InUse() {
         <p>The same pipeline from the command line, here writing AVIF:</p>
       </MonoPassage>
       <MonoWide>
-        <MonoCode caption="From docs/getting-started.md, in a clone of the repository" file="Terminal">
-          {CLI_EXAMPLE}
-        </MonoCode>
+        {/* Verbatim from docs/getting-started.md. */}
+        <ArdoCodeBlock
+          language="sh"
+          title="Terminal — From docs/getting-started.md, in a clone of the repository"
+        >
+          {`cargo run --release --features cli -- \\
+  photo.jpg scaled.avif 1600 900 --assume-srgb --avif-quality=80 --avif-speed=8`}
+        </ArdoCodeBlock>
       </MonoWide>
       <p>
         Behind both, every picture takes the same route: decoded, moved into linear light,

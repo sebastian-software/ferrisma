@@ -8,27 +8,39 @@ There is no single "best" raster image format. Every format makes bets along thr
 
 Modern image formats did not appear out of thin air. They evolved in three distinct waves: the 1980s–1990s web foundations (**GIF**, **PNG**, **JPEG**), the 2010s video-keyframe adaptations (**WebP**, **AVIF**), and a dedicated still-image successor (**JPEG XL**). Understanding the shared machinery underneath them makes their trade-offs intuitive instead of a list of spec sheet trivia.
 
+```mermaid
+flowchart LR
+  subgraph W1["1980s–1990s · Web foundations"]
+    GIF["GIF (1987)\nPalette + LZW"]
+    PNG["PNG (1996)\nRow filters + DEFLATE"]
+    JPEG["JPEG (1992)\n8×8 DCT + Huffman"]
+  end
+  subgraph W2["2010s · Video-keyframe codecs"]
+    WebP["WebP (2010)\nVP8 lossy + VP8L lossless"]
+    AVIF["AVIF (2019)\nAV1 intra + ISOBMFF"]
+  end
+  subgraph W3["2020s · Still-image successor"]
+    JXL["JPEG XL (2022)\nVarDCT + Modular + rANS"]
+  end
+  GIF -.-> PNG
+  PNG -.-> WebP
+  JPEG --> WebP
+  JPEG --> AVIF
+  JPEG --> JXL
+  WebP --> AVIF
+```
+
 ## The shared pipeline inside almost every lossy format
 
 Despite thirty years of evolution, almost every lossy image codec follows the same four-stage pipeline:
 
-```text
-RGB pixels
-   │
-   ▼
-1. Color transform (+ optional chroma subsampling)
-   │   Separate brightness from color; optionally drop color resolution.
-   ▼
-2. Prediction & spatial-to-frequency transform
-   │   Predict pixels from neighbors and turn pixel blocks into frequencies.
-   ▼
-3. Quantization  ◄── loss happens here
-   │   Round coefficients to coarser steps; fine detail turns into zeros.
-   ▼
-4. Entropy coding
-   │   Pack the surviving numbers and zero-runs losslessly into bits.
-   ▼
-Compressed bitstream
+```mermaid
+flowchart TD
+  RGB(["RGB pixels"]) --> Color["1. Color transform (+ optional chroma subsampling)\nSeparate brightness from color; optionally drop color resolution"]
+  Color --> Transform["2. Prediction and spatial-to-frequency transform\nPredict pixels from neighbors and turn blocks into frequencies"]
+  Transform --> Quant["3. Quantization — loss happens here\nRound coefficients to coarser steps; fine detail turns into zeros"]
+  Quant --> Entropy["4. Entropy coding\nPack the surviving numbers and zero-runs losslessly into bits"]
+  Entropy --> Out(["Compressed bitstream"])
 ```
 
 Each generation of formats improved one or more of these four stages.
