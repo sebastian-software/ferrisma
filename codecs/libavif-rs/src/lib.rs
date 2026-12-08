@@ -10,7 +10,17 @@
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Generated identifiers and temporaries intentionally match the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(dead_code, unused_assignments, unused_mut)]
+#![allow(
+    dead_code,
+    unused_assignments,
+    unused_mut,
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    clashing_extern_declarations,
+    clippy::all
+)]
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
@@ -29,3 +39,5 @@ include!("modules.rs");
 // GNU Linux compiles the generated profile of its identical original C build.
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 include!("linux_profiles.rs");
+
+pub mod safe;

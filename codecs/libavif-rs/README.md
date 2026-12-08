@@ -110,6 +110,30 @@ the pinned engine builds from `tools/prepare_optional_deps.py`.
 Use the original headers in `upstream/libavif/include`. Exported Rust functions
 retain the original unsafe pointer and callback contracts.
 
+## Safe Rust API (`avif::safe`)
+
+In addition to the C-compatible modules, `ferrisma-libavif` exports an idiomatic
+safe wrapper module at `avif::safe` (`src/safe.rs`) without altering any C ABI
+symbols or layouts:
+
+- **RAII ownership**: `Image` (`avifImage`), `ImageRef<'_>`, `RgbImage<'_>`
+  (owned libavif pixel buffer or validated borrowed `&[u8]` / `&mut [u8]` /
+  `&[u16]` / `&mut [u16]` view), `RwData` (`avifRWData`), `Decoder<'io>`
+  (`avifDecoder`), and single-use `Encoder` (`avifEncoder`).
+- **Typed errors with diagnostics**: `Error` (`#[non_exhaustive]`) carries a
+  typed `ErrorCode`, raw `avifResult`, and any diagnostic string recorded in
+  `avifDecoder.diag` or `avifEncoder.diag`.
+- **Safe callback ownership**: custom `avifIO` readers implement `IoSource`
+  (or wrap any `std::io::Read + std::io::Seek` with `SeekReader`), owned by
+  `Decoder<'io>` across its lifetime with a panic-safe FFI trampoline and clean
+  drop ordering.
+- **Full still and sequence workflows**: 8/10/12-bit YUV and RGB/RGBA
+  conversions, CICP color properties, ICC/EXIF/XMP metadata, quality/speed/thread
+  controls, and incremental/reset decoding.
+
+Run `cargo test -p ferrisma-libavif --test safe_api` to exercise the safe API
+integration suite.
+
 ## Optional features
 
 | Cargo feature | Original configuration |
