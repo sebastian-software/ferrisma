@@ -62,11 +62,18 @@ pub enum Discarded {
     ///
     /// [`ProcessingReport::output_depth`]: crate::pipeline::ProcessingReport::output_depth
     PrecisionReduced,
+    /// HDR dynamic range (BT.2100 PQ or HLG) was tone-mapped into SDR
+    /// linear-light sRGB under [`HdrPolicy::ToneMapToSdr`] (ADR-0042,
+    /// ADR-0047). Reported only when HDR tone mapping actually ran on an HDR
+    /// input; never reported on SDR inputs.
+    ///
+    /// [`HdrPolicy::ToneMapToSdr`]: crate::pipeline::HdrPolicy::ToneMapToSdr
+    HdrDynamicRange,
 }
 
 impl Discarded {
     /// Every class in report order.
-    const ORDER: [Self; 11] = [
+    const ORDER: [Self; 12] = [
         Self::GainMap,
         Self::Exif,
         Self::Xmp,
@@ -78,6 +85,7 @@ impl Discarded {
         Self::HiddenColor,
         Self::Unpremultiplied,
         Self::PrecisionReduced,
+        Self::HdrDynamicRange,
     ];
 
     fn bit(self) -> u16 {

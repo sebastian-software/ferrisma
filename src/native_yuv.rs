@@ -692,6 +692,8 @@ pub(crate) fn execute_native_yuv(
         native_yuv_policy: options.native_yuv_policy(),
         execution_path,
         avoided_rgb_materialization_bytes,
+        hdr_policy: options.hdr_policy(),
+        hdr_tone_mapping: None,
         discarded,
         timings: StageTimings {
             open,

@@ -36,11 +36,11 @@ use crate::output_depth::{EIGHT, OutputBuffer, OutputRow};
 use crate::pipeline::admitted_output_depths;
 use crate::pipeline::{
     AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, Discarded, DiscardedSet, EncodeRequest,
-    EncoderBackend, ExplicitSrgb, ImageFormat, InputProfilePolicy, KernelLevel, KernelLevelReason,
-    OutputFormat, OutputGeometry, OutputSettings, ProcessingError, ProcessingErrorKind,
-    ProcessingReport, RefusalReason, ResizeOptions, Sink as PipelineSink, SourceAccess,
-    StageTimings, Threads, TransformOptions, WorkingPrecision, attribute_stage_timings,
-    contain_panic, decoder_backend, open_source, public_rect,
+    EncoderBackend, ExplicitSrgb, HdrPolicy, HdrToneMappingReport, ImageFormat, InputProfilePolicy,
+    KernelLevel, KernelLevelReason, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
+    ProcessingErrorKind, ProcessingReport, RefusalReason, ResizeOptions, Sink as PipelineSink,
+    SourceAccess, StageTimings, Threads, TransformOptions, WorkingPrecision,
+    attribute_stage_timings, contain_panic, decoder_backend, open_source, public_rect,
 };
 use crate::quality_execute::execute_quality;
 #[cfg(feature = "webp-write")]
@@ -186,6 +186,7 @@ fn run_recipe_inner(
         input_format,
         recipe.limits.max_input_pixels(),
         recipe.avif_decoder,
+        matches!(recipe.hdr_policy, HdrPolicy::ToneMapToSdr(_)),
     )?;
     control.check()?;
     let stored_size = raw_source.info().size;
@@ -216,7 +217,7 @@ fn run_recipe_inner(
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
     source.set_decode_threads(decode_threads);
 
-    let base_discarded = source.discarded();
+    let mut base_discarded = source.discarded();
     let hidden_color = Arc::new(AtomicBool::new(false));
     let source: Box<dyn DecodeSource + '_> = if matches!(
         source.info().layout,
@@ -249,6 +250,26 @@ fn run_recipe_inner(
 
     let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let mut color_signal = ColorSignal::Cicp;
+    let mut hdr_tone_mapping = None;
+    let hdr_match = if let HdrPolicy::ToneMapToSdr(hdr_opts) = recipe.hdr_policy
+        && source.info().rendered_icc.is_none()
+        && let Some(cicp) = source.info().rendered_cicp
+    {
+        crate::hdr::classify_hdr_cicp(cicp)
+            .map(|(primaries, transfer)| (primaries, transfer, hdr_opts))
+    } else {
+        None
+    };
+    let source: Box<dyn DecodeSource + '_> =
+        if let Some((primaries, transfer, hdr_opts)) = hdr_match {
+            let (wrapped, hdr_report) =
+                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
+            hdr_tone_mapping = Some(hdr_report);
+            base_discarded.insert(Discarded::HdrDynamicRange);
+            Box::new(wrapped)
+        } else {
+            source
+        };
     let typed = source.info().rendered_icc.is_none()
         && source
             .info()
@@ -421,6 +442,7 @@ fn run_recipe_inner(
             &budget,
             &control,
             color_signal,
+            hdr_tone_mapping,
             dec_backend,
             decoder_internal_memory,
             base_discarded,
@@ -474,6 +496,7 @@ fn run_recipe_inner(
             &budget,
             &control,
             color_signal,
+            hdr_tone_mapping,
             dec_backend,
             decoder_internal_memory,
             base_discarded,
@@ -1169,6 +1192,7 @@ fn encode_from_shared(
     budget: &MemoryBudget,
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
+    hdr_tone_mapping: Option<HdrToneMappingReport>,
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
@@ -1366,6 +1390,8 @@ fn encode_from_shared(
         native_yuv_policy: crate::pipeline::NativeYuvPolicy::Disabled,
         execution_path: crate::pipeline::ExecutionPath::LinearRgb,
         avoided_rgb_materialization_bytes: 0,
+        hdr_policy: recipe.hdr_policy,
+        hdr_tone_mapping,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -1505,6 +1531,7 @@ fn execute_cached_targets(
     budget: &MemoryBudget,
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
+    hdr_tone_mapping: Option<HdrToneMappingReport>,
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
@@ -1549,6 +1576,7 @@ fn execute_cached_targets(
                         budget,
                         control,
                         color_signal,
+                        hdr_tone_mapping,
                         dec_backend,
                         decoder_internal_memory,
                         base_discarded,
@@ -1614,6 +1642,7 @@ fn execute_cached_targets(
                                     budget,
                                     control,
                                     color_signal,
+                                    hdr_tone_mapping,
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
@@ -1645,6 +1674,7 @@ fn execute_cached_targets(
                                     budget,
                                     control,
                                     color_signal,
+                                    hdr_tone_mapping,
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
@@ -1871,6 +1901,7 @@ fn execute_cached_targets(
                                     budget,
                                     control,
                                     color_signal,
+                                    hdr_tone_mapping,
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
@@ -1914,6 +1945,7 @@ fn execute_cached_targets(
                                     budget,
                                     control,
                                     color_signal,
+                                    hdr_tone_mapping,
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
@@ -1997,6 +2029,7 @@ fn execute_single_target(
     budget: &MemoryBudget,
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
+    hdr_tone_mapping: Option<HdrToneMappingReport>,
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
@@ -2214,6 +2247,8 @@ fn execute_single_target(
         native_yuv_policy: crate::pipeline::NativeYuvPolicy::Disabled,
         execution_path: crate::pipeline::ExecutionPath::LinearRgb,
         avoided_rgb_materialization_bytes: 0,
+        hdr_policy: recipe.hdr_policy,
+        hdr_tone_mapping,
         discarded,
         timings: StageTimings {
             open: open_duration,

@@ -106,11 +106,17 @@ pub(crate) fn p3_to_srgb_matrix() -> [[f64; 3]; 3] {
     folded
 }
 
+/// Convert CIE XYZ (D65) to linear-light sRGB using the W3C CSS Color 4
+/// rational reference matrix.
+pub(crate) fn xyz_d65_to_srgb_linear(xyz: [f64; 3]) -> [f64; 3] {
+    transform(XYZ_D65_TO_SRGB, xyz)
+}
+
 /// Convert linear-light Display P3 to linear-light sRGB using the exact
 /// two-step reference path (`P3_TO_XYZ_D65`, then `XYZ_D65_TO_SRGB`).
 pub(crate) fn display_p3_linear_to_srgb_linear(linear_p3: [f64; 3]) -> [f64; 3] {
     let xyz = transform(P3_TO_XYZ_D65, linear_p3);
-    transform(XYZ_D65_TO_SRGB, xyz)
+    xyz_d65_to_srgb_linear(xyz)
 }
 
 /// Decode a *trusted* SDR color signal into unclipped, linear-light sRGB.
