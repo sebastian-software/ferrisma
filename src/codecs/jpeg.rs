@@ -6,6 +6,7 @@ use crate::color::AlphaMode;
 use crate::discarded::{Discarded, DiscardedSet};
 use jpeg::decode::{
     ColorSpace, Decoder, DecoderOptions, OutputOptions, PixelFormat, Scale, Scanlines, StartError,
+    StreamError,
 };
 
 use crate::decoder::{
@@ -21,6 +22,9 @@ use crate::orientation::Orientation;
 // not read the entropy-coded scans and therefore does not apply the budget.
 const MAX_JPEG_SCANS: NonZeroU32 = NonZeroU32::new(100).unwrap();
 
+// Bounded internal strip working memory for parallel JPEG decode (16 MiB).
+const MAX_PARALLEL_CODEC_BYTES: usize = 16 * 1024 * 1024;
+
 pub(crate) struct JpegSource<'a> {
     bytes: &'a [u8],
     info: DecoderInfo,
@@ -29,6 +33,8 @@ pub(crate) struct JpegSource<'a> {
     output: OutputOptions,
     stored_height: u32,
     progressive: bool,
+    decode_threads: usize,
+    downstream_headroom: usize,
 }
 /// RGB for color JPEG; the component itself for grayscale JPEG, which the
 /// pipeline expands to RGB with every other gray input (ADR-0043 D2).
@@ -123,6 +129,8 @@ impl<'a> JpegSource<'a> {
             output,
             stored_height: size.height,
             progressive: decoder.header().progressive,
+            decode_threads: 1,
+            downstream_headroom: 0,
             info: DecoderInfo {
                 depth: 8,
                 size,
@@ -242,6 +250,57 @@ fn scanlines_width(row_bytes: usize, channels: usize) -> Result<u32, Error> {
     u32::try_from(row_bytes / channels).map_err(|_| Error::GeometryOverflow)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn deliver_region_rows(
+    scanlines: &mut Scanlines<'_>,
+    region: Rect,
+    x_bytes: usize,
+    output_row_bytes: usize,
+    row_bytes: usize,
+    decode_threads: usize,
+    extra_headroom: usize,
+    row_buf: &mut [u8],
+    sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+) -> Result<u64, Error> {
+    let mut rows = 0_u64;
+    if decode_threads > 1 && extra_headroom >= row_bytes.saturating_mul(16) {
+        scanlines.set_threads(decode_threads);
+        scanlines.set_parallel_memory_limit(Some(extra_headroom.min(MAX_PARALLEL_CODEC_BYTES)));
+        let delivered = scanlines
+            .for_each_row(region.height, |y, decoded_row| {
+                sink(
+                    y,
+                    DecodedRow::U8(&decoded_row[x_bytes..x_bytes + output_row_bytes]),
+                )?;
+                rows += 1;
+                Ok(())
+            })
+            .map_err(|error| match error {
+                StreamError::Decode(_) => Error::DecodeFailed,
+                StreamError::Sink(err) => err,
+            })?;
+        if delivered != region.height {
+            return Err(Error::DecodeFailed);
+        }
+    } else {
+        for y in region.y..region.bottom() {
+            if scanlines
+                .read_rows(row_buf)
+                .map_err(|_| Error::DecodeFailed)?
+                != 1
+            {
+                return Err(Error::DecodeFailed);
+            }
+            sink(
+                y,
+                DecodedRow::U8(&row_buf[x_bytes..x_bytes + output_row_bytes]),
+            )?;
+            rows += 1;
+        }
+    }
+    Ok(rows)
+}
+
 impl DecodeSource for JpegSource<'_> {
     fn info(&self) -> &DecoderInfo {
         &self.info
@@ -261,6 +320,14 @@ impl DecodeSource for JpegSource<'_> {
 
     fn streams_rows(&self) -> bool {
         true
+    }
+
+    fn set_decode_threads(&mut self, threads: usize) {
+        self.decode_threads = threads.max(1);
+    }
+
+    fn set_downstream_headroom(&mut self, bytes: usize) {
+        self.downstream_headroom = bytes;
     }
 
     fn read_region(
@@ -318,21 +385,18 @@ impl DecodeSource for JpegSource<'_> {
         {
             return Err(Error::UnsupportedCodecLayout);
         }
-        let mut rows = 0_u64;
-        for y in region.y..region.bottom() {
-            if scanlines
-                .read_rows(row.as_mut_slice())
-                .map_err(|_| Error::DecodeFailed)?
-                != 1
-            {
-                return Err(Error::DecodeFailed);
-            }
-            sink(
-                y,
-                DecodedRow::U8(&row.as_slice()[x_bytes..x_bytes + output_row_bytes]),
-            )?;
-            rows += 1;
-        }
+        let extra_headroom = budget.available().saturating_sub(self.downstream_headroom);
+        let rows = deliver_region_rows(
+            &mut scanlines,
+            region,
+            x_bytes,
+            output_row_bytes,
+            row_bytes,
+            self.decode_threads,
+            extra_headroom,
+            row.as_mut_slice(),
+            sink,
+        )?;
         let tail_rows = finish_with_tail(scanlines, row.as_mut_slice(), self.info.size.height)?;
         let decoded_width = scanlines_width(row_bytes, channels)?;
         Ok(DecodeReport {
@@ -727,6 +791,359 @@ mod tests {
         assert_eq!(
             JpegSource::new(&with_exif(b"MM\0*garbage")).err(),
             Some(Error::DecodeFailed)
+        );
+    }
+
+    struct SynthBitWriter<'a>(&'a mut Vec<u8>, u32, u8);
+
+    impl SynthBitWriter<'_> {
+        fn bits(&mut self, val: u32, n: u8) {
+            if n == 0 {
+                return;
+            }
+            self.1 = (self.1 << n) | (val & ((1u32 << n) - 1));
+            self.2 += n;
+            while self.2 >= 8 {
+                self.2 -= 8;
+                let b = ((self.1 >> self.2) & 0xFF) as u8;
+                self.0.push(b);
+                if b == 0xFF {
+                    self.0.push(0x00);
+                }
+            }
+        }
+
+        fn flush(&mut self) {
+            if self.2 > 0 {
+                let pad = 8 - self.2;
+                self.bits((1u32 << pad) - 1, pad);
+            }
+        }
+    }
+
+    struct SynthTables {
+        dc_bits: [u8; 16],
+        dc_vals: [u8; 12],
+        ac_bits: [u8; 16],
+        ac_vals: [u8; 162],
+        dc_codes: [(u16, u8); 256],
+        ac_codes: [(u16, u8); 256],
+    }
+
+    fn synth_huffman_tables() -> SynthTables {
+        const DC_BITS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+        const DC_VALS: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        const AC_BITS: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d];
+        const AC_VALS: [u8; 162] = [
+            0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51,
+            0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1,
+            0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18,
+            0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+            0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57,
+            0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+            0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92,
+            0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+            0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
+            0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8,
+            0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2,
+            0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
+        ];
+        fn build_codes(bits: &[u8; 16], vals: &[u8]) -> [(u16, u8); 256] {
+            let mut codes = [(0u16, 0u8); 256];
+            let mut code = 0u32;
+            let mut idx = 0usize;
+            for (l, &cnt) in bits.iter().enumerate() {
+                for _ in 0..cnt {
+                    codes[usize::from(vals[idx])] =
+                        (u16::try_from(code).unwrap(), u8::try_from(l + 1).unwrap());
+                    code += 1;
+                    idx += 1;
+                }
+                code <<= 1;
+            }
+            codes
+        }
+        SynthTables {
+            dc_bits: DC_BITS,
+            dc_vals: DC_VALS,
+            ac_bits: AC_BITS,
+            ac_vals: AC_VALS,
+            dc_codes: build_codes(&DC_BITS, &DC_VALS),
+            ac_codes: build_codes(&AC_BITS, &AC_VALS),
+        }
+    }
+
+    fn synth_cat_bits(val: i16) -> (u8, u32) {
+        if val == 0 {
+            return (0, 0);
+        }
+        let abs = val.unsigned_abs();
+        let cat = u8::try_from(16 - abs.leading_zeros()).unwrap();
+        let bits = if val > 0 {
+            u32::from(abs)
+        } else {
+            u32::from(abs ^ ((1u16 << cat) - 1))
+        };
+        (cat, bits)
+    }
+
+    fn synth_dc_val(ci: usize, bx: usize, by: usize) -> i16 {
+        i16::try_from((bx * 5 + by * 7 + ci * 13) % 37).unwrap() - 18
+    }
+
+    fn synth_ac1_val(ci: usize, bx: usize, by: usize) -> i16 {
+        i16::try_from((bx * 3 + by * 11 + ci * 5) % 15).unwrap() - 7
+    }
+
+    fn write_synth_headers(
+        out: &mut Vec<u8>,
+        tables: &SynthTables,
+        width: u16,
+        height: u16,
+        comps: &[(u8, u8, u8)],
+        restart_interval: u16,
+        progressive: bool,
+    ) {
+        out.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xDB, 0x00, 67, 0x00]);
+        out.extend_from_slice(&[8u8; 64]);
+        let dc_len = u16::try_from(19 + tables.dc_vals.len())
+            .unwrap()
+            .to_be_bytes();
+        out.extend_from_slice(&[0xFF, 0xC4, dc_len[0], dc_len[1], 0x00]);
+        out.extend_from_slice(&tables.dc_bits);
+        out.extend_from_slice(&tables.dc_vals);
+        let ac_len = u16::try_from(19 + tables.ac_vals.len())
+            .unwrap()
+            .to_be_bytes();
+        out.extend_from_slice(&[0xFF, 0xC4, ac_len[0], ac_len[1], 0x10]);
+        out.extend_from_slice(&tables.ac_bits);
+        out.extend_from_slice(&tables.ac_vals);
+
+        let sof_marker = if progressive { 0xC2 } else { 0xC0 };
+        let frame_len = u16::try_from(8 + 3 * comps.len()).unwrap().to_be_bytes();
+        out.extend_from_slice(&[0xFF, sof_marker, frame_len[0], frame_len[1], 8]);
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.push(u8::try_from(comps.len()).unwrap());
+        for &(id, h, v) in comps {
+            out.extend_from_slice(&[id, (h << 4) | v, 0]);
+        }
+        if !progressive && restart_interval > 0 {
+            out.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04]);
+            out.extend_from_slice(&restart_interval.to_be_bytes());
+        }
+    }
+
+    /// Minimal pure-Rust Annex-K JPEG generator for large parallel decode tests
+    /// inside the engine crate (no external binary or large binary fixtures).
+    fn synth_large_jpeg(
+        width: u16,
+        height: u16,
+        comps: &[(u8, u8, u8)],
+        restart_interval: u16,
+        progressive: bool,
+    ) -> Vec<u8> {
+        let tables = synth_huffman_tables();
+        let max_h = comps.iter().map(|c| usize::from(c.1)).max().unwrap();
+        let max_v = comps.iter().map(|c| usize::from(c.2)).max().unwrap();
+        let mcu_cols = usize::from(width).div_ceil(max_h * 8);
+        let mcu_rows = usize::from(height).div_ceil(max_v * 8);
+
+        let mut out = Vec::new();
+        write_synth_headers(
+            &mut out,
+            &tables,
+            width,
+            height,
+            comps,
+            restart_interval,
+            progressive,
+        );
+
+        let scan_len = u16::try_from(6 + 2 * comps.len()).unwrap().to_be_bytes();
+        out.extend_from_slice(&[0xFF, 0xDA, scan_len[0], scan_len[1]]);
+        out.push(u8::try_from(comps.len()).unwrap());
+        for &(id, _, _) in comps {
+            out.extend_from_slice(&[id, 0x00]);
+        }
+        out.extend_from_slice(if progressive {
+            &[0x00, 0x00, 0x00]
+        } else {
+            &[0x00, 0x3F, 0x00]
+        });
+
+        let total_mcus = mcu_cols * mcu_rows;
+        let mut mcu_idx = 0usize;
+        let mut rst = 0u8;
+        let mut last_dc = [0i16; 4];
+        {
+            let mut w = SynthBitWriter(&mut out, 0, 0);
+            for my in 0..mcu_rows {
+                for mx in 0..mcu_cols {
+                    for (ci, &(_, h, v)) in comps.iter().enumerate() {
+                        for dy in 0..usize::from(v) {
+                            for dx in 0..usize::from(h) {
+                                let bx = mx * usize::from(h) + dx;
+                                let by = my * usize::from(v) + dy;
+                                let dc = synth_dc_val(ci, bx, by);
+                                let (cat, bits) = synth_cat_bits(dc - last_dc[ci]);
+                                last_dc[ci] = dc;
+                                let (c, l) = tables.dc_codes[usize::from(cat)];
+                                w.bits(u32::from(c), l);
+                                w.bits(bits, cat);
+                                if !progressive {
+                                    let ac = synth_ac1_val(ci, bx, by);
+                                    if ac != 0 {
+                                        let (acat, abits) = synth_cat_bits(ac);
+                                        let (c, l) = tables.ac_codes[usize::from(acat)];
+                                        w.bits(u32::from(c), l);
+                                        w.bits(abits, acat);
+                                    }
+                                    let (eob_c, eob_l) = tables.ac_codes[0];
+                                    w.bits(u32::from(eob_c), eob_l);
+                                }
+                            }
+                        }
+                    }
+                    mcu_idx += 1;
+                    if !progressive
+                        && restart_interval > 0
+                        && mcu_idx < total_mcus
+                        && mcu_idx.is_multiple_of(usize::from(restart_interval))
+                    {
+                        w.flush();
+                        w.0.push(0xFF);
+                        w.0.push(0xD0 + (rst & 7));
+                        rst = (rst + 1) & 7;
+                        last_dc = [0; 4];
+                    }
+                }
+            }
+            w.flush();
+        }
+        if progressive {
+            for (ci, &(id, h, v)) in comps.iter().enumerate() {
+                let wb = (usize::from(width) * usize::from(h)).div_ceil(max_h * 8);
+                let hb = (usize::from(height) * usize::from(v)).div_ceil(max_v * 8);
+                out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, id, 0x00, 0x01, 0x3F, 0x00]);
+                let mut w = SynthBitWriter(&mut out, 0, 0);
+                for by in 0..hb {
+                    for bx in 0..wb {
+                        let ac = synth_ac1_val(ci, bx, by);
+                        if ac != 0 {
+                            let (acat, abits) = synth_cat_bits(ac);
+                            let (c, l) = tables.ac_codes[usize::from(acat)];
+                            w.bits(u32::from(c), l);
+                            w.bits(abits, acat);
+                        }
+                        let (eob_c, eob_l) = tables.ac_codes[0];
+                        w.bits(u32::from(eob_c), eob_l);
+                    }
+                }
+                w.flush();
+            }
+        }
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn parallel_jpeg_source_is_bit_identical_across_modes_crops_and_budgets() {
+        use crate::decoder::{DecodeSource, DecodedRow};
+        use crate::geometry::Rect;
+        use crate::memory::MemoryBudget;
+
+        let yuv420 = &[(1, 2, 2), (2, 1, 1), (3, 1, 1)];
+        let yuv444 = &[(1, 1, 1), (2, 1, 1), (3, 1, 1)];
+        let gray = &[(1, 1, 1)];
+
+        let cases = [
+            (
+                "non-dri-420-odd",
+                synth_large_jpeg(641, 513, yuv420, 0, false),
+            ),
+            ("dri-420-row", synth_large_jpeg(641, 513, yuv420, 41, false)),
+            (
+                "dri-420-odd-mcu",
+                synth_large_jpeg(641, 513, yuv420, 17, false),
+            ),
+            (
+                "non-dri-444-odd",
+                synth_large_jpeg(643, 515, yuv444, 0, false),
+            ),
+            ("dri-gray-odd", synth_large_jpeg(647, 521, gray, 81, false)),
+            (
+                "progressive-420",
+                synth_large_jpeg(641, 513, yuv420, 0, true),
+            ),
+        ];
+
+        let read_with = |bytes: &[u8],
+                         region: Rect,
+                         threads: usize,
+                         limit: usize,
+                         headroom: usize,
+                         half: bool| {
+            let mut src = JpegSource::new(bytes).unwrap();
+            if half {
+                assert!(src.try_half_scale());
+            }
+            src.set_decode_threads(threads);
+            src.set_downstream_headroom(headroom);
+            let mut pixels = Vec::new();
+            let mut expected_y = region.y;
+            let report = src
+                .read_region(region, &MemoryBudget::new(limit), &mut |y, row| {
+                    assert_eq!(y, expected_y);
+                    expected_y += 1;
+                    let DecodedRow::U8(samples) = row else {
+                        panic!("8-bit JPEG expected")
+                    };
+                    pixels.extend_from_slice(samples);
+                    Ok(())
+                })
+                .unwrap();
+            (pixels, report)
+        };
+
+        for (label, bytes) in &cases {
+            let size = JpegSource::new(bytes).unwrap().info().size;
+            let full = Rect::new(0, 0, size.width, size.height).unwrap();
+            let crop = Rect::new(19, 23, size.width - 41, size.height - 55).unwrap();
+            for region in [full, crop] {
+                let (ref_px, ref_rep) = read_with(bytes, region, 1, 64 << 20, 0, false);
+                for threads in [0, 2, 4, 8] {
+                    let (par_px, par_rep) = read_with(bytes, region, threads, 64 << 20, 0, false);
+                    assert_eq!(par_px, ref_px, "{label} {region:?} threads={threads}");
+                    assert_eq!(par_rep.work, ref_rep.work, "{label} work report");
+                    assert_eq!(par_rep.rows, ref_rep.rows, "{label} rows");
+                }
+                // Tight budget + downstream headroom falls back cleanly without BudgetExceeded.
+                let exact_row_budget = ref_rep.peak_engine_managed_bytes;
+                let (tight_px, _) =
+                    read_with(bytes, region, 4, exact_row_budget, exact_row_budget, false);
+                assert_eq!(tight_px, ref_px, "{label} tight budget fallback");
+            }
+        }
+
+        // Half-scale parallel decode (1024x1024 -> 512x512) matches 1 thread bit-for-bit.
+        let even = synth_large_jpeg(1024, 1024, yuv420, 64, false);
+        let half_rect = Rect::new(0, 0, 512, 512).unwrap();
+        let (h1, _) = read_with(&even, half_rect, 1, 64 << 20, 0, true);
+        let (h4, _) = read_with(&even, half_rect, 4, 64 << 20, 0, true);
+        assert_eq!(h4, h1, "half-scale DRI parallel mismatch");
+
+        // Truncated tail with decode_threads > 1 still fails closed.
+        let truncated = &cases[1].1[..cases[1].1.len() * 7 / 10];
+        let mut src = JpegSource::new(truncated).unwrap();
+        src.set_decode_threads(4);
+        assert_eq!(
+            src.read_region(
+                Rect::new(0, 0, 641, 400).unwrap(),
+                &MemoryBudget::new(64 << 20),
+                &mut |_, _| Ok(())
+            ),
+            Err(Error::DecodeFailed)
         );
     }
 }

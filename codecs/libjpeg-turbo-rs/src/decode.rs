@@ -58,6 +58,7 @@ use crate::jpeglib::{
     J_COLOR_SPACE, J_DCT_METHOD, JMSG_LENGTH_MAX, JPEG_APP0, RowListMut, jpeg_decompress_struct,
     jpeg_error_mgr, jpeg_progress_methods, jpeg_progress_mgr,
 };
+use crate::parallel::{ParallelOutcome, RestartScanState, stream_rows_parallel};
 
 /// The most warnings a decoder keeps; [`Report::warning_count`] counts all.
 pub const MAX_KEPT_WARNINGS: usize = 64;
@@ -138,6 +139,33 @@ impl std::error::Error for StartError {
         match self {
             Self::Decode(error) => Some(error),
             Self::ScanLimitExceeded { .. } => None,
+        }
+    }
+}
+
+/// Why streaming rows through [`Scanlines::for_each_row`] stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamError<E> {
+    /// A libjpeg error or warning.
+    Decode(Error),
+    /// The caller's row sink returned an error.
+    Sink(E),
+}
+
+impl<E: fmt::Display> fmt::Display for StreamError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(error) => error.fmt(f),
+            Self::Sink(error) => error.fmt(f),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for StreamError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            Self::Sink(error) => Some(error),
         }
     }
 }
@@ -730,9 +758,22 @@ impl<'a> Decoder<'a> {
     fn finish_start(mut self, result: Result<bool, ErrorExit>) -> Result<Scanlines<'a>, Error> {
         self.object.check(result)?;
         let info = self.object.output_info()?;
+        let sos_offset = if !self.object.cinfo.progressive_mode
+            && !self.object.cinfo.arith_code
+            && !self.object.cinfo.inputctl().pub_.has_multiple_scans
+            && self.object.cinfo.unread_marker == 0
+        {
+            Some(self.object.cinfo.src().next_input_byte)
+        } else {
+            None
+        };
         Ok(Scanlines {
             object: self.object,
             info,
+            threads: 1,
+            parallel_memory_limit: None,
+            sos_offset,
+            restart_index: RestartScanState::Unscanned,
         })
     }
 }
@@ -741,9 +782,31 @@ impl<'a> Decoder<'a> {
 pub struct Scanlines<'a> {
     object: Object<'a>,
     info: OutputInfo,
+    threads: usize,
+    parallel_memory_limit: Option<usize>,
+    sos_offset: Option<usize>,
+    restart_index: RestartScanState,
 }
 
 impl Scanlines<'_> {
+    /// Sets the maximum number of threads used by [`Scanlines::read_rows`] and
+    /// [`Scanlines::for_each_row`]. Values below 1 clamp to 1. Output samples
+    /// are bit-identical across thread counts.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.max(1);
+    }
+
+    /// The configured maximum thread count (at least 1).
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Caps the internal working memory used by multi-threaded strip buffers.
+    /// `None` uses the decoder's default bounded ceiling.
+    pub fn set_parallel_memory_limit(&mut self, max_bytes: Option<usize>) {
+        self.parallel_memory_limit = max_bytes;
+    }
     /// The output image.
     #[must_use]
     pub fn info(&self) -> &OutputInfo {
@@ -815,30 +878,130 @@ impl Scanlines<'_> {
         let wanted = u32::try_from(buffer.len() / row_bytes)
             .unwrap_or(u32::MAX)
             .min(remaining);
-        let max_batch = wanted.min(BATCH);
-        let mut offsets = [0usize; BATCH as usize];
-        for (row, slot) in offsets[..max_batch as usize].iter_mut().enumerate() {
-            *slot = row * row_bytes;
-        }
-        let mut read = 0;
-        while read < wanted {
-            let chunk = (wanted - read).min(max_batch);
-            let start = read as usize;
-            let result = jpeg_read_scanlines(
+        let mut read = 0u32;
+
+        if self.threads > 1 && wanted > 0 {
+            let mut copy_idx = 0usize;
+            let outcome = stream_rows_parallel::<()>(
                 &mut self.object.cinfo,
-                RowListMut::Shared {
-                    storage: &mut buffer[start * row_bytes..],
-                    rows: &offsets[..chunk as usize],
+                self.threads,
+                self.parallel_memory_limit,
+                self.sos_offset,
+                &mut self.restart_index,
+                wanted,
+                &mut |_y, row| {
+                    let off = copy_idx * row_bytes;
+                    buffer[off..off + row_bytes].copy_from_slice(row);
+                    copy_idx += 1;
+                    Ok(())
                 },
-                chunk,
             );
-            let lines = self.object.check(result)?;
-            if lines == 0 {
-                break;
+            match outcome {
+                ParallelOutcome::Done(n) => read = n,
+                ParallelOutcome::Fallback => {}
+                ParallelOutcome::DecodeError(err) => {
+                    return Err(self.object.check::<()>(Err(err)).unwrap_err());
+                }
+                ParallelOutcome::SinkError(()) => unreachable!("buffer copy sink is infallible"),
             }
-            read += lines;
+        }
+
+        if read < wanted {
+            let max_batch = (wanted - read).min(BATCH);
+            let mut offsets = [0usize; BATCH as usize];
+            for (row, slot) in offsets[..max_batch as usize].iter_mut().enumerate() {
+                *slot = row * row_bytes;
+            }
+            while read < wanted {
+                let chunk = (wanted - read).min(max_batch);
+                let start = read as usize;
+                let result = jpeg_read_scanlines(
+                    &mut self.object.cinfo,
+                    RowListMut::Shared {
+                        storage: &mut buffer[start * row_bytes..],
+                        rows: &offsets[..chunk as usize],
+                    },
+                    chunk,
+                );
+                let lines = self.object.check(result)?;
+                if lines == 0 {
+                    break;
+                }
+                read += lines;
+            }
         }
         Ok(read)
+    }
+
+    /// Streams up to `count` rows in order starting from [`Scanlines::next_row`],
+    /// calling `sink(row_index, row_bytes)` for each decoded scanline, and
+    /// returns the number of rows delivered.
+    ///
+    /// When [`Scanlines::set_threads`] is greater than 1 and the image is
+    /// eligible, decoding runs in parallel across bounded strips while keeping
+    /// output samples bit-identical to single-threaded decoding.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::Decode`] for libjpeg errors or (with
+    /// [`DecoderOptions::fail_on_warning`]) warnings, and [`StreamError::Sink`]
+    /// if `sink` returns an error.
+    pub fn for_each_row<E>(
+        &mut self,
+        count: u32,
+        mut sink: impl FnMut(u32, &[u8]) -> Result<(), E>,
+    ) -> Result<u32, StreamError<E>> {
+        let remaining = self.info.height - self.object.cinfo.output_scanline;
+        let wanted = count.min(remaining);
+        if wanted == 0 {
+            return Ok(0);
+        }
+
+        let mut delivered = 0u32;
+        if self.threads > 1 {
+            match stream_rows_parallel(
+                &mut self.object.cinfo,
+                self.threads,
+                self.parallel_memory_limit,
+                self.sos_offset,
+                &mut self.restart_index,
+                wanted,
+                &mut sink,
+            ) {
+                ParallelOutcome::Done(n) => delivered = n,
+                ParallelOutcome::Fallback => {}
+                ParallelOutcome::DecodeError(err) => {
+                    return Err(StreamError::Decode(
+                        self.object.check::<()>(Err(err)).unwrap_err(),
+                    ));
+                }
+                ParallelOutcome::SinkError(err) => return Err(StreamError::Sink(err)),
+            }
+        }
+
+        if delivered < wanted {
+            let row_bytes = self.info.row_bytes();
+            let mut row = vec![0u8; row_bytes];
+            let offsets = [0usize];
+            while delivered < wanted {
+                let y = self.object.cinfo.output_scanline;
+                let result = jpeg_read_scanlines(
+                    &mut self.object.cinfo,
+                    RowListMut::Shared {
+                        storage: &mut row,
+                        rows: &offsets,
+                    },
+                    1,
+                );
+                let lines = self.object.check(result).map_err(StreamError::Decode)?;
+                if lines == 0 {
+                    break;
+                }
+                sink(y, &row).map_err(StreamError::Sink)?;
+                delivered += lines;
+            }
+        }
+        Ok(delivered)
     }
 
     /// The warnings so far.
