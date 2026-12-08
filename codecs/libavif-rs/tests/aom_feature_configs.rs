@@ -484,3 +484,56 @@ fn decode_only_rejects_aom_encode() {
         assert_eq!(auto_err.code(), ErrorCode::NoCodecAvailable);
     }
 }
+
+#[cfg(feature = "codec-aom-encode")]
+#[test]
+fn aom_vmaf_tuning_and_model_path_options_match_adr_0057() {
+    let mut image = Image::new(64, 64, 8, PixelFormat::Yuv420).unwrap();
+    image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+    image.allocate_planes(Planes::YUV).unwrap();
+    let pixels = make_pattern_u8(64, 64, false);
+    let rgb = RgbImage::from_borrowed_u8(64, 64, RgbFormat::Rgb, &pixels, 64 * 3).unwrap();
+    image.from_rgb(&rgb).unwrap();
+
+    // Under ADR 0057 (`CONFIG_TUNE_VMAF=0`), requesting any VMAF tuning mode
+    // or `vmaf-model-path` must fail with `InvalidCodecSpecificOption`.
+    for (key, value) in [
+        ("tune", "vmaf_with_preprocessing"),
+        ("tune", "vmaf_without_preprocessing"),
+        ("tune", "vmaf"),
+        ("tune", "vmaf_neg"),
+        ("vmaf-model-path", "/usr/local/share/model/vmaf_v0.6.1.json"),
+        ("vmaf-model-path", "/nonexistent/vmaf_float_v0.6.1.json"),
+    ] {
+        let mut enc = Encoder::new().unwrap();
+        enc.set_codec_choice(CodecChoice::Aom)
+            .set_max_threads(2)
+            .set_speed(SPEED_FASTEST)
+            .unwrap()
+            .set_quality(70)
+            .unwrap();
+        enc.set_codec_specific_option(key, Some(value)).unwrap();
+        let err = enc.write(&image).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidCodecSpecificOption,
+            "expected InvalidCodecSpecificOption for {key}={value}, got {err:?}"
+        );
+    }
+
+    // Supported non-VMAF tuning modes must encode cleanly under multi-threading.
+    for tune in ["psnr", "ssim", "iq", "ssimulacra2"] {
+        let mut enc = Encoder::new().unwrap();
+        enc.set_codec_choice(CodecChoice::Aom)
+            .set_max_threads(2)
+            .set_speed(SPEED_FASTEST)
+            .unwrap()
+            .set_quality(70)
+            .unwrap();
+        enc.set_codec_specific_option("tune", Some(tune)).unwrap();
+        let encoded = enc.write(&image).unwrap_or_else(|e| {
+            panic!("expected tune={tune} to encode cleanly, got {e:?}");
+        });
+        assert!(!encoded.is_empty(), "empty AVIF output for tune={tune}");
+    }
+}
