@@ -1,13 +1,13 @@
-# Release automation with Release Please (decision D10, inert draft)
+# Release automation with Release Please (decision D10)
 
-Status: **draft, inactive.** Ferrisma 0.1.0 is already on crates.io. The
-[release record](publishing.md#010-release-record) tracks the outstanding tag,
-GitHub release, and registry setup. The owner selected one shared version
-(configuration A) on 2026-11-15. The configuration and workflow remain under
-[`publishing/release-please/`](../publishing/release-please/) for rehearsal.
-Use the [activation procedure](#activation-after-the-manual-010-release) to
-prepare automation for subsequent versions. Configuration B remains an
-alternative that requires a workspace change.
+Status: **active (configuration A, shared version, activated 2026-12-08).**
+The active configuration lives at [`release-please-config.json`](../release-please-config.json),
+[`.release-please-manifest.json`](../.release-please-manifest.json) (starting
+from `0.1.0`, bootstrapped at the published `0.1.0` commit `2d88b09b`), and
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml). The
+rehearsal harness and historical drafts remain under
+[`publishing/release-please/`](../publishing/release-please/). Configuration B
+remains an alternative that requires a workspace change.
 
 Related: [publishing](publishing.md) (the crates.io chain, order, and manual
 procedure, #137), [ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)
