@@ -24,6 +24,8 @@ const sections: MonoDocsSection[] = [
       ["Getting started", "/guide/getting-started"],
       ["How Ferrisma is built", "/how-it-is-built"],
       ["How a port is made", "/how-a-port-is-made"],
+      ["Quality calibration", "/quality-calibration"],
+      ["Image formats", "/guide/formats"],
       ["Status", "/guide/status"],
       ["Quality gate", "/guide/quality-gate"],
       ["Supported inputs and outputs", "/guide/supported-matrix"],
@@ -74,7 +76,12 @@ export function Layout({ children }: { children: ReactNode }) {
 
 export const ErrorBoundary = MonoArdoErrorBoundary;
 
-const landingPages = new Set(["/", "/how-it-is-built/", "/how-a-port-is-made/"]);
+const landingPages = new Set([
+  "/",
+  "/how-it-is-built/",
+  "/how-a-port-is-made/",
+  "/quality-calibration/",
+]);
 
 export default function Root() {
   const path = useArdoPath();

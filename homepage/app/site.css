@@ -176,3 +176,167 @@
 .fx-not-found main a[href="/"] {
   color: var(--ardo-color-bg);
 }
+
+/* ---------- Quality calibration explorer & chart ---------- */
+.fx-cal-explorer {
+  margin: 2rem 0;
+}
+.fx-cal-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1.2rem 1.4rem;
+  border: 1px solid var(--mono-hair);
+  border-radius: 4px;
+  background: var(--mono-paper-2, rgba(0, 0, 0, 0.02));
+}
+.fx-cal-control-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.fx-cal-label {
+  min-width: 6.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mono-ink-3);
+}
+.fx-cal-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.fx-cal-pill {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--mono-hair);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--mono-ink);
+  font: 500 0.86rem/1.2 var(--mono-sans);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.fx-cal-pill:hover {
+  border-color: var(--mono-ink-2);
+}
+.fx-cal-pill.is-active {
+  background: var(--mono-ink);
+  border-color: var(--mono-ink);
+  color: var(--mono-paper, #fff);
+}
+.fx-cal-tier-note {
+  margin: 1.1rem 0 1.2rem;
+  font-size: 0.94rem;
+  color: var(--mono-ink-2);
+}
+.fx-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+.fx-cal-card {
+  margin: 0;
+  border: 1px solid var(--mono-hair);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--mono-paper, #fff);
+}
+.fx-cal-frame {
+  position: relative;
+  overflow: hidden;
+  background: #14171d;
+  aspect-ratio: 512 / 341;
+}
+.fx-cal-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: auto;
+  transition: transform 0.2s ease;
+}
+.fx-cal-frame.is-zoomed img {
+  transform: scale(2);
+  transform-origin: center center;
+  image-rendering: pixelated;
+}
+.fx-cal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  padding: 0.7rem 0.9rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--mono-hair-2);
+}
+.fx-cal-meta strong {
+  color: var(--mono-ink);
+}
+.fx-cal-meta small {
+  flex-basis: 100%;
+  font-size: 0.78rem;
+  color: var(--mono-ink-3);
+}
+.fx-cal-single {
+  border: 1px solid var(--mono-hair);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.fx-cal-single-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--mono-hair-2);
+  font-size: 0.9rem;
+}
+.fx-cal-single-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.6rem;
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--mono-hair-2);
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.fx-cal-chart-wrap {
+  margin: 2rem 0;
+}
+.fx-cal-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--mono-hair-2);
+  border-radius: 4px;
+  background: var(--mono-paper, #fff);
+}
+.fx-cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.4rem;
+  margin: 0.8rem 0 0.4rem;
+  font-size: 0.84rem;
+  color: var(--mono-ink-2);
+}
+.fx-cal-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.fx-cal-swatch {
+  width: 0.9rem;
+  height: 0.25rem;
+  border-radius: 1px;
+  display: inline-block;
+}
+@media (max-width: 48rem) {
+  .fx-cal-grid {
+    grid-template-columns: 1fr;
+  }
+}

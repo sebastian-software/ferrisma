@@ -14,6 +14,7 @@ const pages = [
   ["docs/status.md", "/guide/status"],
   ["docs/quality-gate.md", "/guide/quality-gate"],
   ["docs/supported-matrix.md", "/guide/supported-matrix"],
+  ["docs/formats.md", "/guide/formats"],
   ["docs/architecture.md", "/guide/architecture"],
   ["docs/design/color-management-contract.md", "/guide/color"],
   ["docs/codecs.md", "/guide/codec-development"],
