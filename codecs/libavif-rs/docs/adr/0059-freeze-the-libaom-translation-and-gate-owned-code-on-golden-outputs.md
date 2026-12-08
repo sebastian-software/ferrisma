@@ -576,6 +576,57 @@ ADR 0056 still need recording again after the Neon RTCD globals; that is a
 local recording under ADR 0055, not a scheduled job. The Neon kernel tests
 and the SIMD identity corpus on macOS also stay local.
 
+## Amendment: closing the scheduled macOS Neon and inventory gaps (2026-12-08)
+
+Issue #130. This closes the remaining items left open by the 2026-12-03
+amendment (PR #326).
+
+**Hosted schedule confirmation.** Both scheduled paths added on 2026-12-03 have
+now passed on live hosted runs:
+
+- Scheduled deep run
+  [47672832382](https://github.com/sebastian-software/ferrisma/actions/runs/47672832382)
+  (2026-12-06, at `3ba5b6c1`): `avif-deep` passed all three jobs
+  (`AVIF AOM translation: translate` 78 min,
+  `AVIF AOM translation: directional, scaling, mask, and warp oracles` 65 min,
+  `AVIF AOM translation: convolution, rounding, and optical-flow oracles` 90 min).
+  Every job exceeds the daily nightly tier's 60-minute cap, confirming the
+  deep-tier placement under engine ADR-0027.
+- Scheduled nightly run
+  [47970403870](https://github.com/sebastian-software/ferrisma/actions/runs/47970403870)
+  (2026-12-08, at `70f53430`): `AVIF: C reference (ubuntu-24.04)` (3 min 33 s),
+  `AVIF: C reference (macos-26)` (4 min 23 s), and
+  `AVIF: Rust golden (macos-26)` (3 min 40 s) all passed.
+
+**Hosted macOS Neon kernel tests.** `avif-aom-golden-c.yml`'s `rust-macos` job
+(renamed `AVIF: Rust golden and Neon kernels (macos-26)`) now runs
+`cargo test -p ferrisma-libaom --locked --profile release --test simd` and
+`cargo test -p ferrisma-libaom --locked --profile checked --test simd` after
+`tools/check_aom_golden.py` on the same `macos-26` runner. Running them in the
+same job reuses the already-built `release` `ferrisma-libaom` artifacts and
+allocates no second macOS runner (engine ADR-0027, amendment 2026-12-08).
+Measured locally on macOS ARM64 (Apple M1 Ultra, macOS 27.2.1) at `84afae60`:
+`check_aom_golden.py` passed 68 of 68 cases (all C-confirmed, RTCD `simd(neon)`);
+`--profile release --test simd` passed 164 of 164 tests (1 min 34 s from clean,
+43.35 s test time); `--profile checked --test simd` passed 164 of 164 tests
+(2 min 10 s from clean, 81.55 s test time).
+
+**Why `check_aom_simd_identity.py` is not gated on macOS.** Locally at
+`84afae60`, `tools/check_aom_simd_identity.py` reports 74 of 76 cases
+byte-identical between `simd(neon)` and `AOM_SIMD_CAPS_MASK=0`; the two
+differences (`dog-1001x777`, speed 6, 8-bit, 1 thread and all threads) come
+from the CNN/NN/Hadamard Neon kernels that intentionally match libaom's own
+NEON build rather than `_c` under engine ADR-0041 D4 (see ADR 0056's header
+note). On macOS, Neon-versus-original-Neon equivalence is verified by
+`tools/check_aom_simd_original.py` locally under ADR-0041 D7.
+
+**macOS acceptance inventories (linkage and ownership).** Re-recorded in
+[ADR 0056](0056-dispatch-hand-translated-aom-simd-through-translated-rtcd.md#amendment-macos-arm64-linkage-and-ownership-inventories-after-neon-dispatch-2026-12-08)
+for both Debug and Release at `84afae60` across all 24 standalone consumers
+(2,728 Debug / 2,726 Release original globals plus 631 RTCD pointer globals,
+777 `_neon` functions and `aom_arm_cpu_caps`, all inside `aom.*.rcgu.o`, zero
+original codec objects loaded, zero non-system dynamic dependencies).
+
 ## Open questions
 
 No issue tracks these; they are open.
@@ -592,6 +643,12 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
 
 ## Amendment log
 
+- 2026-12-08 — Issue #130: recorded the live green hosted deep (`47672832382`)
+  and nightly (`47970403870`) runs, added `release` and `checked` Neon kernel
+  tests to `rust-macos` in `avif-aom-golden-c.yml`, documented why
+  `check_aom_simd_identity.py` is not gated on macOS after ADR-0041 D4, and
+  cross-linked the re-recorded macOS ARM64 linkage and ownership inventories in
+  ADR 0056.
 - 2026-12-04 — Recorded the freeze commit, retained C configuration,
   owned-unit inventory, and reproduction boundary from ADR 0063 (#129).
 - 2026-12-03 — The safety ratchet of "Safety target" exists

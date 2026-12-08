@@ -516,6 +516,76 @@ functions; `check_aom_simd_original.py` reports `neon` 82 of 82 and `scalar`
   replaces them, together with the supplementary transcriptions in
   `tests/simd`, which keep each original test's cases and tolerances.
 
+## Amendment: macOS ARM64 linkage and ownership inventories after Neon dispatch (2026-12-08)
+
+Issue #130. "Consequences" above requires re-recording the macOS ARM64 linkage
+and ownership inventories after the Neon RTCD pointer globals and `_neon`
+symbols landed (the earlier 2026-11-04 inventory predated ADR 0056, ADR 0057
+and ADR 0063; `docs/AOM-PORT.md` was retired in `0d0ed711`, so the living
+record lives here).
+
+Measured locally on native macOS ARM64 (Apple M1 Ultra, macOS 27.2.1 `arm64`,
+Apple clang 21.0.0 `clang-2100.4.1.1`, `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`)
+at commit `84afae60` (`crates/aom/TRANSLATION.json` SHA-256
+`94a5996b10abf9373419cb2bd0d4e304c4c9f74122b80f69b34525c40b577f74`), using:
+
+```sh
+python3 tools/build_aom.py --debug --jobs 6
+python3 tools/build_aom.py --jobs 6
+python3 tools/build_aom_consumers.py --debug
+python3 tools/check_aom_linkage.py --debug
+python3 tools/build_aom_consumers.py
+python3 tools/check_aom_linkage.py
+```
+
+followed by `nm -g` inspection of all `aom.*.rcgu.o` members of
+`target/{debug,release}/libaom.a`, consumer link-map ownership verification for
+every unmangled C-ABI symbol, and `otool -L` on all 24 relinked executables.
+
+### Archive and symbol inventory
+
+| Property | macOS ARM64 Debug | macOS ARM64 Release |
+| --- | --- | --- |
+| Original portable C `config_sha256` | `1561d4595bbd9f9768e1a91e0b9d2960b67c03f76e012c9f3c74a16b41338ddf` | `c1acff879c872dcbced66f96d4fb2cbcf9be0ffb2c10415d5185765b70409259` |
+| Original `libaom.a` SHA-256 (166 C units) | `c8929c11342781f75404c6ef8c2554debd16433149f76bfdac0afcab37e9039e` | `d018646c117f1dada284c7cf24751d2ae0555868fccbc0d285126458564bbc60` |
+| Rust `target/<profile>/libaom.a` SHA-256 | `56c70039a0b8c0ed36ff4d893ddf3d7611504bfb6434b780e281b2cde49d15e3` | `575ee5d051c799be4fc78edad3b50aa6f5324089ad4d7b14148b4ca6d3527796` |
+| Original portable C globals (functions / data) | 2,728 (2,692 / 36) | 2,726 (2,690 / 36) |
+| Missing original globals | 0 | 0 |
+| Original globals outside `aom.*.rcgu.o` | 0 | 0 |
+| Extra unmangled C-ABI globals in `aom.*.rcgu.o` | 1,409 | 1,409 |
+| — RTCD pointer globals (`aom_*`/`av1_*` / `cdef_*` / `cfl_*`) | 631 (610 / 12 / 9) | 631 (610 / 12 / 9) |
+| — `_neon` function definitions | 777 | 777 |
+| — CPU detection function (`aom_arm_cpu_caps`) | 1 | 1 |
+
+The two Debug-only exports (`aom_is_pyramid_valid`, `aom_is_corner_list_valid`,
+ADR 0063) account for the difference between 2,728 Debug and 2,726 Release
+original globals. The 631 RTCD pointer globals match the 631 dispatched
+functions in `crates/aom/rtcd/arm64.pl` one for one; the 777 `_neon` functions
+include the dispatched kernels plus translated per-size and internal Neon
+helpers. Compiler-internal mangled (`_R*`) and anonymous literal (`anon.*`)
+symbols in `aom.*.rcgu.o` are excluded from the unmangled C-ABI count above.
+
+### Consumer linkage and ownership inventory
+
+All 24 original standalone consumers (`aom_cx_set_ref`, `aomdec`, `aomenc`,
+`decode_to_md5`, `decode_with_drops`, `dump_obu`,
+`lightfield_bitstream_parsing`, `lightfield_decoder`, `lightfield_encoder`,
+`lightfield_tile_list_decoder`, `lossless_encoder`,
+`low_complexity_mode_encoder`, `noise_model`, `photon_noise_table`,
+`scalable_decoder`, `scalable_encoder`, `set_maps`, `simple_decoder`,
+`simple_encoder`, `svc_encoder_rtc`, `test_aom_rc`, `test_intra_pred_speed`,
+`test_libaom`, `twopass_encoder`) were relinked against the Rust archive and
+audited via their linker maps (`-Wl,-map`) and `otool -L`:
+
+| Profile | Consumers audited | Original globals loaded per consumer | Neon/RTCD C-ABI globals loaded per consumer | Original codec objects loaded | Globals supplied outside Rust | Non-system `otool -L` dependencies |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| Debug | 24 | 2,718 (11 consumers), 2,724 (12 consumers), 2,728 (`test_libaom`) | 1,409 (631 RTCD pointers, 777 `_neon`, `aom_arm_cpu_caps`) | 0 | 0 | 0 |
+| Release | 24 | 2,726 (all 24 consumers) | 1,409 (631 RTCD pointers, 777 `_neon`, `aom_arm_cpu_caps`) | 0 | 0 | 0 |
+
+Every loaded original global and every loaded Neon/RTCD C-ABI global resolves
+strictly inside `target/<profile>/libaom.a(aom.*.rcgu.o)`, with zero native
+libaom objects or dynamic libraries in any consumer.
+
 ## Amendment log
 
 - 2026-11-15 — Owner decisions on #203 (non-contracting reference for both
@@ -527,3 +597,7 @@ functions; `check_aom_simd_original.py` reports `neon` 82 of 82 and `scalar`
   Neon, 631 RTCD functions.
 - 2026-11-20 — Owner decisions: prec_reduce out-of-range words under O1; #122 closed
   (the D4 gate replaces libaom's SIMD-against-C tests).
+- 2026-12-08 — Issue #130: re-recorded the macOS ARM64 Debug and Release
+  linkage and ownership inventories at `84afae60` after Neon RTCD dispatch
+  (2,728/2,726 original globals, 631 RTCD pointer globals, 777 `_neon`
+  functions, `aom_arm_cpu_caps`, all 24 standalone consumers audited).

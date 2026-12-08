@@ -78,15 +78,19 @@ jobs:
     defaults:
       run:
         working-directory: codecs/libavif-rs
-  # The Rust side on macOS ARM64 (ADR 0059, amendment 2026-12-03). On Linux
-  # x86-64 it runs on every pull request (`AVIF: golden` in
-  # avif-aom-simd-linux.yml); macOS shares the record (profile
-  # macos-aarch64-release), with the RTCD dispatch detected at run time.
+  # The Rust side on macOS ARM64 (ADR 0059, amendments 2026-12-03 and
+  # 2026-12-08). On Linux x86-64 these checks run on every pull request in
+  # avif-aom-simd-linux.yml; macOS shares the golden record (profile
+  # macos-aarch64-release, RTCD detected at run time) and runs the release and
+  # checked Neon kernel tests in the same job so no second macOS runner is
+  # allocated (engine ADR-0027, amendment 2026-12-08).
   rust-macos:
-    name: 'AVIF: Rust golden (macos-26)'
+    name: 'AVIF: Rust golden and Neon kernels (macos-26)'
     if: github.event_name == 'schedule' || inputs.macos
     runs-on: macos-26
     timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       with:
@@ -97,6 +101,10 @@ jobs:
         rustup show active-toolchain
     - name: Compare Rust AVIF output with the golden record
       run: python3 tools/check_aom_golden.py --output build/aom-golden-macos-aarch64-release.json
+    - name: Run Neon SIMD kernel tests (release)
+      run: cargo test -p ferrisma-libaom --locked --profile release --test simd
+    - name: Run Neon SIMD kernel tests (checked)
+      run: cargo test -p ferrisma-libaom --locked --profile checked --test simd
     - name: Preserve the observed outputs
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
