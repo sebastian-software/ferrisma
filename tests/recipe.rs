@@ -323,8 +323,14 @@ fn twelve_target_avif_and_webp_recipe_decodes_once_and_is_bit_identical() {
 
     assert_eq!(outputs.report.decoder_requests, 1);
     assert_eq!(outputs.targets.len(), 12);
+    assert_eq!(outputs.report.resize_executions, 6);
+    assert_eq!(outputs.report.shared_intermediates_materialized, 6);
+    assert_eq!(outputs.report.shared_intermediate_reuses, 6);
+    assert!(outputs.report.source_buffer_bytes > 0);
+    assert!(outputs.report.shared_intermediate_peak_bytes > 0);
 
     for target in &outputs.targets {
+        assert_eq!(target.report.engine_full_frame_intermediates, 1);
         let variant = &recipe.variants()[target.variant_index];
         let settings = variant.quality_for(target.width).resolve_settings(
             target.format,
@@ -346,4 +352,309 @@ fn twelve_target_avif_and_webp_recipe_decodes_once_and_is_bit_identical() {
             target.variant_index, target.format, target.width, target.density
         );
     }
+}
+
+#[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
+#[test]
+fn unique_geometries_and_single_target_materialize_zero_shared_intermediates() {
+    const SAMPLE_JPEG: &[u8] = include_bytes!("fixtures/sample.jpg");
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+
+    // Single target: streams directly with zero source buffer and zero shared intermediates.
+    let single_recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([OutputFormat::WebP])
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+    let single = engine
+        .run(
+            Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+            &single_recipe,
+        )
+        .unwrap();
+    assert_eq!(single.report.decoder_requests, 1);
+    assert_eq!(single.report.source_buffer_bytes, 0);
+    assert_eq!(single.report.resize_executions, 1);
+    assert_eq!(single.report.shared_intermediates_materialized, 0);
+    assert_eq!(single.report.shared_intermediate_reuses, 0);
+    assert_eq!(single.report.shared_intermediate_peak_bytes, 0);
+    assert_eq!(single.targets[0].report.engine_full_frame_intermediates, 0);
+
+    // Multi-target with unique geometries (1 format x 3 widths): buffers source once,
+    // materializes zero resized intermediates.
+    let multi_unique = Recipe::new()
+        .variant(Crop::full())
+        .widths([16, 24, 32])
+        .formats([OutputFormat::WebP])
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+    let unique = engine
+        .run(Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg), &multi_unique)
+        .unwrap();
+    assert_eq!(unique.report.decoder_requests, 1);
+    assert!(unique.report.source_buffer_bytes > 0);
+    assert_eq!(unique.report.resize_executions, 3);
+    assert_eq!(unique.report.shared_intermediates_materialized, 0);
+    assert_eq!(unique.report.shared_intermediate_reuses, 0);
+    assert_eq!(unique.report.shared_intermediate_peak_bytes, 0);
+    for target in &unique.targets {
+        assert_eq!(target.report.engine_full_frame_intermediates, 0);
+    }
+}
+
+#[cfg(all(
+    feature = "jpeg-read",
+    feature = "avif-write",
+    feature = "webp-write",
+    feature = "jpeg-xl-write"
+))]
+#[test]
+fn three_format_recipe_reuses_shared_intermediates_with_exact_budget_and_bit_identity() {
+    use ferrisma::pipeline::{
+        OutputGeometry, ResizeOptions, TransformOptions, WorkingPrecision, transcode,
+    };
+
+    const SAMPLE_JPEG: &[u8] = include_bytes!("fixtures/sample.jpg");
+
+    let recipe = Recipe::new()
+        .variant(Crop::aspect(16, 9).focus(Focus::Center))
+        .layout(Layout::css(16).densities([1, 2, 3]))
+        .formats([OutputFormat::Avif, OutputFormat::WebP, OutputFormat::JpegXl])
+        .quality(Quality::High)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_auto = Engine::new(Threads::Automatic).unwrap();
+
+    let out_1t = engine_1t
+        .run(Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg), &recipe)
+        .unwrap();
+    let out_auto = engine_auto
+        .run(Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg), &recipe)
+        .unwrap();
+
+    for out in [&out_1t, &out_auto] {
+        assert_eq!(out.report.decoder_requests, 1);
+        assert_eq!(out.targets.len(), 9);
+        assert_eq!(out.report.resize_executions, 3);
+        assert_eq!(out.report.shared_intermediates_materialized, 3);
+        assert_eq!(out.report.shared_intermediate_reuses, 6);
+        assert_eq!(
+            out.report.resize_executions + out.report.shared_intermediate_reuses,
+            9
+        );
+        let expected_source_bytes = usize::try_from(out.report.union_crop.width()).unwrap()
+            * usize::try_from(out.report.union_crop.height()).unwrap()
+            * 3;
+        assert_eq!(out.report.source_buffer_bytes, expected_source_bytes);
+        assert!(out.report.peak_managed_bytes >= out.report.shared_intermediate_peak_bytes);
+    }
+
+    // Sequential mode materializes one geometry group at a time and drops it
+    // before the next group starts, so peak shared intermediate bytes equal the
+    // single largest target's RGBA8 frame (4 B/px).
+    let largest_frame_bytes = out_1t
+        .targets
+        .iter()
+        .map(|t| usize::try_from(t.width).unwrap() * usize::try_from(t.height).unwrap() * 4)
+        .max()
+        .unwrap();
+    assert_eq!(
+        out_1t.report.shared_intermediate_peak_bytes,
+        largest_frame_bytes
+    );
+
+    // F64Reference also shares quantized intermediates across formats cleanly.
+    let f64_recipe = recipe
+        .clone()
+        .with_precision(WorkingPrecision::F64Reference);
+    let out_f64 = engine_1t
+        .run(Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg), &f64_recipe)
+        .unwrap();
+    assert_eq!(out_f64.report.resize_executions, 3);
+    assert_eq!(out_f64.report.shared_intermediates_materialized, 3);
+    assert_eq!(out_f64.report.shared_intermediate_reuses, 6);
+    assert_eq!(
+        out_f64.report.shared_intermediate_peak_bytes,
+        largest_frame_bytes
+    );
+
+    for ((t1, ta), tf64) in out_1t
+        .targets
+        .iter()
+        .zip(out_auto.targets.iter())
+        .zip(out_f64.targets.iter())
+    {
+        assert_eq!(t1.bytes, ta.bytes);
+        assert_eq!(t1.report.engine_full_frame_intermediates, 1);
+
+        let variant = &recipe.variants()[t1.variant_index];
+        let settings = variant.quality_for(t1.width).resolve_settings(
+            t1.format,
+            t1.density,
+            recipe.encoder_overrides(),
+        );
+        let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
+            ResizeOptions::default().with_width(t1.width),
+        ))
+        .with_crop(Some(t1.crop))
+        .with_output(settings.clone())
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+        let standalone = transcode(SAMPLE_JPEG, ImageFormat::Jpeg, &standalone_opts).unwrap();
+        assert_eq!(t1.bytes, standalone.bytes);
+
+        let standalone_f64 = transcode(
+            SAMPLE_JPEG,
+            ImageFormat::Jpeg,
+            &standalone_opts.with_precision(WorkingPrecision::F64Reference),
+        )
+        .unwrap();
+        assert_eq!(tf64.bytes, standalone_f64.bytes);
+    }
+}
+
+#[cfg(all(
+    feature = "jpeg-xl-read",
+    feature = "avif-write",
+    feature = "webp-write",
+    feature = "jpeg-xl-write"
+))]
+#[test]
+fn mixed_output_depths_with_alpha_share_linear_f32_intermediate_bit_identically() {
+    use ferrisma::pipeline::{OutputGeometry, ResizeOptions, TransformOptions, transcode};
+
+    // 12-bit RGBA JPEG XL fixture: resolves WebP -> 8-bit, AVIF -> 12-bit, JXL -> 12-bit.
+    const DEEP_RGBA_JXL: &[u8] = include_bytes!("fixtures/jxl-deep/d12-37x19-a1-lossless.jxl");
+
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([20, 30])
+        .formats([OutputFormat::WebP, OutputFormat::Avif, OutputFormat::JpegXl])
+        .quality(Quality::High)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_auto = Engine::new(Threads::Automatic).unwrap();
+
+    let out_1t = engine_1t
+        .run(Source::bytes(DEEP_RGBA_JXL, ImageFormat::JpegXl), &recipe)
+        .unwrap();
+    let out_auto = engine_auto
+        .run(Source::bytes(DEEP_RGBA_JXL, ImageFormat::JpegXl), &recipe)
+        .unwrap();
+
+    for out in [&out_1t, &out_auto] {
+        assert_eq!(out.report.decoder_requests, 1);
+        assert_eq!(out.targets.len(), 6);
+        assert_eq!(out.report.resize_executions, 2);
+        assert_eq!(out.report.shared_intermediates_materialized, 2);
+        assert_eq!(out.report.shared_intermediate_reuses, 4);
+    }
+
+    // Sequential mode holds one LinearF32 intermediate (16 B/px) at a time.
+    let largest_linear_bytes = out_1t
+        .targets
+        .iter()
+        .map(|t| {
+            usize::try_from(t.width).unwrap()
+                * usize::try_from(t.height).unwrap()
+                * 4
+                * std::mem::size_of::<f32>()
+        })
+        .max()
+        .unwrap();
+    assert_eq!(
+        out_1t.report.shared_intermediate_peak_bytes,
+        largest_linear_bytes
+    );
+
+    for (t1, ta) in out_1t.targets.iter().zip(out_auto.targets.iter()) {
+        assert_eq!(t1.bytes, ta.bytes);
+        let variant = &recipe.variants()[t1.variant_index];
+        let settings = variant.quality_for(t1.width).resolve_settings(
+            t1.format,
+            t1.density,
+            recipe.encoder_overrides(),
+        );
+        let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
+            ResizeOptions::default().with_width(t1.width),
+        ))
+        .with_crop(Some(t1.crop))
+        .with_output(settings)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+        let standalone = transcode(DEEP_RGBA_JXL, ImageFormat::JpegXl, &standalone_opts).unwrap();
+        assert_eq!(
+            t1.bytes, standalone.bytes,
+            "mixed-depth linear-f32 shared intermediate mismatch for format={:?} width={}",
+            t1.format, t1.width
+        );
+    }
+}
+
+#[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
+#[test]
+fn tight_budget_gracefully_falls_back_from_shared_intermediate_and_stays_bit_identical() {
+    const PARIS_JPEG: &[u8] = include_bytes!("fixtures/decoder-work/paris-420.jpg");
+
+    // Two identical-geometry 403x302 WebP targets (different qualities):
+    // - Shared intermediate path holds `SharedResizedFrame` (487 KB) + `WebpSink`
+    //   (487 KB) simultaneously (~974 KB peak).
+    // - Direct fallback holds `CachedRegion` (365 KB) + `WebpSink` (487 KB)
+    //   (~853 KB peak), so a tight budget in between cleanly degrades to direct
+    //   streaming with bit-identical output and zero leaked reservations.
+    let base_recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([403])
+        .formats([OutputFormat::WebP])
+        .quality(Quality::High)
+        .variant(Crop::full())
+        .widths([403])
+        .formats([OutputFormat::WebP])
+        .quality(Quality::Low)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let shared = engine
+        .run(Source::bytes(PARIS_JPEG, ImageFormat::Jpeg), &base_recipe)
+        .unwrap();
+    assert_eq!(shared.report.resize_executions, 1);
+    assert_eq!(shared.report.shared_intermediates_materialized, 1);
+    assert_eq!(shared.report.shared_intermediate_reuses, 1);
+    let shared_frame_bytes = usize::try_from(shared.targets[0].width).unwrap()
+        * usize::try_from(shared.targets[0].height).unwrap()
+        * 4;
+    assert_eq!(
+        shared.report.shared_intermediate_peak_bytes,
+        shared_frame_bytes
+    );
+
+    // Budget just below `shared.report.peak_managed_bytes` cannot hold both the
+    // shared intermediate and the encoder sink frame simultaneously, so it
+    // degrades cleanly to direct streaming.
+    let tight_limit = shared.report.peak_managed_bytes.saturating_sub(1);
+    let tight_recipe = base_recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(tight_limit));
+    let fallback = engine
+        .run(Source::bytes(PARIS_JPEG, ImageFormat::Jpeg), &tight_recipe)
+        .unwrap();
+    assert_eq!(fallback.report.decoder_requests, 1);
+    assert_eq!(fallback.report.shared_intermediates_materialized, 0);
+    assert_eq!(fallback.report.shared_intermediate_reuses, 0);
+    assert_eq!(fallback.report.resize_executions, 2);
+    assert!(fallback.report.peak_managed_bytes <= tight_limit);
+    for (a, b) in shared.targets.iter().zip(fallback.targets.iter()) {
+        assert_eq!(a.bytes, b.bytes);
+    }
+
+    // Budget smaller than `CachedRegion` itself refuses cleanly.
+    let impossible =
+        base_recipe
+            .with_limits(RecipeLimits::default().with_max_managed_bytes(
+                shared.report.source_buffer_bytes.saturating_sub(1).max(1),
+            ));
+    let err = engine
+        .run(Source::bytes(PARIS_JPEG, ImageFormat::Jpeg), &impossible)
+        .unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::ResourceExhausted);
 }

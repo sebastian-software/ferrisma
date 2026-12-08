@@ -581,6 +581,87 @@ pub(crate) fn execute_fast(
     }
 }
 
+/// Outcome of [`execute_fast_linear`]: either resized premultiplied linear-light
+/// `f32` RGBA rows were emitted, or the request qualifies for the 1:1 sRGB
+/// identity pass-through where no linear-light resize runs.
+pub(crate) enum LinearFastOutcome {
+    Executed(QualityReport),
+    IdentityEligible,
+}
+
+/// Run the `f32` resize pipeline up through vertical resampling, delivering
+/// premultiplied linear-light sRGB `f32` RGBA rows (4 floats per pixel) to
+/// `sink` right before output quantization.
+///
+/// Used by multi-target recipe execution when formats sharing identical
+/// `(crop, width, height, filter)` geometry require different output bit depths
+/// (e.g., 8-bit WebP alongside 10/12-bit AVIF or JPEG XL): the linear-light
+/// resized frame is computed once and each consumer format quantizes it via
+/// [`quantize_linear_row`] for bit-identical output.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_fast_linear(
+    graph: &Graph,
+    target: NodeId,
+    bound_source: NodeId,
+    source: &mut dyn DecodeSource,
+    requested: Rect,
+    budget: &MemoryBudget,
+    kernels: &Kernels,
+    sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
+) -> Result<LinearFastOutcome, Error> {
+    let info = source.info().clone();
+    match (info.layout, info.alpha) {
+        (ChannelLayout::Rgb, AlphaMode::Opaque) => run_linear::<3>(
+            graph,
+            target,
+            bound_source,
+            source,
+            requested,
+            budget,
+            kernels,
+            sink,
+        ),
+        (ChannelLayout::Rgba, AlphaMode::Straight) => run_linear::<4>(
+            graph,
+            target,
+            bound_source,
+            source,
+            requested,
+            budget,
+            kernels,
+            sink,
+        ),
+        (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
+            let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
+            prepare(graph, target, bound_source, source, requested)?;
+            Err(Error::UnsupportedAlphaMode)
+        }
+        _ => {
+            let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
+            prepare(graph, target, bound_source, source, requested)?;
+            Err(Error::UnsupportedPixelOperation)
+        }
+    }
+}
+
+/// Quantize one premultiplied linear-light `f32` RGBA row produced by
+/// [`execute_fast_linear`] into `output` at `depth` bits (8..=16), bit-identical
+/// to [`execute_fast`].
+pub(crate) fn quantize_linear_row(
+    transparent: bool,
+    acc: &[f32],
+    output: &mut OutputBuffer,
+    depth: u8,
+    kernels: &Kernels,
+) -> Result<(), Error> {
+    let tables = tables();
+    if transparent {
+        quantize_into::<4>(acc, output, depth, tables, kernels)
+    } else {
+        quantize_into::<3>(acc, output, depth, tables, kernels)
+    }
+}
+
 /// Decode one source row to linear-light (premultiplied for `C == 4`) `f32`
 /// samples, once per sample, four values per pixel (the fourth is 0 for
 /// opaque RGB).
@@ -1392,6 +1473,48 @@ fn run<const C: usize>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_linear<const C: usize>(
+    graph: &Graph,
+    target: NodeId,
+    bound_source: NodeId,
+    source: &mut dyn DecodeSource,
+    requested: Rect,
+    budget: &MemoryBudget,
+    kernels: &Kernels,
+    sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
+) -> Result<LinearFastOutcome, Error> {
+    let prepared = prepare(graph, target, bound_source, source, requested)?;
+    let info = source.info().clone();
+    let color = info.semantics().color;
+    let primaries = primaries_from_color(&color)?;
+    let conversion = source.defer_conversion();
+    let sample = conversion
+        .as_ref()
+        .map_or(info.sample, |conv| conv.input_sample());
+
+    if is_identity_eligible(&prepared, requested, primaries, conversion.as_ref()) {
+        return Ok(LinearFastOutcome::IdentityEligible);
+    }
+
+    let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
+    let plan =
+        RowPlan::from_prepared::<C>(prepared, sample, EIGHT, conversion, requested, primaries)?;
+    let (report, source_time, transform_time) =
+        run_sequential_linear::<C>(&plan, source, budget, kernels, sink)?;
+    Ok(LinearFastOutcome::Executed(QualityReport {
+        decoder: report,
+        output_rows: u64::try_from(plan.output_rows).map_err(|_| Error::GeometryOverflow)?,
+        decoder_requests: 1,
+        peak_engine_managed_bytes: budget.snapshot().peak,
+        explicit_full_frame_intermediates: 0,
+        transform_threads: 1,
+        used_kernels: true,
+        source_time,
+        transform_time,
+    }))
+}
+
 /// Convert one 1:1 sRGB source row straight to the output row representation
 /// without linearization, resampling or re-encoding. Preserves ADR-0014
 /// transparent black (zero RGB when output alpha code is 0) and float sample
@@ -1703,7 +1826,7 @@ fn vertical_ring_chunked(
 }
 
 /// One thread: linearize and filter each needed row on arrival, keep
-/// horizontal rows in a ring addressed by rank, emit output rows in order.
+/// horizontal rows in a ring addressed by rank, emit quantized output rows in order.
 fn run_sequential<const C: usize>(
     plan: &RowPlan,
     source: &mut dyn DecodeSource,
@@ -1712,6 +1835,22 @@ fn run_sequential<const C: usize>(
     mut sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<(DecodeReport, Duration, Duration), Error> {
     let tables = tables();
+    let mut output = OutputBuffer::allocate(plan.depth, plan.row_samples, budget)?;
+    run_sequential_linear::<C>(plan, source, budget, kernels, |y, acc| {
+        quantize_into::<C>(acc, &mut output, plan.depth, tables, kernels)?;
+        sink(y, output.row())
+    })
+}
+
+/// Core sequential `f32` separable resampler emitting premultiplied linear-light
+/// `f32` RGBA rows in output order.
+fn run_sequential_linear<const C: usize>(
+    plan: &RowPlan,
+    source: &mut dyn DecodeSource,
+    budget: &MemoryBudget,
+    kernels: &Kernels,
+    mut on_linear_row: impl FnMut(u32, &[f32]) -> Result<(), Error>,
+) -> Result<(DecodeReport, Duration, Duration), Error> {
     let capacity = plan.capacity;
     let row_samples = plan.row_samples;
     let mut linear = budget.allocate_typed::<f32>(plan.linear_samples)?;
@@ -1723,7 +1862,6 @@ fn run_sequential<const C: usize>(
     )?;
     let mut ring_rank = try_filled_vec(capacity, usize::MAX)?;
     let mut accumulator = budget.allocate_typed::<f32>(row_samples)?;
-    let mut output = OutputBuffer::allocate(plan.depth, row_samples, budget)?;
 
     let mut emitted = 0_usize;
     let mut needed_cursor = 0_usize;
@@ -1796,8 +1934,7 @@ fn run_sequential<const C: usize>(
                     .map_err(kernel_error)?,
                 _ => vertical_ring_chunked(kernels, ring_view, ranks, weights, acc)?,
             }
-            quantize_into::<C>(acc, &mut output, plan.depth, tables, kernels)?;
-            sink(plan.output_y(emitted)?, output.row())?;
+            on_linear_row(plan.output_y(emitted)?, acc)?;
             emitted += 1;
         }
         transform_time += row_started.elapsed();
