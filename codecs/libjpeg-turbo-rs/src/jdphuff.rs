@@ -578,6 +578,10 @@ pub fn decode_mcu_AC_first(
                     .expect("derived in start_pass");
 
                 let mut k = cinfo.Ss;
+                assert!(
+                    k >= 0 && Se >= 0 && (Se as usize) < DCTSIZE2,
+                    "Ss/Se validated in start_pass_phuff_decoder"
+                );
                 while k <= Se {
                     let Some(mut s) = HUFF_DECODE(
                         cinfo,
@@ -590,7 +594,7 @@ pub fn decode_mcu_AC_first(
                     else {
                         return Ok(false);
                     };
-                    let mut r = s >> 4;
+                    let mut r = (s >> 4) & 15;
                     s &= 15;
                     if s != 0 {
                         k += r;
@@ -607,7 +611,7 @@ pub fn decode_mcu_AC_first(
                         r = GET_BITS(get_buffer, &mut bits_left, s);
                         s = HUFF_EXTEND(r, s);
                         /* Scale and output coefficient in natural (dezigzagged) order */
-                        block[jpeg_natural_order[k as usize] as usize] =
+                        block[(jpeg_natural_order[k as usize] & 63) as usize] =
                             LEFT_SHIFT(JLONG::from(s), Al as u32) as JCOEF;
                     } else if r == 15 {
                         /* ZRL */
@@ -731,6 +735,7 @@ pub fn decode_mcu_DC_refine(
 /// Appends a correction bit to the already-nonzero coefficient `thiscoef`:
 /// the inner step that `decode_mcu_AC_refine` repeats. Not an upstream
 /// item.
+#[inline]
 #[expect(clippy::cast_possible_truncation, reason = "C's (JCOEF) casts")]
 fn correct(thiscoef: &mut JCOEF, p1: i32, m1: i32) {
     if (i32::from(*thiscoef) & p1) == 0 {
@@ -770,7 +775,6 @@ pub fn decode_mcu_AC_refine(
         let Se = cinfo.Se;
         let p1 = 1 << cinfo.Al; /* 1 in the bit position being coded */
         let m1 = (NEG_1 << cinfo.Al) as i32; /* -1 in the bit position being coded */
-        let mut newnz_pos = [0_i32; DCTSIZE2];
 
         /* Process restart marker if needed; may have to suspend */
         if cinfo.restart_interval != 0
@@ -798,23 +802,53 @@ pub fn decode_mcu_AC_refine(
 
             /* There is always only one block per MCU */
             let block = mcu_block(&mut MCU_data, 0);
-            let tbl = derived_tbls[*ac_derived_tbl]
-                .as_deref()
-                .expect("derived in start_pass");
-
-            /* If we are forced to suspend, we must undo the assignments to any newly
-             * nonzero coefficients in the block, because otherwise we'd get confused
-             * next time about which coefficients were already nonzero.
-             * But we need not undo addition of bits to already-nonzero coefficients;
-             * instead, we can test the current bit to see if we already did it.
-             */
-            let mut num_newnz: usize = 0;
 
             /* initialize coefficient loop counter to start of band */
             let mut k = cinfo.Ss;
+            assert!(
+                k >= 0 && Se < DCTSIZE2 as i32,
+                "Ss/Se validated in start_pass_phuff_decoder"
+            );
 
-            let completed = 'undoit: {
-                if EOBRUN == 0 {
+            if EOBRUN > 0 {
+                /* Already in an EOB run: no newly-nonzero coefficients can be
+                 * added, so skip allocating the suspension undo buffer. */
+                while k <= Se {
+                    let thiscoef = &mut block[(jpeg_natural_order[k as usize] & 63) as usize];
+                    if *thiscoef != 0 {
+                        if !CHECK_BIT_BUFFER(
+                            cinfo,
+                            pub_,
+                            &mut br_state,
+                            &mut get_buffer,
+                            &mut bits_left,
+                            1,
+                        )? {
+                            return Ok(false);
+                        }
+                        if GET_BITS(get_buffer, &mut bits_left, 1) != 0 {
+                            correct(thiscoef, p1, m1);
+                        }
+                    }
+                    k += 1;
+                }
+                /* Count one block completed in EOB run */
+                EOBRUN -= 1;
+            } else {
+                let tbl = derived_tbls[*ac_derived_tbl]
+                    .as_deref()
+                    .expect("derived in start_pass");
+
+                /* If we are forced to suspend, we must undo the assignments to any newly
+                 * nonzero coefficients in the block, because otherwise we'd get confused
+                 * next time about which coefficients were already nonzero.
+                 * But we need not undo addition of bits to already-nonzero coefficients;
+                 * instead, we can test the current bit to see if we already did it.
+                 */
+                let mut newnz_pos = [0_u8; DCTSIZE2];
+                let mut num_newnz: usize = 0;
+
+                let completed = 'undoit: {
                     while k <= Se {
                         let Some(mut s) = HUFF_DECODE(
                             cinfo,
@@ -827,7 +861,7 @@ pub fn decode_mcu_AC_refine(
                         else {
                             break 'undoit false;
                         };
-                        let mut r = s >> 4;
+                        let mut r = (s >> 4) & 15;
                         s &= 15;
                         if s != 0 {
                             if s != 1 {
@@ -873,7 +907,8 @@ pub fn decode_mcu_AC_refine(
                          * if the absolute value of the coefficient must be increased.
                          */
                         loop {
-                            let thiscoef = &mut block[jpeg_natural_order[k as usize] as usize];
+                            let thiscoef =
+                                &mut block[(jpeg_natural_order[k as usize] & 63) as usize];
                             if *thiscoef != 0 {
                                 if !CHECK_BIT_BUFFER(
                                     cinfo,
@@ -900,57 +935,58 @@ pub fn decode_mcu_AC_refine(
                             }
                         }
                         if s != 0 {
-                            let pos = jpeg_natural_order[k as usize];
+                            let pos = (jpeg_natural_order[k as usize] & 63) as u8;
                             /* Output newly nonzero coefficient */
-                            block[pos as usize] = s as JCOEF;
+                            block[usize::from(pos)] = s as JCOEF;
                             /* Remember its position in case we have to suspend */
-                            newnz_pos[num_newnz] = pos;
+                            newnz_pos[num_newnz & (DCTSIZE2 - 1)] = pos;
                             num_newnz += 1;
                         }
                         k += 1;
                     }
-                }
 
-                if EOBRUN > 0 {
-                    /* Scan any remaining coefficient positions after the end-of-band
-                     * (the last newly nonzero coefficient, if any).  Append a correction
-                     * bit to each already-nonzero coefficient.  A correction bit is 1
-                     * if the absolute value of the coefficient must be increased.
-                     */
-                    while k <= Se {
-                        let thiscoef = &mut block[jpeg_natural_order[k as usize] as usize];
-                        if *thiscoef != 0 {
-                            if !CHECK_BIT_BUFFER(
-                                cinfo,
-                                pub_,
-                                &mut br_state,
-                                &mut get_buffer,
-                                &mut bits_left,
-                                1,
-                            )? {
-                                break 'undoit false;
+                    if EOBRUN > 0 {
+                        /* Scan any remaining coefficient positions after the end-of-band
+                         * (the last newly nonzero coefficient, if any).  Append a correction
+                         * bit to each already-nonzero coefficient.  A correction bit is 1
+                         * if the absolute value of the coefficient must be increased.
+                         */
+                        while k <= Se {
+                            let thiscoef =
+                                &mut block[(jpeg_natural_order[k as usize] & 63) as usize];
+                            if *thiscoef != 0 {
+                                if !CHECK_BIT_BUFFER(
+                                    cinfo,
+                                    pub_,
+                                    &mut br_state,
+                                    &mut get_buffer,
+                                    &mut bits_left,
+                                    1,
+                                )? {
+                                    break 'undoit false;
+                                }
+                                if GET_BITS(get_buffer, &mut bits_left, 1) != 0 {
+                                    correct(thiscoef, p1, m1);
+                                }
                             }
-                            if GET_BITS(get_buffer, &mut bits_left, 1) != 0 {
-                                correct(thiscoef, p1, m1);
-                            }
+                            k += 1;
                         }
-                        k += 1;
+                        /* Count one block completed in EOB run */
+                        EOBRUN -= 1;
                     }
-                    /* Count one block completed in EOB run */
-                    EOBRUN -= 1;
-                }
-                true
-            };
+                    true
+                };
 
-            if !completed {
-                /* undoit: */
-                /* Re-zero any output coefficients that we made newly nonzero */
-                while num_newnz > 0 {
-                    num_newnz -= 1;
-                    block[newnz_pos[num_newnz] as usize] = 0;
-                }
+                if !completed {
+                    /* undoit: */
+                    /* Re-zero any output coefficients that we made newly nonzero */
+                    while num_newnz > 0 {
+                        num_newnz -= 1;
+                        block[usize::from(newnz_pos[num_newnz & (DCTSIZE2 - 1)]) & 63] = 0;
+                    }
 
-                return Ok(false);
+                    return Ok(false);
+                }
             }
 
             /* Completed MCU, so update state */

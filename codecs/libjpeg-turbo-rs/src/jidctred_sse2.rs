@@ -160,9 +160,6 @@ pub static jconst_idct_red_sse2: JconstIdctRedSse2 = JconstIdctRedSse2 {
 // upstream: simd/x86_64/jidctred-sse2.asm WK_NUM
 const WK_NUM: usize = 2;
 
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds the block's samples from output_col on";
-
 // upstream: simd/x86_64/jidctred-sse2.asm jsimd_idct_4x4_sse2
 /// Perform dequantization and inverse DCT on one block of coefficients,
 /// producing a reduced-size 4x4 output block.
@@ -455,14 +452,16 @@ pub fn jsimd_idct_4x4_sse2(
     xmm1 = _mm_shuffle_epi32::<0x4E>(xmm4); // xmm1 = (20 21 22 23 30 31 32 33 00 ..)
     xmm3 = _mm_shuffle_epi32::<0x93>(xmm4); // xmm3 = (30 31 32 33 00 01 02 03 10 ..)
 
-    let rdx = rdi.row_mut(0);
-    *rdx[eax..].first_chunk_mut::<4>().expect(OUTPUT) = _mm_cvtsi128_si32(xmm4).to_le_bytes();
-    let rsi = rdi.row_mut(1);
-    *rsi[eax..].first_chunk_mut::<4>().expect(OUTPUT) = _mm_cvtsi128_si32(xmm2).to_le_bytes();
-    let rdx = rdi.row_mut(2);
-    *rdx[eax..].first_chunk_mut::<4>().expect(OUTPUT) = _mm_cvtsi128_si32(xmm1).to_le_bytes();
-    let rsi = rdi.row_mut(3);
-    *rsi[eax..].first_chunk_mut::<4>().expect(OUTPUT) = _mm_cvtsi128_si32(xmm3).to_le_bytes();
+    rdi.write_rows(
+        0,
+        eax,
+        [
+            _mm_cvtsi128_si32(xmm4).to_le_bytes(),
+            _mm_cvtsi128_si32(xmm2).to_le_bytes(),
+            _mm_cvtsi128_si32(xmm1).to_le_bytes(),
+            _mm_cvtsi128_si32(xmm3).to_le_bytes(),
+        ],
+    );
 }
 
 // upstream: simd/x86_64/jidctred-sse2.asm jsimd_idct_2x2_sse2
@@ -636,14 +635,7 @@ pub fn jsimd_idct_2x2_sse2(
     let ebx = _mm_extract_epi16::<0x00>(xmm6); // ebx = (C0 D0 -- --)
     let ecx = _mm_extract_epi16::<0x01>(xmm6); // ecx = (C1 D1 -- --)
 
-    let rdx = rdi.row_mut(0);
-    rdx[eax..]
-        .first_chunk_mut::<2>()
-        .expect(OUTPUT)
-        .copy_from_slice(&ebx.to_le_bytes()[..2]);
-    let rsi = rdi.row_mut(1);
-    rsi[eax..]
-        .first_chunk_mut::<2>()
-        .expect(OUTPUT)
-        .copy_from_slice(&ecx.to_le_bytes()[..2]);
+    let b = ebx.to_le_bytes();
+    let c = ecx.to_le_bytes();
+    rdi.write_rows(0, eax, [[b[0], b[1]], [c[0], c[1]]]);
 }

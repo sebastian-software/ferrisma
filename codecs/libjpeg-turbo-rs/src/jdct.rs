@@ -101,8 +101,10 @@ pub type FLOAT_MULT_TYPE = FAST_FLOAT;
 #[expect(non_snake_case, reason = "C macro name")]
 #[inline]
 #[must_use]
-pub fn IDCT_range_limit<'a>(cinfo: &'a jpeg_decompress_struct<'_>) -> &'a [JSAMPLE] {
-    &cinfo.sample_range_limit()[CENTERJSAMPLE as usize..]
+pub fn IDCT_range_limit<'a>(cinfo: &'a jpeg_decompress_struct<'_>) -> &'a [JSAMPLE; 1024] {
+    cinfo.sample_range_limit()[CENTERJSAMPLE as usize..]
+        .first_chunk::<1024>()
+        .expect("range limit table holds RANGE_MASK + 1 samples")
 }
 
 // upstream: src/jdct.h RANGE_MASK

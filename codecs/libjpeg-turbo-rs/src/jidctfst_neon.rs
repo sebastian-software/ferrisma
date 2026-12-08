@@ -42,7 +42,7 @@
 
 use core::arch::aarch64::{
     vadd_s16, vaddq_s8, vaddq_s16, vcombine_s8, vcombine_s16, vdupq_n_u8, vget_high_s16,
-    vget_low_s16, vgetq_lane_s64, vmul_s16, vmulq_s16, vorrq_s16, vqdmulh_lane_s16,
+    vget_low_s16, vgetq_lane_s64, vgetq_lane_u64, vmul_s16, vmulq_s16, vorrq_s16, vqdmulh_lane_s16,
     vqdmulhq_lane_s16, vqshrn_n_s16, vreinterpretq_s8_u8, vreinterpretq_s16_s32,
     vreinterpretq_s32_s16, vreinterpretq_s64_s16, vreinterpretq_u8_s8, vreinterpretq_u8_u16,
     vreinterpretq_u8_u32, vreinterpretq_u16_u8, vreinterpretq_u32_u8, vreinterpretq_u64_u8,
@@ -52,7 +52,7 @@ use core::arch::aarch64::{
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::neon::{vld1_s16, vld1q_s16, vst1q_lane_u64};
+use crate::neon::{vld1_s16, vld1q_s16};
 
 /* jsimd_idct_ifast_neon() performs dequantization and a fast, not so accurate
  * inverse DCT (Discrete Cosine Transform) on one block of coefficients.  It
@@ -91,8 +91,6 @@ const COEFS: &str = "a block row holds 8 coefficients";
 /// The message of a multiplier-table load that cannot fail. Not an upstream
 /// item.
 const QUANTS: &str = "a table row holds 8 multipliers";
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds 8 samples from output_col on";
 
 // upstream: simd/arm/jidctfst-neon.c jsimd_idct_ifast_neon
 /// Performs dequantization and the fast integer inverse DCT on one block of
@@ -153,7 +151,7 @@ pub fn jsimd_idct_ifast_neon(
     let right_ac_bitmap: i64 = vgetq_lane_s64::<1>(vreinterpretq_s64_s16(bitmap));
 
     /* Load IDCT conversion constants. */
-    let consts = vld1_s16(&jsimd_idct_ifast_neon_consts);
+    let consts = vld1_s16(core::hint::black_box(&jsimd_idct_ifast_neon_consts));
 
     if left_ac_bitmap == 0 && right_ac_bitmap == 0 {
         /* All AC coefficients are zero.
@@ -539,44 +537,22 @@ pub fn jsimd_idct_ifast_neon(
     let rows_37 = vreinterpretq_u8_u16(rows_1537.1);
 
     /* Store DCT block to memory. */
-    let outptr0 = &mut output_buf.row_mut(0)[output_col as usize..];
-    vst1q_lane_u64::<0>(
-        outptr0.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_04),
-    );
-    let outptr1 = &mut output_buf.row_mut(1)[output_col as usize..];
-    vst1q_lane_u64::<0>(
-        outptr1.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_15),
-    );
-    let outptr2 = &mut output_buf.row_mut(2)[output_col as usize..];
-    vst1q_lane_u64::<0>(
-        outptr2.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_26),
-    );
-    let outptr3 = &mut output_buf.row_mut(3)[output_col as usize..];
-    vst1q_lane_u64::<0>(
-        outptr3.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_37),
-    );
-    let outptr4 = &mut output_buf.row_mut(4)[output_col as usize..];
-    vst1q_lane_u64::<1>(
-        outptr4.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_04),
-    );
-    let outptr5 = &mut output_buf.row_mut(5)[output_col as usize..];
-    vst1q_lane_u64::<1>(
-        outptr5.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_15),
-    );
-    let outptr6 = &mut output_buf.row_mut(6)[output_col as usize..];
-    vst1q_lane_u64::<1>(
-        outptr6.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_26),
-    );
-    let outptr7 = &mut output_buf.row_mut(7)[output_col as usize..];
-    vst1q_lane_u64::<1>(
-        outptr7.first_chunk_mut().expect(OUTPUT),
-        vreinterpretq_u64_u8(rows_37),
+    let rows_04 = vreinterpretq_u64_u8(rows_04);
+    let rows_15 = vreinterpretq_u64_u8(rows_15);
+    let rows_26 = vreinterpretq_u64_u8(rows_26);
+    let rows_37 = vreinterpretq_u64_u8(rows_37);
+    output_buf.write_rows(
+        0,
+        output_col as usize,
+        [
+            vgetq_lane_u64::<0>(rows_04).to_ne_bytes(),
+            vgetq_lane_u64::<0>(rows_15).to_ne_bytes(),
+            vgetq_lane_u64::<0>(rows_26).to_ne_bytes(),
+            vgetq_lane_u64::<0>(rows_37).to_ne_bytes(),
+            vgetq_lane_u64::<1>(rows_04).to_ne_bytes(),
+            vgetq_lane_u64::<1>(rows_15).to_ne_bytes(),
+            vgetq_lane_u64::<1>(rows_26).to_ne_bytes(),
+            vgetq_lane_u64::<1>(rows_37).to_ne_bytes(),
+        ],
     );
 }

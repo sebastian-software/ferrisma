@@ -58,7 +58,7 @@ use core::arch::x86_64::*;
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JCOEF, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::x86::{_mm_loadu_si128, _mm_storel_epi64};
+use crate::x86::_mm_loadu_si128;
 
 // upstream: simd/x86_64/jidctint-sse2.asm CONST_BITS
 const CONST_BITS: i32 = 13;
@@ -145,8 +145,6 @@ pub static jconst_idct_islow_sse2: JconstIdctIslowSse2 = JconstIdctIslowSse2 {
 /// The message of a block or table row that cannot fail: a row holds
 /// `DCTSIZE` elements. Not an upstream item.
 const ROW: &str = "a block row holds 8 elements";
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds 8 samples from output_col on";
 
 /// The scalar operand `dword [DWBLOCK(m, 0, rsi, SIZEOF_JCOEF)]`: two
 /// coefficients as one little-endian doubleword. Not an upstream item.
@@ -978,41 +976,18 @@ pub fn jsimd_idct_islow_sse2(
     xmm5 = _mm_shuffle_epi32::<0x4E>(xmm3);
     // xmm5 = (70 71 72 73 74 75 76 77 60 61 62 63 64 65 66 67)
 
-    // rdx = row 0, rsi = row 2
-    _mm_storel_epi64(
-        rdi.row_mut(0)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm7,
-    );
-    _mm_storel_epi64(
-        rdi.row_mut(2)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm1,
-    );
-    // rdx = row 4, rsi = row 6
-    _mm_storel_epi64(
-        rdi.row_mut(4)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm4,
-    );
-    _mm_storel_epi64(
-        rdi.row_mut(6)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm3,
-    );
-
-    // rdx = row 1, rsi = row 3
-    _mm_storel_epi64(
-        rdi.row_mut(1)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm6,
-    );
-    _mm_storel_epi64(
-        rdi.row_mut(3)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm0,
-    );
-    // rdx = row 5, rsi = row 7
-    _mm_storel_epi64(
-        rdi.row_mut(5)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm2,
-    );
-    _mm_storel_epi64(
-        rdi.row_mut(7)[eax..].first_chunk_mut::<8>().expect(OUTPUT),
-        xmm5,
+    rdi.write_rows(
+        0,
+        eax,
+        [
+            _mm_cvtsi128_si64(xmm7).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm6).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm1).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm0).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm4).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm2).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm3).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm5).to_le_bytes(),
+        ],
     );
 }

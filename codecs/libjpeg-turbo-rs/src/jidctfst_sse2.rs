@@ -66,7 +66,7 @@ use crate::jdct::IFAST_SCALE_BITS;
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::x86::{_mm_loadu_si128, _mm_storel_epi64};
+use crate::x86::_mm_loadu_si128;
 
 // upstream: simd/x86_64/jidctfst-sse2.asm CONST_BITS
 const CONST_BITS: i32 = 8; /* 14 is also OK. */
@@ -125,9 +125,6 @@ pub static jconst_idct_ifast_sse2: JconstIdctIfastSse2 = JconstIdctIfastSse2 {
 
 // upstream: simd/x86_64/jidctfst-sse2.asm WK_NUM
 const WK_NUM: usize = 2;
-
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds 8 samples from output_col on";
 
 // upstream: simd/x86_64/jidctfst-sse2.asm jsimd_idct_ifast_sse2
 /// Perform dequantization and inverse DCT on one block of coefficients.
@@ -538,21 +535,18 @@ pub fn jsimd_idct_ifast_sse2(
     xmm2 = _mm_shuffle_epi32::<0x4E>(xmm7);
     // xmm2 = (70 71 72 73 74 75 76 77 60 61 62 63 64 65 66 67)
 
-    let rdx = rdi.row_mut(0);
-    _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm1);
-    let rsi = rdi.row_mut(2);
-    _mm_storel_epi64(rsi[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm3);
-    let rdx = rdi.row_mut(4);
-    _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm4);
-    let rsi = rdi.row_mut(6);
-    _mm_storel_epi64(rsi[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm7);
-
-    let rdx = rdi.row_mut(1);
-    _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm5);
-    let rsi = rdi.row_mut(3);
-    _mm_storel_epi64(rsi[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm0);
-    let rdx = rdi.row_mut(5);
-    _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm6);
-    let rsi = rdi.row_mut(7);
-    _mm_storel_epi64(rsi[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm2);
+    rdi.write_rows(
+        0,
+        eax,
+        [
+            _mm_cvtsi128_si64(xmm1).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm5).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm3).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm0).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm4).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm6).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm7).to_le_bytes(),
+            _mm_cvtsi128_si64(xmm2).to_le_bytes(),
+        ],
+    );
 }

@@ -623,10 +623,36 @@ fn GET_BYTE(
     }
 }
 
-// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST
-/// Pre-fetches 48 bytes, because the holding register is 64-bit.
+// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST (0xFF/tail fallback)
 #[cfg(target_pointer_width = "64")]
-#[inline]
+#[cold]
+fn fill_bit_buffer_fast_slow(
+    bytes: &[JOCTET],
+    mut buffer: usize,
+    mut get_buffer: bit_buf_type,
+    mut bits_left: i32,
+    unread_marker: &mut i32,
+) -> (usize, bit_buf_type, i32) {
+    for _ in 0..6 {
+        GET_BYTE(
+            bytes,
+            &mut buffer,
+            &mut get_buffer,
+            &mut bits_left,
+            unread_marker,
+        );
+    }
+    (buffer, get_buffer, bits_left)
+}
+
+// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST
+/// Pre-fetches 48 bits, because the holding register is 64-bit.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: mirrors C's macro so the fast bits_left check stays in registers"
+)]
 #[expect(non_snake_case, reason = "C macro name")]
 fn FILL_BIT_BUFFER_FAST(
     bytes: &[JOCTET],
@@ -636,9 +662,21 @@ fn FILL_BIT_BUFFER_FAST(
     unread_marker: &mut i32,
 ) {
     if *bits_left <= 16 {
-        for _ in 0..6 {
-            GET_BYTE(bytes, buffer, get_buffer, bits_left, unread_marker);
+        /* Fast path: read 6 bytes at once when none is 0xFF (no byte stuffing
+         * or marker). A byte b in v is 0xFF iff !b == 0; the top 2 bytes of
+         * !v are 0xFF, so the SWAR zero-byte test on !v is exact for b0..b5. */
+        if let Some(chunk) = bytes.get(*buffer..).and_then(<[u8]>::first_chunk::<8>) {
+            let v = u64::from_be_bytes(*chunk) >> 16;
+            let x = !v;
+            if (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) == 0 {
+                *get_buffer = (*get_buffer << 48) | (v as bit_buf_type);
+                *bits_left += 48;
+                *buffer += 6;
+                return;
+            }
         }
+        (*buffer, *get_buffer, *bits_left) =
+            fill_bit_buffer_fast_slow(bytes, *buffer, *get_buffer, *bits_left, unread_marker);
     }
 }
 
@@ -1290,7 +1328,6 @@ fn decode_mcu_slow(
 /// `false` when it meets a marker, so that the slow path redoes the MCU.
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     reason = "C's integer conversions"
 )]
@@ -1320,12 +1357,17 @@ fn decode_mcu_fast(
         } = &mut *cinfo;
         let bytes = src.as_deref().expect("cinfo->src is NULL").buffer.bytes();
 
-        for blkn in 0..blocks_in_MCU.unsigned_abs() as usize {
+        let blocks_in_mcu = blocks_in_MCU.unsigned_abs() as usize;
+        assert!(
+            blocks_in_mcu <= D_MAX_BLOCKS_IN_MCU,
+            "blocks_in_MCU exceeds D_MAX_BLOCKS_IN_MCU"
+        );
+        for blkn in 0..blocks_in_mcu {
             let mut block = mcu_block(&mut MCU_data, blkn);
-            let dctbl = entropy.dc_derived_tbls[entropy.dc_cur_tbls[blkn]]
+            let dctbl = entropy.dc_derived_tbls[entropy.dc_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
                 .as_deref()
                 .expect("derived in start_pass");
-            let actbl = entropy.ac_derived_tbls[entropy.ac_cur_tbls[blkn]]
+            let actbl = entropy.ac_derived_tbls[entropy.ac_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
                 .as_deref()
                 .expect("derived in start_pass");
             let mut l: i32 = 0;
@@ -1352,7 +1394,7 @@ fn decode_mcu_fast(
             }
 
             if entropy.dc_needed[blkn] {
-                let ci = MCU_membership[blkn].unsigned_abs() as usize;
+                let ci = (MCU_membership[blkn] & 3) as usize;
                 /* Refer to the comment in decode_mcu_slow() regarding the supression of
                  * a UBSan integer overflow error in this line of code.
                  */
@@ -1366,8 +1408,8 @@ fn decode_mcu_fast(
             if entropy.ac_needed[blkn]
                 && let Some(block) = block
             {
-                let mut k: i32 = 1;
-                while k < DCTSIZE2 as i32 {
+                let mut k: usize = 1;
+                while k < DCTSIZE2 {
                     let mut s = HUFF_DECODE_FAST(
                         bytes,
                         &mut buffer,
@@ -1377,7 +1419,7 @@ fn decode_mcu_fast(
                         &mut l,
                         actbl,
                     );
-                    let mut r = s >> 4;
+                    let r = ((s >> 4) & 15) as usize;
                     s &= 15;
 
                     if s != 0 {
@@ -1389,9 +1431,9 @@ fn decode_mcu_fast(
                             &mut bits_left,
                             unread_marker,
                         );
-                        r = GET_BITS(get_buffer, &mut bits_left, s);
-                        s = HUFF_EXTEND(r, s);
-                        block[jpeg_natural_order[k as usize] as usize] = s as JCOEF;
+                        let bits = GET_BITS(get_buffer, &mut bits_left, s);
+                        s = HUFF_EXTEND(bits, s);
+                        block[(jpeg_natural_order[k] & 63) as usize] = s as JCOEF;
                     } else {
                         if r != 15 {
                             break;
@@ -1401,8 +1443,8 @@ fn decode_mcu_fast(
                     k += 1;
                 }
             } else {
-                let mut k: i32 = 1;
-                while k < DCTSIZE2 as i32 {
+                let mut k: usize = 1;
+                while k < DCTSIZE2 {
                     let mut s = HUFF_DECODE_FAST(
                         bytes,
                         &mut buffer,
@@ -1412,7 +1454,7 @@ fn decode_mcu_fast(
                         &mut l,
                         actbl,
                     );
-                    let r = s >> 4;
+                    let r = ((s >> 4) & 15) as usize;
                     s &= 15;
 
                     if s != 0 {

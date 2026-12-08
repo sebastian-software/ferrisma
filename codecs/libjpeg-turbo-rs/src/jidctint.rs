@@ -136,7 +136,7 @@ fn DEQUANTIZE(coef: JCOEF, quantval: ISLOW_MULT_TYPE) -> JLONG {
     reason = "C's conversion to int, then a nonnegative masked index"
 )]
 #[inline]
-fn range_limit_sample(range_limit: &[JSAMPLE], x: JLONG) -> JSAMPLE {
+fn range_limit_sample(range_limit: &[JSAMPLE; 1024], x: JLONG) -> JSAMPLE {
     range_limit[((x as i32) & RANGE_MASK) as usize]
 }
 
@@ -306,9 +306,10 @@ pub fn jpeg_idct_islow(
     /* Note that we must descale the results by a factor of 8 == 2**3, */
     /* and also undo the PASS1_BITS scaling. */
 
+    let mut out_rows = [[0 as JSAMPLE; DCTSIZE]; DCTSIZE];
     for ctr in 0..DCTSIZE {
         let wsptr = &workspace[ctr * DCTSIZE..(ctr + 1) * DCTSIZE];
-        let outptr = &mut output_buf.row_mut(ctr)[output_col as usize..];
+        let outptr = &mut out_rows[ctr];
         /* Rows of zeroes can be exploited in the same way as we did with columns.
          * However, the column calculation has created many nonzero AC terms, so
          * the simplification applies less often (typically 5% to 10% of the time).
@@ -329,14 +330,7 @@ pub fn jpeg_idct_islow(
             let dcval =
                 range_limit_sample(range_limit, DESCALE(JLONG::from(wsptr[0]), PASS1_BITS + 3));
 
-            outptr[0] = dcval;
-            outptr[1] = dcval;
-            outptr[2] = dcval;
-            outptr[3] = dcval;
-            outptr[4] = dcval;
-            outptr[5] = dcval;
-            outptr[6] = dcval;
-            outptr[7] = dcval;
+            *outptr = [dcval; DCTSIZE];
 
             continue; /* advance pointer to next row */
         }
@@ -427,6 +421,7 @@ pub fn jpeg_idct_islow(
         );
         /* advance pointer to next row */
     }
+    output_buf.write_rows(0, output_col as usize, out_rows);
 }
 
 // upstream: src/jidctint.c _jpeg_idct_7x7
