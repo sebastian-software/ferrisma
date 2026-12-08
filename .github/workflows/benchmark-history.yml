@@ -1,0 +1,243 @@
+name: Benchmark History & Regression Gate
+
+# Issue #62: collect source-bound benchmark evidence across three native
+# hardware classes (macOS ARM64, Linux ARM64/Neoverse, Linux x86-64), retain
+# rolling history per (hardware_class, cpu_model, workload), and evaluate a
+# noise-calibrated regression threshold.
+#
+# Per ADR-0041 section 6, performance runs in reporting mode by default until
+# hosted runner noise floors are calibrated across multiple runs on main.
+# Use workflow_dispatch with gate_mode=enforce to gate on calibrated regressions.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "src/**"
+      - "crates/**"
+      - "codecs/**"
+      - "examples/cli_subset.rs"
+      - "scripts/bench/history.py"
+      - ".github/workflows/benchmark-history.yml"
+  schedule:
+    # Weekly calibration and drift tracking (Mondays 04:00 UTC).
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      gate_mode:
+        description: "Regression gate mode (ADR-0041 section 6 defaults to report)"
+        type: choice
+        default: report
+        options:
+          - report
+          - enforce
+      dry_run:
+        description: "Record runtime ISA capabilities without building or running benchmarks"
+        type: boolean
+        default: false
+      reps:
+        description: "Timed repetitions per single-image workload"
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  benchmark:
+    name: Benchmark (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-arm64
+            hardware_class: macos-arm64
+            runner: macos-26
+            avif_enabled: "true"
+          - label: linux-arm64
+            hardware_class: linux-arm64-neoverse
+            runner: ubuntu-24.04-arm
+            avif_enabled: "false"
+          - label: linux-x86_64
+            hardware_class: linux-x86_64
+            runner: ubuntu-24.04
+            avif_enabled: "true"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      HARDWARE_CLASS: ${{ matrix.hardware_class }}
+      AVIF_ENABLED: ${{ matrix.avif_enabled }}
+      GATE_MODE: ${{ inputs.gate_mode || 'report' }}
+      DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+      REPS: ${{ inputs.reps || '5' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Restore Rust build cache
+        if: env.DRY_RUN != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target
+          key: bench-rust-v1-${{ matrix.hardware_class }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            bench-rust-v1-${{ matrix.hardware_class }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Restore and retain benchmark history cache
+        if: env.DRY_RUN != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/bench-history-cache
+          key: bench-history-v1-${{ matrix.hardware_class }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bench-history-v1-${{ matrix.hardware_class }}-
+
+      - name: Record runtime ISA and host capabilities
+        run: |
+          mkdir -p "$RUNNER_TEMP/bench-history-out" "$RUNNER_TEMP/bench-history-cache"
+          python3 -I scripts/bench/history.py detect \
+            --hardware-class "$HARDWARE_CLASS" \
+            --output "$RUNNER_TEMP/bench-history-out/host-capabilities.json"
+
+      - name: Install timing and fixture generation tools
+        if: env.DRY_RUN != 'true'
+        run: |
+          if [[ "$(uname -s)" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq time libjpeg-turbo-progs
+          else
+            if ! command -v cjpeg >/dev/null && ! command -v magick >/dev/null; then
+              brew install --quiet jpeg-turbo || brew install jpeg-turbo
+            fi
+            if brew --prefix jpeg-turbo >/dev/null 2>&1; then
+              echo "$(brew --prefix jpeg-turbo)/bin" >> "$GITHUB_PATH"
+            fi
+          fi
+          rustup show active-toolchain
+
+      - name: Build release CLI
+        if: env.DRY_RUN != 'true'
+        run: |
+          if [[ "$AVIF_ENABLED" == "true" ]]; then
+            cargo build --release --locked -p ferrisma --features cli,jpeg-xl-write --bin ferrisma
+            echo "CLI_BIN=$PWD/target/release/ferrisma" >> "$GITHUB_ENV"
+          else
+            # ADR-0026: libavif/AOM native profiles support macOS ARM64 and GNU
+            # Linux x86-64 only; Linux ARM64 uses cli_subset without AVIF.
+            cargo build --release --locked -p ferrisma --example cli_subset \
+              --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
+            echo "CLI_BIN=$PWD/target/release/examples/cli_subset" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run bounded benchmark suite
+        run: |
+          args=(
+            run
+            --hardware-class "$HARDWARE_CLASS"
+            --size-classes "1mp,12mp,24mp,48mp"
+            --reps "$REPS"
+            --warmups 1
+            --batch-count 16
+            --output "$RUNNER_TEMP/bench-history-out/run-${HARDWARE_CLASS}.json"
+          )
+          if [[ "$AVIF_ENABLED" == "true" ]]; then
+            args+=(--avif)
+          else
+            args+=(--no-avif)
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--cli "$CLI_BIN" --prepare-synthetic)
+          fi
+          python3 -I scripts/bench/history.py "${args[@]}"
+
+      - name: Evaluate rolling baseline and update history
+        run: |
+          history_file="$RUNNER_TEMP/bench-history-cache/history-${HARDWARE_CLASS}.jsonl"
+          eval_args=(
+            evaluate
+            --run "$RUNNER_TEMP/bench-history-out/run-${HARDWARE_CLASS}.json"
+            --history "$history_file"
+            --window 20
+            --min-history-runs 5
+            --min-threshold-pct 10.0
+            --rss-min-threshold-pct 10.0
+            --noise-multiplier 3.0
+            --gate-mode "$GATE_MODE"
+            --json-out "$RUNNER_TEMP/bench-history-out/evaluation-${HARDWARE_CLASS}.json"
+            --markdown "$RUNNER_TEMP/bench-history-out/report-${HARDWARE_CLASS}.md"
+            --step-summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ "$DRY_RUN" != "true" ]]; then
+            eval_args+=(--append-history)
+          fi
+          python3 -I scripts/bench/history.py "${eval_args[@]}"
+          if [[ -f "$history_file" ]]; then
+            cp "$history_file" "$RUNNER_TEMP/bench-history-out/history-${HARDWARE_CLASS}.jsonl"
+          fi
+
+      - name: Upload retained benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bench-history-${{ matrix.label }}
+          path: ${{ runner.temp }}/bench-history-out/
+          if-no-files-found: error
+          retention-days: 90
+
+  summary:
+    name: Three-Hardware-Class Summary
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download hardware-class benchmark artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: bench-history-*
+          path: ${{ runner.temp }}/all-bench-artifacts
+          merge-multiple: false
+
+      - name: Publish combined three-hardware-class summary
+        run: |
+          shopt -s nullglob
+          run_files=("${RUNNER_TEMP}"/all-bench-artifacts/bench-history-*/run-*.json)
+          eval_files=("${RUNNER_TEMP}"/all-bench-artifacts/bench-history-*/evaluation-*.json)
+          python3 -I scripts/bench/history.py report \
+            --runs "${run_files[@]}" \
+            --evaluations "${eval_files[@]}" \
+            --markdown "${RUNNER_TEMP}/combined-summary.md" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload combined summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bench-history-combined-summary
+          path: ${{ runner.temp }}/combined-summary.md
+          if-no-files-found: ignore
+          retention-days: 90
