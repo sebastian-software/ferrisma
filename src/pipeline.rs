@@ -507,7 +507,7 @@ impl OutputSettings {
     }
 
     /// The explicit output depth of the selected format, if it has one.
-    fn requested_depth(&self) -> Option<u8> {
+    pub(crate) fn requested_depth(&self) -> Option<u8> {
         match self {
             Self::Avif(avif) => avif.depth.requested(),
             Self::JpegXl(jpeg_xl) => jpeg_xl.depth().requested(),
@@ -628,7 +628,7 @@ pub enum KernelLevelReason {
 
 impl KernelLevel {
     /// The kernels crate's level for a ceiling.
-    fn to_kernels(self) -> ferrisma_kernels::IsaLevel {
+    pub(crate) fn to_kernels(self) -> ferrisma_kernels::IsaLevel {
         match self {
             Self::Scalar => ferrisma_kernels::IsaLevel::Scalar,
             Self::Neon => ferrisma_kernels::IsaLevel::Neon,
@@ -639,7 +639,7 @@ impl KernelLevel {
 
     /// The level the kernels selected; `None` for a level without kernels,
     /// which the kernels crate never selects.
-    fn from_kernels(level: ferrisma_kernels::IsaLevel) -> Option<Self> {
+    pub(crate) fn from_kernels(level: ferrisma_kernels::IsaLevel) -> Option<Self> {
         match level {
             ferrisma_kernels::IsaLevel::Scalar => Some(Self::Scalar),
             ferrisma_kernels::IsaLevel::Neon => Some(Self::Neon),
@@ -652,7 +652,7 @@ impl KernelLevel {
 
 impl KernelLevelReason {
     /// The kernels crate's reason.
-    fn from_kernels(reason: ferrisma_kernels::LevelReason) -> Option<Self> {
+    pub(crate) fn from_kernels(reason: ferrisma_kernels::LevelReason) -> Option<Self> {
         match reason {
             ferrisma_kernels::LevelReason::Detected => Some(Self::Detected),
             ferrisma_kernels::LevelReason::Fallback => Some(Self::Fallback),
@@ -907,9 +907,11 @@ pub struct TransformOptions {
 
 impl TransformOptions {
     /// Default compressed input limit: 64 MiB.
-    const DEFAULT_MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+    pub(crate) const DEFAULT_MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
     /// Default decoded pixel limit: 100 million pixels.
-    const DEFAULT_MAX_INPUT_PIXELS: u64 = 100_000_000;
+    pub(crate) const DEFAULT_MAX_INPUT_PIXELS: u64 = 100_000_000;
+    /// Default engine-managed memory budget: 2 GiB (since 2026-11-16).
+    pub(crate) const DEFAULT_MAX_MANAGED_BYTES: usize = 2 * 1024 * 1024 * 1024;
     /// Default retained output limit: 256 MiB.
     pub(crate) const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -1178,7 +1180,7 @@ pub struct DecoderWork {
     pub decode_scaling_achieved: DecodeScaling,
 }
 
-fn public_rect(rect: Rect) -> Crop {
+pub(crate) fn public_rect(rect: Rect) -> Crop {
     Crop {
         x: rect.x,
         y: rect.y,
@@ -1472,7 +1474,7 @@ pub struct ProcessingError {
     message: String,
 }
 impl ProcessingError {
-    fn new(kind: ProcessingErrorKind, message: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: ProcessingErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             reason: None,
@@ -1480,7 +1482,7 @@ impl ProcessingError {
         }
     }
 
-    fn refused(
+    pub(crate) fn refused(
         kind: ProcessingErrorKind,
         reason: Option<RefusalReason>,
         message: impl Into<String>,
@@ -1606,9 +1608,9 @@ impl From<Error> for ProcessingError {
     }
 }
 
-struct ExplicitSrgb<'a> {
-    decoder: Box<dyn DecodeSource + 'a>,
-    info: DecoderInfo,
+pub(crate) struct ExplicitSrgb<'a> {
+    pub(crate) decoder: Box<dyn DecodeSource + 'a>,
+    pub(crate) info: DecoderInfo,
 }
 impl DecodeSource for ExplicitSrgb<'_> {
     fn info(&self) -> &DecoderInfo {
@@ -1709,7 +1711,7 @@ fn open_transform_source<'a>(
     })
 }
 
-fn open_source<'a>(
+pub(crate) fn open_source<'a>(
     bytes: &'a [u8],
     format: ImageFormat,
     max_pixels: u64,
@@ -1791,7 +1793,7 @@ fn open_source<'a>(
 /// that [`open_source`] opens for `format`, with the AV1 decoder chosen for
 /// AVIF; only called after that reader was opened, so the name always
 /// belongs to a compiled backend.
-fn decoder_backend(format: ImageFormat, avif_decoder: AvifDecoder) -> &'static str {
+pub(crate) fn decoder_backend(format: ImageFormat, avif_decoder: AvifDecoder) -> &'static str {
     match format {
         ImageFormat::Jpeg => "libjpeg-turbo",
         ImageFormat::WebP => "libwebp",
@@ -2062,7 +2064,7 @@ pub fn transcode_with(
 /// - Not covered: the state of a caller-supplied [`EncoderBackend`] after
 ///   its own panic is the backend's concern; in a batch the same backend
 ///   serves the other items.
-fn contain_panic<T>(
+pub(crate) fn contain_panic<T>(
     body: impl FnOnce() -> Result<T, ProcessingError>,
 ) -> Result<T, ProcessingError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or_else(|payload| {
@@ -2116,7 +2118,7 @@ fn validate_thread_counts(options: &TransformOptions) -> Result<(usize, usize), 
 }
 
 /// The output side of one transcode: the built-in sink or a backend's.
-enum Sink<'b> {
+pub(crate) enum Sink<'b> {
     #[cfg(feature = "webp-write")]
     WebP(Box<WebpSink>),
     #[cfg(feature = "jpeg-xl-write")]
@@ -2133,7 +2135,7 @@ enum Sink<'b> {
 }
 
 impl Sink<'_> {
-    fn write_row(&mut self, y: u32, row: OutputRow<'_>) -> Result<(), Error> {
+    pub(crate) fn write_row(&mut self, y: u32, row: OutputRow<'_>) -> Result<(), Error> {
         match (self, row) {
             #[cfg(feature = "webp-write")]
             (Self::WebP(sink), OutputRow::U8(row)) => sink.write_row(y, row),
@@ -2159,7 +2161,7 @@ impl Sink<'_> {
     }
 
     /// The backend error behind `error`, if the backend caused it.
-    fn explain(&mut self, error: Error) -> ProcessingError {
+    pub(crate) fn explain(&mut self, error: Error) -> ProcessingError {
         match self {
             Self::Backend { failure, .. } if failure.is_some() => failure
                 .take()
@@ -2172,7 +2174,7 @@ impl Sink<'_> {
         }
     }
 
-    fn finish(self, threads: usize) -> Result<(EncodedImage, usize), ProcessingError> {
+    pub(crate) fn finish(self, threads: usize) -> Result<(EncodedImage, usize), ProcessingError> {
         match self {
             #[cfg(feature = "webp-write")]
             Self::WebP(sink) => Ok((sink.finish()?, threads)),
@@ -2191,7 +2193,7 @@ impl Sink<'_> {
     }
 }
 
-fn admitted_output_depths(
+pub(crate) fn admitted_output_depths(
     backend: Option<&dyn EncoderBackend>,
     output_format: OutputFormat,
 ) -> &[u8] {
@@ -2876,6 +2878,51 @@ impl Engine {
         backend: &dyn EncoderBackend,
     ) -> Vec<Result<Output, ProcessingError>> {
         batch(self.threads, self.icc_cache_bytes, items, Some(backend))
+    }
+
+    /// Execute a [`Recipe`](crate::recipe::Recipe) against a single
+    /// [`Source`](crate::recipe::Source) (ADR-0045).
+    ///
+    /// Validates the recipe and its limits before decoding, decodes the source
+    /// once covering the union region required by all variants, and resizes
+    /// each target directly from the source (no cascading). Multi-target
+    /// recipes encode targets in parallel across this engine's worker threads.
+    ///
+    /// # Errors
+    /// Returns a [`ProcessingError`] for invalid recipe options, exceeded
+    /// limits, unsupported or malformed input, unsupported color profiles,
+    /// resource exhaustion, cancellation, or encoder failures. Panics inside
+    /// the engine or codecs are caught and returned as
+    /// [`ProcessingErrorKind::Internal`].
+    pub fn run(
+        &self,
+        source: crate::recipe::Source<'_>,
+        recipe: &crate::recipe::Recipe,
+    ) -> Result<crate::recipe::RecipeOutput, ProcessingError> {
+        crate::recipe::execute::run_recipe(self.threads, source, recipe, None)
+    }
+
+    /// Execute a [`Recipe`](crate::recipe::Recipe) and write each target's
+    /// bytes into the corresponding [`Sink`](crate::recipe::Sink)
+    /// (ADR-0045 decision 3).
+    ///
+    /// `sinks.len()` must equal [`Recipe::target_count`](crate::recipe::Recipe::target_count).
+    /// Targets paired with [`Sink::Memory`](crate::recipe::Sink::Memory) keep
+    /// their bytes in [`TargetOutput::bytes`](crate::recipe::TargetOutput::bytes);
+    /// targets written to a file or writer sink return an empty `bytes` vector.
+    ///
+    /// # Errors
+    /// As [`Engine::run`], plus [`ProcessingErrorKind::InvalidOptions`] when
+    /// `sinks.len()` does not match the recipe target count, or
+    /// [`ProcessingErrorKind::EncodeFailed`] when writing to a file or writer
+    /// sink fails.
+    pub fn run_into(
+        &self,
+        source: crate::recipe::Source<'_>,
+        recipe: &crate::recipe::Recipe,
+        sinks: &mut [crate::recipe::Sink<'_>],
+    ) -> Result<crate::recipe::RecipeOutput, ProcessingError> {
+        crate::recipe::execute::run_recipe(self.threads, source, recipe, Some(sinks))
     }
 }
 

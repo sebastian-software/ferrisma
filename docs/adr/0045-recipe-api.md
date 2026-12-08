@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-26
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None. It replaces the call shape of [0017](0017-minimal-public-facade-and-cli.md) (`transcode(input, options)`) and the API inventory of [0040](0040-stable-public-contract-and-compatibility-policy.md) for the items it covers.
 - **Related:** [0012](0012-codec-source-contract.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0034](0034-thumbnail-geometry.md), [0040](0040-stable-public-contract-and-compatibility-policy.md), tracker #271, [research notes](../research/2026-11-quality-and-recipe-api.md)
 
@@ -146,3 +146,4 @@ The engine provides what a server, and Ardo's cache, need without becoming a ser
 - 2026-11-26 — Initial proposal from the owner's design session.
 - 2026-11-26 — Owner review: no JSON sidecar for focus, regions live in XMP only; SSIMULACRA 2 as the calibration metric and quality as displayed for dense screens (decisions 5 and 6) confirmed.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted as is.
+- 2026-12-08 — Implemented the core Rust Recipe API (`ferrisma::recipe`, `Engine::run`, `Engine::run_into`), single-decode multi-target execution with union-region buffering, XMP IPTC/MWG focus extraction, provisional deterministic quality table with density scaling and `EncoderOverrides`, upfront validation, and order-independent canonical JSON + SHA-256 hashing (`tests/recipe.rs` verifies the 12-target AVIF+WebP single-decode bit-identical prototype). Follow-up work: committed SSIMULACRA 2 corpus calibration script for the quality table, optional `serde` feature, and CLI `--config` recipe loading.

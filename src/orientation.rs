@@ -99,6 +99,32 @@ impl Orientation {
         }
     }
 
+    /// Map a normalized `[0, 1]` rectangle in stored coordinates to upright
+    /// display coordinates (the inverse of [`Self::stored_rect`]).
+    pub(crate) fn display_normalized_region(
+        self,
+        sx: f32,
+        sy: f32,
+        sw: f32,
+        sh: f32,
+    ) -> (f32, f32, f32, f32) {
+        let x = if self.flip_x {
+            (1.0 - sx - sw).clamp(0.0, 1.0)
+        } else {
+            sx
+        };
+        let y = if self.flip_y {
+            (1.0 - sy - sh).clamp(0.0, 1.0)
+        } else {
+            sy
+        };
+        if self.transpose {
+            (y, x, sh, sw)
+        } else {
+            (x, y, sw, sh)
+        }
+    }
+
     /// The stored rectangle that contains exactly the samples of `display`.
     pub(crate) fn stored_rect(self, display: Rect, stored: Size) -> Result<Rect, Error> {
         let (x, y, width, height) = if self.transpose {
