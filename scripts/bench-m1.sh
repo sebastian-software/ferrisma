@@ -39,8 +39,8 @@ case "$profile" in
   *) echo "Invalid FERRISMA_PROFILE" >&2; exit 2 ;;
 esac
 case "$filter" in
-  area) filter_args=(--area) ;;
-  lanczos) filter_args=() ;;
+  area) filter_args=(--filter=area) ;;
+  lanczos | lanczos3) filter_args=() ;;
   *) echo "Invalid FERRISMA_FILTER" >&2; exit 2 ;;
 esac
 case "$avif_decoder" in
