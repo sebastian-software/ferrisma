@@ -21,7 +21,7 @@
       "source_sha256": "13dffe5ffe26db236502ea7cbe2d7252a7cfde18e3ba7a2229c0945fd728b457",
       "rust": "src/profiles/macos/release/mini-extended-pixi/avif.rs",
       "raw_sha256": "afbfc6d777297e705aef6374f85c38b1042f1652f9d07cd4edae0b853097a02a",
-      "rust_sha256": "455de2fb8440d47856db198b85073b899f7126706fae7ca4a35afab93f0e83f4",
+      "rust_sha256": "63dcff54aad16ba090a08178613bfa0f46a3b7cfac466c07590d16e3aa1b7baa",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1,
@@ -259,7 +259,7 @@
       "source_sha256": "2257d152d6f7218f1057890f77a7e56dd2b34cf44403367eca7b4d53186b73f4",
       "rust": "src/profiles/macos/release/mini-extended-pixi/codec_aom.rs",
       "raw_sha256": "00387d2ae94d8b36a8c8975638466d59c1adf6e30821877b0bbfd13f71afcc8b",
-      "rust_sha256": "820c44ded68b748aae982fcc4b0350e0eda2400c89445557070f4508137f7368",
+      "rust_sha256": "5c1459b1edae3e2b661a02a24c05653fed4cd511efc0cbb0b810890bab857ec0",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 2

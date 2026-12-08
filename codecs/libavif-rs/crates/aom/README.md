@@ -14,6 +14,23 @@ and encoder output is gated on golden outputs
 licenses, patent grant, and author notices are preserved in `LICENSES/` and
 indexed by `NOTICE.md`.
 
+## Cargo features
+
+`default` enables both `encode` and `decode`. At least one must be enabled (disabling both fails at compile time):
+
+| Cargo feature | Included interface |
+| --- | --- |
+| `encode` | `aom_codec_av1_cx()` and encoder raw API declarations |
+| `decode` | `aom_codec_av1_dx()`, `aom_decoder`, `av1/decoder/*`, and decoder raw API declarations |
+
+Validate the feature combinations with `tests/feature_configs.rs`:
+
+```sh
+cargo test -p ferrisma-libaom --no-default-features --features encode --test feature_configs
+cargo test -p ferrisma-libaom --no-default-features --features decode --test feature_configs
+cargo test -p ferrisma-libaom --test feature_configs
+```
+
 ## One source
 
 `src/libaom` is the one owned translation for every build profile on both

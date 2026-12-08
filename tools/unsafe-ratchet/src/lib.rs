@@ -40,6 +40,9 @@ pub const REPORT: &str = "codecs/libavif-rs/crates/aom/UNSAFE.md";
 /// The crate's features that exist for its tests: what they gate is not
 /// measured. `measure_crate` fails on a feature this list does not decide.
 pub const TEST_FEATURES: [&str; 2] = ["port-test-bridges", "port-macro-tests"];
+/// The crate's production features that gate measured code: every module they
+/// gate remains part of the measured non-test tree.
+pub const MEASURED_FEATURES: [&str; 3] = ["default", "encode", "decode"];
 /// What a contributor runs.
 pub const CHECK: &str = "cargo xtask aom-unsafe";
 pub const WRITE: &str = "cargo xtask aom-unsafe --write";
@@ -99,9 +102,11 @@ pub fn measure_crate(root: &Path) -> Result<Tree, String> {
     let manifest = root.join(CRATE).join("Cargo.toml");
     let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     for feature in features(&text) {
-        if !TEST_FEATURES.contains(&feature.as_str()) {
+        if !TEST_FEATURES.contains(&feature.as_str())
+            && !MEASURED_FEATURES.contains(&feature.as_str())
+        {
             return Err(format!(
-                "{CRATE}/Cargo.toml: the ratchet does not know the feature `{feature}`. Decide in tools/unsafe-ratchet whether it is test-only (TEST_FEATURES) or gates code to measure."
+                "{CRATE}/Cargo.toml: the ratchet does not know the feature `{feature}`. Decide in tools/unsafe-ratchet whether it is test-only (TEST_FEATURES) or gates code to measure (MEASURED_FEATURES)."
             ));
         }
     }

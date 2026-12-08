@@ -23,7 +23,7 @@
       "source_sha256": "13dffe5ffe26db236502ea7cbe2d7252a7cfde18e3ba7a2229c0945fd728b457",
       "rust": "src/profiles/linux/debug/default/avif.rs",
       "raw_sha256": "8d8a97403f0deabb69d2a99171fef8cfb540401ebcee070706a9b09a528a6d18",
-      "rust_sha256": "0c05c66462864445aebad44b3937a89b590d5c02b8957cc3c1620029c2fed3ca",
+      "rust_sha256": "6e64fd16b8d62cd04d7b4b26e7b7361aa9ec8e17df1b9ac62fbdc0c1ec3680c6",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1,
@@ -276,7 +276,7 @@
       "source_sha256": "2257d152d6f7218f1057890f77a7e56dd2b34cf44403367eca7b4d53186b73f4",
       "rust": "src/profiles/linux/debug/default/codec_aom.rs",
       "raw_sha256": "7d4a0fbaeac33196c1f75aa6441bfd9e43ff94249007e49462546d5fdfd6b108",
-      "rust_sha256": "2fb73a88f33001018cd56672029f35cefe69f686f3bb5efb9d3c3354cd9591a5",
+      "rust_sha256": "351b93e56e4e7e6a88716a5ef712b0a5341885981a06b1355e3066e97a3827a1",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 2,

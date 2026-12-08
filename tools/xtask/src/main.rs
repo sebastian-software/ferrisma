@@ -323,6 +323,7 @@ fn codecs(args: &[String]) -> Result<()> {
                 &["python3", "tools/verify_upstream.py", "--tracked"][..],
                 &["python3", "tools/check_translation.py"],
                 &["python3", "-I", "tools/stable_rust.py", "--check"],
+                &["python3", "-I", "tools/aom_codec_features.py", "--check"],
                 &[
                     "python3",
                     "-I",
@@ -374,6 +375,64 @@ fn codecs(args: &[String]) -> Result<()> {
                     "ferrisma-libavif-sharpyuv",
                 ],
             )?;
+            // Validate AOM encode-only and decode-only configurations (issue #152)
+            // in the fast dev profile (reuses the same ferrisma-libaom build per mode).
+            for cmd in [
+                &[
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "ferrisma-libavif",
+                    "--no-default-features",
+                    "--features",
+                    "codec-aom-encode",
+                    "--test",
+                    "aom_feature_configs",
+                ][..],
+                &[
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "ferrisma-libaom",
+                    "--no-default-features",
+                    "--features",
+                    "encode",
+                    "--test",
+                    "feature_configs",
+                ],
+                &[
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "ferrisma-libavif",
+                    "--no-default-features",
+                    "--features",
+                    "codec-aom-decode",
+                    "--test",
+                    "aom_feature_configs",
+                ],
+                &[
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "ferrisma-libaom",
+                    "--no-default-features",
+                    "--features",
+                    "decode",
+                    "--test",
+                    "feature_configs",
+                ],
+            ] {
+                run(&dir, cmd)?;
+            }
         }
         if stage == "pr" {
             // dav1d's test-only feature (libavif-rs ADR 0062) still compiles.

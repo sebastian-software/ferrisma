@@ -136,7 +136,7 @@ def main():
     for alias, name, package in [('aom', 'aom', 'ferrisma-libaom'), ('dav1d', 'dav1d', 'ferrisma-dav1d'),
                                  ('sharpyuv', 'sharpyuv', 'ferrisma-libavif-sharpyuv')]:
         manifest += f'{alias}={{package="{package}",path={json.dumps(str(ROOT / "crates" / name))}}}\n'
-    manifest += ('[features]\ndefault=[]\nmini=[]\nextended-pixi=[]\nlibgav1=[]\nrav1e=[]\nsvt=[]\nlibyuv=[]\navm=[]\n'
+    manifest += ('[features]\ndefault=["codec-aom-encode","codec-aom-decode"]\ncodec-aom-encode=[]\ncodec-aom-decode=[]\nmini=[]\nextended-pixi=[]\nlibgav1=[]\nrav1e=[]\nsvt=[]\nlibyuv=[]\navm=[]\n'
                  '[profile.dev]\noverflow-checks=false\npanic="unwind"\n'
                  '[profile.release]\noverflow-checks=false\npanic="unwind"\n'
                  # The workspace's dev setting for dav1d's fearless_simd

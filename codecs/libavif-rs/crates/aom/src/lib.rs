@@ -13,6 +13,9 @@
 #[cfg(panic = "abort")]
 compile_error!("libaom's mapped nonlocal error handling requires panic=unwind");
 
+#[cfg(not(any(feature = "encode", feature = "decode")))]
+compile_error!("ferrisma-libaom requires at least one of the `encode` or `decode` features");
+
 #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
               all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))))]
 compile_error!("The libaom translation profiles target macOS ARM64 and GNU Linux x86-64");
