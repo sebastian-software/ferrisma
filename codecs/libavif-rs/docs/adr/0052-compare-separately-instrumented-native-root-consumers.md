@@ -26,3 +26,21 @@ comparison. Exact bytes, ABI probes, and the shared-library smoke use the
 ordinary profile and are not repeated here. Sanitizer parity uses original
 Release preprocessing; a passing run does not claim Debug, optional-engine,
 or other sanitizer coverage.
+
+## Amendment log
+
+- 2026-12-08 (issue #160) — Extend the consumer runtime check in
+  `tools/validate_root_profile.py` to macOS ARM64 Mach-O consumers. On macOS,
+  both consumer sets link the selected nightly's shared ASan runtime
+  (`librustc-nightly_rt.asan.dylib`, ADR 0009) rather than an ELF static
+  archive, so `___asan_init` stays an undefined import in each executable.
+  `runtime_linked()` therefore verifies on Mach-O that every consumer
+  references `___asan_init` (`U`), declares at least one ASan `LC_LOAD_DYLIB`
+  entry, and resolves every ASan dylib load command via `LC_RPATH` (or direct
+  path) to the exact selected nightly runtime file, rejecting mixed or
+  unmatched runtimes. ELF verification is unchanged. `.github/workflows/avif-root.yml`
+  automates macOS ARM64 ASan parity across all four container configurations
+  (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) in the weekly
+  `deep` tier (`macos-asan-deep`, plus manual `all` dispatch), and
+  `avif-root-translate-linux.yml` exports `LIBAVIF_RS_LLVM_PREFIX` for
+  Homebrew LLVM 16 on `macos-26`.

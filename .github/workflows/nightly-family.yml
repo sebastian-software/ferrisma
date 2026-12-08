@@ -56,8 +56,10 @@ jobs:
     with:
       mode: compile
   # Deep tier: the extra macOS AVIF root feature variants (`mini`,
-  # `extended-pixi`, `mini-extended-pixi`) moved out of the daily nightly
-  # (engine ADR-0027, amendment 2026-12-08); `default` still runs daily.
+  # `extended-pixi`, `mini-extended-pixi`) and macOS root AddressSanitizer
+  # parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run
+  # weekly and before every RC (engine ADR-0027, amendment 2026-12-08);
+  # `default` development and production builds still run daily.
   avif-root-deep:
     permissions:
       contents: read

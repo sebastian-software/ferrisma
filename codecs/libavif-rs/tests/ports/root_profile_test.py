@@ -309,8 +309,46 @@ class SanitizerReferenceGuards(unittest.TestCase):
     def test_consumer_requires_a_defined_runtime(self):
         with patch.object(validator, 'symbols', return_value='0000000000401000 T __asan_init\n'):
             self.assertTrue(validator.runtime_linked(Path('/x/avifenc')))
+            self.assertTrue(validator.runtime_linked(Path('/x/avifenc'), Path('/sysroot/librustc-nightly_rt.asan.a')))
         with patch.object(validator, 'symbols', return_value='                 U __asan_init\n'):
             self.assertFalse(validator.runtime_linked(Path('/x/avifenc')))
+            self.assertFalse(validator.runtime_linked(Path('/x/avifenc'), Path('/sysroot/librustc-nightly_rt.asan.a')))
+
+    def test_macho_consumer_requires_exact_selected_asan_dylib(self):
+        runtime_dir = self.root / 'nightly/lib'
+        other_dir = self.root / 'other/lib'
+        runtime_dir.mkdir(parents=True)
+        other_dir.mkdir(parents=True)
+        runtime = runtime_dir / 'librustc-nightly_rt.asan.dylib'
+        other = other_dir / 'libclang_rt.asan_osx_dynamic.dylib'
+        runtime.touch()
+        other.touch()
+        exe = self.root / 'avifenc'
+        exe.touch()
+
+        imported = '                 U ___asan_init\n'
+        with patch.object(validator, 'symbols', return_value=imported):
+            # Exact @rpath resolution to the selected nightly's dylib passes.
+            with patch.object(validator, 'dynamic_info',
+                              return_value=((str(runtime_dir),), ('@rpath/librustc-nightly_rt.asan.dylib', '/usr/lib/libSystem.B.dylib'))):
+                self.assertTrue(validator.runtime_linked(exe, runtime))
+            # Mixing in a second ASan runtime (e.g. AppleClang) is rejected.
+            with patch.object(validator, 'dynamic_info',
+                              return_value=((str(runtime_dir),), ('@rpath/librustc-nightly_rt.asan.dylib', str(other)))):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            # Pointing to another directory's dylib or missing rpath is rejected.
+            with patch.object(validator, 'dynamic_info',
+                              return_value=((str(other_dir),), ('@rpath/librustc-nightly_rt.asan.dylib',))):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            # Missing ASan dylib load command is rejected.
+            with patch.object(validator, 'dynamic_info',
+                              return_value=((str(runtime_dir),), ('/usr/lib/libSystem.B.dylib',))):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+        # Missing ___asan_init symbol reference is rejected even with matching dylib.
+        with patch.object(validator, 'symbols', return_value='                 U _malloc\n'), \
+             patch.object(validator, 'dynamic_info',
+                          return_value=((str(runtime_dir),), ('@rpath/librustc-nightly_rt.asan.dylib',))):
+            self.assertFalse(validator.runtime_linked(exe, runtime))
 
     def test_pipeline_rejects_sanitized_debug_or_bounded_tiers(self):
         for arguments in [['--profile', 'debug', '--tier', 'full'], ['--profile', 'release', '--tier', 'smoke']]:
