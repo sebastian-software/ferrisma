@@ -36,6 +36,7 @@ export const SECONDARY_LOCKFILES = [
   "codecs/libjxl-rs/fuzz/Cargo.lock",
   "codecs/libwebp-rs/fuzz/Cargo.lock",
   "codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock",
+  "experiments/gpu-resample/Cargo.lock",
   "scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock",
 ];
 

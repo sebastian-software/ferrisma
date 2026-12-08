@@ -119,6 +119,26 @@
           "type": "toml",
           "path": "scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-libjxl' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "experiments/gpu-resample/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "experiments/gpu-resample/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-kernels' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "experiments/gpu-resample/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libwebp' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "experiments/gpu-resample/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
         }
       ]
     }
