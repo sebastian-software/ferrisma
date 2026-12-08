@@ -62,6 +62,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0044](0044-no-assembly-acceleration-through-rust-intrinsics.md) | No assembly in the project: acceleration only through Rust intrinsics with narrowly bounded `unsafe`; assembly-only kernels of an original run scalar until rebuilt with intrinsics; vendor-dependent instructions stay as in the original; linking an original's assembly is excluded | Accepted (one open question: the ten inline assembly sites left in libjxl-rs; `cargo xtask assembly` guards the rest) |
 | [0045](0045-recipe-api.md) | Recipe API: one source, several crops, several outputs; one quality scale calibrated on SSIMULACRA 2, quality as displayed for dense screens; encoder settings only through configuration | Accepted |
 | [0046](0046-chroma-aware-native-avif-yuv-pipeline.md) | Opt-in chroma-aware native AVIF YUV pipeline: zero-phase-shift aligned crop passthrough, siting-aligned gamma-domain planar resize, strict odd-origin refusal, and observable report fields | Accepted |
+| [0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md) | Opt-in HDR (BT.2100 PQ and HLG) tone mapping and ITU-R BT.2408 reference white into linear-light sRGB, preserving default fail-closed refusal (`HdrTransfer`) and reporting `Discarded::HdrDynamicRange` | Accepted |
 
 ## Changing an ADR
 

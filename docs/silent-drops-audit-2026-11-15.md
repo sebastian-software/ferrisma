@@ -193,6 +193,7 @@ reports the float layout of `modular-rgb-alpha-float24e7.jxl` as
 | P7 | Miscoded `cicp` tag inside an ICC profile | ignored as a description (its PQ/HLG still refuses) | `cms.rs` | ADR-0016 (#17, #41) | `cms::tests` | B |
 | P8 | Missing color signal under `AssumeSrgbIfMissing` | sRGB assumed, `color_signal = AssumedSrgb` | `pipeline.rs` `run` | matrix | `tests/color_signal_and_refusals.rs` | C |
 | P9 | Display P3 or linear-sRGB CICP | converted, `color_signal = Cicp` | `fast_execute.rs` | matrix | `pipeline_tests` | C |
+| P10 | Opt-in HDR (PQ/HLG) tone mapping to SDR (`HdrPolicy::ToneMapToSdr`, 2026-12-08, issue #28) | refused by default (`HdrPolicy::Refuse` → `RefusalReason::HdrTransfer`). Under explicit `HdrPolicy::ToneMapToSdr` (`--hdr=tonemap`), typed BT.2100 PQ/HLG inputs (BT.2020, Display P3, or sRGB D65 primaries) are tone-mapped into linear-light sRGB using explicit ITU-R BT.2408 reference white (`203` cd/m² default) and operator (`Bt2408Eetf` / `Reinhard` / `Hable`), reporting `Discarded::HdrDynamicRange`, `ProcessingReport::{hdr_policy, hdr_tone_mapping}`, and CLI `hdr_policy=`/`hdr_tone_mapping=`/`discarded=hdr-dynamic-range`. Unsupported HDR primaries and embedded HDR ICC profiles stay refused | `src/hdr.rs`, `src/pipeline.rs`, `src/recipe/execute.rs`, `src/cli.rs` | [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), matrix | `tests/hdr_tone_mapping.rs` | C |
 
 ## Options and the command line
 

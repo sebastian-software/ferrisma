@@ -38,10 +38,10 @@ use std::time::{Duration, Instant};
 
 use crate::geometry::{Rect, Size};
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, ImageFormat,
-    InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, OutputFormat,
-    ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter, TransformOptions,
-    WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
+    AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, HdrPolicy,
+    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
+    OutputFormat, ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter,
+    TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -808,6 +808,7 @@ impl RecipeLimits {
 pub struct Recipe {
     pub(crate) variants: Vec<Variant>,
     pub(crate) profile_policy: InputProfilePolicy,
+    pub(crate) hdr_policy: HdrPolicy,
     pub(crate) filter: ResizeFilter,
     pub(crate) precision: WorkingPrecision,
     pub(crate) avif_decoder: AvifDecoder,
@@ -832,6 +833,7 @@ impl Recipe {
         Self {
             variants: Vec::new(),
             profile_policy: InputProfilePolicy::Strict,
+            hdr_policy: HdrPolicy::Refuse,
             filter: ResizeFilter::Lanczos3,
             precision: WorkingPrecision::F32,
             avif_decoder: AvifDecoder::Dav1d,
@@ -930,6 +932,19 @@ impl Recipe {
     #[must_use]
     pub fn with_profile_policy(mut self, profile_policy: InputProfilePolicy) -> Self {
         self.profile_policy = profile_policy;
+        self
+    }
+
+    /// HDR handling policy (ADR-0047); default [`HdrPolicy::Refuse`].
+    #[must_use]
+    pub fn hdr_policy(&self) -> HdrPolicy {
+        self.hdr_policy
+    }
+
+    /// Set [`Self::hdr_policy`].
+    #[must_use]
+    pub fn with_hdr_policy(mut self, hdr_policy: HdrPolicy) -> Self {
+        self.hdr_policy = hdr_policy;
         self
     }
 
@@ -1096,6 +1111,7 @@ impl Recipe {
     /// focus, or limits, or [`ProcessingErrorKind::ResourceExhausted`] when
     /// target count exceeds [`RecipeLimits::max_targets`].
     pub fn validate(&self) -> Result<(), ProcessingError> {
+        self.hdr_policy.validate()?;
         if self.limits.max_targets == 0
             || self.limits.max_output_pixels == 0
             || self.limits.max_input_bytes == 0

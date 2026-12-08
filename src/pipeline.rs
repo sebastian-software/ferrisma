@@ -33,6 +33,9 @@ pub use crate::discarded::{Discarded, DiscardedSet};
 pub use crate::encoder_backend::{
     EncodeError, EncodeErrorKind, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
 };
+pub use crate::hdr::{
+    HdrPolicy, HdrPrimaries, HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, ToneMapOperator,
+};
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
@@ -952,6 +955,7 @@ pub struct TransformOptions {
     kernel_level_ceiling: Option<KernelLevel>,
     transform_threads: Threads,
     profile_policy: InputProfilePolicy,
+    hdr_policy: HdrPolicy,
     avif_decoder: AvifDecoder,
     encoder_threads: Threads,
     max_managed_bytes: usize,
@@ -993,6 +997,7 @@ impl TransformOptions {
             kernel_level_ceiling: None,
             transform_threads: Threads::Automatic,
             profile_policy: InputProfilePolicy::Strict,
+            hdr_policy: HdrPolicy::Refuse,
             avif_decoder: AvifDecoder::Dav1d,
             encoder_threads: Threads::ONE,
             // 2 GiB since 2026-11-16 (owner decision, ADR-0004 amendment);
@@ -1068,6 +1073,11 @@ impl TransformOptions {
         /// How missing or rendered ICC color is handled; default
         /// [`InputProfilePolicy::Strict`].
         profile_policy, with_profile_policy: InputProfilePolicy
+    );
+    setting!(
+        /// How HDR transfer functions (BT.2100 PQ and HLG) are handled
+        /// (ADR-0047); default [`HdrPolicy::Refuse`].
+        hdr_policy, with_hdr_policy: HdrPolicy
     );
     setting!(
         /// The resolution the decoder may use, defaulting to
@@ -1405,6 +1415,11 @@ pub struct ProcessingReport {
     /// strip); zero when [`Self::execution_path`] is
     /// [`ExecutionPath::LinearRgb`].
     pub avoided_rgb_materialization_bytes: usize,
+    /// The HDR policy requested in [`TransformOptions`] (ADR-0047).
+    pub hdr_policy: HdrPolicy,
+    /// Details of HDR-to-SDR tone mapping when it actually ran for this input,
+    /// or `None` for SDR inputs (ADR-0047).
+    pub hdr_tone_mapping: Option<HdrToneMappingReport>,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -1503,10 +1518,10 @@ pub enum RefusalReason {
     /// [`ProcessingErrorKind::UnsupportedColor`].
     CicpBesideIcc,
     /// The decoder signals a PQ or HLG transfer (JPEG XL enum encoding,
-    /// AVIF CICP), which needs reference-white and tone-mapping decisions
-    /// the engine does not make (ADR-0016 rule 7). Refused under every
-    /// policy. A PQ/HLG `cicp` beside a rendered ICC profile is
-    /// [`Self::CicpBesideIcc`] instead. Kind:
+    /// AVIF CICP) under [`HdrPolicy::Refuse`] (the default), or with primaries
+    /// outside the supported D65 HDR gamuts (ADR-0016 rule 7, ADR-0047). Opt in
+    /// to SDR tone mapping via [`HdrPolicy::ToneMapToSdr`]. A PQ/HLG `cicp`
+    /// beside a rendered ICC profile is [`Self::CicpBesideIcc`] instead. Kind:
     /// [`ProcessingErrorKind::UnsupportedColor`].
     HdrTransfer,
     /// The decoder describes its output with an SDR color encoding the
@@ -1810,6 +1825,7 @@ fn open_transform_source<'a>(
             format,
             options.max_input_pixels,
             options.avif_decoder,
+            matches!(options.hdr_policy, HdrPolicy::ToneMapToSdr(_)),
         )?,
         half_scale: None,
     })
@@ -1820,11 +1836,14 @@ pub(crate) fn open_source<'a>(
     format: ImageFormat,
     max_pixels: u64,
     avif_decoder: AvifDecoder,
+    allow_hdr: bool,
 ) -> Result<Box<dyn DecodeSource + 'a>, ProcessingError> {
     #[cfg(not(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read")))]
     let _ = max_pixels;
     #[cfg(not(feature = "avif-read"))]
     let _ = avif_decoder;
+    #[cfg(not(feature = "jpeg-xl-read"))]
+    let _ = allow_hdr;
     match format {
         ImageFormat::Jpeg => {
             #[cfg(feature = "jpeg-read")]
@@ -1859,9 +1878,11 @@ pub(crate) fn open_source<'a>(
         ImageFormat::JpegXl => {
             #[cfg(feature = "jpeg-xl-read")]
             {
-                Ok(Box::new(crate::codecs::jxl::JxlSource::new_bounded(
-                    bytes, max_pixels,
-                )?))
+                Ok(Box::new(
+                    crate::codecs::jxl::JxlSource::new_bounded_with_hdr(
+                        bytes, max_pixels, allow_hdr,
+                    )?,
+                ))
             }
             #[cfg(not(feature = "jpeg-xl-read"))]
             {
@@ -2058,6 +2079,7 @@ fn inspect_headers(
         format,
         limits.max_input_pixels,
         AvifDecoder::default(),
+        false,
     )?;
     let info = source.info();
     let stored = info.size;
@@ -2353,6 +2375,7 @@ fn run(
     #[cfg(feature = "icc")] icc_cache: Option<&crate::cms::IccTableCache>,
 ) -> Result<Output, ProcessingError> {
     let started = Instant::now();
+    options.hdr_policy.validate()?;
     if options.max_output_bytes == 0 {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InvalidOptions,
@@ -2484,16 +2507,25 @@ fn run(
             None
         } else if let Some(cicp) = avif_source.info().rendered_cicp {
             if matches!(cicp, [_, 16 | 18, ..]) {
-                return Err(ProcessingError::refused(
-                    ProcessingErrorKind::UnsupportedColor,
-                    Some(RefusalReason::HdrTransfer),
-                    "unsupported or ambiguous rendered color profile; a color-management transform is required",
-                ));
-            }
-            // Admit typed SDR working family (sRGB, Display P3, linear sRGB)
-            // plus standard BT.709 SDR (`[1, 1, 0, 1]`) for native YUV CICP
-            // preservation; refuse all other unknown SDR encodings.
-            if crate::color_contract::is_typed_working_family(cicp) || cicp == [1, 1, 0, 1] {
+                if options.hdr_policy == HdrPolicy::Refuse {
+                    return Err(ProcessingError::refused(
+                        ProcessingErrorKind::UnsupportedColor,
+                        Some(RefusalReason::HdrTransfer),
+                        "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                    ));
+                }
+                if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                    return Err(crate::native_yuv::strict_ineligible_error(
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(
+                            "native YUV cannot execute HDR-to-SDR tone mapping",
+                        ),
+                    ));
+                }
+                None
+            } else if crate::color_contract::is_typed_working_family(cicp) || cicp == [1, 1, 0, 1] {
+                // Admit typed SDR working family (sRGB, Display P3, linear sRGB)
+                // plus standard BT.709 SDR (`[1, 1, 0, 1]`) for native YUV CICP
+                // preservation; refuse all other unknown SDR encodings.
                 Some(ColorSignal::Cicp)
             } else {
                 return Err(ProcessingError::refused(
@@ -2660,6 +2692,30 @@ fn run(
     }
     let budget = MemoryBudget::new(options.max_managed_bytes);
     let mut color_signal = ColorSignal::Cicp;
+    // Explicitly opt-in HDR (BT.2100 PQ/HLG) tone mapping into linear-light
+    // sRGB `[1, 8, 0, 1]` (ADR-0047). Runs identically for every format that
+    // emits a supported typed HDR CICP tuple without an embedded profile
+    // (ADR-0043), recording `Discarded::HdrDynamicRange` (ADR-0042).
+    let mut hdr_tone_mapping = None;
+    let hdr_match = if let HdrPolicy::ToneMapToSdr(hdr_opts) = options.hdr_policy
+        && source.info().rendered_icc.is_none()
+        && let Some(cicp) = source.info().rendered_cicp
+    {
+        crate::hdr::classify_hdr_cicp(cicp)
+            .map(|(primaries, transfer)| (primaries, transfer, hdr_opts))
+    } else {
+        None
+    };
+    let source: Box<dyn DecodeSource + '_> =
+        if let Some((primaries, transfer, hdr_opts)) = hdr_match {
+            let (wrapped, hdr_report) =
+                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
+            hdr_tone_mapping = Some(hdr_report);
+            discarded.insert(Discarded::HdrDynamicRange);
+            Box::new(wrapped)
+        } else {
+            source
+        };
     // A typed signal the engine converts itself (sRGB, Display P3, linear
     // sRGB) without a profile beside it takes the same route under every
     // policy: `UseRenderedIcc` permits a profile conversion, it does not
@@ -2828,7 +2884,7 @@ fn run(
             let has_deferred_conversion = matches!(
                 color_signal,
                 ColorSignal::RenderedIcc | ColorSignal::RenderedIccWithAgreeingCicp
-            );
+            ) || hdr_tone_mapping.is_some();
             let concurrent_row_producer = crate::fast_execute::has_concurrent_row_producer(
                 &graph,
                 finished,
@@ -3031,6 +3087,8 @@ fn run(
         native_yuv_policy: options.native_yuv_policy,
         execution_path: ExecutionPath::LinearRgb,
         avoided_rgb_materialization_bytes: 0,
+        hdr_policy: options.hdr_policy,
+        hdr_tone_mapping,
         discarded,
         timings: StageTimings {
             open,

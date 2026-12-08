@@ -31,7 +31,17 @@ impl<'a> JxlSource<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
         Self::new_bounded(bytes, 100_000_000)
     }
+
+    #[cfg(test)]
     pub(crate) fn new_bounded(bytes: &'a [u8], max_pixels: u64) -> Result<Self, Error> {
+        Self::new_bounded_with_hdr(bytes, max_pixels, false)
+    }
+
+    pub(crate) fn new_bounded_with_hdr(
+        bytes: &'a [u8],
+        max_pixels: u64,
+        allow_hdr: bool,
+    ) -> Result<Self, Error> {
         // At inspection the wrapper's `Unsupported` means a layout outside
         // the engine contract: float or exponent samples, a color channel
         // count other than one or three, or extra channels besides one alpha.
@@ -39,14 +49,29 @@ impl<'a> JxlSource<'a> {
             ferrisma_jxl_decoder::Error::Unsupported => Error::UnsupportedLayout,
             error => map_error(error),
         })?;
-        // PQ and HLG are refused from the transfer function itself (ADR-0016
-        // rule 7, review of 2026-11-12): a gamut without an H.273 code point,
-        // such as custom primaries or a white point other than D65 or DCI,
-        // gives the synthesized approximation profile no `cicp` tag, and the
-        // rendered-ICC stage would otherwise convert it as SDR. An
-        // ICC-signalled DATA encoding has no enum transfer; it stays covered
-        // by the profile checks of that stage.
-        if matches!(image.data_transfer, Some(Transfer::Pq | Transfer::Hlg)) {
+        // A structurally signalled (enum) encoding with an H.273 code point
+        // is reported as that typed signal, like AVIF `nclx`, and the
+        // profile libjxl synthesizes from it is not reported beside it: it
+        // is derived from the same enum and adds no evidence (owner
+        // decision 2026-11-15, #222, ADR-0015 option 2). A file whose
+        // codestream carries a real ICC profile keeps the rendered ICC,
+        // whatever its DATA encoding, and so still needs `UseRenderedIcc`.
+        let typed = if image.original_icc {
+            None
+        } else {
+            image.data_encoding.and_then(h273)
+        };
+        // PQ and HLG are refused from the transfer function itself under the
+        // default `HdrPolicy::Refuse` (ADR-0016 rule 7, review of 2026-11-12),
+        // and also under `HdrPolicy::ToneMapToSdr` whenever the gamut has no
+        // supported H.273 code point (such as custom primaries or a non-D65
+        // white point), so a synthesized approximation profile is never
+        // silently converted as SDR. When `allow_hdr` is set and the enum
+        // encoding maps to a supported typed HDR CICP tuple, it passes through
+        // as `rendered_cicp` identically to AVIF `nclx` (ADR-0043, ADR-0047).
+        if matches!(image.data_transfer, Some(Transfer::Pq | Transfer::Hlg))
+            && (!allow_hdr || !typed.is_some_and(crate::hdr::is_supported_hdr_cicp))
+        {
             return Err(Error::HdrTransfer);
         }
         let size = Size::new(image.width, image.height)?;
@@ -60,18 +85,6 @@ impl<'a> JxlSource<'a> {
             3 => (ChannelLayout::Rgb, AlphaMode::Opaque),
             4 => (ChannelLayout::Rgba, AlphaMode::Straight),
             _ => return Err(Error::UnsupportedLayout),
-        };
-        // A structurally signalled (enum) encoding with an H.273 code point
-        // is reported as that typed signal, like AVIF `nclx`, and the
-        // profile libjxl synthesizes from it is not reported beside it: it
-        // is derived from the same enum and adds no evidence (owner
-        // decision 2026-11-15, #222, ADR-0015 option 2). A file whose
-        // codestream carries a real ICC profile keeps the rendered ICC,
-        // whatever its DATA encoding, and so still needs `UseRenderedIcc`.
-        let typed = if image.original_icc {
-            None
-        } else {
-            image.data_encoding.and_then(h273)
         };
         let info = DecoderInfo {
             // Integer samples only (float is refused at inspection): the

@@ -74,6 +74,7 @@ mod fast_execute;
 mod geometry;
 mod graph;
 mod gray;
+mod hdr;
 #[cfg(feature = "jpeg-xl-write")]
 mod jxl_sink;
 #[cfg_attr(

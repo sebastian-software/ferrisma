@@ -9,8 +9,9 @@
 use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, InputProfilePolicy, JpegXlOptions,
-    KernelLevel, OutputFormat, ResizeFilter, WebpOptions, WorkingPrecision,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, InputProfilePolicy,
+    JpegXlOptions, KernelLevel, OutputFormat, ResizeFilter, ToneMapOperator, WebpOptions,
+    WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -106,6 +107,8 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
     }
     out.push('}');
     let _ = write!(out, ",\"filter\":\"{}\"", filter_name(recipe.filter));
+    out.push_str(",\"hdr_policy\":");
+    write_hdr_policy(&mut out, recipe.hdr_policy);
     if let Some(ceiling) = recipe.kernel_level_ceiling {
         let _ = write!(out, ",\"kernel_level\":\"{}\"", kernel_level_name(ceiling));
     }
@@ -317,6 +320,28 @@ fn write_jxl_options(out: &mut String, opts: &JpegXlOptions) {
                 bit_depth_json(lossless.depth()),
                 lossless.effort(),
             );
+        }
+    }
+}
+
+fn write_hdr_policy(out: &mut String, policy: HdrPolicy) {
+    match policy {
+        HdrPolicy::Refuse => out.push_str("\"refuse\""),
+        HdrPolicy::ToneMapToSdr(opts) => {
+            let op = match opts.operator() {
+                ToneMapOperator::Bt2408Eetf => "bt2408",
+                ToneMapOperator::Reinhard => "reinhard",
+                ToneMapOperator::Hable => "hable",
+            };
+            let _ = write!(
+                out,
+                "{{\"mode\":\"tonemap\",\"operator\":\"{op}\",\"reference_white_nits\":{}",
+                canonical_f32(opts.reference_white_nits())
+            );
+            if let Some(peak) = opts.source_peak_nits() {
+                let _ = write!(out, ",\"source_peak_nits\":{}", canonical_f32(peak));
+            }
+            out.push('}');
         }
     }
 }
