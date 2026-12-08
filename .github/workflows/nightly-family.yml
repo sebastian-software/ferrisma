@@ -55,11 +55,13 @@ jobs:
     uses: ./.github/workflows/avif-aom-translate-linux.yml
     with:
       mode: compile
-  # Deep tier: the extra macOS AVIF root feature variants (`mini`,
-  # `extended-pixi`, `mini-extended-pixi`) and macOS root AddressSanitizer
-  # parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run
-  # weekly and before every RC (engine ADR-0027, amendment 2026-12-08);
-  # `default` development and production builds still run daily.
+  # Deep tier: Linux optional-engine AddressSanitizer parity
+  # (`libgav1-rav1e-svt-libyuv`, `mini-extended-pixi-libgav1-rav1e-svt-libyuv`),
+  # extra macOS AVIF root feature variants (`mini`, `extended-pixi`,
+  # `mini-extended-pixi`), and macOS root AddressSanitizer parity (`default`,
+  # `mini`, `extended-pixi`, `mini-extended-pixi`) run weekly and before every
+  # RC (engine ADR-0027, amendment 2026-12-08); `default` development and
+  # production builds still run daily.
   avif-root-deep:
     permissions:
       contents: read

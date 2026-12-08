@@ -15,14 +15,17 @@ Facts that shape the checks:
   also have separate Cargo output directories, so building another feature
   profile cannot replace an earlier archive or shared library.
 - The sanitizer reference keeps the ordinary original C build as the source of
-  the generated profile. Its AddressSanitizer C baseline must equal the 28
-  libavif compile commands exactly, apart from the two appended
+  the generated profile. Its AddressSanitizer C baseline must equal the
+  configuration's libavif compile commands exactly, apart from the two appended
   instrumentation flags, and links the complete instrumented original AOM
-  closure. The Rust profile uses separate work and Cargo target directories,
-  and both consumer sets link the selected nightly's ASan runtime (statically
-  once per executable on ELF, or dynamically via `LC_LOAD_DYLIB` and `LC_RPATH`
-  on Mach-O). Exact bytes, ABI probes, and the shared-library smoke are not
-  repeated under instrumentation.
+  closure (plus the same uninstrumented pinned optional engines when enabled).
+  The Rust profile uses separate work and Cargo target directories, and both
+  consumer sets link the selected nightly's ASan runtime (on ELF, either
+  statically once per executable with no conflicting dynamic ASan library and
+  matching GNU ld link-map ownership when present, or dynamically to the exact
+  selected `.so`; on Mach-O, dynamically via `LC_LOAD_DYLIB` and `LC_RPATH`).
+  Exact bytes, ABI probes, and the shared-library smoke are not repeated under
+  instrumentation.
 """
 import argparse
 import json
@@ -33,7 +36,7 @@ import subprocess
 import shutil
 import tempfile
 
-from check_aom_root_linkage import dynamic_info
+from check_aom_root_linkage import dynamic_info, elf_dynamic_graph
 from check_root_profile import ROOT, digest, profile_work, validate_profile
 from compare_results import results
 import root_variants
@@ -103,20 +106,65 @@ def instrumented(path, members=None):
     return bool(selected) and selected <= covered
 
 
+def _is_asan_library(name):
+    filename = Path(name).name.lower()
+    return 'asan' in filename and (
+        filename.endswith(('.a', '.so', '.dylib')) or '.so.' in filename
+    )
+
+
+def gnu_link_map_owners(path):
+    """Read GNU ld --cref definition owners and loaded objects."""
+    text = Path(path).read_text(errors='surrogateescape')
+    if 'Cross Reference Table\n' not in text:
+        raise SystemExit(f'GNU consumer ownership requires a link map with --cref: {path}')
+    owners, objects = {}, set()
+    for line in text.split('Cross Reference Table\n', 1)[1].splitlines():
+        if not line or line[:1].isspace():
+            continue
+        fields = line.split(None, 1)
+        if len(fields) == 2 and fields[0] != 'Symbol':
+            owners[fields[0]] = fields[1].strip()
+            objects.add(fields[1].strip())
+    objects.update(re.findall(r'^LOAD (.+)$', text, re.M))
+    return owners, objects
+
+
+def check_engine_cache(cache_text, variant, dependency_root=None):
+    """Verify CMakeCache.txt selects the declared optional engines from build/deps."""
+    deps = (Path(dependency_root) if dependency_root is not None else ROOT).resolve() / 'build/deps'
+    selected_engines = root_variants.engines(variant)
+    settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', cache_text, re.M))
+    for engine, setting in root_variants.CMAKE_OPTIONS.items():
+        if settings.get(setting) != ('SYSTEM' if engine in selected_engines else 'OFF'):
+            raise SystemExit(f'The sanitized consumer engine configuration differs: {setting}')
+    for engine, setting in [('rav1e', 'RAV1E_LIBRARY'), ('svt', 'SVT_LIBRARY')]:
+        if engine in selected_engines and not Path(settings.get(setting, '/')).resolve().is_relative_to(deps):
+            raise SystemExit(f'The sanitized consumer did not link the pinned task-local {engine} build')
+    return selected_engines
+
+
 def runtime_linked(path, runtime=None):
     """Require the selected ASan runtime in an original consumer executable.
 
     ELF consumers link the selected nightly's static archive once, defining
-    `__asan_init` in the executable. Mach-O consumers link the nightly's dylib
-    (ADR 0009), so `___asan_init` is an undefined import and every Mach-O ASan
-    dylib load command must resolve via `LC_RPATH` (or direct path) to the
-    exact selected runtime file.
+    `__asan_init` in the executable with no conflicting dynamic ASan library
+    in the ELF dynamic dependency graph (and matching GNU ld `--cref` link-map
+    ownership when `<exe>.map` exists); if given a shared ELF runtime (`.so`),
+    `__asan_init` must be an undefined import and every ASan shared library in
+    the ELF dynamic graph must resolve to the exact selected runtime file.
+    Mach-O consumers link the nightly's dylib (ADR 0009), so `___asan_init` is
+    an undefined import and every Mach-O ASan dylib load command must resolve
+    via `LC_RPATH` (or direct path) to the exact selected runtime file.
     """
-    if runtime is not None and Path(runtime).suffix == '.dylib':
+    if runtime is None:
+        return re.search(r'\s[Tt] _{2,3}asan_init$', symbols(path), re.M) is not None
+    runtime_path = Path(runtime)
+    expected = runtime_path.resolve()
+    executable = Path(path).resolve()
+    if runtime_path.suffix == '.dylib':
         if re.search(r'\s[Uu] _{2,3}asan_init$', symbols(path), re.M) is None:
             return False
-        expected = Path(runtime).resolve()
-        executable = Path(path).resolve()
         own_paths, imports = dynamic_info(executable)
 
         def expand(value):
@@ -136,7 +184,39 @@ def runtime_linked(path, runtime=None):
             if resolved != expected:
                 return False
         return True
-    return re.search(r'\s[Tt] _{2,3}asan_init$', symbols(path), re.M) is not None
+    if runtime_path.suffix == '.so' or '.so.' in runtime_path.name:
+        if re.search(r'\s[Uu] _{2,3}asan_init$', symbols(path), re.M) is None:
+            return False
+        graph = elf_dynamic_graph(executable)
+        direct_imports = graph.get(str(executable), ())
+        if not any('asan' in Path(name).name.lower() for name in direct_imports):
+            return False
+        asan_deps = [Path(dep).resolve() for dep in graph
+                     if Path(dep).resolve() != executable and 'asan' in Path(dep).name.lower()]
+        if not asan_deps or any(dep != expected for dep in asan_deps):
+            return False
+        return True
+    if re.search(r'\s[Tt] _{2,3}asan_init$', symbols(path), re.M) is None:
+        return False
+    graph = elf_dynamic_graph(executable)
+    for dep, imports in graph.items():
+        if Path(dep).resolve() != executable and 'asan' in Path(dep).name.lower():
+            return False
+        if any('asan' in Path(name).name.lower() for name in imports):
+            return False
+    link_map = Path(str(executable) + '.map')
+    if link_map.is_file():
+        owners, objects = gnu_link_map_owners(link_map)
+        owner = owners.get('__asan_init') or owners.get('___asan_init')
+        if not owner or '(' not in owner:
+            return False
+        if Path(owner.split('(', 1)[0]).resolve() != expected:
+            return False
+        for entry in objects:
+            archive = entry.split('(', 1)[0]
+            if _is_asan_library(archive) and Path(archive).resolve() != expected:
+                return False
+    return True
 
 
 def consumer_executables(build):
@@ -203,10 +283,19 @@ def main():
         cache = (baseline / 'CMakeCache.txt').read_text()
         if f'LIBAVIF_RS_AOM_REFERENCE_BUILD:UNINITIALIZED={aom_reference}\n' not in cache:
             raise SystemExit('The sanitized C baseline is not linked to the instrumented original AOM closure')
+        selected_engines = check_engine_cache(cache, record['variant'])
+        check_engine_cache((port / 'CMakeCache.txt').read_text(), record['variant'])
+        if runtime.suffix == '.a':
+            for label, consumer_cache in [('C baseline', cache), ('Rust consumer', (port / 'CMakeCache.txt').read_text())]:
+                settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', consumer_cache, re.M))
+                linker_flags = shlex.split(settings.get('CMAKE_EXE_LINKER_FLAGS', ''))
+                if str(runtime) not in linker_flags:
+                    raise SystemExit(f'The sanitized {label} is not configured to link the selected static ASan runtime')
         sanitizer_record = dict(sanitizer=args.sanitizer, runtime=str(runtime), runtime_sha256=digest(runtime),
                                 original_aom_reference_sha256=aom_record['original_sha256'],
                                 original_aom_translation_units=166,
-                                original_c_flags_match_profile_preprocessing=True)
+                                original_c_flags_match_profile_preprocessing=True,
+                                **({'uninstrumented_optional_engines': selected_engines} if selected_engines else {}))
     full = inventory(baseline)
     if full != inventory(port):
         raise SystemExit('The original C/Rust CTest registration inventories differ')

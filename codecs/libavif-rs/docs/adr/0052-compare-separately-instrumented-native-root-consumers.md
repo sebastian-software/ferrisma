@@ -44,3 +44,25 @@ or other sanitizer coverage.
   `deep` tier (`macos-asan-deep`, plus manual `all` dispatch), and
   `avif-root-translate-linux.yml` exports `LIBAVIF_RS_LLVM_PREFIX` for
   Homebrew LLVM 16 on `macos-26`.
+- 2026-12-08 (issue #162) — Lift the `--sanitizer address` restriction on
+  optional-engine configurations in `tools/root_pipeline.py` so optional-engine
+  variants (such as `libgav1-rav1e-svt-libyuv` and
+  `mini-extended-pixi-libgav1-rav1e-svt-libyuv`) participate in Release `full`
+  AddressSanitizer parity alongside container variants. The pinned external
+  engines (`libgav1`, `rav1e`, `SVT-AV1`, `libyuv`, ADR 0053) remain
+  uninstrumented and shared by both consumer sets, while the translated libavif
+  adapters, workspace `aom`/`dav1d`/`sharpyuv` crates, original C libavif/AOM
+  closures, and original consumer executables are instrumented with the
+  selected Rust nightly's ASan runtime. Extend `tools/validate_root_profile.py`
+  with exact ELF static and dynamic ASan runtime verification in
+  `runtime_linked()` (requiring no conflicting dynamic ASan library anywhere in
+  `elf_dynamic_graph()`, matching GNU ld `--cref` link-map ownership of
+  `__asan_init` and loaded ASan archives when `<exe>.map` exists on static `.a`
+  builds, and exact resolved `.so` runtime linkage when given a shared ELF
+  runtime) plus `check_engine_cache()` verifying both sanitized consumer caches
+  resolve pinned task-local optional engines inside `build/deps`. Wire
+  `linux-asan-deep` in `.github/workflows/avif-root.yml` covering
+  `libgav1-rav1e-svt-libyuv` and
+  `mini-extended-pixi-libgav1-rav1e-svt-libyuv` in the weekly `deep` tier (and
+  manual `all` dispatches). Debug, production-package, AVM/AV2, and other
+  sanitizer coverage remain separate.

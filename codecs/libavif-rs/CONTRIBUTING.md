@@ -401,12 +401,15 @@ The nightly AVIF run calls
 running the `full` tier for all six Linux production configurations (in Release
 and Debug), all four Linux container configurations under AddressSanitizer in
 Release, and the `default` macOS ARM64 isolated and production configurations.
-The weekly `deep` tier (and manual `tier: all` dispatches) adds the remaining
-macOS ARM64 isolated container configurations (`mini`, `extended-pixi`, and
-`mini-extended-pixi` in Release and Debug), the `mini-extended-pixi` macOS
-production configuration, and macOS ARM64 AddressSanitizer parity (`macos-asan-deep`)
-across all four container configurations (`default`, `mini`, `extended-pixi`,
-`mini-extended-pixi`) in Release (ADRs 0009 and 0052). Dispatch
+The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
+optional-engine AddressSanitizer parity (`linux-asan-deep`:
+`libgav1-rav1e-svt-libyuv` and `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
+in Release, ADRs 0052 and 0053), the remaining macOS ARM64 isolated container
+configurations (`mini`, `extended-pixi`, and `mini-extended-pixi` in Release
+and Debug), the `mini-extended-pixi` macOS production configuration, and macOS
+ARM64 AddressSanitizer parity (`macos-asan-deep`) across all four container
+configurations (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) in
+Release (ADRs 0009 and 0052). Dispatch
 [`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
 manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
 selects affected components and runs the bounded Rust, provenance, translation,
