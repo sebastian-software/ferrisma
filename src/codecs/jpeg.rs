@@ -255,6 +255,10 @@ impl DecodeSource for JpegSource<'_> {
         self.discarded
     }
 
+    fn is_progressive_jpeg(&self) -> bool {
+        self.progressive
+    }
+
     fn streams_rows(&self) -> bool {
         true
     }

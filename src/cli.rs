@@ -10,11 +10,12 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, Crop, DecodeScaling, EncoderBackend,
-    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
-    KernelLevelReason, Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
-    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads,
-    TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, Crop,
+    DecodeScaling, EncoderBackend, ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy,
+    JpegXlOptions, KernelLevel, KernelLevelReason, Output, OutputFormat, OutputGeometry,
+    OutputSettings, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit,
+    ResizeOptions, Threads, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision,
+    transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -622,7 +623,9 @@ pub fn run(
     );
     if output.report.opaque_decoder_memory || output.report.opaque_encoder_memory {
         eprintln!(
-            "Note: decoder and/or encoder internal allocations are not subject to this memory budget."
+            "Note: codec-internal allocations (decoder: {}; encoder: {}) are unenforced estimates \
+             and are not subject to this memory budget.",
+            output.report.decoder_internal_memory, output.report.encoder_internal_memory,
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -630,14 +633,17 @@ pub fn run(
 
 /// One stable `key=value` line for benchmark scripts. Values are integers,
 /// except the precision, kernel level, the two backend names, the color
-/// signal and `discarded` (the classes of ADR-0042 D2, comma-separated in
-/// report order, or `none`); new keys are added before `discarded`, which
-/// stays last (ADR-0040, ADR-0042). `input_depth` and `depth` (since
-/// 2026-11-15) are the bits per sample read and written. Every value taken
-/// from an enum comes from a name function of this module (since
-/// 2026-11-16; `Debug` and the kernels crate's `Display` before), so
-/// renaming a Rust variant cannot change the line. The backend names are
-/// the report's strings, unchanged.
+/// signal, the codec-internal memory estimate keys (integer or `opaque`, plus
+/// their lowercase hyphenated basis/note) and `discarded` (the classes of
+/// ADR-0042 D2, comma-separated in report order, or `none`); new keys are
+/// added before `discarded`, which stays last (ADR-0040, ADR-0042).
+/// `input_depth` and `depth` (since 2026-11-15) are the bits per sample read
+/// and written. `decoder_internal_bytes`/`encoder_internal_bytes` (since
+/// 2026-12-08, issue #48) report unenforced codec-internal estimates separately
+/// from `peak_managed_bytes`. Every value taken from an enum comes from a name
+/// function of this module (since 2026-11-16; `Debug` and the kernels crate's
+/// `Display` before), so renaming a Rust variant cannot change the line. The
+/// backend names are the report's strings, unchanged.
 fn report_line(output: &Output) -> String {
     let report = &output.report;
     let timings = &report.timings;
@@ -645,7 +651,8 @@ fn report_line(output: &Output) -> String {
         "report: open_us={} decode_us={} transform_us={} encode_us={} total_us={} \
          output_bytes={} peak_managed_bytes={} encoder_frame_bytes={} orientation_buffer_bytes={} \
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
-         encoder={} decoder={} color_signal={} input_depth={} depth={} discarded={}",
+         encoder={} decoder={} color_signal={} input_depth={} depth={} \
+         decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -666,8 +673,30 @@ fn report_line(output: &Output) -> String {
         color_signal_name(report.color_signal),
         report.input_depth,
         report.output_depth,
+        estimate_bytes_value(report.decoder_internal_memory),
+        estimate_basis_value(report.decoder_internal_memory),
+        estimate_bytes_value(report.encoder_internal_memory),
+        estimate_basis_value(report.encoder_internal_memory),
         discarded_value(report.discarded),
     )
+}
+
+/// The `decoder_internal_bytes=` / `encoder_internal_bytes=` value: an integer
+/// byte estimate, or `opaque` when no estimate is available.
+fn estimate_bytes_value(estimate: CodecMemoryEstimate) -> String {
+    match estimate {
+        CodecMemoryEstimate::Estimated { bytes, .. } => bytes.to_string(),
+        CodecMemoryEstimate::Opaque { .. } => "opaque".to_owned(),
+    }
+}
+
+/// The `decoder_internal_basis=` / `encoder_internal_basis=` value: the
+/// lowercase hyphenated basis or opaque note token.
+fn estimate_basis_value(estimate: CodecMemoryEstimate) -> &'static str {
+    match estimate {
+        CodecMemoryEstimate::Estimated { basis, .. } => basis,
+        CodecMemoryEstimate::Opaque { note } => note,
+    }
 }
 
 /// The `discarded=` value: class names joined by commas, or `none`.
@@ -1105,11 +1134,24 @@ mod tests {
         let line = super::report_line(&output);
         assert!(line.starts_with("report: open_us="), "{line}");
         assert!(line.contains(" precision=f32 "), "{line}");
+        let dec_bytes = output
+            .report
+            .decoder_internal_memory
+            .estimated_bytes()
+            .expect("JPEG decoder reports an estimate");
+        let enc_bytes = output
+            .report
+            .encoder_internal_memory
+            .estimated_bytes()
+            .expect("WebP encoder reports an estimate");
         assert!(
-            line.ends_with(
+            line.ends_with(&format!(
                 " encoder=libwebp decoder=libjpeg-turbo color_signal=assumed-srgb \
-                 input_depth=8 depth=8 discarded=none"
-            ),
+                 input_depth=8 depth=8 \
+                 decoder_internal_bytes={dec_bytes} decoder_internal_basis=jpeg-baseline-imcu-strip \
+                 encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
+                 discarded=none"
+            )),
             "{line}"
         );
     }
@@ -1258,6 +1300,23 @@ mod tests {
         }
         assert_eq!(work_count_value(WorkCount::Exact(7)), "7");
         assert_eq!(work_count_value(WorkCount::AtLeast(7)), ">=7");
+        let estimated = crate::pipeline::CodecMemoryEstimate::Estimated {
+            bytes: 4096,
+            basis: "jpeg-baseline-imcu-strip",
+        };
+        assert_eq!(super::estimate_bytes_value(estimated), "4096");
+        assert_eq!(
+            super::estimate_basis_value(estimated),
+            "jpeg-baseline-imcu-strip"
+        );
+        let opaque = crate::pipeline::CodecMemoryEstimate::Opaque {
+            note: "external-encoder-backend",
+        };
+        assert_eq!(super::estimate_bytes_value(opaque), "opaque");
+        assert_eq!(
+            super::estimate_basis_value(opaque),
+            "external-encoder-backend"
+        );
     }
 
     /// Owner decision of 2026-11-15 (ADR-0043 D4): each output has its

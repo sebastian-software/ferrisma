@@ -602,15 +602,40 @@ reach these sizes. JPEG output does not exist and is not planned.
 | `OutputGeometry` (`TransformOptions::new`) | none; the constructor takes it | one setting, exact or resize, since 2026-11-16; a zero exact size is `InvalidOptions`. Until then `output_width`/`output_height` (default 1) beside `transcode_resized` were refused (`InvalidOptions`, ignored until 2026-11-15) | `thumbnail_facade::the_geometry_is_one_setting` (until 2026-11-16 `resize_entry_points_refuse_an_exact_output_size`) |
 
 What the budget covers: the engine's own buffers and the frames the encoders
-reserve are counted against it. Memory that codecs allocate internally is only
-partly counted (issues #48 and #199), so the budget is a bound on what the
-engine manages, not on the process's resident memory; protection against
-decompression bombs is the input pixel limit.
+reserve are counted against it (`ProcessingReport::peak_managed_bytes`,
+`encoder_output_frame_bytes`). Memory that codecs allocate internally is outside
+direct allocator enforcement (except where the JPEG XL sink pre-reserves its
+measured peak model), so the budget is a bound on what the engine manages, not
+on the process's resident memory; protection against decompression bombs is the
+input pixel limit.
 
-Codec-internal allocations (all four decoders, all encoders) are opaque: the
-report sets `opaque_decoder_memory`/`opaque_encoder_memory`, and there is no
-process-wide memory cap. Full-frame decoders (libjxl-rs, AVIF, lossless WebP
-internals) need the whole frame for any crop.
+Codec-internal allocations (all four decoders, all encoders) remain unbudgeted
+at the allocator level: the report sets `opaque_decoder_memory` /
+`opaque_encoder_memory` and, since 2026-12-08 (issue #48, ADR-0004 amendment),
+reports deterministic, unenforced estimates separately in
+`ProcessingReport::decoder_internal_memory`,
+`ProcessingReport::encoder_internal_memory`, and
+`RecipeReport::decoder_internal_memory` (`CodecMemoryEstimate::Estimated { bytes, basis }`
+for built-in codecs, `CodecMemoryEstimate::Opaque { note }` for external
+`EncoderBackend` implementations). The CLI prints them on the `report:` line
+before `discarded=` as `decoder_internal_bytes=`, `decoder_internal_basis=`,
+`encoder_internal_bytes=`, and `encoder_internal_basis=` (`opaque` for the
+byte key when unmodeled). Full-frame decoders (`libjxl`, AVIF, lossless WebP
+internals) reconstruct the whole frame for any crop, and their internal
+estimates remain full-frame even when engine-managed crop buffers shrink.
+
+| Stage | Codec / mode | `basis` / `note` | Scaling & evidence (`tests/codec_internal_memory.rs`) |
+| --- | --- | --- | --- |
+| Decode | JPEG baseline (`libjpeg-turbo`) | `jpeg-baseline-imcu-strip` | O(width) iMCU strip + fixed tables (`jpeg_baseline_and_progressive_decoders_report_distinct_estimates_and_external_backend_is_opaque`) |
+| Decode | JPEG progressive (`libjpeg-turbo`) | `jpeg-progressive-coeff-frame` | Full stored frame quantized DCT coefficients + iMCU strip (same test) |
+| Decode | WebP lossy (`libwebp`, VP8) | `webp-lossy-vp8-strip` / `webp-lossy-vp8-strip-with-alpha` | O(width) VP8 macroblock strip (+ full ALPH plane when alpha is present) (`webp_decoder_reports_lossy_strip_versus_lossless_full_frame_unbounded_by_crop`, `webp_encoder_reports_lossy_alpha_and_lossless_modes_and_is_not_a_budget_cap`) |
+| Decode | WebP lossless (`libwebp`, VP8L) | `webp-lossless-vp8l-frame` | Full stored frame ARGB + transform scratch, unbounded by crop (`webp_decoder_reports_lossy_strip_versus_lossless_full_frame_unbounded_by_crop`) |
+| Decode | JPEG XL (`libjxl`) | `jxl-full-frame-decode` | Full frame internal planes + per-thread 256×256 group scratch, independent of crop (`jpeg_xl_decoder_reports_full_frame_estimate_independent_of_crop_and_scales_with_threads`) |
+| Decode | AVIF (`libavif/dav1d`, `libavif/aom`) | `avif-dav1d-frame-buffers` / `avif-libaom-frame-and-mi-grid` | Full stored frame YUV(A) planes (+ per-thread scratch for dav1d; + 4×4 mode-info grid per AV1 stream for libaom) (`avif_decoder_distinguishes_dav1d_libaom_and_bit_depth`) |
+| Encode | AVIF (`libavif/aom`) | `avif-libaom-encode-state` | Reference frames, mode-info/RD state, optional alpha AV1 instance, and thread scratch beyond `required_frame_bytes` (`avif_encoder_reports_chroma_depth_and_thread_scaling`) |
+| Encode | WebP (`libwebp`) | `webp-lossy-vp8-encode` / `webp-lossy-vp8-encode-with-alpha` / `webp-lossless-vp8l-encode` | VP8 macroblock/token state (+ VP8L alpha search scaling with method) or VP8L hash/transform state scaling with preset level (`webp_encoder_reports_lossy_alpha_and_lossless_modes_and_is_not_a_budget_cap`) |
+| Encode | JPEG XL (`libjxl`) | `jxl-lossy-vardct-measured-model` / `jxl-lossless-modular-measured-model` | Measured codec-internal `PeakModel` (+ parallel lossy tile scratch), matching `JxlSink`'s reservation (`jpeg_xl_encoder_reports_lossy_and_lossless_measured_models`) |
+| Encode | External `EncoderBackend` | `external-encoder-backend` (`Opaque`) | Explicitly unmodeled (`jpeg_baseline_and_progressive_decoders_report_distinct_estimates_and_external_backend_is_opaque`) |
 
 The [AVIF input memory measurements](benchmarks/avif-input-memory-2026-12-02.md)
 record managed bytes and peak process RSS for the same 12 and 24 MP inputs

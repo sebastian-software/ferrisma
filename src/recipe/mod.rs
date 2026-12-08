@@ -1224,6 +1224,10 @@ pub struct RecipeReport {
     /// Peak engine-managed bytes simultaneously held in materialized resized
     /// intermediate frames (`0` when no shared intermediate was materialized).
     pub shared_intermediate_peak_bytes: usize,
+    /// Unenforced estimate of codec-internal working memory allocated inside
+    /// the single decode outside [`Self::peak_managed_bytes`] (ADR-0004,
+    /// issue #48).
+    pub decoder_internal_memory: crate::pipeline::CodecMemoryEstimate,
     /// Stable SHA-256 hash of the executed recipe.
     pub recipe_hash: RecipeHash,
     /// Total wall-clock duration of the recipe run.

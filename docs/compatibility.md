@@ -22,7 +22,7 @@ reshape the recipe rollout before 1.0.
 | --- | --- | --- |
 | Entry points | `inspect`, `Engine::new`, `Engine::threads`, `Engine::run` (target Stable for 1.0, ADR-0045); `transcode` and `Engine::transcode_batch` stay public in 0.x | `transcode_with`, `Engine::transcode_batch_with`, the `EncoderBackend`/`RowEncoder` extension traits, `cli::run` and `cli::main` (`#[doc(hidden)]`) |
 | Options | `Recipe`, `Variant`, `Crop`, `Focus`, `Layout`, `Quality`, `Source`, `RecipeLimits` (ADR-0045, target Stable for 1.0); `TransformOptions` (0.x facade), `OutputGeometry`, `ResizeOptions`, `ResizeFilter`, `InputProfilePolicy`, `ImageFormat`, `OutputFormat`, `Threads`, `InspectionLimits`, `BatchItem` | `AvifDecoder` and its transform setting, `CancellationToken` and deadline settings, `CoverAnchor` (subsumed by `Focus` for 1.0), batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, native encoder overrides (`AvifOptions`, `WebpOptions`, `WebpLossy`, `WebpLossless`, `JpegXlOptions`, `JpegXlLossy`, `JpegXlLossless`, `ChromaSubsampling`, `BitDepth`) |
-| Results | `Output`, `RecipeOutput`, `TargetOutput`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `Cicp`, `ProcessingError::kind()`, `RefusalReason` and `ProcessingError::refusal_reason()`, `ColorSignal`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) | `StageTimings` values, `DecoderWork`, `WorkCount`, `input_depth`/`output_depth`, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason`, batch ICC cache peak |
+| Results | `Output`, `RecipeOutput`, `TargetOutput`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `Cicp`, `ProcessingError::kind()`, `RefusalReason` and `ProcessingError::refusal_reason()`, `ColorSignal`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) | `StageTimings` values, `DecoderWork`, `WorkCount`, `CodecMemoryEstimate` and `decoder_internal_memory`/`encoder_internal_memory` (ADR-0004, issue #48), `input_depth`/`output_depth`, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason`, batch ICC cache peak |
 | Cargo features | `jpeg-read`, `webp-read`, `webp-write`, `jpeg-xl-read`, `avif-read`, `avif-write`, `icc`, `cli` (native macOS ARM64 and GNU Linux x86-64 for AVIF/`cli`, Rust 1.99) | `jpeg-xl-write` |
 | CLI | Positional arguments (migrating to recipe CLI for 1.0), color policy, crop, thread, limit flags, `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill`, `--help`/`-h`, `--version`/`-V`, exit codes (`0`/`1`/`2`), `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names, atomic destination replacement (#255) | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` (moving to `--config` under ADR-0045), `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; `decoder_work:` |
 
@@ -320,7 +320,9 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   2026-12-08).
 - The `report:` line on standard output has stable keys with integer
   values, except the names (precision, kernel level, backends,
-  `color_signal`, `discarded`); new keys may be added. Since 2026-11-16 every
+  `color_signal`, `decoder_internal_bytes`/`encoder_internal_bytes` which are
+  integers or `opaque`, `decoder_internal_basis`/`encoder_internal_basis`, and
+  `discarded`); new keys may be added before `discarded=`. Since 2026-11-16 every
   name taken from an enum is the command's own lower-case, hyphenated
   value, so renaming a Rust variant cannot change it: `precision=` `f32` or
   `f64-reference`; `kernel_level=` `scalar`, `neon`, `avx2`,
