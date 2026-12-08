@@ -39,6 +39,11 @@
 //!    `j * stride`, and the strides are not negative.
 //! 3. **`MULTIPLY_BY_ALPHA`** is a function over the four channels as an
 //!    array, indexed by the macro's `ALPHA` and `OTHER` arguments.
+//! 4. **One length check per row** (issue #77). `DispatchAlpha_NEON`,
+//!    `DispatchAlphaToGreen_NEON`, `ExtractAlpha_NEON` and `ExtractGreen_NEON`
+//!    slice each row's input and output once and iterate exact chunks, so the
+//!    vector loops have no per-access bounds checks. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -208,26 +213,33 @@ fn dispatch_alpha_neon(
     let width = count(width);
     let alpha_stride = row_stride(alpha_stride);
     let dst_stride = row_stride(dst_stride);
-    for j in 0..count(height) {
-        let a = j * alpha_stride;
-        let d = j * dst_stride;
-        let mut i = 0;
+    if width > 0 {
         // We don't know if alpha is first or last in dst[] (depending on rgbA/Argb
         // mode). So we must be sure dst[4*i + 8 - 1] is writable for the store.
         // Hence the test with 'width - 1' instead of just 'width'.
-        while i + 8 < width {
-            let mut rgb_x = vld4_u8(&dst[d + 4 * i..]);
-            let alphas = vld1_u8(&alpha[a + i..]);
-            rgb_x.0 = alphas;
-            vst4_u8(&mut dst[d + 4 * i..], rgb_x);
-            mask8 = vand_u8(mask8, alphas);
-            i += 8;
-        }
-        while i < width {
-            let alpha_value = alpha[a + i];
-            dst[d + 4 * i] = alpha_value;
-            alpha_mask &= u32::from(alpha_value);
-            i += 1;
+        let vec8 = (width - 1) & !7;
+        for j in 0..count(height) {
+            // The row's alpha and destination spans, checked once (deviation 4).
+            let alpha_row = &alpha[j * alpha_stride..][..width];
+            let dst_row = &mut dst[j * dst_stride..][..4 * width - 3];
+            let (alpha_head, alpha_tail) = alpha_row.split_at(vec8);
+            let (dst_head, dst_tail) = dst_row.split_at_mut(4 * vec8);
+            for (a_chunk, d_chunk) in alpha_head
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(dst_head.as_chunks_mut::<32>().0)
+            {
+                let mut rgb_x = vld4_u8(d_chunk);
+                let alphas = vld1_u8(a_chunk);
+                rgb_x.0 = alphas;
+                vst4_u8(d_chunk, rgb_x);
+                mask8 = vand_u8(mask8, alphas);
+            }
+            for (k, &alpha_value) in alpha_tail.iter().enumerate() {
+                dst_tail[4 * k] = alpha_value;
+                alpha_mask &= u32::from(alpha_value);
+            }
         }
     }
     !all_ones(alpha_mask, mask8)
@@ -263,18 +275,24 @@ fn dispatch_alpha_to_green_neon(
     let width = count(width);
     let alpha_stride = row_stride(alpha_stride);
     let dst_stride = row_stride(dst_stride);
-    for j in 0..count(height) {
-        let a = j * alpha_stride;
-        let d = j * dst_stride;
-        let mut i = 0;
-        while i + 8 <= width {
-            greens.1 = vld1_u8(&alpha[a + i..]);
-            vst4_u8_words(&mut dst[d + i..], greens);
-            i += 8;
-        }
-        while i < width {
-            dst[d + i] = u32::from(alpha[a + i]) << 8;
-            i += 1;
+    if width > 0 {
+        let vec8 = width & !7;
+        for j in 0..count(height) {
+            // The row's alpha and destination spans, checked once (deviation 4).
+            let (alpha_head, alpha_tail) = alpha[j * alpha_stride..][..width].split_at(vec8);
+            let (dst_head, dst_tail) = dst[j * dst_stride..][..width].split_at_mut(vec8);
+            for (a_chunk, d_chunk) in alpha_head
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(dst_head.as_chunks_mut::<8>().0)
+            {
+                greens.1 = vld1_u8(a_chunk);
+                vst4_u8_words(d_chunk, greens);
+            }
+            for (&a_val, d_val) in alpha_tail.iter().zip(dst_tail) {
+                *d_val = u32::from(a_val) << 8;
+            }
         }
     }
 }
@@ -308,24 +326,32 @@ fn extract_alpha_neon(
     let width = count(width);
     let argb_stride = row_stride(argb_stride);
     let alpha_stride = row_stride(alpha_stride);
-    for j in 0..count(height) {
-        let s = j * argb_stride;
-        let a = j * alpha_stride;
-        let mut i = 0;
+    if width > 0 {
         // We don't know if alpha is first or last in dst[] (depending on rgbA/Argb
         // mode). So we must be sure dst[4*i + 8 - 1] is writable for the store.
         // Hence the test with 'width - 1' instead of just 'width'.
-        while i + 8 < width {
-            let rgb_x = vld4_u8(&argb[s + 4 * i..]);
-            let alphas = rgb_x.0;
-            vst1_u8(&mut alpha[a + i..], alphas);
-            mask8 = vand_u8(mask8, alphas);
-            i += 8;
-        }
-        while i < width {
-            alpha[a + i] = argb[s + 4 * i];
-            alpha_mask &= u32::from(alpha[a + i]);
-            i += 1;
+        let vec8 = (width - 1) & !7;
+        for j in 0..count(height) {
+            // The row's source and alpha spans, checked once (deviation 4).
+            let (argb_head, argb_tail) =
+                argb[j * argb_stride..][..4 * width - 3].split_at(4 * vec8);
+            let (alpha_head, alpha_tail) = alpha[j * alpha_stride..][..width].split_at_mut(vec8);
+            for (s_chunk, a_chunk) in argb_head
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .zip(alpha_head.as_chunks_mut::<8>().0)
+            {
+                let rgb_x = vld4_u8(s_chunk);
+                let alphas = rgb_x.0;
+                vst1_u8(a_chunk, alphas);
+                mask8 = vand_u8(mask8, alphas);
+            }
+            for (k, out) in alpha_tail.iter_mut().enumerate() {
+                let alpha_value = argb_tail[4 * k];
+                *out = alpha_value;
+                alpha_mask &= u32::from(alpha_value);
+            }
         }
     }
     all_ones(alpha_mask, mask8)
@@ -349,16 +375,22 @@ pub(crate) fn extract_alpha(
 #[target_feature(enable = "neon")]
 fn extract_green_neon(argb: &[u32], alpha: &mut [u8], size: i32) {
     let size = count(size);
-    let mut i = 0;
-    while i + 16 <= size {
-        let rgb_x = vld4q_u8_words(&argb[i..]);
+    let vec16 = size & !15;
+    // The row's pixels and green bytes, checked once (deviation 4).
+    let (argb_head, argb_tail) = argb[..size].split_at(vec16);
+    let (alpha_head, alpha_tail) = alpha[..size].split_at_mut(vec16);
+    for (s_chunk, a_chunk) in argb_head
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(alpha_head.as_chunks_mut::<16>().0)
+    {
+        let rgb_x = vld4q_u8_words(s_chunk);
         let greens = rgb_x.1;
-        vst1q_u8(&mut alpha[i..], greens);
-        i += 16;
+        vst1q_u8(a_chunk, greens);
     }
-    while i < size {
-        alpha[i] = low_byte(argb[i] >> 8);
-        i += 1;
+    for (&argb_val, out) in argb_tail.iter().zip(alpha_tail) {
+        *out = low_byte(argb_val >> 8);
     }
 }
 

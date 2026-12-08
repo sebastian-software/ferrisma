@@ -54,10 +54,10 @@
 //!    deviation 1): this file has no aligned access.
 //! 2. **`GENERATE_PREDICTOR_ADD`.** The portable macro of
 //!    `src/dsp/lossless_common.rs` generates plain functions, which cannot call
-//!    the SSE2 predictors without `unsafe`; the local
-//!    `generate_predictor_add_sse2!` generates the same loop as an SSE2
-//!    function for `PredictorAdd5_SSE2`, `PredictorAdd6_SSE2`,
-//!    `PredictorAdd7_SSE2` and `PredictorAdd13_SSE2`.
+//!    the SSE2 predictors without `unsafe`; `PredictorAdd5_SSE2`,
+//!    `PredictorAdd6_SSE2`, `PredictorAdd7_SSE2` and `PredictorAdd13_SSE2` are
+//!    written as SSE2 functions directly (and hoist bounds checks per
+//!    deviation 6).
 //! 3. **Local macros.** `DO_PRED10`, `DO_PRED11`, `DO_PRED12` and their
 //!    `_SHIFT` companions, macros over the caller's local registers, are
 //!    functions that take those registers by reference and return the output
@@ -72,6 +72,16 @@
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3); a converter's output must hold the bytes of
 //!    `num_pixels` pixels, which the vector stores write in blocks.
+//! 6. **One length check per row and disjoint slice splits** (issue #77). The
+//!    one-pixel predictors slice their `top` neighborhood once; the batch
+//!    predictors, `AddGreenToBlueAndRed_SSE2`, `TransformColorInverse_SSE2`
+//!    and the five BGRA converters slice their input, upper and output ranges
+//!    once (splitting `data` around the output slice via `split_at_mut` when
+//!    the inputs are in place or disjoint, as in the decoder) and iterate
+//!    exact chunks, keeping `left` in a register for predictors 5, 6, 7 and
+//!    13. Overlapping non-equal layouts fall back to the indexed loops. A
+//!    short buffer then panics before the row is written; the bytes are
+//!    unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -133,6 +143,33 @@ pub(crate) fn idx(i: i32) -> usize {
 pub(crate) fn at(pos: usize, delta: isize) -> usize {
     pos.checked_add_signed(delta)
         .expect("a position before the start of the buffer")
+}
+
+/// Returns `data[pos..pos + len]` from `before` or `after` when it is disjoint
+/// from the exclusive output slice `data[before.len()..out_end]`, or `None`
+/// when it overlaps the output or extends past `data` (deviation 6).
+#[inline]
+pub(crate) fn read_disjoint<'a>(
+    before: &'a [u32],
+    after: &'a [u32],
+    out_end: usize,
+    pos: usize,
+    len: usize,
+) -> Option<&'a [u32]> {
+    let end = pos.checked_add(len)?;
+    if end <= before.len() {
+        Some(&before[pos..end])
+    } else if pos >= out_end {
+        after.get(pos - out_end..end - out_end)
+    } else {
+        None
+    }
+}
+
+/// Remaining pixel count as `i32` for C or SSE tail fallbacks.
+#[inline]
+pub(crate) fn rem_i32(len: usize) -> i32 {
+    i32::try_from(len).expect("remaining pixel count fits i32")
 }
 
 /// The `_MM_SHUFFLE(fp3, fp2, fp1, fp0)` macro of `<xmmintrin.h>`, whose Rust
@@ -273,61 +310,72 @@ fn average4_sse2(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
 
 // upstream: src/dsp/lossless_sse2.c Predictor5_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor5_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average3_sse2(left[left_pos], top[top_pos], top[top_pos + 1])
+    let t = &top[top_pos..][..2];
+    average3_sse2(left[left_pos], t[0], t[1])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor6_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor6_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
     average2_sse2(left[left_pos], top[top_pos - 1])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor7_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor7_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
     average2_sse2(left[left_pos], top[top_pos])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor8_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor8_sse2(_left: &[u32], _left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average2_sse2(top[top_pos - 1], top[top_pos])
+    let t = &top[top_pos - 1..][..2];
+    average2_sse2(t[0], t[1])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor9_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor9_sse2(_left: &[u32], _left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average2_sse2(top[top_pos], top[top_pos + 1])
+    let t = &top[top_pos..][..2];
+    average2_sse2(t[0], t[1])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor10_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor10_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average4_sse2(
-        left[left_pos],
-        top[top_pos - 1],
-        top[top_pos],
-        top[top_pos + 1],
-    )
+    let t = &top[top_pos - 1..][..3];
+    average4_sse2(left[left_pos], t[0], t[1], t[2])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor11_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor11_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    select_sse2(top[top_pos], left[left_pos], top[top_pos - 1])
+    let t = &top[top_pos - 1..][..2];
+    select_sse2(t[1], left[left_pos], t[0])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor12_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor12_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    clamped_add_subtract_full_sse2(left[left_pos], top[top_pos], top[top_pos - 1])
+    let t = &top[top_pos - 1..][..2];
+    clamped_add_subtract_full_sse2(left[left_pos], t[1], t[0])
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor13_SSE2
 #[target_feature(enable = "sse2")]
+#[inline]
 fn predictor13_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    clamped_add_subtract_half_sse2(left[left_pos], top[top_pos], top[top_pos - 1])
+    let t = &top[top_pos - 1..][..2];
+    clamped_add_subtract_half_sse2(left[left_pos], t[1], t[0])
 }
 
 /// Generates the entry point of an SSE2 one-pixel predictor for
@@ -338,6 +386,7 @@ macro_rules! predictor_entry {
                     "Entry point of [`", stringify!($body), "`] for `vp8l_predictors` mode ",
                     $mode, "."
                 )]
+        #[inline]
         pub(crate) fn $entry(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
             // SAFETY: `vp8l_predictors` calls this entry point only after
             // `features().sse2`, the answer of `VP8GetCPUInfo(kSSE2)`,
@@ -369,23 +418,58 @@ pub(crate) fn predictor_add0_sse2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
     let black = _mm_set1_epi32(ARGB_BLACK.cast_signed());
-    while i + 4 <= num_pixels {
-        let src = loadu_si128(&data[in_pos + idx(i)..]);
-        let res = _mm_add_epi8(src, black);
-        storeu_si128(&mut data[out_pos + idx(i)..], res);
-        i += 4;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            if in_pos == out_pos {
+                for chunk in data[out_pos..out_end].as_chunks_mut::<4>().0 {
+                    let src = loadu_si128(chunk);
+                    let res = _mm_add_epi8(src, black);
+                    storeu_si128(chunk, res);
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(out_pos);
+                let (out_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n) {
+                    for (s, d) in in_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        let src = loadu_si128(s);
+                        let res = _mm_add_epi8(src, black);
+                        storeu_si128(d, res);
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let src = loadu_si128(&data[in_pos + i..]);
+                let res = _mm_add_epi8(src, black);
+                storeu_si128(&mut data[out_pos + i..], res);
+                i += 4;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         // C: upper is NULL.
         vp8l_predictors_add_c(
             0,
             data,
-            in_pos + idx(i),
+            in_pos + vec_n,
             0,
-            num_pixels - i,
-            out_pos + idx(i),
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -400,33 +484,78 @@ pub(crate) fn predictor_add1_sse2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut prev = _mm_set1_epi32(data[out_pos - 1].cast_signed());
-    while i + 4 <= num_pixels {
-        // a | b | c | d
-        let src = loadu_si128(&data[in_pos + idx(i)..]);
-        // 0 | a | b | c
-        let shift0 = _mm_slli_si128::<4>(src);
-        // a | a + b | b + c | c + d
-        let sum0 = _mm_add_epi8(src, shift0);
-        // 0 | 0 | a | a + b
-        let shift1 = _mm_slli_si128::<8>(sum0);
-        // a | a + b | a + b + c | a + b + c + d
-        let sum1 = _mm_add_epi8(sum0, shift1);
-        let res = _mm_add_epi8(sum1, prev);
-        storeu_si128(&mut data[out_pos + idx(i)..], res);
-        // replicate prev output on the four lanes
-        prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let mut prev = _mm_set1_epi32(data[out_pos - 1].cast_signed());
+        let mut done = false;
+        if let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            if in_pos == out_pos {
+                for chunk in data[out_pos..out_end].as_chunks_mut::<4>().0 {
+                    // a | b | c | d
+                    let src = loadu_si128(chunk);
+                    // 0 | a | b | c
+                    let shift0 = _mm_slli_si128::<4>(src);
+                    // a | a + b | b + c | c + d
+                    let sum0 = _mm_add_epi8(src, shift0);
+                    // 0 | 0 | a | a + b
+                    let shift1 = _mm_slli_si128::<8>(sum0);
+                    // a | a + b | a + b + c | a + b + c + d
+                    let sum1 = _mm_add_epi8(sum0, shift1);
+                    let res = _mm_add_epi8(sum1, prev);
+                    storeu_si128(chunk, res);
+                    // replicate prev output on the four lanes
+                    prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(out_pos);
+                let (out_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n) {
+                    for (s, d) in in_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        let src = loadu_si128(s);
+                        let shift0 = _mm_slli_si128::<4>(src);
+                        let sum0 = _mm_add_epi8(src, shift0);
+                        let shift1 = _mm_slli_si128::<8>(sum0);
+                        let sum1 = _mm_add_epi8(sum0, shift1);
+                        let res = _mm_add_epi8(sum1, prev);
+                        storeu_si128(d, res);
+                        prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let src = loadu_si128(&data[in_pos + i..]);
+                let shift0 = _mm_slli_si128::<4>(src);
+                let sum0 = _mm_add_epi8(src, shift0);
+                let shift1 = _mm_slli_si128::<8>(sum0);
+                let sum1 = _mm_add_epi8(sum0, shift1);
+                let res = _mm_add_epi8(sum1, prev);
+                storeu_si128(&mut data[out_pos + i..], res);
+                prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                i += 4;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         vp8l_predictors_add_c(
             1,
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -444,22 +573,68 @@ macro_rules! generate_predictor_1 {
             num_pixels: i32,
             out_pos: usize,
         ) {
-            let mut i: i32 = 0;
-            while i + 4 <= num_pixels {
-                let src = loadu_si128(&data[in_pos + idx(i)..]);
-                let other = loadu_si128(&data[at(upper_pos + idx(i), $delta)..]);
-                let res = _mm_add_epi8(src, other);
-                storeu_si128(&mut data[out_pos + idx(i)..], res);
-                i += 4;
+            let n = usize::try_from(num_pixels).unwrap_or(0);
+            let vec_n = n & !3;
+            if vec_n > 0 {
+                let mut done = false;
+                if let Some(other_pos) = upper_pos.checked_add_signed($delta)
+                    && let Some(out_end) = out_pos.checked_add(vec_n)
+                    && out_end <= data.len()
+                {
+                    let (before, rest) = data.split_at_mut(out_pos);
+                    let (out_slice, after) = rest.split_at_mut(vec_n);
+                    if let Some(other_slice) =
+                        read_disjoint(before, after, out_end, other_pos, vec_n)
+                    {
+                        if in_pos == out_pos {
+                            for (o, d) in other_slice
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(out_slice.as_chunks_mut::<4>().0)
+                            {
+                                let src = loadu_si128(d);
+                                let other = loadu_si128(o);
+                                storeu_si128(d, _mm_add_epi8(src, other));
+                            }
+                            done = true;
+                        } else if let Some(in_slice) =
+                            read_disjoint(before, after, out_end, in_pos, vec_n)
+                        {
+                            for ((s, o), d) in in_slice
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(other_slice.as_chunks::<4>().0)
+                                .zip(out_slice.as_chunks_mut::<4>().0)
+                            {
+                                let src = loadu_si128(s);
+                                let other = loadu_si128(o);
+                                storeu_si128(d, _mm_add_epi8(src, other));
+                            }
+                            done = true;
+                        }
+                    }
+                }
+                if !done {
+                    let mut i = 0;
+                    while i < vec_n {
+                        let src = loadu_si128(&data[in_pos + i..]);
+                        let other = loadu_si128(&data[at(upper_pos + i, $delta)..]);
+                        let res = _mm_add_epi8(src, other);
+                        storeu_si128(&mut data[out_pos + i..], res);
+                        i += 4;
+                    }
+                }
             }
-            if i != num_pixels {
+            if vec_n < n {
                 vp8l_predictors_add_c(
                     $x,
                     data,
-                    in_pos + idx(i),
-                    upper_pos + idx(i),
-                    num_pixels - i,
-                    out_pos + idx(i),
+                    in_pos + vec_n,
+                    upper_pos + vec_n,
+                    rem_i32(n - vec_n),
+                    out_pos + vec_n,
                 );
             }
         }
@@ -476,35 +651,150 @@ generate_predictor_1!(3, predictor_add3_sse2, 1);
 // upstream: src/dsp/lossless_sse2.c PredictorAdd4_SSE2
 generate_predictor_1!(4, predictor_add4_sse2, -1);
 
-// upstream: src/dsp/lossless_common.h GENERATE_PREDICTOR_ADD
-/// `GENERATE_PREDICTOR_ADD` for an SSE2 predictor, as an SSE2 function
-/// (deviation 2).
-macro_rules! generate_predictor_add_sse2 {
-    ($predictor:ident, $predictor_add:ident) => {
-        #[target_feature(enable = "sse2")]
-        pub(crate) fn $predictor_add(
-            data: &mut [u32],
-            in_pos: usize,
-            upper_pos: usize,
-            num_pixels: i32,
-            out_pos: usize,
-        ) {
-            for x in 0..usize::try_from(num_pixels).unwrap_or(0) {
-                let pred = $predictor(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
-                data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
-            }
-        }
-    };
-}
-
 // Due to averages with integers, values cannot be accumulated in parallel for
 // predictors 5 to 7.
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd5_SSE2
-generate_predictor_add_sse2!(predictor5_sse2, predictor_add5_sse2);
+#[target_feature(enable = "sse2")]
+pub(crate) fn predictor_add5_sse2(
+    data: &mut [u32],
+    in_pos: usize,
+    upper_pos: usize,
+    num_pixels: i32,
+    out_pos: usize,
+) {
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    if out_pos >= 1
+        && let Some(out_end) = out_pos.checked_add(n)
+        && out_end <= data.len()
+    {
+        let (before, rest) = data.split_at_mut(out_pos);
+        let (out_slice, after) = rest.split_at_mut(n);
+        if let Some(upper) = read_disjoint(before, after, out_end, upper_pos, n + 1) {
+            let mut left = before[out_pos - 1];
+            let top = &upper[..n];
+            let top_right = &upper[1..];
+            if in_pos == out_pos {
+                for (px, (&t, &tr)) in out_slice.iter_mut().zip(top.iter().zip(top_right)) {
+                    let pred = average3_sse2(left, t, tr);
+                    left = vp8l_add_pixels(*px, pred);
+                    *px = left;
+                }
+                return;
+            }
+            if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
+                for ((out_px, &in_px), (&t, &tr)) in out_slice
+                    .iter_mut()
+                    .zip(in_slice)
+                    .zip(top.iter().zip(top_right))
+                {
+                    let pred = average3_sse2(left, t, tr);
+                    left = vp8l_add_pixels(in_px, pred);
+                    *out_px = left;
+                }
+                return;
+            }
+        }
+    }
+    for x in 0..n {
+        let pred = predictor5_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
+    }
+}
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd6_SSE2
-generate_predictor_add_sse2!(predictor6_sse2, predictor_add6_sse2);
+#[target_feature(enable = "sse2")]
+pub(crate) fn predictor_add6_sse2(
+    data: &mut [u32],
+    in_pos: usize,
+    upper_pos: usize,
+    num_pixels: i32,
+    out_pos: usize,
+) {
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    if out_pos >= 1
+        && let Some(tl_pos) = upper_pos.checked_sub(1)
+        && let Some(out_end) = out_pos.checked_add(n)
+        && out_end <= data.len()
+    {
+        let (before, rest) = data.split_at_mut(out_pos);
+        let (out_slice, after) = rest.split_at_mut(n);
+        if let Some(tl_slice) = read_disjoint(before, after, out_end, tl_pos, n) {
+            let mut left = before[out_pos - 1];
+            if in_pos == out_pos {
+                for (px, &tl) in out_slice.iter_mut().zip(tl_slice) {
+                    let pred = average2_sse2(left, tl);
+                    left = vp8l_add_pixels(*px, pred);
+                    *px = left;
+                }
+                return;
+            }
+            if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
+                for ((out_px, &in_px), &tl) in out_slice.iter_mut().zip(in_slice).zip(tl_slice) {
+                    let pred = average2_sse2(left, tl);
+                    left = vp8l_add_pixels(in_px, pred);
+                    *out_px = left;
+                }
+                return;
+            }
+        }
+    }
+    for x in 0..n {
+        let pred = predictor6_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
+    }
+}
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd7_SSE2
-generate_predictor_add_sse2!(predictor7_sse2, predictor_add7_sse2);
+#[target_feature(enable = "sse2")]
+pub(crate) fn predictor_add7_sse2(
+    data: &mut [u32],
+    in_pos: usize,
+    upper_pos: usize,
+    num_pixels: i32,
+    out_pos: usize,
+) {
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    if out_pos >= 1
+        && let Some(out_end) = out_pos.checked_add(n)
+        && out_end <= data.len()
+    {
+        let (before, rest) = data.split_at_mut(out_pos);
+        let (out_slice, after) = rest.split_at_mut(n);
+        if let Some(t_slice) = read_disjoint(before, after, out_end, upper_pos, n) {
+            let mut left = before[out_pos - 1];
+            if in_pos == out_pos {
+                for (px, &t) in out_slice.iter_mut().zip(t_slice) {
+                    let pred = average2_sse2(left, t);
+                    left = vp8l_add_pixels(*px, pred);
+                    *px = left;
+                }
+                return;
+            }
+            if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
+                for ((out_px, &in_px), &t) in out_slice.iter_mut().zip(in_slice).zip(t_slice) {
+                    let pred = average2_sse2(left, t);
+                    left = vp8l_add_pixels(in_px, pred);
+                    *out_px = left;
+                }
+                return;
+            }
+        }
+    }
+    for x in 0..n {
+        let pred = predictor7_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
+    }
+}
 
 // upstream: src/dsp/lossless_sse2.c GENERATE_PREDICTOR_2
 /// `$delta` is the offset of IN from `upper[i]`.
@@ -518,25 +808,82 @@ macro_rules! generate_predictor_2 {
             num_pixels: i32,
             out_pos: usize,
         ) {
-            let mut i: i32 = 0;
-            while i + 4 <= num_pixels {
-                let t_other = loadu_si128(&data[at(upper_pos + idx(i), $delta)..]);
-                let t = loadu_si128(&data[upper_pos + idx(i)..]);
-                let src = loadu_si128(&data[in_pos + idx(i)..]);
-                let mut avg = _mm_setzero_si128();
-                average2_m128i(&t, &t_other, &mut avg);
-                let res = _mm_add_epi8(avg, src);
-                storeu_si128(&mut data[out_pos + idx(i)..], res);
-                i += 4;
+            let n = usize::try_from(num_pixels).unwrap_or(0);
+            let vec_n = n & !3;
+            if vec_n > 0 {
+                let mut done = false;
+                if let Some(other_pos) = upper_pos.checked_add_signed($delta)
+                    && let Some(out_end) = out_pos.checked_add(vec_n)
+                    && out_end <= data.len()
+                {
+                    let (before, rest) = data.split_at_mut(out_pos);
+                    let (out_slice, after) = rest.split_at_mut(vec_n);
+                    let upper_start = upper_pos.min(other_pos);
+                    if let Some(upper) =
+                        read_disjoint(before, after, out_end, upper_start, vec_n + 1)
+                    {
+                        let t_slice = &upper[upper_pos - upper_start..][..vec_n];
+                        let other_slice = &upper[other_pos - upper_start..][..vec_n];
+                        if in_pos == out_pos {
+                            for ((t_c, o_c), d) in t_slice
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(other_slice.as_chunks::<4>().0)
+                                .zip(out_slice.as_chunks_mut::<4>().0)
+                            {
+                                let t_other = loadu_si128(o_c);
+                                let t = loadu_si128(t_c);
+                                let src = loadu_si128(d);
+                                let mut avg = _mm_setzero_si128();
+                                average2_m128i(&t, &t_other, &mut avg);
+                                storeu_si128(d, _mm_add_epi8(avg, src));
+                            }
+                            done = true;
+                        } else if let Some(in_slice) =
+                            read_disjoint(before, after, out_end, in_pos, vec_n)
+                        {
+                            for (((s, t_c), o_c), d) in in_slice
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(t_slice.as_chunks::<4>().0)
+                                .zip(other_slice.as_chunks::<4>().0)
+                                .zip(out_slice.as_chunks_mut::<4>().0)
+                            {
+                                let t_other = loadu_si128(o_c);
+                                let t = loadu_si128(t_c);
+                                let src = loadu_si128(s);
+                                let mut avg = _mm_setzero_si128();
+                                average2_m128i(&t, &t_other, &mut avg);
+                                storeu_si128(d, _mm_add_epi8(avg, src));
+                            }
+                            done = true;
+                        }
+                    }
+                }
+                if !done {
+                    let mut i = 0;
+                    while i < vec_n {
+                        let t_other = loadu_si128(&data[at(upper_pos + i, $delta)..]);
+                        let t = loadu_si128(&data[upper_pos + i..]);
+                        let src = loadu_si128(&data[in_pos + i..]);
+                        let mut avg = _mm_setzero_si128();
+                        average2_m128i(&t, &t_other, &mut avg);
+                        let res = _mm_add_epi8(avg, src);
+                        storeu_si128(&mut data[out_pos + i..], res);
+                        i += 4;
+                    }
+                }
             }
-            if i != num_pixels {
+            if vec_n < n {
                 vp8l_predictors_add_c(
                     $x,
                     data,
-                    in_pos + idx(i),
-                    upper_pos + idx(i),
-                    num_pixels - i,
-                    out_pos + idx(i),
+                    in_pos + vec_n,
+                    upper_pos + vec_n,
+                    rem_i32(n - vec_n),
+                    out_pos + vec_n,
                 );
             }
         }
@@ -583,33 +930,101 @@ pub(crate) fn predictor_add10_sse2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
-    while i + 4 <= num_pixels {
-        let mut src = loadu_si128(&data[in_pos + idx(i)..]);
-        let mut tl = loadu_si128(&data[upper_pos + idx(i) - 1..]);
-        let t = loadu_si128(&data[upper_pos + idx(i)..]);
-        let tr = loadu_si128(&data[upper_pos + idx(i) + 1..]);
-        let mut avg_ttr = _mm_setzero_si128();
-        average2_m128i(&t, &tr, &mut avg_ttr);
-        let out = out_pos + idx(i);
-        data[out] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-        data[out + 1] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-        data[out + 2] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-        data[out + 3] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 2) {
+                let top_left = upper[..vec_n].as_chunks::<4>().0;
+                let top = upper[1..=vec_n].as_chunks::<4>().0;
+                let top_right = upper[2..vec_n + 2].as_chunks::<4>().0;
+                if in_pos == out_pos {
+                    for (((tl_c, t_c), tr_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(top_right)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        let mut src = loadu_si128(d);
+                        let mut tl = loadu_si128(tl_c);
+                        let t = loadu_si128(t_c);
+                        let tr = loadu_si128(tr_c);
+                        let mut avg_ttr = _mm_setzero_si128();
+                        average2_m128i(&t, &tr, &mut avg_ttr);
+                        d[0] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[1] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[2] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[3] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for ((((s, tl_c), t_c), tr_c), d) in in_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(top_right)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        let mut src = loadu_si128(s);
+                        let mut tl = loadu_si128(tl_c);
+                        let t = loadu_si128(t_c);
+                        let tr = loadu_si128(tr_c);
+                        let mut avg_ttr = _mm_setzero_si128();
+                        average2_m128i(&t, &tr, &mut avg_ttr);
+                        d[0] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[1] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[2] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                        d[3] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let mut src = loadu_si128(&data[in_pos + i..]);
+                let mut tl = loadu_si128(&data[upper_pos + i - 1..]);
+                let t = loadu_si128(&data[upper_pos + i..]);
+                let tr = loadu_si128(&data[upper_pos + i + 1..]);
+                let mut avg_ttr = _mm_setzero_si128();
+                average2_m128i(&t, &tr, &mut avg_ttr);
+                let out = out_pos + i;
+                data[out] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                data[out + 1] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                data[out + 2] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+                data[out + 3] = do_pred10(&mut l, &tl, &avg_ttr, &src);
+                i += 4;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         vp8l_predictors_add_c(
             10,
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -641,9 +1056,40 @@ fn do_pred11_shift(t: &mut __m128i, tl: &mut __m128i, src: &mut __m128i, pa: &mu
     *pa = _mm_srli_si128::<4>(*pa);
 }
 
+/// Processes one 4-pixel block of `PredictorAdd11_SSE2`.
+#[target_feature(enable = "sse2")]
+#[inline]
+#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
+fn pred11_block_sse2(
+    l: &mut __m128i,
+    mut t: __m128i,
+    mut tl: __m128i,
+    mut src: __m128i,
+    out: &mut [u32; 4],
+) {
+    let mut pa = {
+        // We can unpack with any value on the upper 32 bits, provided it's the
+        // same on both operands (so that their sum of abs diff is zero). Here we
+        // use T.
+        let t_lo = _mm_unpacklo_epi32(t, t);
+        let tl_lo = _mm_unpacklo_epi32(tl, t);
+        let t_hi = _mm_unpackhi_epi32(t, t);
+        let tl_hi = _mm_unpackhi_epi32(tl, t);
+        let s_lo = _mm_sad_epu8(t_lo, tl_lo);
+        let s_hi = _mm_sad_epu8(t_hi, tl_hi);
+        _mm_packs_epi32(s_lo, s_hi) // pa = sum |T-TL|
+    };
+    out[0] = do_pred11(l, &t, &tl, &src, &pa);
+    do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
+    out[1] = do_pred11(l, &t, &tl, &src, &pa);
+    do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
+    out[2] = do_pred11(l, &t, &tl, &src, &pa);
+    do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
+    out[3] = do_pred11(l, &t, &tl, &src, &pa);
+}
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd11_SSE2
 #[target_feature(enable = "sse2")]
-#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
 pub(crate) fn predictor_add11_sse2(
     data: &mut [u32],
     in_pos: usize,
@@ -651,42 +1097,78 @@ pub(crate) fn predictor_add11_sse2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
-    while i + 4 <= num_pixels {
-        let mut t = loadu_si128(&data[upper_pos + idx(i)..]);
-        let mut tl = loadu_si128(&data[upper_pos + idx(i) - 1..]);
-        let mut src = loadu_si128(&data[in_pos + idx(i)..]);
-        let mut pa = {
-            // We can unpack with any value on the upper 32 bits, provided it's the
-            // same on both operands (so that their sum of abs diff is zero). Here we
-            // use T.
-            let t_lo = _mm_unpacklo_epi32(t, t);
-            let tl_lo = _mm_unpacklo_epi32(tl, t);
-            let t_hi = _mm_unpackhi_epi32(t, t);
-            let tl_hi = _mm_unpackhi_epi32(tl, t);
-            let s_lo = _mm_sad_epu8(t_lo, tl_lo);
-            let s_hi = _mm_sad_epu8(t_hi, tl_hi);
-            _mm_packs_epi32(s_lo, s_hi) // pa = sum |T-TL|
-        };
-        let out = out_pos + idx(i);
-        data[out] = do_pred11(&mut l, &t, &tl, &src, &pa);
-        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-        data[out + 1] = do_pred11(&mut l, &t, &tl, &src, &pa);
-        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-        data[out + 2] = do_pred11(&mut l, &t, &tl, &src, &pa);
-        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-        data[out + 3] = do_pred11(&mut l, &t, &tl, &src, &pa);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 1) {
+                let top_left = upper[..vec_n].as_chunks::<4>().0;
+                let top = upper[1..=vec_n].as_chunks::<4>().0;
+                if in_pos == out_pos {
+                    for ((tl_c, t_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        pred11_block_sse2(
+                            &mut l,
+                            loadu_si128(t_c),
+                            loadu_si128(tl_c),
+                            loadu_si128(d),
+                            d,
+                        );
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for (((s, tl_c), t_c), d) in in_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        pred11_block_sse2(
+                            &mut l,
+                            loadu_si128(t_c),
+                            loadu_si128(tl_c),
+                            loadu_si128(s),
+                            d,
+                        );
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let t = loadu_si128(&data[upper_pos + i..]);
+                let tl = loadu_si128(&data[upper_pos + i - 1..]);
+                let src = loadu_si128(&data[in_pos + i..]);
+                let mut tmp = [0_u32; 4];
+                pred11_block_sse2(&mut l, t, tl, src, &mut tmp);
+                data[out_pos + i..out_pos + i + 4].copy_from_slice(&tmp);
+                i += 4;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         vp8l_predictors_add_c(
             11,
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -716,9 +1198,35 @@ fn do_pred12_shift(diff: &mut __m128i, lane: i32, src: &mut __m128i) {
     *src = _mm_srli_si128::<4>(*src);
 }
 
+/// Processes one 4-pixel block of `PredictorAdd12_SSE2`.
+#[target_feature(enable = "sse2")]
+#[inline]
+#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
+fn pred12_block_sse2(
+    l: &mut __m128i,
+    zero: &__m128i,
+    t: __m128i,
+    tl: __m128i,
+    mut src: __m128i,
+    out: &mut [u32; 4],
+) {
+    let t_lo = _mm_unpacklo_epi8(t, *zero);
+    let t_hi = _mm_unpackhi_epi8(t, *zero);
+    let tl_lo = _mm_unpacklo_epi8(tl, *zero);
+    let tl_hi = _mm_unpackhi_epi8(tl, *zero);
+    let mut diff_lo = _mm_sub_epi16(t_lo, tl_lo);
+    let mut diff_hi = _mm_sub_epi16(t_hi, tl_hi);
+    out[0] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 0, &mut src);
+    out[1] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 1, &mut src);
+    out[2] = do_pred12(&diff_hi, l, &src, zero);
+    do_pred12_shift(&mut diff_hi, 0, &mut src);
+    out[3] = do_pred12(&diff_hi, l, &src, zero);
+}
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd12_SSE2
 #[target_feature(enable = "sse2")]
-#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
 pub(crate) fn predictor_add12_sse2(
     data: &mut [u32],
     in_pos: usize,
@@ -726,39 +1234,83 @@ pub(crate) fn predictor_add12_sse2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let zero = _mm_setzero_si128();
-    let l8 = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
-    let mut l = _mm_unpacklo_epi8(l8, zero);
-    while i + 4 <= num_pixels {
-        // Load 4 pixels at a time.
-        let mut src = loadu_si128(&data[in_pos + idx(i)..]);
-        let t = loadu_si128(&data[upper_pos + idx(i)..]);
-        let t_lo = _mm_unpacklo_epi8(t, zero);
-        let t_hi = _mm_unpackhi_epi8(t, zero);
-        let tl = loadu_si128(&data[upper_pos + idx(i) - 1..]);
-        let tl_lo = _mm_unpacklo_epi8(tl, zero);
-        let tl_hi = _mm_unpackhi_epi8(tl, zero);
-        let mut diff_lo = _mm_sub_epi16(t_lo, tl_lo);
-        let mut diff_hi = _mm_sub_epi16(t_hi, tl_hi);
-        let out = out_pos + idx(i);
-        data[out] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 0, &mut src);
-        data[out + 1] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 1, &mut src);
-        data[out + 2] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_hi, 0, &mut src);
-        data[out + 3] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let zero = _mm_setzero_si128();
+        let l8 = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
+        let mut l = _mm_unpacklo_epi8(l8, zero);
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 1) {
+                let top_left = upper[..vec_n].as_chunks::<4>().0;
+                let top = upper[1..=vec_n].as_chunks::<4>().0;
+                if in_pos == out_pos {
+                    for ((tl_c, t_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        pred12_block_sse2(
+                            &mut l,
+                            &zero,
+                            loadu_si128(t_c),
+                            loadu_si128(tl_c),
+                            loadu_si128(d),
+                            d,
+                        );
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for (((s, tl_c), t_c), d) in in_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<4>().0)
+                    {
+                        pred12_block_sse2(
+                            &mut l,
+                            &zero,
+                            loadu_si128(t_c),
+                            loadu_si128(tl_c),
+                            loadu_si128(s),
+                            d,
+                        );
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                // Load 4 pixels at a time.
+                let src = loadu_si128(&data[in_pos + i..]);
+                let t = loadu_si128(&data[upper_pos + i..]);
+                let tl = loadu_si128(&data[upper_pos + i - 1..]);
+                let mut tmp = [0_u32; 4];
+                pred12_block_sse2(&mut l, &zero, t, tl, src, &mut tmp);
+                data[out_pos + i..out_pos + i + 4].copy_from_slice(&tmp);
+                i += 4;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         vp8l_predictors_add_c(
             12,
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -766,7 +1318,56 @@ pub(crate) fn predictor_add12_sse2(
 // Due to averages with integers, values cannot be accumulated in parallel for
 // predictors 13.
 // upstream: src/dsp/lossless_sse2.c PredictorAdd13_SSE2
-generate_predictor_add_sse2!(predictor13_sse2, predictor_add13_sse2);
+#[target_feature(enable = "sse2")]
+pub(crate) fn predictor_add13_sse2(
+    data: &mut [u32],
+    in_pos: usize,
+    upper_pos: usize,
+    num_pixels: i32,
+    out_pos: usize,
+) {
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    if out_pos >= 1
+        && let Some(tl_pos) = upper_pos.checked_sub(1)
+        && let Some(out_end) = out_pos.checked_add(n)
+        && out_end <= data.len()
+    {
+        let (before, rest) = data.split_at_mut(out_pos);
+        let (out_slice, after) = rest.split_at_mut(n);
+        if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, n + 1) {
+            let mut left = before[out_pos - 1];
+            let top_left = &upper[..n];
+            let top = &upper[1..];
+            if in_pos == out_pos {
+                for (px, (&t, &tl)) in out_slice.iter_mut().zip(top.iter().zip(top_left)) {
+                    let pred = clamped_add_subtract_half_sse2(left, t, tl);
+                    left = vp8l_add_pixels(*px, pred);
+                    *px = left;
+                }
+                return;
+            }
+            if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
+                for ((out_px, &in_px), (&t, &tl)) in out_slice
+                    .iter_mut()
+                    .zip(in_slice)
+                    .zip(top.iter().zip(top_left))
+                {
+                    let pred = clamped_add_subtract_half_sse2(left, t, tl);
+                    left = vp8l_add_pixels(in_px, pred);
+                    *out_px = left;
+                }
+                return;
+            }
+        }
+    }
+    for x in 0..n {
+        let pred = predictor13_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
+    }
+}
 
 /// Generates the entry point of an SSE2 batch predictor for
 /// `vp8l_predictors_add`.
@@ -817,19 +1418,63 @@ pub(crate) fn add_green_to_blue_and_red_sse2(
     num_pixels: i32,
     dst_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    while i + 4 <= num_pixels {
-        let input = loadu_si128(&data[src_pos + idx(i)..]); // argb
-        let a = _mm_srli_epi16::<8>(input); // 0 a 0 g
-        let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
-        let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // 0g0g
-        let out = _mm_add_epi8(input, c);
-        storeu_si128(&mut data[dst_pos + idx(i)..], out);
-        i += 4;
+    let total = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = total & !3;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(dst_end) = dst_pos.checked_add(vec_n)
+            && dst_end <= data.len()
+        {
+            if src_pos == dst_pos {
+                for chunk in data[dst_pos..dst_end].as_chunks_mut::<4>().0 {
+                    let input = loadu_si128(chunk); // argb
+                    let a = _mm_srli_epi16::<8>(input); // 0 a 0 g
+                    let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                    let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // 0g0g
+                    storeu_si128(chunk, _mm_add_epi8(input, c));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(dst_pos);
+                let (dst_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(src_slice) = read_disjoint(before, after, dst_end, src_pos, vec_n) {
+                    for (s, d) in src_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_slice.as_chunks_mut::<4>().0)
+                    {
+                        let input = loadu_si128(s); // argb
+                        let a = _mm_srli_epi16::<8>(input); // 0 a 0 g
+                        let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                        let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // 0g0g
+                        storeu_si128(d, _mm_add_epi8(input, c));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut idx = 0;
+            while idx < vec_n {
+                let input = loadu_si128(&data[src_pos + idx..]); // argb
+                let a = _mm_srli_epi16::<8>(input); // 0 a 0 g
+                let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // 0g0g
+                let out = _mm_add_epi8(input, c);
+                storeu_si128(&mut data[dst_pos + idx..], out);
+                idx += 4;
+            }
+        }
     }
     // fallthrough and finish off with plain-C
-    if i != num_pixels {
-        vp8l_add_green_to_blue_and_red_c(data, src_pos + idx(i), num_pixels - i, dst_pos + idx(i));
+    if vec_n < total {
+        vp8l_add_green_to_blue_and_red_c(
+            data,
+            src_pos + vec_n,
+            rem_i32(total - vec_n),
+            dst_pos + vec_n,
+        );
     }
 }
 
@@ -880,26 +1525,85 @@ fn transform_color_inverse_sse2(
     let mults_rb = mk_cst_16(cst(m.green_to_red), cst(m.green_to_blue));
     let mults_b2 = mk_cst_16(cst(m.red_to_blue), 0);
     let mask_ag = _mm_set1_epi32(0xff00_ff00_u32.cast_signed()); // alpha-green masks
-    let mut i: i32 = 0;
-    while i + 4 <= num_pixels {
-        let input = loadu_si128(&data[src_pos + idx(i)..]); // argb
-        let a = _mm_and_si128(input, mask_ag); // a   0   g   0
-        let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
-        let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // g0g0
-        let d = _mm_mulhi_epi16(c, mults_rb); // x dr  x db1
-        let e = _mm_add_epi8(input, d); // x r'  x   b'
-        let f = _mm_slli_epi16::<8>(e); // r' 0   b' 0
-        let g = _mm_mulhi_epi16(f, mults_b2); // x db2  0  0
-        let h = _mm_srli_epi32::<8>(g); // 0  x db2  0
-        let i_ = _mm_add_epi8(h, f); // r' x  b'' 0
-        let j = _mm_srli_epi16::<8>(i_); // 0  r'  0  b''
-        let out = _mm_or_si128(j, a);
-        storeu_si128(&mut data[dst_pos + idx(i)..], out);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(dst_end) = dst_pos.checked_add(vec_n)
+            && dst_end <= data.len()
+        {
+            if src_pos == dst_pos {
+                for chunk in data[dst_pos..dst_end].as_chunks_mut::<4>().0 {
+                    let input = loadu_si128(chunk); // argb
+                    let a = _mm_and_si128(input, mask_ag); // a   0   g   0
+                    let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                    let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // g0g0
+                    let d = _mm_mulhi_epi16(c, mults_rb); // x dr  x db1
+                    let e = _mm_add_epi8(input, d); // x r'  x   b'
+                    let f = _mm_slli_epi16::<8>(e); // r' 0   b' 0
+                    let g = _mm_mulhi_epi16(f, mults_b2); // x db2  0  0
+                    let h = _mm_srli_epi32::<8>(g); // 0  x db2  0
+                    let i_ = _mm_add_epi8(h, f); // r' x  b'' 0
+                    let j = _mm_srli_epi16::<8>(i_); // 0  r'  0  b''
+                    storeu_si128(chunk, _mm_or_si128(j, a));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(dst_pos);
+                let (dst_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(src_slice) = read_disjoint(before, after, dst_end, src_pos, vec_n) {
+                    for (s, dst_c) in src_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_slice.as_chunks_mut::<4>().0)
+                    {
+                        let input = loadu_si128(s); // argb
+                        let a = _mm_and_si128(input, mask_ag); // a   0   g   0
+                        let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                        let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // g0g0
+                        let d = _mm_mulhi_epi16(c, mults_rb); // x dr  x db1
+                        let e = _mm_add_epi8(input, d); // x r'  x   b'
+                        let f = _mm_slli_epi16::<8>(e); // r' 0   b' 0
+                        let g = _mm_mulhi_epi16(f, mults_b2); // x db2  0  0
+                        let h = _mm_srli_epi32::<8>(g); // 0  x db2  0
+                        let i_ = _mm_add_epi8(h, f); // r' x  b'' 0
+                        let j = _mm_srli_epi16::<8>(i_); // 0  r'  0  b''
+                        storeu_si128(dst_c, _mm_or_si128(j, a));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let input = loadu_si128(&data[src_pos + i..]); // argb
+                let a = _mm_and_si128(input, mask_ag); // a   0   g   0
+                let b = _mm_shufflelo_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(a);
+                let c = _mm_shufflehi_epi16::<{ mm_shuffle(2, 2, 0, 0) }>(b); // g0g0
+                let d = _mm_mulhi_epi16(c, mults_rb); // x dr  x db1
+                let e = _mm_add_epi8(input, d); // x r'  x   b'
+                let f = _mm_slli_epi16::<8>(e); // r' 0   b' 0
+                let g = _mm_mulhi_epi16(f, mults_b2); // x db2  0  0
+                let h = _mm_srli_epi32::<8>(g); // 0  x db2  0
+                let i_ = _mm_add_epi8(h, f); // r' x  b'' 0
+                let j = _mm_srli_epi16::<8>(i_); // 0  r'  0  b''
+                let out = _mm_or_si128(j, a);
+                storeu_si128(&mut data[dst_pos + i..], out);
+                i += 4;
+            }
+        }
     }
     // Fall-back to C-version for left-overs.
-    if i != num_pixels {
-        vp8l_transform_color_inverse_c(m, data, src_pos + idx(i), num_pixels - i, dst_pos + idx(i));
+    if vec_n < n {
+        vp8l_transform_color_inverse_c(
+            m,
+            data,
+            src_pos + vec_n,
+            rem_i32(n - vec_n),
+            dst_pos + vec_n,
+        );
     }
 }
 
@@ -927,38 +1631,41 @@ pub(crate) fn transform_color_inverse(
 // upstream: src/dsp/lossless_sse2.c ConvertBGRAToRGB_SSE2
 #[target_feature(enable = "sse2")]
 fn convert_bgra_to_rgb_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !31;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..3 * n].split_at_mut(3 * vec_n);
 
-    while num_pixels >= 32 {
+    for (s, d) in src_head
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<96>().0)
+    {
         // Load the BGRA buffers.
-        let mut in0 = loadu_si128(&src[input..]);
-        let mut in1 = loadu_si128(&src[input + 4..]);
-        let mut in2 = loadu_si128(&src[input + 8..]);
-        let mut in3 = loadu_si128(&src[input + 12..]);
-        let mut in4 = loadu_si128(&src[input + 16..]);
-        let mut in5 = loadu_si128(&src[input + 20..]);
-        let mut in6 = loadu_si128(&src[input + 24..]);
-        let mut in7 = loadu_si128(&src[input + 28..]);
+        let mut in0 = loadu_si128(&s[0..4]);
+        let mut in1 = loadu_si128(&s[4..8]);
+        let mut in2 = loadu_si128(&s[8..12]);
+        let mut in3 = loadu_si128(&s[12..16]);
+        let mut in4 = loadu_si128(&s[16..20]);
+        let mut in5 = loadu_si128(&s[20..24]);
+        let mut in6 = loadu_si128(&s[24..28]);
+        let mut in7 = loadu_si128(&s[28..32]);
         vp8l32b_to_planar_sse2(&mut in0, &mut in1, &mut in2, &mut in3);
         vp8l32b_to_planar_sse2(&mut in4, &mut in5, &mut in6, &mut in7);
         // At this points, in1/in5 contains red only, in2/in6 green only ...
         // Pack the colors in 24b RGB.
         vp8_planar_to24b_sse2(&mut in1, &mut in5, &mut in2, &mut in6, &mut in3, &mut in7);
-        storeu_si128(&mut dst[out..], in1);
-        storeu_si128(&mut dst[out + 16..], in5);
-        storeu_si128(&mut dst[out + 32..], in2);
-        storeu_si128(&mut dst[out + 48..], in6);
-        storeu_si128(&mut dst[out + 64..], in3);
-        storeu_si128(&mut dst[out + 80..], in7);
-        input += 32;
-        out += 96;
-        num_pixels -= 32;
+        storeu_si128(&mut d[0..16], in1);
+        storeu_si128(&mut d[16..32], in5);
+        storeu_si128(&mut d[32..48], in2);
+        storeu_si128(&mut d[48..64], in6);
+        storeu_si128(&mut d[64..80], in3);
+        storeu_si128(&mut d[80..96], in7);
     }
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_rgb_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_rgb_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 
@@ -973,13 +1680,18 @@ pub(crate) fn convert_bgra_to_rgb(src: &[u32], num_pixels: i32, dst: &mut [u8]) 
 #[target_feature(enable = "sse2")]
 pub(crate) fn convert_bgra_to_rgba_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
     let red_blue_mask = _mm_set1_epi32(0x00ff_00ff);
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
-    while num_pixels >= 8 {
-        let a1 = loadu_si128(&src[input..]);
-        let a2 = loadu_si128(&src[input + 4..]);
-        input += 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..4 * n].split_at_mut(4 * vec_n);
+    for (s, d) in src_head
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<32>().0)
+    {
+        let a1 = loadu_si128(&s[0..4]);
+        let a2 = loadu_si128(&s[4..8]);
         let b1 = _mm_and_si128(a1, red_blue_mask); // R 0 B 0
         let b2 = _mm_and_si128(a2, red_blue_mask); // R 0 B 0
         let c1 = _mm_andnot_si128(red_blue_mask, a1); // 0 G 0 A
@@ -990,14 +1702,12 @@ pub(crate) fn convert_bgra_to_rgba_sse2(src: &[u32], num_pixels: i32, dst: &mut 
         let e2 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 0, 1) }>(d2);
         let f1 = _mm_or_si128(e1, c1);
         let f2 = _mm_or_si128(e2, c2);
-        storeu_si128(&mut dst[out..], f1);
-        storeu_si128(&mut dst[out + 16..], f2);
-        out += 32;
-        num_pixels -= 8;
+        storeu_si128(&mut d[0..16], f1);
+        storeu_si128(&mut d[16..32], f2);
     }
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_rgba_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_rgba_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 
@@ -1013,13 +1723,18 @@ pub(crate) fn convert_bgra_to_rgba(src: &[u32], num_pixels: i32, dst: &mut [u8])
 fn convert_bgra_to_rgba4444_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
     let mask_0x0f = _mm_set1_epi8(0x0f);
     let mask_0xf0 = _mm_set1_epi8(0xf0_u8.cast_signed());
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
-    while num_pixels >= 8 {
-        let bgra0 = loadu_si128(&src[input..]); // bgra0|bgra1|bgra2|bgra3
-        let bgra4 = loadu_si128(&src[input + 4..]); // bgra4|bgra5|bgra6|bgra7
-        input += 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..2 * n].split_at_mut(2 * vec_n);
+    for (s, d) in src_head
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<16>().0)
+    {
+        let bgra0 = loadu_si128(&s[0..4]); // bgra0|bgra1|bgra2|bgra3
+        let bgra4 = loadu_si128(&s[4..8]); // bgra4|bgra5|bgra6|bgra7
         let v0l = _mm_unpacklo_epi8(bgra0, bgra4); // b0b4g0g4r0r4a0a4...
         let v0h = _mm_unpackhi_epi8(bgra0, bgra4); // b2b6g2g6r2r6a2a6...
         let v1l = _mm_unpacklo_epi8(v0l, v0h); // b0b2b4b6g0g2g4g6...
@@ -1034,13 +1749,11 @@ fn convert_bgra_to_rgba4444_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
         let rgba0 = _mm_or_si128(ga2, rb1); // rg0..rg7 | ba0..ba7
         let rgba1 = _mm_srli_si128::<8>(rgba0); // ba0..ba7 | 0
         let rgba = _mm_unpacklo_epi8(rgba0, rgba1); // rgba0...rgba7
-        storeu_si128(&mut dst[out..], rgba);
-        out += 16;
-        num_pixels -= 8;
+        storeu_si128(d, rgba);
     }
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_rgba4444_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_rgba4444_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 
@@ -1059,13 +1772,18 @@ fn convert_bgra_to_rgb565_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
     let mask_0xe0 = _mm_set1_epi8(0xe0_u8.cast_signed());
     let mask_0xf8 = _mm_set1_epi8(0xf8_u8.cast_signed());
     let mask_0x07 = _mm_set1_epi8(0x07);
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
-    while num_pixels >= 8 {
-        let bgra0 = loadu_si128(&src[input..]); // bgra0|bgra1|bgra2|bgra3
-        let bgra4 = loadu_si128(&src[input + 4..]); // bgra4|bgra5|bgra6|bgra7
-        input += 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..2 * n].split_at_mut(2 * vec_n);
+    for (s, d) in src_head
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<16>().0)
+    {
+        let bgra0 = loadu_si128(&s[0..4]); // bgra0|bgra1|bgra2|bgra3
+        let bgra4 = loadu_si128(&s[4..8]); // bgra4|bgra5|bgra6|bgra7
         let v0l = _mm_unpacklo_epi8(bgra0, bgra4); // b0b4g0g4r0r4a0a4...
         let v0h = _mm_unpackhi_epi8(bgra0, bgra4); // b2b6g2g6r2r6a2a6...
         let v1l = _mm_unpacklo_epi8(v0l, v0h); // b0b2b4b6g0g2g4g6...
@@ -1084,13 +1802,11 @@ fn convert_bgra_to_rgb565_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
         let b1 = _mm_srli_epi16::<3>(b0);
         let gb1 = _mm_or_si128(b1, g_hi2); // bg0...bg7|xx
         let rgba = _mm_unpacklo_epi8(rg1, gb1); // bgrb0...bgrb7
-        storeu_si128(&mut dst[out..], rgba);
-        out += 16;
-        num_pixels -= 8;
+        storeu_si128(d, rgba);
     }
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_rgb565_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_rgb565_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 
@@ -1107,15 +1823,17 @@ pub(crate) fn convert_bgra_to_rgb565(src: &[u32], num_pixels: i32, dst: &mut [u8
 fn convert_bgra_to_bgr_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
     let mask_l = _mm_set_epi32(0, 0x00ff_ffff, 0, 0x00ff_ffff);
     let mask_h = _mm_set_epi32(0x00ff_ffff, 0, 0x00ff_ffff, 0);
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out: i32 = 0; // C: dst, in bytes
-    let end = num_pixels * 3;
+    let end_i32 = num_pixels * 3;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let end = usize::try_from(end_i32).unwrap_or(0);
+    let src = &src[..n];
+    let dst = &mut dst[..end];
     // the last storel_epi64 below writes 8 bytes starting at offset 18
-    while out + 26 <= end {
-        let bgra0 = loadu_si128(&src[input..]); // bgra0|bgra1|bgra2|bgra3
-        let bgra4 = loadu_si128(&src[input + 4..]); // bgra4|bgra5|bgra6|bgra7
-        input += 8;
+    let blocks = if end >= 26 { (end - 2) / 24 } else { 0 };
+    let vec_n = 8 * blocks;
+    for (k, s) in src[..vec_n].as_chunks::<8>().0.iter().enumerate() {
+        let bgra0 = loadu_si128(&s[0..4]); // bgra0|bgra1|bgra2|bgra3
+        let bgra4 = loadu_si128(&s[4..8]); // bgra4|bgra5|bgra6|bgra7
         let a0l = _mm_and_si128(bgra0, mask_l); // bgr0|0|bgr0|0
         let a4l = _mm_and_si128(bgra4, mask_l); // bgr0|0|bgr0|0
         let a0h = _mm_and_si128(bgra0, mask_h); // 0|bgr0|0|bgr0
@@ -1126,17 +1844,15 @@ fn convert_bgra_to_bgr_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
         let c4 = _mm_or_si128(a4l, b4h); // rgbrgb00|rgbrgb00
         let c2 = _mm_srli_si128::<8>(c0);
         let c6 = _mm_srli_si128::<8>(c4);
-        let d = idx(out);
-        storel_epi64(&mut dst[d..], c0);
-        storel_epi64(&mut dst[d + 6..], c2);
-        storel_epi64(&mut dst[d + 12..], c4);
-        storel_epi64(&mut dst[d + 18..], c6);
-        out += 24;
-        num_pixels -= 8;
+        let d = &mut dst[24 * k..24 * k + 26];
+        storel_epi64(&mut d[0..8], c0);
+        storel_epi64(&mut d[6..14], c2);
+        storel_epi64(&mut d[12..20], c4);
+        storel_epi64(&mut d[18..26], c6);
     }
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_bgr_c(&src[input..], num_pixels, &mut dst[idx(out)..]);
+    if vec_n < n {
+        vp8l_convert_bgra_to_bgr_c(&src[vec_n..], rem_i32(n - vec_n), &mut dst[24 * blocks..]);
     }
 }
 

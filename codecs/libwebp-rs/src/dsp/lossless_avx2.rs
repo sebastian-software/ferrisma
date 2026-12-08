@@ -62,6 +62,15 @@
 //! 4. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
+//! 5. **One length check per row and disjoint slice splits** (issue #77). The
+//!    AVX2 batch predictors, `AddGreenToBlueAndRed_AVX2`,
+//!    `TransformColorInverse_AVX2` and `ConvertBGRAToRGBA_AVX2` slice their
+//!    input, upper and output ranges once (splitting `data` around the output
+//!    slice via `split_at_mut` when in place or disjoint) and iterate exact
+//!    8-pixel chunks, eliminating per-access bounds checks in the vector
+//!    loops. Overlapping non-equal layouts fall back to the indexed loops. A
+//!    short buffer then panics before the row is written; the bytes are
+//!    unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -98,10 +107,10 @@ use arch::{
 use crate::dsp::common_sse2::Lane;
 use crate::dsp::lossless::VP8LMultipliers;
 use crate::dsp::lossless_sse2::{
-    add_green_to_blue_and_red_sse2, at, convert_bgra_to_rgba_sse2, idx, predictor_add0_sse2,
+    add_green_to_blue_and_red_sse2, at, convert_bgra_to_rgba_sse2, predictor_add0_sse2,
     predictor_add1_sse2, predictor_add2_sse2, predictor_add3_sse2, predictor_add4_sse2,
     predictor_add8_sse2, predictor_add9_sse2, predictor_add10_sse2, predictor_add11_sse2,
-    predictor_add12_sse2,
+    predictor_add12_sse2, read_disjoint, rem_i32,
 };
 use crate::dsp::lossless_sse41::transform_color_inverse_sse41;
 use crate::webp::format_constants::ARGB_BLACK;
@@ -171,17 +180,50 @@ fn predictor_add0_avx2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
     let black = _mm256_set1_epi32(ARGB_BLACK.cast_signed());
-    while i + 8 <= num_pixels {
-        let src = loadu_si256(&data[in_pos + idx(i)..]);
-        let res = _mm256_add_epi8(src, black);
-        storeu_si256(&mut data[out_pos + idx(i)..], res);
-        i += 8;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            if in_pos == out_pos {
+                for chunk in data[out_pos..out_end].as_chunks_mut::<8>().0 {
+                    let src = loadu_si256(chunk);
+                    storeu_si256(chunk, _mm256_add_epi8(src, black));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(out_pos);
+                let (out_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n) {
+                    for (s, d) in in_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        let src = loadu_si256(s);
+                        storeu_si256(d, _mm256_add_epi8(src, black));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let src = loadu_si256(&data[in_pos + i..]);
+                let res = _mm256_add_epi8(src, black);
+                storeu_si256(&mut data[out_pos + i..], res);
+                i += 8;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         // C: VP8LPredictorsAdd_SSE[0] (deviation 2), upper is NULL.
-        predictor_add0_sse2(data, in_pos + idx(i), 0, num_pixels - i, out_pos + idx(i));
+        predictor_add0_sse2(data, in_pos + vec_n, 0, rem_i32(n - vec_n), out_pos + vec_n);
     }
 }
 
@@ -195,41 +237,95 @@ fn predictor_add1_avx2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut prev = _mm256_set1_epi32(data[out_pos - 1].cast_signed());
-    while i + 8 <= num_pixels {
-        // h | g | f | e | d | c | b | a
-        let src = loadu_si256(&data[in_pos + idx(i)..]);
-        // g | f | e | 0 | c | b | a | 0
-        let shift0 = _mm256_slli_si256::<4>(src);
-        // g + h | f + g | e + f | e | c + d | b + c | a + b | a
-        let sum0 = _mm256_add_epi8(src, shift0);
-        // e + f | e | 0 | 0 | a + b | a | 0 | 0
-        let shift1 = _mm256_slli_si256::<8>(sum0);
-        // e + f + g + h | e + f + g | e + f | e | a + b + c + d | a + b + c | a + b
-        // | a
-        let sum1 = _mm256_add_epi8(sum0, shift1);
-        // Add a + b + c + d to the upper lane.
-        let sum_abcd = _mm256_extract_epi32::<3>(sum1);
-        let sum2 = _mm256_add_epi8(
-            sum1,
-            _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
-        );
-
-        let res = _mm256_add_epi8(sum2, prev);
-        storeu_si256(&mut data[out_pos + idx(i)..], res);
-        // replicate last res output in prev.
-        prev = _mm256_permutevar8x32_epi32(res, _mm256_set_epi32(7, 7, 7, 7, 7, 7, 7, 7));
-        i += 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    if vec_n > 0 {
+        let mut prev = _mm256_set1_epi32(data[out_pos - 1].cast_signed());
+        let perm7 = _mm256_set_epi32(7, 7, 7, 7, 7, 7, 7, 7);
+        let mut done = false;
+        if let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            if in_pos == out_pos {
+                for chunk in data[out_pos..out_end].as_chunks_mut::<8>().0 {
+                    // h | g | f | e | d | c | b | a
+                    let src = loadu_si256(chunk);
+                    // g | f | e | 0 | c | b | a | 0
+                    let shift0 = _mm256_slli_si256::<4>(src);
+                    // g + h | f + g | e + f | e | c + d | b + c | a + b | a
+                    let sum0 = _mm256_add_epi8(src, shift0);
+                    // e + f | e | 0 | 0 | a + b | a | 0 | 0
+                    let shift1 = _mm256_slli_si256::<8>(sum0);
+                    // e + f + g + h | e + f + g | e + f | e | a + b + c + d | a + b + c | a + b | a
+                    let sum1 = _mm256_add_epi8(sum0, shift1);
+                    // Add a + b + c + d to the upper lane.
+                    let sum_abcd = _mm256_extract_epi32::<3>(sum1);
+                    let sum2 = _mm256_add_epi8(
+                        sum1,
+                        _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
+                    );
+                    let res = _mm256_add_epi8(sum2, prev);
+                    storeu_si256(chunk, res);
+                    // replicate last res output in prev.
+                    prev = _mm256_permutevar8x32_epi32(res, perm7);
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(out_pos);
+                let (out_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n) {
+                    for (s, d) in in_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        let src = loadu_si256(s);
+                        let shift0 = _mm256_slli_si256::<4>(src);
+                        let sum0 = _mm256_add_epi8(src, shift0);
+                        let shift1 = _mm256_slli_si256::<8>(sum0);
+                        let sum1 = _mm256_add_epi8(sum0, shift1);
+                        let sum_abcd = _mm256_extract_epi32::<3>(sum1);
+                        let sum2 = _mm256_add_epi8(
+                            sum1,
+                            _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
+                        );
+                        let res = _mm256_add_epi8(sum2, prev);
+                        storeu_si256(d, res);
+                        prev = _mm256_permutevar8x32_epi32(res, perm7);
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let src = loadu_si256(&data[in_pos + i..]);
+                let shift0 = _mm256_slli_si256::<4>(src);
+                let sum0 = _mm256_add_epi8(src, shift0);
+                let shift1 = _mm256_slli_si256::<8>(sum0);
+                let sum1 = _mm256_add_epi8(sum0, shift1);
+                let sum_abcd = _mm256_extract_epi32::<3>(sum1);
+                let sum2 = _mm256_add_epi8(
+                    sum1,
+                    _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
+                );
+                let res = _mm256_add_epi8(sum2, prev);
+                storeu_si256(&mut data[out_pos + i..], res);
+                prev = _mm256_permutevar8x32_epi32(res, perm7);
+                i += 8;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < n {
         // C: VP8LPredictorsAdd_SSE[1] (deviation 2).
         predictor_add1_sse2(
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(n - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -248,21 +344,67 @@ macro_rules! generate_predictor_1 {
             num_pixels: i32,
             out_pos: usize,
         ) {
-            let mut i: i32 = 0;
-            while i + 8 <= num_pixels {
-                let src = loadu_si256(&data[in_pos + idx(i)..]);
-                let other = loadu_si256(&data[at(upper_pos + idx(i), $delta)..]);
-                let res = _mm256_add_epi8(src, other);
-                storeu_si256(&mut data[out_pos + idx(i)..], res);
-                i += 8;
+            let n = usize::try_from(num_pixels).unwrap_or(0);
+            let vec_n = n & !7;
+            if vec_n > 0 {
+                let mut done = false;
+                if let Some(other_pos) = upper_pos.checked_add_signed($delta)
+                    && let Some(out_end) = out_pos.checked_add(vec_n)
+                    && out_end <= data.len()
+                {
+                    let (before, rest) = data.split_at_mut(out_pos);
+                    let (out_slice, after) = rest.split_at_mut(vec_n);
+                    if let Some(other_slice) =
+                        read_disjoint(before, after, out_end, other_pos, vec_n)
+                    {
+                        if in_pos == out_pos {
+                            for (o, d) in other_slice
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .zip(out_slice.as_chunks_mut::<8>().0)
+                            {
+                                let src = loadu_si256(d);
+                                let other = loadu_si256(o);
+                                storeu_si256(d, _mm256_add_epi8(src, other));
+                            }
+                            done = true;
+                        } else if let Some(in_slice) =
+                            read_disjoint(before, after, out_end, in_pos, vec_n)
+                        {
+                            for ((s, o), d) in in_slice
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .zip(other_slice.as_chunks::<8>().0)
+                                .zip(out_slice.as_chunks_mut::<8>().0)
+                            {
+                                let src = loadu_si256(s);
+                                let other = loadu_si256(o);
+                                storeu_si256(d, _mm256_add_epi8(src, other));
+                            }
+                            done = true;
+                        }
+                    }
+                }
+                if !done {
+                    let mut i = 0;
+                    while i < vec_n {
+                        let src = loadu_si256(&data[in_pos + i..]);
+                        let other = loadu_si256(&data[at(upper_pos + i, $delta)..]);
+                        let res = _mm256_add_epi8(src, other);
+                        storeu_si256(&mut data[out_pos + i..], res);
+                        i += 8;
+                    }
+                }
             }
-            if i != num_pixels {
+            if vec_n < n {
                 $left_over(
                     data,
-                    in_pos + idx(i),
-                    upper_pos + idx(i),
-                    num_pixels - i,
-                    out_pos + idx(i),
+                    in_pos + vec_n,
+                    upper_pos + vec_n,
+                    rem_i32(n - vec_n),
+                    out_pos + vec_n,
                 );
             }
         }
@@ -295,24 +437,81 @@ macro_rules! generate_predictor_2 {
             num_pixels: i32,
             out_pos: usize,
         ) {
-            let mut i: i32 = 0;
-            while i + 8 <= num_pixels {
-                let t_other = loadu_si256(&data[at(upper_pos + idx(i), $delta)..]);
-                let t = loadu_si256(&data[upper_pos + idx(i)..]);
-                let src = loadu_si256(&data[in_pos + idx(i)..]);
-                let mut avg = _mm256_setzero_si256();
-                average2_m256i(&t, &t_other, &mut avg);
-                let res = _mm256_add_epi8(avg, src);
-                storeu_si256(&mut data[out_pos + idx(i)..], res);
-                i += 8;
+            let n = usize::try_from(num_pixels).unwrap_or(0);
+            let vec_n = n & !7;
+            if vec_n > 0 {
+                let mut done = false;
+                if let Some(other_pos) = upper_pos.checked_add_signed($delta)
+                    && let Some(out_end) = out_pos.checked_add(vec_n)
+                    && out_end <= data.len()
+                {
+                    let (before, rest) = data.split_at_mut(out_pos);
+                    let (out_slice, after) = rest.split_at_mut(vec_n);
+                    let upper_start = upper_pos.min(other_pos);
+                    if let Some(upper) =
+                        read_disjoint(before, after, out_end, upper_start, vec_n + 1)
+                    {
+                        let t_slice = &upper[upper_pos - upper_start..][..vec_n];
+                        let other_slice = &upper[other_pos - upper_start..][..vec_n];
+                        if in_pos == out_pos {
+                            for ((t_c, o_c), d) in t_slice
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .zip(other_slice.as_chunks::<8>().0)
+                                .zip(out_slice.as_chunks_mut::<8>().0)
+                            {
+                                let t_other = loadu_si256(o_c);
+                                let t = loadu_si256(t_c);
+                                let src = loadu_si256(d);
+                                let mut avg = _mm256_setzero_si256();
+                                average2_m256i(&t, &t_other, &mut avg);
+                                storeu_si256(d, _mm256_add_epi8(avg, src));
+                            }
+                            done = true;
+                        } else if let Some(in_slice) =
+                            read_disjoint(before, after, out_end, in_pos, vec_n)
+                        {
+                            for (((s, t_c), o_c), d) in in_slice
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .zip(t_slice.as_chunks::<8>().0)
+                                .zip(other_slice.as_chunks::<8>().0)
+                                .zip(out_slice.as_chunks_mut::<8>().0)
+                            {
+                                let t_other = loadu_si256(o_c);
+                                let t = loadu_si256(t_c);
+                                let src = loadu_si256(s);
+                                let mut avg = _mm256_setzero_si256();
+                                average2_m256i(&t, &t_other, &mut avg);
+                                storeu_si256(d, _mm256_add_epi8(avg, src));
+                            }
+                            done = true;
+                        }
+                    }
+                }
+                if !done {
+                    let mut i = 0;
+                    while i < vec_n {
+                        let t_other = loadu_si256(&data[at(upper_pos + i, $delta)..]);
+                        let t = loadu_si256(&data[upper_pos + i..]);
+                        let src = loadu_si256(&data[in_pos + i..]);
+                        let mut avg = _mm256_setzero_si256();
+                        average2_m256i(&t, &t_other, &mut avg);
+                        let res = _mm256_add_epi8(avg, src);
+                        storeu_si256(&mut data[out_pos + i..], res);
+                        i += 8;
+                    }
+                }
             }
-            if i != num_pixels {
+            if vec_n < n {
                 $left_over(
                     data,
-                    in_pos + idx(i),
-                    upper_pos + idx(i),
-                    num_pixels - i,
-                    out_pos + idx(i),
+                    in_pos + vec_n,
+                    upper_pos + vec_n,
+                    rem_i32(n - vec_n),
+                    out_pos + vec_n,
                 );
             }
         }
@@ -350,6 +549,35 @@ fn do_pred10_shift(avg_ttr: &mut __m256i, tl: &mut __m256i, src: &mut __m256i) {
     *src = _mm256_srli_si256::<4>(*src);
 }
 
+/// Processes one 8-pixel block of `PredictorAdd10_AVX2`.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn pred10_block_avx2(
+    l: &mut __m256i,
+    mut tl: __m256i,
+    t: __m256i,
+    tr: __m256i,
+    mut src: __m256i,
+    out: &mut [u32; 8],
+) {
+    let mut avg_ttr = _mm256_setzero_si256();
+    average2_m256i(&t, &tr, &mut avg_ttr);
+    let avg_ttr_bak = avg_ttr;
+    let tl_bak = tl;
+    let src_bak = src;
+    for dst_px in &mut out[0..4] {
+        *dst_px = do_pred10(l, &tl, &avg_ttr, &src);
+        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+    }
+    avg_ttr = _mm256_permute2x128_si256::<1>(avg_ttr_bak, avg_ttr_bak);
+    tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
+    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
+    for dst_px in &mut out[4..8] {
+        *dst_px = do_pred10(l, &tl, &avg_ttr, &src);
+        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
+    }
+}
+
 // upstream: src/dsp/lossless_avx2.c PredictorAdd10_AVX2
 #[target_feature(enable = "avx2")]
 fn predictor_add10_avx2(
@@ -359,45 +587,84 @@ fn predictor_add10_avx2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
-    while i + 8 <= num_pixels {
-        let mut src = loadu_si256(&data[in_pos + idx(i)..]);
-        let mut tl = loadu_si256(&data[upper_pos + idx(i) - 1..]);
-        let t = loadu_si256(&data[upper_pos + idx(i)..]);
-        let tr = loadu_si256(&data[upper_pos + idx(i) + 1..]);
-        let mut avg_ttr = _mm256_setzero_si256();
-        average2_m256i(&t, &tr, &mut avg_ttr);
+    let total = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = total & !7;
+    if vec_n > 0 {
+        let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
         {
-            let avg_ttr_bak = avg_ttr;
-            let tl_bak = tl;
-            let src_bak = src;
-            let out = out_pos + idx(i);
-            let mut j = 0;
-            while j < 4 {
-                data[out + j] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-                do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-                j += 1;
-            }
-            avg_ttr = _mm256_permute2x128_si256::<1>(avg_ttr_bak, avg_ttr_bak);
-            tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
-            src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-            while j < 8 {
-                data[out + j] = do_pred10(&mut l, &tl, &avg_ttr, &src);
-                do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-                j += 1;
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 2) {
+                let top_left = upper[..vec_n].as_chunks::<8>().0;
+                let top = upper[1..=vec_n].as_chunks::<8>().0;
+                let top_right = upper[2..vec_n + 2].as_chunks::<8>().0;
+                if in_pos == out_pos {
+                    for (((tl_c, t_c), tr_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(top_right)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred10_block_avx2(
+                            &mut l,
+                            loadu_si256(tl_c),
+                            loadu_si256(t_c),
+                            loadu_si256(tr_c),
+                            loadu_si256(d),
+                            d,
+                        );
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for ((((s, tl_c), t_c), tr_c), d) in in_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(top_right)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred10_block_avx2(
+                            &mut l,
+                            loadu_si256(tl_c),
+                            loadu_si256(t_c),
+                            loadu_si256(tr_c),
+                            loadu_si256(s),
+                            d,
+                        );
+                    }
+                    done = true;
+                }
             }
         }
-        i += 8;
+        if !done {
+            let mut offset = 0;
+            while offset < vec_n {
+                let src = loadu_si256(&data[in_pos + offset..]);
+                let tl = loadu_si256(&data[upper_pos + offset - 1..]);
+                let t = loadu_si256(&data[upper_pos + offset..]);
+                let tr = loadu_si256(&data[upper_pos + offset + 1..]);
+                let mut tmp = [0_u32; 8];
+                pred10_block_avx2(&mut l, tl, t, tr, src, &mut tmp);
+                data[out_pos + offset..out_pos + offset + 8].copy_from_slice(&tmp);
+                offset += 8;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < total {
         // C: VP8LPredictorsAdd_SSE[10] (deviation 2).
         predictor_add10_sse2(
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(total - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -429,9 +696,46 @@ fn do_pred11_shift(t: &mut __m256i, tl: &mut __m256i, src: &mut __m256i, pa: &mu
     *pa = _mm256_srli_si256::<4>(*pa);
 }
 
+/// Processes one 8-pixel block of `PredictorAdd11_AVX2`.
+#[target_feature(enable = "avx2")]
+#[inline]
+#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
+fn pred11_block_avx2(
+    l: &mut __m256i,
+    mut t: __m256i,
+    mut tl: __m256i,
+    mut src: __m256i,
+    out: &mut [u32; 8],
+) {
+    let mut pa = {
+        let t_lo = _mm256_unpacklo_epi32(t, t);
+        let tl_lo = _mm256_unpacklo_epi32(tl, t);
+        let t_hi = _mm256_unpackhi_epi32(t, t);
+        let tl_hi = _mm256_unpackhi_epi32(tl, t);
+        let s_lo = _mm256_sad_epu8(t_lo, tl_lo);
+        let s_hi = _mm256_sad_epu8(t_hi, tl_hi);
+        _mm256_packs_epi32(s_lo, s_hi) // pa = sum |T-TL|
+    };
+    let t_bak = t;
+    let tl_bak = tl;
+    let src_bak = src;
+    let pa_bak = pa;
+    for dst_px in &mut out[0..4] {
+        *dst_px = do_pred11(l, &t, &tl, &src, &pa);
+        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
+    }
+    t = _mm256_permute2x128_si256::<1>(t_bak, t_bak);
+    tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
+    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
+    pa = _mm256_permute2x128_si256::<1>(pa_bak, pa_bak);
+    for dst_px in &mut out[4..8] {
+        *dst_px = do_pred11(l, &t, &tl, &src, &pa);
+        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
+    }
+}
+
 // upstream: src/dsp/lossless_avx2.c PredictorAdd11_AVX2
 #[target_feature(enable = "avx2")]
-#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
 fn predictor_add11_avx2(
     data: &mut [u32],
     in_pos: usize,
@@ -439,56 +743,78 @@ fn predictor_add11_avx2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
-    while i + 8 <= num_pixels {
-        let mut t = loadu_si256(&data[upper_pos + idx(i)..]);
-        let mut tl = loadu_si256(&data[upper_pos + idx(i) - 1..]);
-        let mut src = loadu_si256(&data[in_pos + idx(i)..]);
-        let mut pa = {
-            // We can unpack with any value on the upper 32 bits, provided it's the
-            // same on both operands (so that their sum of abs diff is zero). Here we
-            // use T.
-            let t_lo = _mm256_unpacklo_epi32(t, t);
-            let tl_lo = _mm256_unpacklo_epi32(tl, t);
-            let t_hi = _mm256_unpackhi_epi32(t, t);
-            let tl_hi = _mm256_unpackhi_epi32(tl, t);
-            let s_lo = _mm256_sad_epu8(t_lo, tl_lo);
-            let s_hi = _mm256_sad_epu8(t_hi, tl_hi);
-            _mm256_packs_epi32(s_lo, s_hi) // pa = sum |T-TL|
-        };
+    let total = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = total & !7;
+    if vec_n > 0 {
+        let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
         {
-            let t_bak = t;
-            let tl_bak = tl;
-            let src_bak = src;
-            let pa_bak = pa;
-            let out = out_pos + idx(i);
-            let mut j = 0;
-            while j < 4 {
-                data[out + j] = do_pred11(&mut l, &t, &tl, &src, &pa);
-                do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-                j += 1;
-            }
-            t = _mm256_permute2x128_si256::<1>(t_bak, t_bak);
-            tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
-            src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-            pa = _mm256_permute2x128_si256::<1>(pa_bak, pa_bak);
-            while j < 8 {
-                data[out + j] = do_pred11(&mut l, &t, &tl, &src, &pa);
-                do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-                j += 1;
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 1) {
+                let top_left = upper[..vec_n].as_chunks::<8>().0;
+                let top = upper[1..=vec_n].as_chunks::<8>().0;
+                if in_pos == out_pos {
+                    for ((tl_c, t_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred11_block_avx2(
+                            &mut l,
+                            loadu_si256(t_c),
+                            loadu_si256(tl_c),
+                            loadu_si256(d),
+                            d,
+                        );
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for (((s, tl_c), t_c), d) in in_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred11_block_avx2(
+                            &mut l,
+                            loadu_si256(t_c),
+                            loadu_si256(tl_c),
+                            loadu_si256(s),
+                            d,
+                        );
+                    }
+                    done = true;
+                }
             }
         }
-        i += 8;
+        if !done {
+            let mut offset = 0;
+            while offset < vec_n {
+                let t = loadu_si256(&data[upper_pos + offset..]);
+                let tl = loadu_si256(&data[upper_pos + offset - 1..]);
+                let src = loadu_si256(&data[in_pos + offset..]);
+                let mut tmp = [0_u32; 8];
+                pred11_block_avx2(&mut l, t, tl, src, &mut tmp);
+                data[out_pos + offset..out_pos + offset + 8].copy_from_slice(&tmp);
+                offset += 8;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < total {
         // C: VP8LPredictorsAdd_SSE[11] (deviation 2).
         predictor_add11_sse2(
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(total - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -518,9 +844,50 @@ fn do_pred12_shift(diff: &mut __m256i, lane: i32, src: &mut __m256i) {
     *src = _mm256_srli_si256::<4>(*src);
 }
 
+/// Processes one 8-pixel block of `PredictorAdd12_AVX2`.
+#[target_feature(enable = "avx2")]
+#[inline]
+#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
+fn pred12_block_avx2(
+    l: &mut __m256i,
+    zero: &__m256i,
+    t: __m256i,
+    tl: __m256i,
+    mut src: __m256i,
+    out: &mut [u32; 8],
+) {
+    let t_lo = _mm256_unpacklo_epi8(t, *zero);
+    let t_hi = _mm256_unpackhi_epi8(t, *zero);
+    let tl_lo = _mm256_unpacklo_epi8(tl, *zero);
+    let tl_hi = _mm256_unpackhi_epi8(tl, *zero);
+    let mut diff_lo = _mm256_sub_epi16(t_lo, tl_lo);
+    let mut diff_hi = _mm256_sub_epi16(t_hi, tl_hi);
+    let diff_lo_bak = diff_lo;
+    let diff_hi_bak = diff_hi;
+    let src_bak = src;
+    out[0] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 0, &mut src);
+    out[1] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 0, &mut src);
+    out[2] = do_pred12(&diff_hi, l, &src, zero);
+    do_pred12_shift(&mut diff_hi, 0, &mut src);
+    out[3] = do_pred12(&diff_hi, l, &src, zero);
+    do_pred12_shift(&mut diff_hi, 0, &mut src);
+    // Process the upper lane.
+    diff_lo = _mm256_permute2x128_si256::<1>(diff_lo_bak, diff_lo_bak);
+    diff_hi = _mm256_permute2x128_si256::<1>(diff_hi_bak, diff_hi_bak);
+    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
+    out[4] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 0, &mut src);
+    out[5] = do_pred12(&diff_lo, l, &src, zero);
+    do_pred12_shift(&mut diff_lo, 1, &mut src);
+    out[6] = do_pred12(&diff_hi, l, &src, zero);
+    do_pred12_shift(&mut diff_hi, 0, &mut src);
+    out[7] = do_pred12(&diff_hi, l, &src, zero);
+}
+
 // upstream: src/dsp/lossless_avx2.c PredictorAdd12_AVX2
 #[target_feature(enable = "avx2")]
-#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
 fn predictor_add12_avx2(
     data: &mut [u32],
     in_pos: usize,
@@ -528,56 +895,83 @@ fn predictor_add12_avx2(
     num_pixels: i32,
     out_pos: usize,
 ) {
-    let mut i: i32 = 0;
-    let zero = _mm256_setzero_si256();
-    let l8 = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
-    let mut l = _mm256_unpacklo_epi8(l8, zero);
-    while i + 8 <= num_pixels {
-        // Load 8 pixels at a time.
-        let mut src = loadu_si256(&data[in_pos + idx(i)..]);
-        let t = loadu_si256(&data[upper_pos + idx(i)..]);
-        let t_lo = _mm256_unpacklo_epi8(t, zero);
-        let t_hi = _mm256_unpackhi_epi8(t, zero);
-        let tl = loadu_si256(&data[upper_pos + idx(i) - 1..]);
-        let tl_lo = _mm256_unpacklo_epi8(tl, zero);
-        let tl_hi = _mm256_unpackhi_epi8(tl, zero);
-        let mut diff_lo = _mm256_sub_epi16(t_lo, tl_lo);
-        let mut diff_hi = _mm256_sub_epi16(t_hi, tl_hi);
-        let diff_lo_bak = diff_lo;
-        let diff_hi_bak = diff_hi;
-        let src_bak = src;
-        let out = out_pos + idx(i);
-        data[out] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 0, &mut src);
-        data[out + 1] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 0, &mut src);
-        data[out + 2] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_hi, 0, &mut src);
-        data[out + 3] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_hi, 0, &mut src);
-
-        // Process the upper lane.
-        diff_lo = _mm256_permute2x128_si256::<1>(diff_lo_bak, diff_lo_bak);
-        diff_hi = _mm256_permute2x128_si256::<1>(diff_hi_bak, diff_hi_bak);
-        src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-
-        data[out + 4] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 0, &mut src);
-        data[out + 5] = do_pred12(&diff_lo, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_lo, 1, &mut src);
-        data[out + 6] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        do_pred12_shift(&mut diff_hi, 0, &mut src);
-        data[out + 7] = do_pred12(&diff_hi, &mut l, &src, &zero);
-        i += 8;
+    let total = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = total & !7;
+    if vec_n > 0 {
+        let zero = _mm256_setzero_si256();
+        let l8 = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
+        let mut l = _mm256_unpacklo_epi8(l8, zero);
+        let mut done = false;
+        if let Some(tl_pos) = upper_pos.checked_sub(1)
+            && let Some(out_end) = out_pos.checked_add(vec_n)
+            && out_end <= data.len()
+        {
+            let (before, rest) = data.split_at_mut(out_pos);
+            let (out_slice, after) = rest.split_at_mut(vec_n);
+            if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, vec_n + 1) {
+                let top_left = upper[..vec_n].as_chunks::<8>().0;
+                let top = upper[1..=vec_n].as_chunks::<8>().0;
+                if in_pos == out_pos {
+                    for ((tl_c, t_c), d) in top_left
+                        .iter()
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred12_block_avx2(
+                            &mut l,
+                            &zero,
+                            loadu_si256(t_c),
+                            loadu_si256(tl_c),
+                            loadu_si256(d),
+                            d,
+                        );
+                    }
+                    done = true;
+                } else if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, vec_n)
+                {
+                    for (((s, tl_c), t_c), d) in in_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(top_left)
+                        .zip(top)
+                        .zip(out_slice.as_chunks_mut::<8>().0)
+                    {
+                        pred12_block_avx2(
+                            &mut l,
+                            &zero,
+                            loadu_si256(t_c),
+                            loadu_si256(tl_c),
+                            loadu_si256(s),
+                            d,
+                        );
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut offset = 0;
+            while offset < vec_n {
+                // Load 8 pixels at a time.
+                let src = loadu_si256(&data[in_pos + offset..]);
+                let t = loadu_si256(&data[upper_pos + offset..]);
+                let tl = loadu_si256(&data[upper_pos + offset - 1..]);
+                let mut tmp = [0_u32; 8];
+                pred12_block_avx2(&mut l, &zero, t, tl, src, &mut tmp);
+                data[out_pos + offset..out_pos + offset + 8].copy_from_slice(&tmp);
+                offset += 8;
+            }
+        }
     }
-    if i != num_pixels {
+    if vec_n < total {
         // C: VP8LPredictorsAdd_SSE[12] (deviation 2).
         predictor_add12_sse2(
             data,
-            in_pos + idx(i),
-            upper_pos + idx(i),
-            num_pixels - i,
-            out_pos + idx(i),
+            in_pos + vec_n,
+            upper_pos + vec_n,
+            rem_i32(total - vec_n),
+            out_pos + vec_n,
         );
     }
 }
@@ -632,22 +1026,57 @@ fn add_green_to_blue_and_red_avx2(
     num_pixels: i32,
     dst_pos: usize,
 ) {
-    let mut i: i32 = 0;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
     let k_cst_shuffle = _mm256_set_epi8(
         -1, 29, -1, 29, -1, 25, -1, 25, -1, 21, -1, 21, -1, 17, -1, 17, -1, 13, -1, 13, -1, 9, -1,
         9, -1, 5, -1, 5, -1, 1, -1, 1,
     );
-    while i + 8 <= num_pixels {
-        let input = loadu_si256(&data[src_pos + idx(i)..]); // argb
-        let in_0g0g = _mm256_shuffle_epi8(input, k_cst_shuffle); // 0g0g
-        let out = _mm256_add_epi8(input, in_0g0g);
-        storeu_si256(&mut data[dst_pos + idx(i)..], out);
-        i += 8;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(dst_end) = dst_pos.checked_add(vec_n)
+            && dst_end <= data.len()
+        {
+            if src_pos == dst_pos {
+                for chunk in data[dst_pos..dst_end].as_chunks_mut::<8>().0 {
+                    let input = loadu_si256(chunk); // argb
+                    let in_0g0g = _mm256_shuffle_epi8(input, k_cst_shuffle); // 0g0g
+                    storeu_si256(chunk, _mm256_add_epi8(input, in_0g0g));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(dst_pos);
+                let (dst_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(src_slice) = read_disjoint(before, after, dst_end, src_pos, vec_n) {
+                    for (s, d) in src_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(dst_slice.as_chunks_mut::<8>().0)
+                    {
+                        let input = loadu_si256(s); // argb
+                        let in_0g0g = _mm256_shuffle_epi8(input, k_cst_shuffle); // 0g0g
+                        storeu_si256(d, _mm256_add_epi8(input, in_0g0g));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let input = loadu_si256(&data[src_pos + i..]); // argb
+                let in_0g0g = _mm256_shuffle_epi8(input, k_cst_shuffle); // 0g0g
+                let out = _mm256_add_epi8(input, in_0g0g);
+                storeu_si256(&mut data[dst_pos + i..], out);
+                i += 8;
+            }
+        }
     }
     // fallthrough and finish off with SSE.
-    if i != num_pixels {
+    if vec_n < n {
         // C: VP8LAddGreenToBlueAndRed_SSE (deviation 2).
-        add_green_to_blue_and_red_sse2(data, src_pos + idx(i), num_pixels - i, dst_pos + idx(i));
+        add_green_to_blue_and_red_sse2(data, src_pos + vec_n, rem_i32(n - vec_n), dst_pos + vec_n);
     }
 }
 
@@ -705,23 +1134,74 @@ fn transform_color_inverse_avx2(
         -1, 2, -1, -1, -1, 6, -1, -1, -1, 10, -1, -1, -1, 14, -1, -1, -1, 18, -1, -1, -1, 22, -1,
         -1, -1, 26, -1, -1, -1, 30, -1, -1,
     );
-    let mut i: i32 = 0;
-    while i + 8 <= num_pixels {
-        let a = loadu_si256(&data[src_pos + idx(i)..]);
-        let b = _mm256_shuffle_epi8(a, perm1); // argb -> g0g0
-        let c = _mm256_mulhi_epi16(b, mults_rb);
-        let d = _mm256_add_epi8(a, c);
-        let e = _mm256_shuffle_epi8(d, perm2);
-        let f = _mm256_mulhi_epi16(e, mults_b2);
-        let g = _mm256_add_epi8(d, f);
-        let out = _mm256_blendv_epi8(g, a, mask_ag);
-        storeu_si256(&mut data[dst_pos + idx(i)..], out);
-        i += 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(dst_end) = dst_pos.checked_add(vec_n)
+            && dst_end <= data.len()
+        {
+            if src_pos == dst_pos {
+                for chunk in data[dst_pos..dst_end].as_chunks_mut::<8>().0 {
+                    let a = loadu_si256(chunk);
+                    let b = _mm256_shuffle_epi8(a, perm1); // argb -> g0g0
+                    let c = _mm256_mulhi_epi16(b, mults_rb);
+                    let d = _mm256_add_epi8(a, c);
+                    let e = _mm256_shuffle_epi8(d, perm2);
+                    let f = _mm256_mulhi_epi16(e, mults_b2);
+                    let g = _mm256_add_epi8(d, f);
+                    storeu_si256(chunk, _mm256_blendv_epi8(g, a, mask_ag));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(dst_pos);
+                let (dst_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(src_slice) = read_disjoint(before, after, dst_end, src_pos, vec_n) {
+                    for (s, dst_c) in src_slice
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(dst_slice.as_chunks_mut::<8>().0)
+                    {
+                        let a = loadu_si256(s);
+                        let b = _mm256_shuffle_epi8(a, perm1); // argb -> g0g0
+                        let c = _mm256_mulhi_epi16(b, mults_rb);
+                        let d = _mm256_add_epi8(a, c);
+                        let e = _mm256_shuffle_epi8(d, perm2);
+                        let f = _mm256_mulhi_epi16(e, mults_b2);
+                        let g = _mm256_add_epi8(d, f);
+                        storeu_si256(dst_c, _mm256_blendv_epi8(g, a, mask_ag));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let a = loadu_si256(&data[src_pos + i..]);
+                let b = _mm256_shuffle_epi8(a, perm1); // argb -> g0g0
+                let c = _mm256_mulhi_epi16(b, mults_rb);
+                let d = _mm256_add_epi8(a, c);
+                let e = _mm256_shuffle_epi8(d, perm2);
+                let f = _mm256_mulhi_epi16(e, mults_b2);
+                let g = _mm256_add_epi8(d, f);
+                let out = _mm256_blendv_epi8(g, a, mask_ag);
+                storeu_si256(&mut data[dst_pos + i..], out);
+                i += 8;
+            }
+        }
     }
     // Fall-back to SSE-version for left-overs.
-    if i != num_pixels {
+    if vec_n < n {
         // C: VP8LTransformColorInverse_SSE (deviation 2).
-        transform_color_inverse_sse41(m, data, src_pos + idx(i), num_pixels - i, dst_pos + idx(i));
+        transform_color_inverse_sse41(
+            m,
+            data,
+            src_pos + vec_n,
+            rem_i32(n - vec_n),
+            dst_pos + vec_n,
+        );
     }
 }
 
@@ -750,27 +1230,28 @@ pub(crate) fn transform_color_inverse(
 // upstream: src/dsp/lossless_avx2.c ConvertBGRAToRGBA_AVX2
 #[target_feature(enable = "avx2")]
 fn convert_bgra_to_rgba_avx2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
-    while num_pixels >= 8 {
-        let a = loadu_si256(&src[input..]);
-        input += 8;
-        let b = _mm256_shuffle_epi8(
-            a,
-            _mm256_set_epi8(
-                15, 12, 13, 14, 11, 8, 9, 10, 7, 4, 5, 6, 3, 0, 1, 2, 15, 12, 13, 14, 11, 8, 9, 10,
-                7, 4, 5, 6, 3, 0, 1, 2,
-            ),
-        );
-        storeu_si256(&mut dst[out..], b);
-        out += 32;
-        num_pixels -= 8;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !7;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..4 * n].split_at_mut(4 * vec_n);
+    let shuffle = _mm256_set_epi8(
+        15, 12, 13, 14, 11, 8, 9, 10, 7, 4, 5, 6, 3, 0, 1, 2, 15, 12, 13, 14, 11, 8, 9, 10, 7, 4,
+        5, 6, 3, 0, 1, 2,
+    );
+    for (s, d) in src_head
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<32>().0)
+    {
+        let a = loadu_si256(s);
+        let b = _mm256_shuffle_epi8(a, shuffle);
+        storeu_si256(d, b);
     }
     // left-overs
-    if num_pixels > 0 {
+    if !src_tail.is_empty() {
         // C: VP8LConvertBGRAToRGBA_SSE (deviation 2).
-        convert_bgra_to_rgba_sse2(&src[input..], num_pixels, &mut dst[out..]);
+        convert_bgra_to_rgba_sse2(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 

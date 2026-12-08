@@ -39,6 +39,13 @@
 //! 3. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
+//! 4. **One length check per row and disjoint slice splits** (issue #77).
+//!    `TransformColorInverse_SSE41`, `ConvertBGRAToRGB_SSE41` and
+//!    `ConvertBGRAToBGR_SSE41` slice their input and output once (splitting
+//!    `data` around the output slice via `split_at_mut` when in place or
+//!    disjoint) and iterate exact chunks, eliminating per-access bounds checks
+//!    in the vector loops. A short buffer then panics before the row is
+//!    written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -68,7 +75,7 @@ use crate::dsp::lossless::{
     VP8LMultipliers, vp8l_convert_bgra_to_bgr_c, vp8l_convert_bgra_to_rgb_c,
     vp8l_transform_color_inverse_c,
 };
-use crate::dsp::lossless_sse2::idx;
+use crate::dsp::lossless_sse2::{read_disjoint, rem_i32};
 
 //------------------------------------------------------------------------------
 // Color-space conversion functions
@@ -103,22 +110,73 @@ pub(crate) fn transform_color_inverse_sse41(
     let mask_ag = _mm_set1_epi32(0xff00_ff00_u32.cast_signed());
     let perm1 = _mm_setr_epi8(-1, 1, -1, 1, -1, 5, -1, 5, -1, 9, -1, 9, -1, 13, -1, 13);
     let perm2 = _mm_setr_epi8(-1, 2, -1, -1, -1, 6, -1, -1, -1, 10, -1, -1, -1, 14, -1, -1);
-    let mut i: i32 = 0;
-    while i + 4 <= num_pixels {
-        let a = loadu_si128(&data[src_pos + idx(i)..]);
-        let b = _mm_shuffle_epi8(a, perm1); // argb -> g0g0
-        let c = _mm_mulhi_epi16(b, mults_rb);
-        let d = _mm_add_epi8(a, c);
-        let e = _mm_shuffle_epi8(d, perm2);
-        let f = _mm_mulhi_epi16(e, mults_b2);
-        let g = _mm_add_epi8(d, f);
-        let out = _mm_blendv_epi8(g, a, mask_ag);
-        storeu_si128(&mut data[dst_pos + idx(i)..], out);
-        i += 4;
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let mut done = false;
+        if let Some(dst_end) = dst_pos.checked_add(vec_n)
+            && dst_end <= data.len()
+        {
+            if src_pos == dst_pos {
+                for chunk in data[dst_pos..dst_end].as_chunks_mut::<4>().0 {
+                    let a = loadu_si128(chunk);
+                    let b = _mm_shuffle_epi8(a, perm1); // argb -> g0g0
+                    let c = _mm_mulhi_epi16(b, mults_rb);
+                    let d = _mm_add_epi8(a, c);
+                    let e = _mm_shuffle_epi8(d, perm2);
+                    let f = _mm_mulhi_epi16(e, mults_b2);
+                    let g = _mm_add_epi8(d, f);
+                    storeu_si128(chunk, _mm_blendv_epi8(g, a, mask_ag));
+                }
+                done = true;
+            } else {
+                let (before, rest) = data.split_at_mut(dst_pos);
+                let (dst_slice, after) = rest.split_at_mut(vec_n);
+                if let Some(src_slice) = read_disjoint(before, after, dst_end, src_pos, vec_n) {
+                    for (s, dst_c) in src_slice
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_slice.as_chunks_mut::<4>().0)
+                    {
+                        let a = loadu_si128(s);
+                        let b = _mm_shuffle_epi8(a, perm1); // argb -> g0g0
+                        let c = _mm_mulhi_epi16(b, mults_rb);
+                        let d = _mm_add_epi8(a, c);
+                        let e = _mm_shuffle_epi8(d, perm2);
+                        let f = _mm_mulhi_epi16(e, mults_b2);
+                        let g = _mm_add_epi8(d, f);
+                        storeu_si128(dst_c, _mm_blendv_epi8(g, a, mask_ag));
+                    }
+                    done = true;
+                }
+            }
+        }
+        if !done {
+            let mut i = 0;
+            while i < vec_n {
+                let a = loadu_si128(&data[src_pos + i..]);
+                let b = _mm_shuffle_epi8(a, perm1); // argb -> g0g0
+                let c = _mm_mulhi_epi16(b, mults_rb);
+                let d = _mm_add_epi8(a, c);
+                let e = _mm_shuffle_epi8(d, perm2);
+                let f = _mm_mulhi_epi16(e, mults_b2);
+                let g = _mm_add_epi8(d, f);
+                let out = _mm_blendv_epi8(g, a, mask_ag);
+                storeu_si128(&mut data[dst_pos + i..], out);
+                i += 4;
+            }
+        }
     }
     // Fall-back to C-version for left-overs.
-    if i != num_pixels {
-        vp8l_transform_color_inverse_c(m, data, src_pos + idx(i), num_pixels - i, dst_pos + idx(i));
+    if vec_n < n {
+        vp8l_transform_color_inverse_c(
+            m,
+            data,
+            src_pos + vec_n,
+            rem_i32(n - vec_n),
+            dst_pos + vec_n,
+        );
     }
 }
 
@@ -145,23 +203,30 @@ pub(crate) fn transform_color_inverse(
 //------------------------------------------------------------------------------
 
 // upstream: src/dsp/lossless_sse41.c ARGB_TO_RGB_SSE41
-/// Converts blocks of 16 pixels from `src[*input..]` to 48 bytes at
-/// `dst[*out..]` with the four permutations, while `*num_pixels >= 16`.
+/// Converts blocks of 16 pixels from `src` to 48 bytes in `dst` with the four
+/// permutations, returning the remaining slices.
 #[target_feature(enable = "sse4.1")]
 #[inline]
-fn argb_to_rgb_sse41(
-    src: &[u32],
-    input: &mut usize,
-    dst: &mut [u8],
-    out: &mut usize,
-    num_pixels: &mut i32,
+fn argb_to_rgb_sse41<'s, 'd>(
+    src: &'s [u32],
+    dst: &'d mut [u8],
+    num_pixels: i32,
     perm: &[__m128i; 4],
-) {
-    while *num_pixels >= 16 {
-        let in0 = loadu_si128(&src[*input..]);
-        let in1 = loadu_si128(&src[*input + 4..]);
-        let in2 = loadu_si128(&src[*input + 8..]);
-        let in3 = loadu_si128(&src[*input + 12..]);
+) -> (&'s [u32], &'d mut [u8]) {
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let vec_n = n & !15;
+    let (src_head, src_tail) = src[..n].split_at(vec_n);
+    let (dst_head, dst_tail) = dst[..3 * n].split_at_mut(3 * vec_n);
+    for (s, d) in src_head
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(dst_head.as_chunks_mut::<48>().0)
+    {
+        let in0 = loadu_si128(&s[0..4]);
+        let in1 = loadu_si128(&s[4..8]);
+        let in2 = loadu_si128(&s[8..12]);
+        let in3 = loadu_si128(&s[12..16]);
         let a0 = _mm_shuffle_epi8(in0, perm[0]);
         let a1 = _mm_shuffle_epi8(in1, perm[1]);
         let a2 = _mm_shuffle_epi8(in2, perm[2]);
@@ -169,38 +234,27 @@ fn argb_to_rgb_sse41(
         let b0 = _mm_blend_epi16::<0xc0>(a0, a1);
         let b1 = _mm_blend_epi16::<0xf0>(a1, a2);
         let b2 = _mm_blend_epi16::<0xfc>(a2, a3);
-        storeu_si128(&mut dst[*out..], b0);
-        storeu_si128(&mut dst[*out + 16..], b1);
-        storeu_si128(&mut dst[*out + 32..], b2);
-        *input += 16;
-        *out += 48;
-        *num_pixels -= 16;
+        storeu_si128(&mut d[0..16], b0);
+        storeu_si128(&mut d[16..32], b1);
+        storeu_si128(&mut d[32..48], b2);
     }
+    (src_tail, dst_tail)
 }
 
 // upstream: src/dsp/lossless_sse41.c ConvertBGRAToRGB_SSE41
 #[target_feature(enable = "sse4.1")]
 fn convert_bgra_to_rgb_sse41(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
     let perm0 = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
     let perm1 = _mm_shuffle_epi32::<0x39>(perm0);
     let perm2 = _mm_shuffle_epi32::<0x4e>(perm0);
     let perm3 = _mm_shuffle_epi32::<0x93>(perm0);
 
-    argb_to_rgb_sse41(
-        src,
-        &mut input,
-        dst,
-        &mut out,
-        &mut num_pixels,
-        &[perm0, perm1, perm2, perm3],
-    );
+    let (src_tail, dst_tail) =
+        argb_to_rgb_sse41(src, dst, num_pixels, &[perm0, perm1, perm2, perm3]);
 
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_rgb_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_rgb_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 
@@ -215,26 +269,17 @@ pub(crate) fn convert_bgra_to_rgb(src: &[u32], num_pixels: i32, dst: &mut [u8]) 
 // upstream: src/dsp/lossless_sse41.c ConvertBGRAToBGR_SSE41
 #[target_feature(enable = "sse4.1")]
 fn convert_bgra_to_bgr_sse41(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mut num_pixels = num_pixels;
-    let mut input = 0; // C: in, in pixels
-    let mut out = 0; // C: out, in bytes
     let perm0 = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
     let perm1 = _mm_shuffle_epi32::<0x39>(perm0);
     let perm2 = _mm_shuffle_epi32::<0x4e>(perm0);
     let perm3 = _mm_shuffle_epi32::<0x93>(perm0);
 
-    argb_to_rgb_sse41(
-        src,
-        &mut input,
-        dst,
-        &mut out,
-        &mut num_pixels,
-        &[perm0, perm1, perm2, perm3],
-    );
+    let (src_tail, dst_tail) =
+        argb_to_rgb_sse41(src, dst, num_pixels, &[perm0, perm1, perm2, perm3]);
 
     // left-overs
-    if num_pixels > 0 {
-        vp8l_convert_bgra_to_bgr_c(&src[input..], num_pixels, &mut dst[out..]);
+    if !src_tail.is_empty() {
+        vp8l_convert_bgra_to_bgr_c(src_tail, rem_i32(src_tail.len()), dst_tail);
     }
 }
 

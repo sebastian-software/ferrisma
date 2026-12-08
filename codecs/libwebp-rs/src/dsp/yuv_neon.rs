@@ -41,6 +41,10 @@
 //!    functions: the preamble returns the six halves, and `SHIFT`, which the
 //!    macro needs as an immediate, is a const parameter of the callers'
 //!    `vqrshrun_n_s16`.
+//! 4. **One length check per row** (issue #77). The five row converters slice
+//!    their input and output rows once and iterate exact chunks, so the vector
+//!    loops and tails have no per-access bounds checks. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -113,25 +117,28 @@ fn convert_rgb_to_y_neon(r_: uint8x8_t, g_: uint8x8_t, b_: uint8x8_t) -> uint8x8
 #[target_feature(enable = "neon")]
 fn convert_rgb24_to_y_neon(rgb: &[u8], y: &mut [u8], width: i32) {
     let width = width_of(width);
-    let mut i = 0;
-    let mut p = 0;
-    while i + 8 <= width {
-        let rgb_v = vld3_u8(&rgb[p..]);
+    let vec8 = width & !7;
+    // The row's RGB bytes and luma bytes, checked once (deviation 4).
+    let (rgb_head, rgb_tail) = rgb[..3 * width].split_at(3 * vec8);
+    let (y_head, y_tail) = y[..width].split_at_mut(vec8);
+    for (rgb_chunk, y_chunk) in rgb_head
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<8>().0)
+    {
+        let rgb_v = vld3_u8(rgb_chunk);
         let y_v = convert_rgb_to_y_neon(rgb_v.0, rgb_v.1, rgb_v.2);
-        vst1_u8(&mut y[i..], y_v);
-        i += 8;
-        p += 3 * 8;
+        vst1_u8(y_chunk, y_v);
     }
-    while i < width {
+    for (px, out) in rgb_tail.as_chunks::<3>().0.iter().zip(y_tail) {
         // left-over
-        y[i] = store_u8(vp8rgb_to_y(
-            i32::from(rgb[p]),
-            i32::from(rgb[p + 1]),
-            i32::from(rgb[p + 2]),
+        *out = store_u8(vp8rgb_to_y(
+            i32::from(px[0]),
+            i32::from(px[1]),
+            i32::from(px[2]),
             YUV_HALF,
         ));
-        i += 1;
-        p += 3;
     }
 }
 
@@ -146,25 +153,28 @@ pub(crate) fn convert_rgb24_to_y(rgb: &[u8], y: &mut [u8], width: i32) {
 #[target_feature(enable = "neon")]
 fn convert_bgr24_to_y_neon(bgr: &[u8], y: &mut [u8], width: i32) {
     let width = width_of(width);
-    let mut i = 0;
-    let mut p = 0;
-    while i + 8 <= width {
-        let bgr_v = vld3_u8(&bgr[p..]);
+    let vec8 = width & !7;
+    // The row's BGR bytes and luma bytes, checked once (deviation 4).
+    let (bgr_head, bgr_tail) = bgr[..3 * width].split_at(3 * vec8);
+    let (y_head, y_tail) = y[..width].split_at_mut(vec8);
+    for (bgr_chunk, y_chunk) in bgr_head
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<8>().0)
+    {
+        let bgr_v = vld3_u8(bgr_chunk);
         let y_v = convert_rgb_to_y_neon(bgr_v.2, bgr_v.1, bgr_v.0);
-        vst1_u8(&mut y[i..], y_v);
-        i += 8;
-        p += 3 * 8;
+        vst1_u8(y_chunk, y_v);
     }
-    while i < width {
+    for (px, out) in bgr_tail.as_chunks::<3>().0.iter().zip(y_tail) {
         // left-over
-        y[i] = store_u8(vp8rgb_to_y(
-            i32::from(bgr[p + 2]),
-            i32::from(bgr[p + 1]),
-            i32::from(bgr[p]),
+        *out = store_u8(vp8rgb_to_y(
+            i32::from(px[2]),
+            i32::from(px[1]),
+            i32::from(px[0]),
             YUV_HALF,
         ));
-        i += 1;
-        p += 3;
     }
 }
 
@@ -183,23 +193,28 @@ pub(crate) fn convert_bgr24_to_y(bgr: &[u8], y: &mut [u8], width: i32) {
 )]
 fn convert_argb_to_y_neon(argb: &[u32], y: &mut [u8], width: i32) {
     let width = width_of(width);
-    let mut i = 0;
-    while i + 8 <= width {
-        let rgb = vld4_u8_words(&argb[i..]);
+    let vec8 = width & !7;
+    // The row's pixels and luma bytes, checked once (deviation 4).
+    let (argb_head, argb_tail) = argb[..width].split_at(vec8);
+    let (y_head, y_tail) = y[..width].split_at_mut(vec8);
+    for (argb_chunk, y_chunk) in argb_head
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<8>().0)
+    {
+        let rgb = vld4_u8_words(argb_chunk);
         let y_v = convert_rgb_to_y_neon(rgb.2, rgb.1, rgb.0);
-        vst1_u8(&mut y[i..], y_v);
-        i += 8;
+        vst1_u8(y_chunk, y_v);
     }
-    while i < width {
+    for (&p, out) in argb_tail.iter().zip(y_tail) {
         // left-over
-        let p = argb[i];
-        y[i] = store_u8(vp8rgb_to_y(
+        *out = store_u8(vp8rgb_to_y(
             ((p >> 16) & 0xff) as i32,
             ((p >> 8) & 0xff) as i32,
             (p & 0xff) as i32,
             YUV_HALF,
         ));
-        i += 1;
     }
 }
 
@@ -269,24 +284,29 @@ fn convert_rgb_to_uv(
 )]
 fn convert_rgba32_to_uv_neon(rgb: &[u16], u: &mut [u8], v: &mut [u8], width: i32) {
     let width = width_of(width);
-    let mut i = 0;
-    let mut p = 0;
-    while i + 8 <= width {
-        let rgb_v = vld4q_u16(&rgb[p..]);
+    let vec8 = width & !7;
+    // The row's accumulated samples and chroma planes, checked once (deviation 4).
+    let (rgb_head, rgb_tail) = rgb[..4 * width].split_at(4 * vec8);
+    let (u_head, u_tail) = u[..width].split_at_mut(vec8);
+    let (v_head, v_tail) = v[..width].split_at_mut(vec8);
+    for ((rgb_chunk, u_chunk), v_chunk) in rgb_head
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(u_head.as_chunks_mut::<8>().0)
+        .zip(v_head.as_chunks_mut::<8>().0)
+    {
+        let rgb_v = vld4q_u16(rgb_chunk);
         let (u_v, v_v) = convert_rgb_to_uv(rgb_v.0, rgb_v.1, rgb_v.2, 2);
-        vst1_u8(&mut u[i..], vqrshrun_n_s16::<2>(u_v));
-        vst1_u8(&mut v[i..], vqrshrun_n_s16::<2>(v_v));
-        i += 8;
-        p += 4 * 8;
+        vst1_u8(u_chunk, vqrshrun_n_s16::<2>(u_v));
+        vst1_u8(v_chunk, vqrshrun_n_s16::<2>(v_v));
     }
-    while i < width {
-        let r = i32::from(rgb[p]);
-        let g = i32::from(rgb[p + 1]);
-        let b = i32::from(rgb[p + 2]);
-        u[i] = store_u8(vp8rgb_to_u(r, g, b, YUV_HALF << 2));
-        v[i] = store_u8(vp8rgb_to_v(r, g, b, YUV_HALF << 2));
-        i += 1;
-        p += 4;
+    for ((px, u_out), v_out) in rgb_tail.as_chunks::<4>().0.iter().zip(u_tail).zip(v_tail) {
+        let r = i32::from(px[0]);
+        let g = i32::from(px[1]);
+        let b = i32::from(px[2]);
+        *u_out = store_u8(vp8rgb_to_u(r, g, b, YUV_HALF << 2));
+        *v_out = store_u8(vp8rgb_to_v(r, g, b, YUV_HALF << 2));
     }
 }
 
@@ -310,39 +330,43 @@ fn convert_argb_to_uv_neon(
     src_width: i32,
     do_store: i32,
 ) {
-    let mut i = 0_i32;
-    let mut uv = 0;
-    while i + 16 <= src_width {
-        let rgb = vld4q_u8_words(&argb[width_of(i)..]);
+    // The row's pixels and chroma planes, checked once (deviation 4). A
+    // negative width runs neither loop, as in C.
+    let width = usize::try_from(src_width).unwrap_or(0);
+    let uv_width = width.div_ceil(2);
+    let max_width = width & !15;
+    let max_uv = max_width / 2;
+    let (argb_head, argb_tail) = argb[..width].split_at(max_width);
+    let (u_head, u_tail) = u[..uv_width].split_at_mut(max_uv);
+    let (v_head, v_tail) = v[..uv_width].split_at_mut(max_uv);
+    for ((argb_chunk, u_chunk), v_chunk) in argb_head
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(u_head.as_chunks_mut::<8>().0)
+        .zip(v_head.as_chunks_mut::<8>().0)
+    {
+        let rgb = vld4q_u8_words(argb_chunk);
         let r = vpaddlq_u8(rgb.2); // pair-wise adds
         let g = vpaddlq_u8(rgb.1);
         let b = vpaddlq_u8(rgb.0);
         let (u_tmp, v_tmp) = convert_rgb_to_uv(r, g, b, 1);
-        {
-            let u_v = vqrshrun_n_s16::<1>(u_tmp);
-            let v_v = vqrshrun_n_s16::<1>(v_tmp);
-            if do_store != 0 {
-                vst1_u8(&mut u[uv..], u_v);
-                vst1_u8(&mut v[uv..], v_v);
-            } else {
-                let prev_u = vld1_u8(&u[uv..]);
-                let prev_v = vld1_u8(&v[uv..]);
-                vst1_u8(&mut u[uv..], vrhadd_u8(u_v, prev_u));
-                vst1_u8(&mut v[uv..], vrhadd_u8(v_v, prev_v));
-            }
+        let u_v = vqrshrun_n_s16::<1>(u_tmp);
+        let v_v = vqrshrun_n_s16::<1>(v_tmp);
+        if do_store != 0 {
+            vst1_u8(u_chunk, u_v);
+            vst1_u8(v_chunk, v_v);
+        } else {
+            let prev_u = vld1_u8(u_chunk);
+            let prev_v = vld1_u8(v_chunk);
+            vst1_u8(u_chunk, vrhadd_u8(u_v, prev_u));
+            vst1_u8(v_chunk, vrhadd_u8(v_v, prev_v));
         }
-        i += 16;
-        uv += 8;
     }
-    if i < src_width {
+    if !argb_tail.is_empty() {
         // left-over
-        webp_convert_argb_to_uv_c(
-            &argb[width_of(i)..],
-            &mut u[uv..],
-            &mut v[uv..],
-            src_width - i,
-            do_store,
-        );
+        let rem = i32::try_from(argb_tail.len()).expect("tail is shorter than 16 pixels");
+        webp_convert_argb_to_uv_c(argb_tail, u_tail, v_tail, rem, do_store);
     }
 }
 
