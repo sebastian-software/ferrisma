@@ -1,10 +1,15 @@
 // Generated from original export lists and translated signatures.
 // Public pointers, ownership, callbacks, and bounds follow the original headers.
+#[cfg(feature = "encode")]
 pub use crate::av1__av1_cx_iface::*;
+#[cfg(all(not(feature = "encode"), feature = "decode"))]
+pub use crate::av1__av1_dx_iface::*;
 pub use crate::aom_dsp__bitreader_buffer::aom_read_bit_buffer;
 pub use crate::av1__common__obu_util::ObuHeader;
+#[cfg(feature = "encode")]
 pub type aom_codec_dec_cfg_t = aom_codec_dec_cfg;
 extern "C-unwind" {
+    #[cfg(feature = "decode")]
     pub fn aom_codec_av1_dx() -> *const aom_codec_iface_t;
     pub fn aom_codec_build_config() -> *const core::ffi::c_char;
     pub fn aom_codec_control(
@@ -12,6 +17,7 @@ extern "C-unwind" {
     ctrl_id: core::ffi::c_int,
     ...
 ) -> aom_codec_err_t;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_dec_init_ver(
     ctx: *mut aom_codec_ctx_t,
     iface: *const aom_codec_iface_t,
@@ -19,6 +25,7 @@ extern "C-unwind" {
     flags: aom_codec_flags_t,
     ver: core::ffi::c_int,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_decode(
     ctx: *mut aom_codec_ctx_t,
     data: *const uint8_t,
@@ -28,15 +35,18 @@ extern "C-unwind" {
     pub fn aom_codec_destroy(
     ctx: *mut aom_codec_ctx_t,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_enc_config_default(
     iface: *const aom_codec_iface_t,
     cfg: *mut aom_codec_enc_cfg_t,
     usage: core::ffi::c_uint,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_enc_config_set(
     ctx: *mut aom_codec_ctx_t,
     cfg: *const aom_codec_enc_cfg_t,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_enc_init_ver(
     ctx: *mut aom_codec_ctx_t,
     iface: *const aom_codec_iface_t,
@@ -44,6 +54,7 @@ extern "C-unwind" {
     flags: aom_codec_flags_t,
     ver: core::ffi::c_int,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_encode(
     ctx: *mut aom_codec_ctx_t,
     img: *const aom_image_t,
@@ -63,20 +74,25 @@ extern "C-unwind" {
     pub fn aom_codec_get_caps(
     iface: *const aom_codec_iface_t,
 ) -> aom_codec_caps_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_get_cx_data(
     ctx: *mut aom_codec_ctx_t,
     iter: *mut aom_codec_iter_t,
 ) -> *const aom_codec_cx_pkt_t;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_get_frame(
     ctx: *mut aom_codec_ctx_t,
     iter: *mut aom_codec_iter_t,
 ) -> *mut aom_image_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_get_global_headers(
     ctx: *mut aom_codec_ctx_t,
 ) -> *mut aom_fixed_buf_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_get_preview_frame(
     ctx: *mut aom_codec_ctx_t,
 ) -> *const aom_image_t;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_get_stream_info(
     ctx: *mut aom_codec_ctx_t,
     si: *mut aom_codec_stream_info_t,
@@ -84,18 +100,21 @@ extern "C-unwind" {
     pub fn aom_codec_iface_name(
     iface: *const aom_codec_iface_t,
 ) -> *const core::ffi::c_char;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_peek_stream_info(
     iface: *const aom_codec_iface_t,
     data: *const uint8_t,
     data_sz: size_t,
     si: *mut aom_codec_stream_info_t,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "encode")]
     pub fn aom_codec_set_cx_data_buf(
     ctx: *mut aom_codec_ctx_t,
     buf: *const aom_fixed_buf_t,
     pad_before: core::ffi::c_uint,
     pad_after: core::ffi::c_uint,
 ) -> aom_codec_err_t;
+    #[cfg(feature = "decode")]
     pub fn aom_codec_set_frame_buffer_functions(
     ctx: *mut aom_codec_ctx_t,
     cb_get: aom_get_frame_buffer_cb_fn_t,

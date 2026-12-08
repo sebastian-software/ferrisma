@@ -5,19 +5,25 @@
 //! ordering / reset safety.
 
 use std::cell::Cell;
-use std::io::{self, Cursor};
+#[cfg(feature = "codec-aom-encode")]
+use std::io::Cursor;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
+#[cfg(feature = "codec-aom-encode")]
 use avif::safe::{
-    AddImageFlags, Channel, ChromaSamplePosition, Cicp, CodecChoice, ColorPrimaries,
-    ContentLightLevelInfo, Decoder, Encoder, ErrorCode, Image, IoReadStatus, IoSource,
-    MatrixCoefficients, PixelFormat, Planes, QUALITY_LOSSLESS, RgbFormat, RgbImage, RwData,
-    SPEED_FASTEST, SeekReader, StrictFlags, TransferCharacteristics, YuvRange, codec_versions,
-    peek_compatible_file_type, version,
+    AddImageFlags, Channel, ChromaSamplePosition, Cicp, ColorPrimaries, ContentLightLevelInfo,
+    MatrixCoefficients, Planes, QUALITY_LOSSLESS, RwData, SPEED_FASTEST, SeekReader, StrictFlags,
+    TransferCharacteristics, YuvRange,
+};
+use avif::safe::{
+    CodecChoice, Decoder, Encoder, ErrorCode, Image, IoReadStatus, IoSource, PixelFormat,
+    RgbFormat, RgbImage, codec_versions, peek_compatible_file_type, version,
 };
 
 /// Build a small deterministic 8-bit RGB or RGBA pattern.
+#[cfg(feature = "codec-aom-encode")]
 fn make_pattern_u8(width: u32, height: u32, with_alpha: bool) -> Vec<u8> {
     let channels = if with_alpha { 4 } else { 3 };
     let mut pixels = Vec::with_capacity(width as usize * height as usize * channels);
@@ -39,6 +45,7 @@ fn make_pattern_u8(width: u32, height: u32, with_alpha: bool) -> Vec<u8> {
 }
 
 /// Build a small deterministic 10-bit or 12-bit RGB/RGBA pattern in `u16`.
+#[cfg(feature = "codec-aom-encode")]
 fn make_pattern_u16(width: u32, height: u32, depth: u32, with_alpha: bool) -> Vec<u16> {
     let max_val = (1u32 << depth) - 1;
     let channels = if with_alpha { 4 } else { 3 };
@@ -65,6 +72,7 @@ fn make_pattern_u16(width: u32, height: u32, depth: u32, with_alpha: bool) -> Ve
 }
 
 /// Minimal valid little-endian TIFF/EXIF payload with one Software tag and no orientation tag.
+#[cfg(feature = "codec-aom-encode")]
 fn minimal_valid_exif() -> Vec<u8> {
     // TIFF header: "II", 42, offset to IFD0 = 8; IFD0: 0 entries, next IFD = 0.
     vec![
@@ -76,6 +84,7 @@ fn minimal_valid_exif() -> Vec<u8> {
 }
 
 /// Encode a simple 8-bit RGB still image for reuse across tests.
+#[cfg(feature = "codec-aom-encode")]
 fn encode_simple_rgb_avif(width: u32, height: u32) -> RwData {
     let mut image = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
     image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
@@ -102,11 +111,18 @@ fn version_and_codec_queries_work() {
     let versions = codec_versions();
     assert!(versions.contains("aom"), "expected aom in {versions}");
     assert!(versions.contains("dav1d"), "expected dav1d in {versions}");
-    assert_eq!(CodecChoice::Aom.encode_name(), Some("aom"));
+    assert_eq!(
+        CodecChoice::Aom.encode_name(),
+        cfg!(feature = "codec-aom-encode").then_some("aom")
+    );
     assert_eq!(CodecChoice::Dav1d.decode_name(), Some("dav1d"));
-    assert_eq!(CodecChoice::Aom.decode_name(), Some("aom"));
+    assert_eq!(
+        CodecChoice::Aom.decode_name(),
+        cfg!(feature = "codec-aom-decode").then_some("aom")
+    );
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn roundtrip_8bit_rgb_and_rgba() {
     for with_alpha in [false, true] {
@@ -151,9 +167,15 @@ fn roundtrip_8bit_rgb_and_rgba() {
         }
         assert!(peek_compatible_file_type(&encoded));
 
-        // Decode with both dav1d and libaom and verify identical output.
+        // Decode with every available AV1 decoder (dav1d, plus libaom when enabled)
+        // and verify identical output.
         let mut decoded_dav1d = None;
-        for codec in [CodecChoice::Dav1d, CodecChoice::Aom] {
+        let codecs: &[CodecChoice] = if cfg!(feature = "codec-aom-decode") {
+            &[CodecChoice::Dav1d, CodecChoice::Aom]
+        } else {
+            &[CodecChoice::Dav1d]
+        };
+        for &codec in codecs {
             let mut decoder = Decoder::new().unwrap();
             decoder.set_codec_choice(codec).set_max_threads(2);
             let decoded = decoder.read_memory(&encoded).unwrap();
@@ -190,6 +212,7 @@ fn roundtrip_8bit_rgb_and_rgba() {
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn roundtrip_10bit_and_12bit_rgb_and_rgba() {
     for (depth, with_alpha) in [(10, false), (10, true), (12, false)] {
@@ -275,6 +298,7 @@ fn roundtrip_10bit_and_12bit_rgb_and_rgba() {
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn roundtrip_preserves_cicp_icc_exif_xmp_and_clli() {
     let width = 8;
@@ -350,6 +374,7 @@ fn roundtrip_preserves_cicp_icc_exif_xmp_and_clli() {
     assert_eq!(stripped.cicp(), cicp);
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn roundtrip_direct_8bit_yuv420_planes() {
     let width = 12;
@@ -394,6 +419,7 @@ fn roundtrip_direct_8bit_yuv420_planes() {
     assert_eq!(decoded.plane_row_u8(Channel::A, 0).unwrap(), &[200; 12]);
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn multi_frame_sequence_and_reset_safety() {
     let width = 8;
@@ -492,6 +518,7 @@ fn multi_frame_sequence_and_reset_safety() {
 
 /// Custom `IoSource` that caps each read to `max_chunk` bytes, tracks read
 /// counts and drops, and optionally hides its `size_hint`.
+#[cfg(feature = "codec-aom-encode")]
 struct ChunkedSource<'a> {
     data: &'a [u8],
     max_chunk: usize,
@@ -500,6 +527,7 @@ struct ChunkedSource<'a> {
     drops: Rc<Cell<usize>>,
 }
 
+#[cfg(feature = "codec-aom-encode")]
 impl IoSource for ChunkedSource<'_> {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
         self.read_calls.set(self.read_calls.get() + 1);
@@ -529,12 +557,14 @@ impl IoSource for ChunkedSource<'_> {
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 impl Drop for ChunkedSource<'_> {
     fn drop(&mut self) {
         self.drops.set(self.drops.get() + 1);
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn custom_io_partial_reads_eof_and_clean_drop() {
     let encoded = encode_simple_rgb_avif(16, 12);
@@ -575,6 +605,7 @@ fn custom_io_partial_reads_eof_and_clean_drop() {
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn custom_io_seek_reader_roundtrip() {
     let encoded = encode_simple_rgb_avif(10, 10);
@@ -593,12 +624,14 @@ fn custom_io_seek_reader_roundtrip() {
 
 /// Streaming `IoSource` backed by a shared growing byte limit to test
 /// `IoReadStatus::WaitingOnIo` followed by successful completion.
+#[cfg(feature = "codec-aom-encode")]
 struct StreamingSource {
     data: Vec<u8>,
     available: Rc<Cell<usize>>,
     drops: Rc<Cell<usize>>,
 }
 
+#[cfg(feature = "codec-aom-encode")]
 impl IoSource for StreamingSource {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
         let total = self.data.len() as u64;
@@ -624,12 +657,14 @@ impl IoSource for StreamingSource {
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 impl Drop for StreamingSource {
     fn drop(&mut self) {
         self.drops.set(self.drops.get() + 1);
     }
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn custom_io_waiting_on_io_then_completes() {
     let encoded = encode_simple_rgb_avif(8, 8);
@@ -766,28 +801,32 @@ fn invalid_inputs_and_error_diagnostics() {
     );
 
     // Truncated real AVIF reports a parse/truncation error.
+    #[cfg(feature = "codec-aom-encode")]
     let valid = encode_simple_rgb_avif(8, 8);
-    let truncated = &valid[..valid.len() / 2];
-    let err = Decoder::decode_memory(truncated).unwrap_err();
-    assert!(
-        matches!(
-            err.code(),
-            ErrorCode::TruncatedData
-                | ErrorCode::BmffParseFailed
-                | ErrorCode::MissingImageItem
-                | ErrorCode::DecodeColorFailed
-        ),
-        "unexpected error code for truncated AVIF: {:?}",
-        err.code()
-    );
-    assert!(!err.to_string().is_empty());
+    #[cfg(feature = "codec-aom-encode")]
+    {
+        let truncated = &valid[..valid.len() / 2];
+        let err = Decoder::decode_memory(truncated).unwrap_err();
+        assert!(
+            matches!(
+                err.code(),
+                ErrorCode::TruncatedData
+                    | ErrorCode::BmffParseFailed
+                    | ErrorCode::MissingImageItem
+                    | ErrorCode::DecodeColorFailed
+            ),
+            "unexpected error code for truncated AVIF: {:?}",
+            err.code()
+        );
+        assert!(!err.to_string().is_empty());
 
-    // Invalid EXIF payload triggers InvalidExifPayload on encode.
-    let mut bad_exif_img = Image::new(4, 4, 8, PixelFormat::Yuv444).unwrap();
-    bad_exif_img.allocate_planes(Planes::YUV).unwrap();
-    bad_exif_img.set_exif(b"not-a-tiff-header").unwrap();
-    let enc_err = Encoder::new().unwrap().write(&bad_exif_img).unwrap_err();
-    assert_eq!(enc_err.code(), ErrorCode::InvalidExifPayload);
+        // Invalid EXIF payload triggers InvalidExifPayload on encode.
+        let mut bad_exif_img = Image::new(4, 4, 8, PixelFormat::Yuv444).unwrap();
+        bad_exif_img.allocate_planes(Planes::YUV).unwrap();
+        bad_exif_img.set_exif(b"not-a-tiff-header").unwrap();
+        let enc_err = Encoder::new().unwrap().write(&bad_exif_img).unwrap_err();
+        assert_eq!(enc_err.code(), ErrorCode::InvalidExifPayload);
+    }
 
     // Invalid Image / RgbImage / Encoder arguments.
     assert_eq!(
@@ -808,14 +847,17 @@ fn invalid_inputs_and_error_diagnostics() {
     );
 
     // Writing into an immutably borrowed RgbImage is rejected safely.
-    let decoded = Decoder::decode_memory(&valid).unwrap();
-    let ro_buf = vec![0u8; 8 * 8 * 3];
-    let mut ro_rgb =
-        RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &ro_buf, 8 * 3).unwrap();
-    assert_eq!(
-        decoded.to_rgb(&mut ro_rgb).unwrap_err().code(),
-        ErrorCode::InvalidArgument
-    );
+    #[cfg(feature = "codec-aom-encode")]
+    {
+        let decoded = Decoder::decode_memory(&valid).unwrap();
+        let ro_buf = vec![0u8; 8 * 8 * 3];
+        let mut ro_rgb =
+            RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &ro_buf, 8 * 3).unwrap();
+        assert_eq!(
+            decoded.to_rgb(&mut ro_rgb).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+    }
 
     // Out-of-range encoder parameters are rejected safely.
     let mut encoder = Encoder::new().unwrap();
@@ -840,6 +882,7 @@ fn invalid_inputs_and_error_diagnostics() {
     );
 }
 
+#[cfg(feature = "codec-aom-encode")]
 #[test]
 fn drop_ordering_io_replacement_and_rwdata_lifecycle() {
     let encoded = encode_simple_rgb_avif(8, 8);

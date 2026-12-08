@@ -136,17 +136,36 @@ integration suite.
 
 ## Optional features
 
-| Cargo feature | Original configuration |
-| --- | --- |
-| `mini` | `AVIF_ENABLE_EXPERIMENTAL_MINI` |
-| `extended-pixi` | `AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI` |
-| `libgav1` | libgav1 decoding adapter |
-| `rav1e` | rav1e encoding adapter |
-| `svt` | SVT-AV1 encoding adapter |
-| `libyuv` | External libyuv conversion and scaling |
-| `avm` | Experimental AV2 codec and container support |
+| Cargo feature | Original configuration | Default |
+| --- | --- | --- |
+| `codec-aom-encode` | `AVIF_CODEC_AOM_ENCODE` (AOM encoder via `ferrisma-libaom/encode`) | enabled |
+| `codec-aom-decode` | `AVIF_CODEC_AOM_DECODE` (AOM decoder via `ferrisma-libaom/decode`) | enabled |
+| `mini` | `AVIF_ENABLE_EXPERIMENTAL_MINI` | disabled |
+| `extended-pixi` | `AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI` | disabled |
+| `libgav1` | libgav1 decoding adapter | disabled |
+| `rav1e` | rav1e encoding adapter | disabled |
+| `svt` | SVT-AV1 encoding adapter | disabled |
+| `libyuv` | External libyuv conversion and scaling | disabled |
+| `avm` | Experimental AV2 codec and container support | disabled |
 
-libaom, dav1d, and SharpYUV are enabled in the base generated configuration.
+At least one of `codec-aom-encode` or `codec-aom-decode` must be enabled (disabling both fails at compile time, matching upstream `avif.c`). `dav1d` and SharpYUV remain enabled in the base generated configuration.
+
+| AOM configuration | Cargo flags | `avifCodecName(AOM, CAN_ENCODE)` | `avifCodecName(AOM, CAN_DECODE)` | `avifCodecVersions` tag |
+| --- | --- | --- | --- | --- |
+| Combined (default) | *(default)* | `"aom"` | `"aom"` | `aom [enc/dec]:...` |
+| Encode-only | `--no-default-features --features codec-aom-encode` | `"aom"` | `NULL` (`NoCodecAvailable`) | `aom [enc]:...` |
+| Decode-only | `--no-default-features --features codec-aom-decode` | `NULL` (`NoCodecAvailable`) | `"aom"` | `aom [dec]:...` |
+
+Validate all three AOM configurations with `tests/aom_feature_configs.rs`:
+
+```sh
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-encode --test aom_feature_configs
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-decode --test aom_feature_configs
+cargo test -p ferrisma-libavif --test aom_feature_configs
+```
+
+The AOM feature guards in `avif.rs` and `codec_aom.rs` are maintained by the committed, re-runnable `tools/aom_codec_features.py` tool (`--check` runs in `cargo xtask codecs --codec avif --stage static`).
+
 For optional native dependencies, translation, sanitizer commands, and the full
 feature test procedure, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -22,10 +22,12 @@ crate-type = ["staticlib", "rlib", "cdylib"]
 libc = "0.2.191"
 ferrisma-libavif-sharpyuv = { path = "crates/sharpyuv", version = "0.2.0" }
 ferrisma-dav1d = { path = "crates/dav1d", version = "0.2.0" }
-ferrisma-libaom = { path = "crates/aom", version = "0.2.0" }
+ferrisma-libaom = { path = "crates/aom", version = "0.2.0", default-features = false }
 
 [features]
-default = []
+default = ["codec-aom-encode", "codec-aom-decode"]
+codec-aom-encode = ["ferrisma-libaom/encode"]
+codec-aom-decode = ["ferrisma-libaom/decode"]
 mini = []
 extended-pixi = []
 libgav1 = []

@@ -15,11 +15,18 @@ publish = ["crates-io"]
 name = "aom"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[[example]]
+name = "raw_api"
+required-features = ["encode"]
+
 [dependencies]
 libc = "0.2.191"
 c2rust-bitfields = "0.3.0"
 
 [features]
+default = ["encode", "decode"]
+encode = []
+decode = []
 port-test-bridges = []
 port-macro-tests = []
 

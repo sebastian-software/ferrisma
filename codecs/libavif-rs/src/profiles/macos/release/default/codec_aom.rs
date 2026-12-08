@@ -1206,9 +1206,11 @@ pub const AOM_DECODER_ABI_VERSION: core::ffi::c_int = 6 as core::ffi::c_int
 pub const TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD: core::ffi::c_int = 10
     as core::ffi::c_int;
 unsafe extern "C" fn aomCodecDestroyInternal(mut codec: *mut avifCodec) {
+    #[cfg(feature = "codec-aom-decode")]
     if (*(*codec).internal).decoderInitialized != 0 {
         aom_codec_destroy(&mut (*(*codec).internal).decoder);
     }
+    #[cfg(feature = "codec-aom-encode")]
     if (*(*codec).internal).encoderInitialized != 0 {
         aom_codec_destroy(&mut (*(*codec).internal).encoder);
     }
@@ -1233,6 +1235,7 @@ unsafe extern "C" fn aomDiagPrintf(
         },
     );
 }
+#[cfg(feature = "codec-aom-decode")]
 unsafe extern "C" fn aomCodecGetNextImage(
     mut codec: *mut avifCodec,
     mut sample: *const avifDecodeSample,
@@ -1950,6 +1953,7 @@ unsafe extern "C" fn aomQualityToQuantizer(
     }
     return quantizer;
 }
+#[cfg(feature = "codec-aom-encode")]
 unsafe extern "C" fn aomCodecEncodeImage(
     mut codec: *mut avifCodec,
     mut encoder: *mut avifEncoder,
@@ -2951,6 +2955,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
     }
     return AVIF_RESULT_OK;
 }
+#[cfg(feature = "codec-aom-encode")]
 unsafe extern "C" fn aomCodecEncodeFinish(
     mut codec: *mut avifCodec,
     mut output: *mut avifCodecEncodeOutput,
@@ -3028,39 +3033,45 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
     if codec.is_null() {
         return 0 as *mut avifCodec;
     }
-    (*codec).getNextImage = Some(
-        aomCodecGetNextImage
-            as unsafe extern "C" fn(
-                *mut avifCodec,
-                *const avifDecodeSample,
-                avifBool,
-                *mut avifBool,
-                *mut avifImage,
-            ) -> avifBool,
-    ) as avifCodecGetNextImageFunc;
-    (*codec).encodeImage = Some(
-        aomCodecEncodeImage
-            as unsafe extern "C" fn(
-                *mut avifCodec,
-                *mut avifEncoder,
-                *const avifImage,
-                avifBool,
-                core::ffi::c_int,
-                core::ffi::c_int,
-                core::ffi::c_int,
-                avifEncoderChanges,
-                avifBool,
-                avifAddImageFlags,
-                *mut avifCodecEncodeOutput,
-            ) -> avifResult,
-    ) as avifCodecEncodeImageFunc;
-    (*codec).encodeFinish = Some(
-        aomCodecEncodeFinish
-            as unsafe extern "C" fn(
-                *mut avifCodec,
-                *mut avifCodecEncodeOutput,
-            ) -> avifBool,
-    ) as avifCodecEncodeFinishFunc;
+    #[cfg(feature = "codec-aom-decode")]
+    {
+        (*codec).getNextImage = Some(
+            aomCodecGetNextImage
+                as unsafe extern "C" fn(
+                    *mut avifCodec,
+                    *const avifDecodeSample,
+                    avifBool,
+                    *mut avifBool,
+                    *mut avifImage,
+                ) -> avifBool,
+        ) as avifCodecGetNextImageFunc;
+    }
+    #[cfg(feature = "codec-aom-encode")]
+    {
+        (*codec).encodeImage = Some(
+            aomCodecEncodeImage
+                as unsafe extern "C" fn(
+                    *mut avifCodec,
+                    *mut avifEncoder,
+                    *const avifImage,
+                    avifBool,
+                    core::ffi::c_int,
+                    core::ffi::c_int,
+                    core::ffi::c_int,
+                    avifEncoderChanges,
+                    avifBool,
+                    avifAddImageFlags,
+                    *mut avifCodecEncodeOutput,
+                ) -> avifResult,
+        ) as avifCodecEncodeImageFunc;
+        (*codec).encodeFinish = Some(
+            aomCodecEncodeFinish
+                as unsafe extern "C" fn(
+                    *mut avifCodec,
+                    *mut avifCodecEncodeOutput,
+                ) -> avifBool,
+        ) as avifCodecEncodeFinishFunc;
+    }
     (*codec).destroyInternal = Some(
         aomCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> (),
     ) as avifCodecDestroyInternalFunc;

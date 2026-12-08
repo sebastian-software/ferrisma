@@ -2278,8 +2278,15 @@ static mut availableCodecs: [AvailableCodec; 3 + cfg!(feature = "libgav1") as us
                 create: Some(
                     avifCodecCreateAOM as unsafe extern "C" fn() -> *mut avifCodec,
                 ),
-                flags: (AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int
-                    | AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int) as uint32_t,
+                flags: ((if cfg!(feature = "codec-aom-decode") {
+                    AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int
+                } else {
+                    0
+                }) | (if cfg!(feature = "codec-aom-encode") {
+                    AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int
+                } else {
+                    0
+                })) as uint32_t,
             };
             init
         },
