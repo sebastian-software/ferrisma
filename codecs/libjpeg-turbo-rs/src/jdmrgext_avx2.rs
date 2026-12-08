@@ -22,10 +22,10 @@
 //! as `jdmerge-sse2.asm` includes `jdmrgext-sse2.asm`, and the translation
 //! follows `jdmrgext_sse2.rs`: generic kernels that `jdmerge_avx2.rs`
 //! instantiates, [`jcolsamp`] for the `ymmA` to `ymmH` names of
-//! `jcolsamp.inc`, `RGBX_FILLER_0XFF` (`vpcmpeqb`), locals named after the
-//! asm's comments for the general-purpose registers, `outptr` as an index
-//! into the output row, and [`input`] and [`output`] for the arrays of the
-//! loads and stores of `x86`. The kernels read whole vectors of 32 luma and
+//! `jcolsamp.inc`, `RGBX_FILLER_0XFF` (`vpcmpeqb`), and a shared
+//! slice-based row helper [`h2v1_merged_row`] that pre-slices the luma,
+//! chroma, and output rows once so the vector loop and tail carry zero
+//! per-access bounds checks. The kernels read whole vectors of 32 luma and
 //! 32 chroma samples into the `alloc_sarray` padding, as the asm does, and
 //! write whole vectors only while 32 pixels remain; the tail stores end at
 //! `output_width`.
@@ -34,11 +34,10 @@
 //! kernel takes it with `_mm256_castsi256_si128`, which emits no
 //! instruction. The `vmovntdq` stores of an aligned `outptr` and the
 //! `vmovdqu` stores of an unaligned one are the same unaligned store
-//! (ADR 0008, decision 4), as in `jdmrgext_sse2.rs`, and the `.out0` code
-//! follows both pixel sizes once. The `sfence` at `.endcolumn` stays; the
-//! `vzeroupper` before `.return` is the compiler's, which emits it at the
-//! end of AVX code. The h2v2 kernel calls the h2v1 kernel twice, as the asm
-//! does.
+//! (ADR 0008, decision 4 and 2026-12-08 amendment), so the non-temporal
+//! `sfence` at `.endcolumn` is omitted. `vzeroupper` before `.return` is
+//! the compiler's, which emits it at the end of AVX code. The h2v2 kernel
+//! calls `h2v1_merged_row` twice, once per luma row.
 
 #![forbid(unsafe_code)]
 
@@ -52,7 +51,7 @@
 use core::arch::x86_64::*;
 
 use crate::jdmerge_avx2::{SCALEBITS, jconst_merged_upsample_avx2};
-use crate::jdmrgext_sse2::{input, jcolsamp, output};
+use crate::jdmrgext_sse2::jcolsamp;
 use crate::jmorecfg::{JDIMENSION, JSAMPLE};
 use crate::jpeglib::JSAMPROWS_AT;
 use crate::x86::{_mm_storel_epi64, _mm_storeu_si128, _mm256_loadu_si256, _mm256_storeu_si256};
@@ -69,6 +68,20 @@ const SIZEOF_DWORD: usize = 4;
 const SIZEOF_WORD: usize = 2;
 /// `BYTE_BIT` of `jsimdext.inc`.
 const BYTE_BIT: i32 = 8;
+
+/// Advances `slice` by `N` bytes and returns the removed `N`-byte prefix as a
+/// fixed-size array reference when `slice.len() >= N`. Not an upstream item.
+#[inline]
+#[expect(
+    clippy::mut_mut,
+    reason = "advances a mutable slice cursor via split_off_mut"
+)]
+fn take_chunk_mut<'a, const N: usize>(
+    slice: &mut &'a mut [JSAMPLE],
+) -> Option<&'a mut [JSAMPLE; N]> {
+    let head = slice.split_off_mut(..N)?;
+    head.first_chunk_mut()
+}
 
 // --------------------------------------------------------------------------
 //
@@ -88,58 +101,50 @@ const BYTE_BIT: i32 = 8;
 // upstream: simd/x86_64/jdmrgext-avx2.asm WK_NUM
 const WK_NUM: usize = 3;
 
-// upstream: simd/x86_64/jdmrgext-avx2.asm jsimd_h2v1_merged_upsample_avx2
-/// Upsamples and color-converts the row group `in_row_group_ctr` of
-/// `input_buf` into the row `output_buf[0]` of `output_width` pixels in the
-/// pixel layout of the parameters.
-///
-/// # Safety
-///
-/// AVX2 must be available; `jsimd` selects the kernel only when the CPU has
-/// it.
-///
-/// # Panics
-///
-/// When a row is shorter than the asm reads or writes.
+/// Inner row kernel shared by [`jsimd_h2v1_merged_upsample_avx2`] and
+/// [`jsimd_h2v2_merged_upsample_avx2`]. Pre-slices the luma, chroma and output
+/// rows once so the vector loop and tail carry zero per-access bounds checks.
 #[expect(non_snake_case, reason = "jcolsamp.inc register names")]
 #[expect(
     clippy::used_underscore_items,
     reason = "the x86 loads and stores have the intrinsics' names"
 )]
-#[expect(clippy::cast_possible_wrap, reason = "the row index of the JSAMPARRAY")]
 #[expect(clippy::too_many_lines, reason = "translated as one function")]
-#[expect(clippy::cast_sign_loss, reason = "the asm's RGB_PIXELSIZE operands")]
+#[expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "the asm's RGB_PIXELSIZE and tail byte/word extractions"
+)]
 #[target_feature(enable = "avx2")]
-pub fn jsimd_h2v1_merged_upsample_avx2<
+fn h2v1_merged_row<
     const RGB_RED: i32,
     const RGB_GREEN: i32,
     const RGB_BLUE: i32,
     const RGB_PIXELSIZE: i32,
 >(
-    output_width: JDIMENSION,
-    input_buf: &[JSAMPROWS_AT<'_>],
-    in_row_group_ctr: JDIMENSION,
-    output_buf: &mut [&mut [JSAMPLE]],
+    col: usize,
+    inptr0: &[JSAMPLE],
+    inptr1: &[JSAMPLE],
+    inptr2: &[JSAMPLE],
+    outrow: &mut [JSAMPLE],
 ) {
     let consts = &jconst_merged_upsample_avx2;
     let mut wk = [_mm256_setzero_si256(); WK_NUM]; // ymmword wk[WK_NUM]
 
-    let mut col = output_width as usize; // col
-    if col == 0 {
-        return; // .return
-    }
+    let y_vecs = col.div_ceil(SIZEOF_YMMWORD);
+    let c_vecs = col.div_ceil(2 * SIZEOF_YMMWORD);
+    let out_bytes = col * RGB_PIXELSIZE as usize;
 
-    let mut inptr0 = input_buf[0].row(in_row_group_ctr as isize); // inptr0
-    let mut inptr1 = input_buf[1].row(in_row_group_ctr as isize); // inptr1
-    let mut inptr2 = input_buf[2].row(in_row_group_ctr as isize); // inptr2
-    let outrow: &mut [JSAMPLE] = &mut *output_buf[0];
-    let mut outptr = 0; // outptr
+    let (chunks0, _) = inptr0[..y_vecs * SIZEOF_YMMWORD].as_chunks::<SIZEOF_YMMWORD>();
+    let (chunks1, _) = inptr1[..c_vecs * SIZEOF_YMMWORD].as_chunks::<SIZEOF_YMMWORD>();
+    let (chunks2, _) = inptr2[..c_vecs * SIZEOF_YMMWORD].as_chunks::<SIZEOF_YMMWORD>();
+    let mut outptr = &mut outrow[..out_bytes];
 
-    'columnloop: loop {
-        // .columnloop
-        let mut ymm6 = _mm256_loadu_si256(input::<32>(inptr1));
+    // .columnloop
+    for ((y_pair, cb_in), cr_in) in chunks0.chunks(2).zip(chunks1).zip(chunks2) {
+        let mut ymm6 = _mm256_loadu_si256(cb_in);
         // ymm6 = Cb(0123456789abcdefghijklmnopqrstuv)
-        let mut ymm7 = _mm256_loadu_si256(input::<32>(inptr2));
+        let mut ymm7 = _mm256_loadu_si256(cr_in);
         // ymm7 = Cr(0123456789abcdefghijklmnopqrstuv)
 
         let mut ymm1 = _mm256_setzero_si256(); // ymm1 = (all 0's)
@@ -226,12 +231,15 @@ pub fn jsimd_h2v1_merged_upsample_avx2<
 
         wk[2] = ymm5; // wk(2) = (G - Y)H
 
-        let mut yctr = 2; // Yctr
-        // jmp short .Yloop_1st
-
-        loop {
+        for (half_idx, y_in) in y_pair.iter().enumerate() {
+            if half_idx != 0 {
+                // .Yloop_2nd
+                ymm0 = wk[1]; // ymm0 = (R - Y)H
+                ymm2 = wk[2]; // ymm2 = (G - Y)H
+                ymm4 = wk[0]; // ymm4 = (B - Y)H
+            }
             // .Yloop_1st
-            ymm7 = _mm256_loadu_si256(input::<32>(inptr0));
+            ymm7 = _mm256_loadu_si256(y_in);
             // ymm7 = Y(0123456789abcdefghijklmnopqrstuv)
 
             ymm6 = _mm256_set1_epi16(-1);
@@ -371,76 +379,51 @@ pub fn jsimd_h2v1_merged_upsample_avx2<
                 // ymmF = (Bl Cl Am Bm Cm An Bn Cn Ao Bo Co Ap Bp Cp Aq Bq
                 //         Cq Ar Br Cr As Bs Cs At Bt Ct Au Bu Cu Av Bv Cv)
 
-                if col < SIZEOF_YMMWORD {
+                if let Some(out_chunk) = take_chunk_mut::<{ 3 * SIZEOF_YMMWORD }>(&mut outptr) {
+                    let (vecs, _) = out_chunk.as_chunks_mut::<SIZEOF_YMMWORD>();
+                    _mm256_storeu_si256(&mut vecs[0], ymmA);
+                    _mm256_storeu_si256(&mut vecs[1], ymmD);
+                    _mm256_storeu_si256(&mut vecs[2], ymmF);
+                } else {
                     // .column_st64
-                    col *= 3; // imul ecx, RGB_PIXELSIZE
-                    if col >= 2 * SIZEOF_YMMWORD {
-                        _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                        _mm256_storeu_si256(output::<32>(outrow, outptr + SIZEOF_YMMWORD), ymmD);
-                        outptr += 2 * SIZEOF_YMMWORD; // outptr
+                    if let Some(dst) = take_chunk_mut::<{ 2 * SIZEOF_YMMWORD }>(&mut outptr) {
+                        let (vecs, _) = dst.as_chunks_mut::<SIZEOF_YMMWORD>();
+                        _mm256_storeu_si256(&mut vecs[0], ymmA);
+                        _mm256_storeu_si256(&mut vecs[1], ymmD);
                         ymmA = ymmF;
-                        col -= 2 * SIZEOF_YMMWORD;
-                        // jmp short .column_st31
-                    } else if col >= SIZEOF_YMMWORD {
+                    } else if let Some(dst) = take_chunk_mut::<SIZEOF_YMMWORD>(&mut outptr) {
                         // .column_st32
-                        _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                        outptr += SIZEOF_YMMWORD; // outptr
+                        _mm256_storeu_si256(dst, ymmA);
                         ymmA = ymmD;
-                        col -= SIZEOF_YMMWORD;
-                        // jmp short .column_st31
                     }
                     // .column_st31
-                    if col >= SIZEOF_XMMWORD {
-                        _mm_storeu_si128(
-                            output::<16>(outrow, outptr),
-                            _mm256_castsi256_si128(ymmA),
-                        );
-                        outptr += SIZEOF_XMMWORD; // outptr
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_XMMWORD>(&mut outptr) {
+                        _mm_storeu_si128(dst, _mm256_castsi256_si128(ymmA));
                         ymmA = _mm256_permute2x128_si256::<1>(ymmA, ymmA);
-                        col -= SIZEOF_XMMWORD;
                     }
                     let mut xmmA = _mm256_castsi256_si128(ymmA);
                     // .column_st15
-                    // Store the lower 8 bytes of xmmA to the output when it has enough
-                    // space.
-                    if col >= SIZEOF_MMWORD {
-                        _mm_storel_epi64(output::<8>(outrow, outptr), xmmA);
-                        outptr += SIZEOF_MMWORD;
-                        col -= SIZEOF_MMWORD;
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_MMWORD>(&mut outptr) {
+                        _mm_storel_epi64(dst, xmmA);
                         xmmA = _mm_srli_si128::<8>(xmmA);
                     }
                     // .column_st7
-                    // Store the lower 4 bytes of xmmA to the output when it has enough
-                    // space.
-                    if col >= SIZEOF_DWORD {
-                        *output::<4>(outrow, outptr) = _mm_cvtsi128_si32(xmmA).to_le_bytes();
-                        outptr += SIZEOF_DWORD;
-                        col -= SIZEOF_DWORD;
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_DWORD>(&mut outptr) {
+                        *dst = _mm_cvtsi128_si32(xmmA).to_le_bytes();
                         xmmA = _mm_srli_si128::<4>(xmmA);
                     }
                     // .column_st3
-                    // Store the lower 2 bytes of rax to the output when it has enough
-                    // space.
-                    let mut rax = u64::from(_mm_cvtsi128_si32(xmmA).cast_unsigned());
-                    if col >= SIZEOF_WORD {
-                        output::<2>(outrow, outptr).copy_from_slice(&rax.to_le_bytes()[..2]);
-                        outptr += SIZEOF_WORD;
-                        col -= SIZEOF_WORD;
-                        rax >>= 16;
+                    let mut eax = _mm_cvtsi128_si32(xmmA).cast_unsigned();
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_WORD>(&mut outptr) {
+                        *dst = (eax as u16).to_le_bytes();
+                        eax >>= 16;
                     }
                     // .column_st1
-                    // Store the lower 1 byte of rax to the output when it has enough
-                    // space.
-                    if col != 0 {
-                        outrow[outptr] = rax.to_le_bytes()[0];
+                    if let Some(last) = outptr.first_mut() {
+                        *last = eax as u8;
                     }
-                    break 'columnloop;
+                    return;
                 }
-
-                // --(unaligned)-----------------
-                _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                _mm256_storeu_si256(output::<32>(outrow, outptr + SIZEOF_YMMWORD), ymmD);
-                _mm256_storeu_si256(output::<32>(outrow, outptr + 2 * SIZEOF_YMMWORD), ymmF);
             } else {
                 // RGB_PIXELSIZE == 4 ; -----------
 
@@ -518,84 +501,92 @@ pub fn jsimd_h2v1_merged_upsample_avx2<
                 // ymmH = (Ao Bo Co Do Ap Bp Cp Dp Aq Bq Cq Dq Ar Br Cr Dr
                 //         As Bs Cs Ds At Bt Ct Dt Au Bu Cu Du Av Bv Cv Dv)
 
-                if col < SIZEOF_YMMWORD {
+                if let Some(out_chunk) = take_chunk_mut::<{ 4 * SIZEOF_YMMWORD }>(&mut outptr) {
+                    let (vecs, _) = out_chunk.as_chunks_mut::<SIZEOF_YMMWORD>();
+                    _mm256_storeu_si256(&mut vecs[0], ymmA);
+                    _mm256_storeu_si256(&mut vecs[1], ymmD);
+                    _mm256_storeu_si256(&mut vecs[2], ymmC);
+                    _mm256_storeu_si256(&mut vecs[3], ymmH);
+                } else {
                     // .column_st64
-                    if col >= SIZEOF_YMMWORD / 2 {
-                        _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                        _mm256_storeu_si256(output::<32>(outrow, outptr + SIZEOF_YMMWORD), ymmD);
-                        outptr += 2 * SIZEOF_YMMWORD; // outptr
+                    if let Some(dst) = take_chunk_mut::<{ 2 * SIZEOF_YMMWORD }>(&mut outptr) {
+                        let (vecs, _) = dst.as_chunks_mut::<SIZEOF_YMMWORD>();
+                        _mm256_storeu_si256(&mut vecs[0], ymmA);
+                        _mm256_storeu_si256(&mut vecs[1], ymmD);
                         ymmA = ymmC;
                         ymmD = ymmH;
-                        col -= SIZEOF_YMMWORD / 2;
                     }
                     // .column_st32
-                    if col >= SIZEOF_YMMWORD / 4 {
-                        _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                        outptr += SIZEOF_YMMWORD; // outptr
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_YMMWORD>(&mut outptr) {
+                        _mm256_storeu_si256(dst, ymmA);
                         ymmA = ymmD;
-                        col -= SIZEOF_YMMWORD / 4;
                     }
                     // .column_st16
-                    if col >= SIZEOF_YMMWORD / 8 {
-                        _mm_storeu_si128(
-                            output::<16>(outrow, outptr),
-                            _mm256_castsi256_si128(ymmA),
-                        );
-                        outptr += SIZEOF_XMMWORD; // outptr
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_XMMWORD>(&mut outptr) {
+                        _mm_storeu_si128(dst, _mm256_castsi256_si128(ymmA));
                         ymmA = _mm256_permute2x128_si256::<1>(ymmA, ymmA);
-                        col -= SIZEOF_YMMWORD / 8;
                     }
                     let mut xmmA = _mm256_castsi256_si128(ymmA);
                     // .column_st15
-                    // Store two pixels (8 bytes) of ymmA to the output when it has enough
-                    // space.
-                    if col >= SIZEOF_YMMWORD / 16 {
-                        _mm_storel_epi64(output::<8>(outrow, outptr), xmmA);
-                        outptr += SIZEOF_YMMWORD / 16 * 4;
-                        col -= SIZEOF_YMMWORD / 16;
-                        xmmA = _mm_srli_si128::<8>(xmmA); // SIZEOF_YMMWORD / 16 * 4
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_MMWORD>(&mut outptr) {
+                        _mm_storel_epi64(dst, xmmA);
+                        xmmA = _mm_srli_si128::<8>(xmmA);
                     }
                     // .column_st7
-                    // Store one pixel (4 bytes) of ymmA to the output when it has enough
-                    // space.
-                    if col != 0 {
-                        *output::<4>(outrow, outptr) = _mm_cvtsi128_si32(xmmA).to_le_bytes();
+                    if let Some(dst) = take_chunk_mut::<SIZEOF_DWORD>(&mut outptr) {
+                        *dst = _mm_cvtsi128_si32(xmmA).to_le_bytes();
                     }
-                    break 'columnloop;
+                    return;
                 }
-
-                // --(unaligned)-----------------
-                _mm256_storeu_si256(output::<32>(outrow, outptr), ymmA);
-                _mm256_storeu_si256(output::<32>(outrow, outptr + SIZEOF_YMMWORD), ymmD);
-                _mm256_storeu_si256(output::<32>(outrow, outptr + 2 * SIZEOF_YMMWORD), ymmC);
-                _mm256_storeu_si256(output::<32>(outrow, outptr + 3 * SIZEOF_YMMWORD), ymmH);
             } // RGB_PIXELSIZE ; ---------------
-
-            // .out0
-            outptr += RGB_PIXELSIZE as usize * SIZEOF_YMMWORD; // outptr
-            col -= SIZEOF_YMMWORD;
-            if col == 0 {
-                break 'columnloop; // .endcolumn
-            }
-
-            inptr0 = &inptr0[SIZEOF_YMMWORD..]; // inptr0
-            yctr -= 1;
-            if yctr == 0 {
-                break;
-            }
-
-            // .Yloop_2nd
-            ymm0 = wk[1]; // ymm0 = (R - Y)H
-            ymm2 = wk[2]; // ymm2 = (G - Y)H
-            ymm4 = wk[0]; // ymm4 = (B - Y)H
         }
+    }
+    // .endcolumn: sfence is omitted because all stores are regular vmovdqu,
+    // never non-temporal vmovntdq (ADR 0008).
+}
 
-        inptr1 = &inptr1[SIZEOF_YMMWORD..]; // inptr1
-        inptr2 = &inptr2[SIZEOF_YMMWORD..]; // inptr2
+// upstream: simd/x86_64/jdmrgext-avx2.asm jsimd_h2v1_merged_upsample_avx2
+/// Upsamples and color-converts the row group `in_row_group_ctr` of
+/// `input_buf` into the row `output_buf[0]` of `output_width` pixels in the
+/// pixel layout of the parameters.
+///
+/// # Safety
+///
+/// AVX2 must be available; `jsimd` selects the kernel only when the CPU has
+/// it.
+///
+/// # Panics
+///
+/// When a row is shorter than the asm reads or writes.
+#[expect(clippy::cast_possible_wrap, reason = "the row index of the JSAMPARRAY")]
+#[target_feature(enable = "avx2")]
+pub fn jsimd_h2v1_merged_upsample_avx2<
+    const RGB_RED: i32,
+    const RGB_GREEN: i32,
+    const RGB_BLUE: i32,
+    const RGB_PIXELSIZE: i32,
+>(
+    output_width: JDIMENSION,
+    input_buf: &[JSAMPROWS_AT<'_>],
+    in_row_group_ctr: JDIMENSION,
+    output_buf: &mut [&mut [JSAMPLE]],
+) {
+    let col = output_width as usize; // col
+    if col == 0 {
+        return; // .return
     }
 
-    // .endcolumn
-    _mm_sfence(); // flush the write buffer
+    let [plane0, plane1, plane2] = input_buf
+        .first_chunk::<3>()
+        .expect("input_buf must have 3 planes");
+    let row = in_row_group_ctr as isize;
+    h2v1_merged_row::<RGB_RED, RGB_GREEN, RGB_BLUE, RGB_PIXELSIZE>(
+        col,
+        plane0.row(row),
+        plane1.row(row),
+        plane2.row(row),
+        output_buf[0],
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -627,6 +618,7 @@ pub fn jsimd_h2v1_merged_upsample_avx2<
 /// # Panics
 ///
 /// When a row is shorter than the asm reads or writes.
+#[expect(clippy::cast_possible_wrap, reason = "the row index of the JSAMPARRAY")]
 #[target_feature(enable = "avx2")]
 pub fn jsimd_h2v2_merged_upsample_avx2<
     const RGB_RED: i32,
@@ -639,28 +631,33 @@ pub fn jsimd_h2v2_merged_upsample_avx2<
     in_row_group_ctr: JDIMENSION,
     output_buf: &mut [&mut [JSAMPLE]],
 ) {
-    let mut inptr00 = input_buf[0].offset(in_row_group_ctr as usize);
-    let inptr1 = input_buf[1];
-    let inptr2 = input_buf[2];
+    let col = output_width as usize;
+    if col == 0 {
+        return;
+    }
 
-    let mut image = [inptr00, inptr1, inptr2]; // intpr00, intpr1, intpr2
+    let [plane0, plane1, plane2] = input_buf
+        .first_chunk::<3>()
+        .expect("input_buf must have 3 planes");
+    let [out0, out1] = output_buf
+        .first_chunk_mut::<2>()
+        .expect("output_buf must have 2 rows");
+    let row_group = in_row_group_ctr as isize;
+    let row1 = plane1.row(row_group);
+    let row2 = plane2.row(row_group);
 
-    jsimd_h2v1_merged_upsample_avx2::<RGB_RED, RGB_GREEN, RGB_BLUE, RGB_PIXELSIZE>(
-        output_width,
-        &image,
-        in_row_group_ctr,
-        output_buf,
+    h2v1_merged_row::<RGB_RED, RGB_GREEN, RGB_BLUE, RGB_PIXELSIZE>(
+        col,
+        plane0.row(2 * row_group),
+        row1,
+        row2,
+        out0,
     );
-
-    let outptr1 = &mut output_buf[1..]; // outptr1
-    inptr00 = inptr00.offset(1); // inptr01
-
-    image = [inptr00, inptr1, inptr2]; // intpr00, intpr1, intpr2
-
-    jsimd_h2v1_merged_upsample_avx2::<RGB_RED, RGB_GREEN, RGB_BLUE, RGB_PIXELSIZE>(
-        output_width,
-        &image,
-        in_row_group_ctr,
-        outptr1,
+    h2v1_merged_row::<RGB_RED, RGB_GREEN, RGB_BLUE, RGB_PIXELSIZE>(
+        col,
+        plane0.row(2 * row_group + 1),
+        row1,
+        row2,
+        out1,
     );
 }

@@ -71,8 +71,8 @@ use core::arch::x86_64::*;
 
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JCOEF, JDIMENSION};
-use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::x86::{_mm_loadu_si128, _mm256_loadu_si256};
+use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT, RowListMut};
+use crate::x86::{_mm_loadu_si128, _mm_storel_epi64, _mm256_loadu_si256};
 
 // upstream: simd/x86_64/jidctint-avx2.asm CONST_BITS
 const CONST_BITS: i32 = 13;
@@ -189,34 +189,37 @@ fn DOTRANSPOSE(p1: &mut __m256i, p2: &mut __m256i, p3: &mut __m256i, p4: &mut __
     let mut p8 = _mm256_permute4x64_epi64::<0x72>(*p4);
     // %8 = (06 16 26 36 07 17 27 37  46 56 66 76 47 57 67 77)
 
-    // transpose coefficients(phase 2)
-    *p1 = _mm256_unpacklo_epi16(p5, p6);
-    // %1 = (00 02 10 12 20 22 30 32  40 42 50 52 60 62 70 72)
-    *p2 = _mm256_unpackhi_epi16(p5, p6);
-    // %2 = (01 03 11 13 21 23 31 33  41 43 51 53 61 63 71 73)
-    *p3 = _mm256_unpacklo_epi16(p7, p8);
-    // %3 = (04 06 14 16 24 26 34 36  44 46 54 56 64 66 74 76)
-    *p4 = _mm256_unpackhi_epi16(p7, p8);
-    // %4 = (05 07 15 17 25 27 35 37  45 47 55 57 65 67 75 77)
+    // transpose coefficients(phase 2): pair (p5, p7) and (p6, p8) so phases 3
+    // and 4 each combine four independent sources, preventing LLVM from
+    // folding two consecutive two-input shuffles into vpshufb + vpblendd +
+    // constant loads (same 16 instructions as NASM, bit-identical transpose).
+    *p1 = _mm256_unpacklo_epi16(p5, p7);
+    // %1 = (00 04 10 14 20 24 30 34  40 44 50 54 60 64 70 74)
+    *p2 = _mm256_unpackhi_epi16(p5, p7);
+    // %2 = (01 05 11 15 21 25 31 35  41 45 51 55 61 65 71 75)
+    *p3 = _mm256_unpacklo_epi16(p6, p8);
+    // %3 = (02 06 12 16 22 26 32 36  42 46 52 56 62 66 72 76)
+    *p4 = _mm256_unpackhi_epi16(p6, p8);
+    // %4 = (03 07 13 17 23 27 33 37  43 47 53 57 63 67 73 77)
 
     // transpose coefficients(phase 3)
-    p5 = _mm256_unpacklo_epi16(*p1, *p2);
-    // %5 = (00 01 02 03 10 11 12 13  40 41 42 43 50 51 52 53)
-    p6 = _mm256_unpacklo_epi16(*p3, *p4);
-    // %6 = (04 05 06 07 14 15 16 17  44 45 46 47 54 55 56 57)
-    p7 = _mm256_unpackhi_epi16(*p1, *p2);
-    // %7 = (20 21 22 23 30 31 32 33  60 61 62 63 70 71 72 73)
-    p8 = _mm256_unpackhi_epi16(*p3, *p4);
-    // %8 = (24 25 26 27 34 35 36 37  64 65 66 67 74 75 76 77)
+    p5 = _mm256_unpacklo_epi16(*p1, *p3);
+    // %5 = (00 02 04 06 10 12 14 16  40 42 44 46 50 52 54 56)
+    p6 = _mm256_unpacklo_epi16(*p2, *p4);
+    // %6 = (01 03 05 07 11 13 15 17  41 43 45 47 51 53 55 57)
+    p7 = _mm256_unpackhi_epi16(*p1, *p3);
+    // %7 = (20 22 24 26 30 32 34 36  60 62 64 66 70 72 74 76)
+    p8 = _mm256_unpackhi_epi16(*p2, *p4);
+    // %8 = (21 23 25 27 31 33 35 37  61 63 65 67 71 73 75 77)
 
     // transpose coefficients(phase 4)
-    *p1 = _mm256_unpacklo_epi64(p5, p6);
+    *p1 = _mm256_unpacklo_epi16(p5, p6);
     // %1 = (00 01 02 03 04 05 06 07  40 41 42 43 44 45 46 47)
-    *p2 = _mm256_unpackhi_epi64(p5, p6);
+    *p2 = _mm256_unpackhi_epi16(p5, p6);
     // %2 = (10 11 12 13 14 15 16 17  50 51 52 53 54 55 56 57)
-    *p3 = _mm256_unpacklo_epi64(p7, p8);
+    *p3 = _mm256_unpacklo_epi16(p7, p8);
     // %3 = (20 21 22 23 24 25 26 27  60 61 62 63 64 65 66 67)
-    *p4 = _mm256_unpackhi_epi64(p7, p8);
+    *p4 = _mm256_unpackhi_epi16(p7, p8);
     // %4 = (30 31 32 33 34 35 36 37  70 71 72 73 74 75 76 77)
 }
 
@@ -387,7 +390,7 @@ fn DODCT<const DESCALE_P: i32>(
 pub fn jsimd_idct_islow_avx2(
     dct_table: &multiplier_table,
     coef_block: &JBLOCK,
-    mut output_buf: JSAMPROWS_MUT<'_, '_>,
+    output_buf: JSAMPROWS_MUT<'_, '_>,
     output_col: JDIMENSION,
 ) {
     let rel = &jconst_idct_islow_avx2;
@@ -536,38 +539,54 @@ pub fn jsimd_idct_islow_avx2(
     ymm0 = _mm256_add_epi8(ymm0, _mm256_loadu_si256(&rel.PB_CENTERJSAMP));
     ymm1 = _mm256_add_epi8(ymm1, _mm256_loadu_si256(&rel.PB_CENTERJSAMP));
 
-    let xmm6 = _mm256_extracti128_si256::<1>(ymm1); // xmm3 = data67
-    let xmm4 = _mm256_extracti128_si256::<1>(ymm0); // xmm2 = data45
-    let xmm2 = _mm256_extracti128_si256::<0>(ymm1); // xmm1 = data23
-    let xmm0 = _mm256_extracti128_si256::<0>(ymm0); // xmm0 = data01
-
-    let xmm1 = _mm_shuffle_epi32::<0x4E>(xmm0);
-    // xmm1 = (10 11 12 13 14 15 16 17 00 01 02 03 04 05 06 07)
-    let xmm3 = _mm_shuffle_epi32::<0x4E>(xmm2);
-    // xmm3 = (30 31 32 33 34 35 36 37 20 21 22 23 24 25 26 27)
-    let xmm5 = _mm_shuffle_epi32::<0x4E>(xmm4);
-    // xmm5 = (50 51 52 53 54 55 56 57 40 41 42 43 44 45 46 47)
-    let xmm7 = _mm_shuffle_epi32::<0x4E>(xmm6);
-    // xmm7 = (70 71 72 73 74 75 76 77 60 61 62 63 64 65 66 67)
+    let xmm6 = _mm256_extracti128_si256::<1>(ymm1); // xmm6 = data67
+    let xmm4 = _mm256_extracti128_si256::<1>(ymm0); // xmm4 = data45
+    let xmm2 = _mm256_castsi256_si128(ymm1); // xmm2 = data23
+    let xmm0 = _mm256_castsi256_si128(ymm0); // xmm0 = data01
 
     // vzeroupper: left to the compiler (ADR 0008, decision 4)
 
-    let eax = output_col as usize;
-    let r12 = &mut output_buf;
+    let col = output_col as usize;
+    let pairs = [xmm0, xmm2, xmm4, xmm6];
 
-    // rdx/rsi = rows 0..8
-    r12.write_rows(
-        0,
-        eax,
-        [
-            _mm_cvtsi128_si64(xmm0).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm1).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm2).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm3).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm4).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm5).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm6).to_le_bytes(),
-            _mm_cvtsi128_si64(xmm7).to_le_bytes(),
-        ],
-    );
+    // Store the 8 rows directly from the 4 XMM pairs (vmovq + vpextrq to
+    // memory) so the kernel does not extract all 8 rows into callee-saved
+    // GPRs before dispatching Shared vs Separate.
+    match output_buf {
+        RowListMut::Shared { storage, rows } => {
+            let row_offs = rows.first_chunk::<8>().expect("row list too short");
+            let storage = &mut storage[col..];
+            let limit = storage.len().checked_sub(8).expect("row too short");
+            for (pair_idx, pair) in pairs.into_iter().enumerate() {
+                let off0 = row_offs[2 * pair_idx];
+                assert!(off0 <= limit, "row too short");
+                _mm_storel_epi64(
+                    storage[off0..off0 + 8]
+                        .first_chunk_mut::<8>()
+                        .expect("row too short"),
+                    pair,
+                );
+                let off1 = row_offs[2 * pair_idx + 1];
+                assert!(off1 <= limit, "row too short");
+                *storage[off1..off1 + 8]
+                    .first_chunk_mut::<8>()
+                    .expect("row too short") = _mm_extract_epi64::<1>(pair).to_le_bytes();
+            }
+        }
+        RowListMut::Separate(rows) => {
+            let row_slices = rows.first_chunk_mut::<8>().expect("row list too short");
+            let end = col.checked_add(8).expect("column overflow");
+            for (pair_idx, pair) in pairs.into_iter().enumerate() {
+                _mm_storel_epi64(
+                    row_slices[2 * pair_idx][col..end]
+                        .first_chunk_mut::<8>()
+                        .expect("row too short"),
+                    pair,
+                );
+                *row_slices[2 * pair_idx + 1][col..end]
+                    .first_chunk_mut::<8>()
+                    .expect("row too short") = _mm_extract_epi64::<1>(pair).to_le_bytes();
+            }
+        }
+    }
 }

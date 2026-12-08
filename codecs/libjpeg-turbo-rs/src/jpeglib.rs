@@ -213,6 +213,7 @@ impl<'a, T> RowList<'a, T> {
     }
 
     /// Row `i`, from its start to the end of the storage.
+    #[inline]
     #[must_use]
     pub fn row(&self, i: usize) -> &'a [T] {
         &self.storage[self.rows[i]..]
@@ -257,6 +258,7 @@ impl<'a, T> RowListAt<'a, T> {
     /// # Panics
     ///
     /// When the row lies outside the list.
+    #[inline]
     #[must_use]
     pub fn row(&self, i: isize) -> &'a [T] {
         let index = self
@@ -328,6 +330,7 @@ impl<'r, T: Copy> RowListMut<'_, 'r, T> {
     }
 
     /// Row `i`; a `Shared` row extends to the end of the storage.
+    #[inline]
     #[must_use]
     pub fn row(&self, i: usize) -> &[T] {
         match self {
@@ -337,6 +340,7 @@ impl<'r, T: Copy> RowListMut<'_, 'r, T> {
     }
 
     /// Row `i`, mutably.
+    #[inline]
     pub fn row_mut(&mut self, i: usize) -> &mut [T] {
         match self {
             RowListMut::Shared { storage, rows } => &mut storage[rows[i]..],
@@ -386,17 +390,21 @@ impl<'r, T: Copy> RowListMut<'_, 'r, T> {
                 let row_offs = rows[start_row..]
                     .first_chunk::<N>()
                     .expect("row list too short");
+                let storage = &mut storage[col..];
+                let limit = storage.len().checked_sub(W).expect("row too short");
                 for i in 0..N {
-                    let start = row_offs[i] + col;
-                    storage[start..start + W].copy_from_slice(&data[i]);
+                    let off = row_offs[i];
+                    assert!(off <= limit, "row too short");
+                    storage[off..off + W].copy_from_slice(&data[i]);
                 }
             }
             RowListMut::Separate(rows) => {
                 let row_slices = rows[start_row..]
                     .first_chunk_mut::<N>()
                     .expect("row list too short");
+                let end = col.checked_add(W).expect("column overflow");
                 for i in 0..N {
-                    row_slices[i][col..col + W].copy_from_slice(&data[i]);
+                    row_slices[i][col..end].copy_from_slice(&data[i]);
                 }
             }
         }
@@ -408,6 +416,11 @@ impl<'r, T: Copy> RowListMut<'_, 'r, T> {
     /// # Panics
     ///
     /// When `Shared` rows are not in ascending order of storage.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: h2v2 AVX2 upsamplers call this in their row loop and must not emit vzeroupper + call"
+    )]
     pub fn two_rows_mut(&mut self, first: usize) -> (&mut [T], &mut [T]) {
         match self {
             RowListMut::Shared { storage, rows } => {
