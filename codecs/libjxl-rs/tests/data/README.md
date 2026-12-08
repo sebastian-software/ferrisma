@@ -304,9 +304,11 @@ JXL_GAIN_MAP_CAPTURE=NEW_DIRECTORY cargo test -p ferrisma-libjxl --locked --offl
 
 <!-- encoder step 1 -->
 `encoder-step1/` holds raw pixel fixtures for the upstream test cases of
-encoder step 1 (#118) that read PNG files: `jxl_test.cc` RoundtripSinglePixel
-needs none; RoundtripSmallD1, RoundtripUnalignedD2 and `speed_tier_test.cc`
-read `external/wesaturate/500px/u76c0g_bliznaca_srgb8.png`, and
+encoder step 1 (#118) and effort-1 fast lossless (#111) that read PNG files:
+`jxl_test.cc` RoundtripSinglePixel needs none; RoundtripSmallD1,
+RoundtripUnalignedD2 and `speed_tier_test.cc` read
+`external/wesaturate/500px/u76c0g_bliznaca_srgb8.png`, `speed_tier_test.cc`
+also reads `external/wesaturate/500px/tmshre_riaphotographs_srgb8.png`, and
 RoundtripD2Consistent reads `jxl/flower/flower.png`, from the pinned testdata
 revision `73695d303670c90e4d506ea89d9901b081385089`. The oracle does not build
 the extras PNG decoder, so `tools/encoder_step1_fixtures.py` decodes each file
@@ -319,7 +321,7 @@ tests/data/encoder-step1 --check` reproduces them. The flower crop equals the
 first 48x15 samples of the testdata's own `jxl/flower/flower.pnm`. Both encoders
 read the same bytes (`tests/parity/encoder_step1.rs`).
 
-The wesaturate image is CC0 (`LICENSE-wesaturate-CC0.md`, the testdata's
+The wesaturate images are CC0 (`LICENSE-wesaturate-CC0.md`, the testdata's
 `external/wesaturate/LICENSE.md`); the flower image is part of the libjxl
 testdata repository under CC BY 4.0 (`LICENSE-testdata-CC-BY-4.0.txt`).
 <!-- end encoder step 1 -->

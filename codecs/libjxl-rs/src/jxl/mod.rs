@@ -58,6 +58,8 @@ pub mod enc_context_map;
 pub mod enc_entropy;
 pub mod enc_entropy_coder;
 pub mod enc_external_image;
+pub mod enc_fast_lossless;
+mod enc_fast_lossless_simd;
 pub mod enc_fields;
 pub mod enc_frame;
 pub mod enc_frame_vardct;

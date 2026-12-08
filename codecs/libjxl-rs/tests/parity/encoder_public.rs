@@ -382,19 +382,10 @@ fn compare_counted_plain(
         requests.len(),
         "one original observation per history"
     );
-    let (mut exact, mut fast_lossless, mut enqueued) = (0, 0, 0);
+    let (mut exact, mut enqueued) = (0, 0);
     for (((request, cpp), probe), rust) in requests.iter().zip(&originals).zip(&probes).zip(runs) {
         let ops: Vec<&str> = request.split_whitespace().skip(3).collect();
         let probe: Vec<&str> = probe.split(' ').collect();
-        // Every compared AddImageFrame of the original queued a regular frame
-        // or failed, as the Rust encoder did: no admission is missing.
-        let compared = rust.admission.map_or(ops.len(), |(index, _)| index);
-        for (index, op) in ops.iter().enumerate().take(compared) {
-            assert!(
-                !(op.starts_with('a') && probe.get(index + 1).is_some_and(|p| p.ends_with(",L"))),
-                "the original took its fast-lossless branch at {op}: {request}"
-            );
-        }
         let Some((index, checkpoint)) = rust.admission else {
             assert_eq!(&rust.text, cpp, "request: {request}");
             exact += 1;
@@ -421,13 +412,6 @@ fn compare_counted_plain(
             eprintln!("admission {checkpoint:?} at {op}: {request}");
         }
         match checkpoint {
-            JxlEncoderAdmission::FastLosslessFrame => {
-                assert!(
-                    kind == 'a' && evidence.ends_with(",L"),
-                    "the original must queue a fast-lossless frame at {op}: {evidence} {request}"
-                );
-                fast_lossless += 1;
-            }
             JxlEncoderAdmission::EnqueuedInput
             | JxlEncoderAdmission::StreamingFrame
             | JxlEncoderAdmission::FrameProfile
@@ -452,8 +436,8 @@ fn compare_counted_plain(
     }
     println!(
         "{family}: {exact} C++/Rust histories matched exactly; admission histories matched up to \
-         the admission call with original branch evidence (not parity): {fast_lossless} \
-         fast-lossless, {enqueued} ProcessOneEnqueuedInput"
+         the admission call with original branch evidence (not parity): \
+         {enqueued} ProcessOneEnqueuedInput"
     );
     exact
 }

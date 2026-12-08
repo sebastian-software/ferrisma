@@ -16,11 +16,10 @@
 //!   release. The source's nested Channel is named FrameInputChannel. A queued
 //!   frame owns its copies, so `into_detached` drops the borrow lifetime once
 //!   CopyBuffers has released every caller buffer.
-//! - Owners that later steps install are uninhabited `Option<Infallible>`
-//!   fields at their source positions: the fast-lossless frame (until
-//!   enc_fast_lossless) and the statistics `aux_out` (until
-//!   JxlEncoderCollectStats). Their source branches are therefore statically
-//!   unreachable and are written as matches on the uninhabited value.
+//! - The statistics owner `aux_out` (until JxlEncoderCollectStats) is an
+//!   uninhabited `Option<Infallible>` field at its source position. Its source
+//!   branches are therefore statically unreachable and are written as matches
+//!   on the uninhabited value.
 //! - The external output processor is held by value; the source's
 //!   `std::unique_ptr` allocation through the global allocator is not
 //!   observable. Its callbacks are called through the C function pointers of
@@ -45,6 +44,7 @@
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::codestream_header::{JxlBlendInfo, JxlFrameHeader};
 use super::common::JXL_SIGNATURE_BOX;
+use super::enc_fast_lossless::JxlFastLosslessFrameState;
 use super::enc_params::CompressParams;
 use super::encode::{JxlChunkedFrameInputSource, JxlEncoderOutputProcessor};
 use super::memory_manager::JxlMemoryManager;
@@ -732,12 +732,11 @@ pub struct JxlEncoderQueuedBox {
     pub compress_box: bool,
 }
 
-/// Either a frame or a box, not both. A fast-lossless frame cannot be queued
-/// until enc_fast_lossless is ported.
+/// Either a regular frame, a fast-lossless frame, or a box.
 pub struct JxlEncoderQueuedInput {
     pub(crate) frame: Option<MemoryManagerUniquePtr<JxlEncoderQueuedFrame>>,
     pub(crate) queued_box: Option<MemoryManagerUniquePtr<JxlEncoderQueuedBox>>,
-    pub fast_lossless_frame: Option<Infallible>,
+    pub fast_lossless_frame: Option<Box<JxlFastLosslessFrameState>>,
     pub output_mode: i32,
 }
 impl JxlEncoderQueuedInput {
@@ -1364,6 +1363,15 @@ impl<'w> JxlOutputProcessorBuffer<'w> {
     }
     pub fn size(&self) -> usize {
         self.size
+    }
+    /// Direct writable slice of the remaining output window (`buffer.data()`,
+    /// `buffer.size()`), used by `JxlFastLosslessOutputFrame`.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.size == 0 {
+            return &mut [];
+        }
+        // SAFETY: The window holds `self.size` writable bytes starting at `self.data`.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.size) }
     }
     pub fn advance(&mut self, count: usize) -> Status {
         ensure!(count <= self.size);

@@ -26,6 +26,8 @@ FIXTURES = [
     # speed_tier_test (full size), jxl_test RoundtripSmallD1 (/8),
     # RoundtripUnalignedD2 (/12, /7); every other read is a smaller crop.
     ("bliznaca", "external/wesaturate/500px/u76c0g_bliznaca_srgb8.png", 500, 500),
+    # jxl_test RoundtripLossless8LightningGradient (issue #111).
+    ("riaphotographs", "external/wesaturate/500px/tmshre_riaphotographs_srgb8.png", 500, 500),
     # jxl_test RoundtripD2Consistent: SetDimensions(48..41, 15).
     ("flower", "jxl/flower/flower.png", 48, 15),
 ]

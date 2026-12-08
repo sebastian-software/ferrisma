@@ -35,7 +35,9 @@ set(ORACLE_HWY_TARGET "SCALAR" CACHE STRING "Highway target of the original: SCA
 set_property(CACHE ORACLE_HWY_TARGET PROPERTY STRINGS SCALAR NEON AVX2)
 if(ORACLE_HWY_TARGET STREQUAL "SCALAR")
   set(ORACLE_HWY_DEFINITIONS HWY_COMPILE_ONLY_SCALAR=1 ORACLE_HWY_NS=N_SCALAR)
-  add_compile_definitions(HWY_COMPILE_ONLY_SCALAR=1)
+  # Disable enc_fast_lossless.cc's own SIMD switches alongside Highway so the
+  # scalar reference runs its scalar path (kChunkSize = 8; port ADR 0002, #111).
+  add_compile_definitions(HWY_COMPILE_ONLY_SCALAR=1 FJXL_ENABLE_NEON=0 FJXL_ENABLE_AVX2=0 FJXL_ENABLE_AVX512=0)
 elseif(ORACLE_HWY_TARGET STREQUAL "NEON" OR ORACLE_HWY_TARGET STREQUAL "AVX2")
   # Highway's own target knobs come from the forced include hwy_target.h
   # (via CMAKE_CXX_FLAGS, so upstream's CMake sees HWY_DISABLED_TARGETS as
@@ -54,6 +56,9 @@ elseif(ORACLE_HWY_TARGET STREQUAL "NEON" OR ORACLE_HWY_TARGET STREQUAL "AVX2")
   if(ORACLE_HWY_TARGET STREQUAL "NEON")
     set(ORACLE_HWY_DEFINITIONS ORACLE_HWY_NS=N_NEON ORACLE_HWY_REQUIRED=HWY_NEON)
   else()
+    # Cap enc_fast_lossless.cc at AVX2, matching Highway's HWY_AVX2 cap
+    # (engine ADR-0041, port ADR 0002, #111).
+    add_compile_definitions(FJXL_ENABLE_AVX512=0)
     set(ORACLE_HWY_DEFINITIONS ORACLE_HWY_NS=N_AVX2 ORACLE_HWY_REQUIRED=HWY_AVX2 ORACLE_HWY_DISPATCH=1)
   endif()
 else()

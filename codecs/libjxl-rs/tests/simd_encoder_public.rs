@@ -1431,6 +1431,103 @@ fn enc_public_lossy_patches_off_and_extra_channels_match_the_original_target() {
 }
 
 #[test]
+fn enc_public_fast_lossless_matches_the_original_target() {
+    let mut requests = Vec::new();
+    let mut variant = 0usize;
+    for &(xsize, ysize) in &[
+        (1usize, 1usize),
+        (7, 9),
+        (15, 16),
+        (16, 17),
+        (31, 33),
+        (256, 256),
+        (257, 259),
+        (513, 300),
+    ] {
+        for gray in [false, true] {
+            for depth in [8usize, 16] {
+                for alpha in [false, true] {
+                    let (data_type, bytes) = if depth > 8 { (3, 2) } else { (2, 1) };
+                    let channels = if gray { 1 } else { 3 } + usize::from(alpha);
+                    let endianness = variant % 3;
+                    let align = [0, 1, 4, 16, 3][variant % 5];
+                    let row = xsize * channels * bytes;
+                    let stride = if align < 2 || row.is_multiple_of(align) {
+                        row
+                    } else {
+                        row + align - row % align
+                    };
+                    let size = stride * (ysize - 1) + row;
+                    let mut info = format!("Bw:{xsize},h:{ysize},orig:1");
+                    if depth != 8 {
+                        info.push_str(&format!(",bits:{depth}"));
+                    }
+                    if alpha {
+                        info.push_str(&format!(",ec:1,ab:{depth}"));
+                    }
+                    if gray {
+                        info.push_str(",c:1");
+                    }
+                    let prefix = if depth > 12 { "L10 " } else { "" };
+                    let content = (variant % 5) + if alpha { 16 * (2 + variant % 2) } else { 0 };
+                    let frame = format!(
+                        "a0,{channels},{data_type},{endianness},{align},{size},{content},{xsize},{ysize}"
+                    );
+                    let schedule = output_schedule(size + size / 4 + 4096);
+                    requests.push(run(
+                        0,
+                        0,
+                        &format!(
+                            "{prefix}{info} G{} s- o0,0,1 y0,1 {frame} Z {schedule}",
+                            u8::from(gray)
+                        ),
+                    ));
+                    // Also cover chunked + streaming output processor on multi-group and odd sizes.
+                    if (xsize == 15 || xsize == 257) && variant.is_multiple_of(2) {
+                        let num_ec = usize::from(alpha);
+                        let chunked = format!(
+                            "c0,1,{channels},{data_type},{endianness},{align},{content},{xsize},{ysize},{},0,{data_type},{num_ec}",
+                            stride - row
+                        );
+                        requests.push(run(
+                            0,
+                            0,
+                            &format!(
+                                "{prefix}{info} G{} s- o0,0,1 y0,1 w0,1,0,0 {chunked} Z r",
+                                u8::from(gray)
+                            ),
+                        ));
+                    }
+                    variant += 1;
+                }
+            }
+        }
+    }
+    // Custom 10/12/14/15-bit depths covering all SIMD bit-depth encoders.
+    for depth in [10usize, 12, 14, 15] {
+        let prefix = if depth > 12 { "L10 " } else { "" };
+        let size = 37 * 29 * 4 * 2;
+        let schedule = output_schedule(size + size / 4 + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "{prefix}Bw:37,h:29,orig:1,bits:{depth},ec:1,ab:{depth} G0 s- o0,0,1 y0,1 W0,1,0,0 a0,4,3,0,0,{size},36,37,29 Z {schedule}"
+            ),
+        ));
+    }
+    let _guard = lock();
+    let result = compare_family("fast-lossless", &requests);
+    assert_reached("fast-lossless", &result, &["src/jxl/enc_fast_lossless.rs"]);
+    assert_family("fast-lossless", &result);
+    assert!(
+        result.scalar_differs > 0,
+        "scalar (CHUNK_SIZE=8) and {} (CHUNK_SIZE=16) must produce distinct bitstreams on odd/RLE inputs",
+        target().name()
+    );
+}
+
+#[test]
 fn enc_public_output_processor_and_chunked_input_match_the_original_target() {
     let mut requests = processor_and_chunked();
     requests.extend(streaming_suite());
