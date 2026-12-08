@@ -1,28 +1,31 @@
 //! Ferrisma — an experimental, pipeline-first image processing engine.
 //!
-//! Ferrisma's processing API is [`pipeline`]: `transcode`, `inspect` and
-//! `Engine::transcode_batch`, with the codec adapters behind Cargo features.
-//! Options are built with a constructor or `Default` and one `with_*`
-//! method per setting:
+//! Ferrisma's primary processing API is [`recipe`] with [`pipeline::Engine::run`]
+//! (ADR-0045): declare one source, one or more variants (crops), and one or more
+//! output targets, and let the engine decode once and produce every target. The
+//! single-image [`pipeline`] facade (`transcode`, `inspect`,
+//! `Engine::transcode_batch`) remains available during 0.x previews, with codec
+//! adapters behind Cargo features.
 //!
 //! ```no_run
-//! use ferrisma::pipeline::{
-//!     ImageFormat, InputProfilePolicy, OutputGeometry, OutputSettings, ResizeOptions,
-//!     TransformOptions, WebpOptions, transcode,
-//! };
+//! use ferrisma::pipeline::{Engine, InputProfilePolicy, OutputFormat, Threads};
+//! use ferrisma::recipe::{Crop, Focus, Layout, Quality, Recipe, Source};
 //!
-//! let jpeg = std::fs::read("photo.jpg")?;
-//! let options = TransformOptions::new(OutputGeometry::Resize(ResizeOptions::default().with_width(320)))
-//!     .with_output(OutputSettings::WebP(WebpOptions::default()))
+//! let recipe = Recipe::new()
+//!     .variant(Crop::aspect(16, 9).focus(Focus::Metadata))
+//!         .layout(Layout::css(480).densities([1, 2, 3]))
+//!         .formats([OutputFormat::Avif, OutputFormat::WebP])
+//!         .quality(Quality::High)
 //!     .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
-//! let thumbnail = transcode(&jpeg, ImageFormat::Jpeg, &options)?;
-//! # let _ = thumbnail;
+//! let engine = Engine::new(Threads::Automatic)?;
+//! let outputs = engine.run(Source::path("photo.jpg"), &recipe)?;
+//! assert_eq!(outputs.report.decoder_requests, 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The current facade is available in 0.x previews. A minor 0.x release may
-//! change it. ADR-0040 and `docs/compatibility.md` record the compatibility
-//! policy that binds from 1.0.0, and ADR-0045 describes the planned recipe API.
+//! A minor 0.x release may still change the facade. ADR-0040 and
+//! `docs/compatibility.md` record the compatibility policy that binds from
+//! 1.0.0, and ADR-0045 describes the recipe API.
 //!
 //! See `docs/architecture.md` and `docs/adr/` in the repository.
 
@@ -38,7 +41,9 @@
 
 mod cancellation;
 // The shared command accepts an external backend without a built-in writer;
-// missing decoder adapters report `FeatureDisabled`.
+// missing decoder adapters report `FeatureDisabled`. Internal to the binary
+// and adapter crates (ADR-0040 owner decision 2026-12-08).
+#[doc(hidden)]
 pub mod cli;
 #[cfg(feature = "icc")]
 mod cms;
@@ -97,6 +102,7 @@ mod plan;
 mod planar;
 mod quality;
 mod quality_execute;
+pub mod recipe;
 mod resize_geometry;
 #[cfg_attr(
     not(test),

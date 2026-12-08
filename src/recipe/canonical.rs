@@ -1,0 +1,588 @@
+//! Canonical JSON serialization and deterministic SHA-256 hashing for
+//! [`super::Recipe`] (ADR-0045 decision 8).
+//!
+//! Zero external dependencies and `#![forbid(unsafe_code)]`. Two semantically
+//! equal recipes—even constructed in different field, width, format, or variant
+//! orders—produce identical canonical JSON and identical [`RecipeHash`] digests
+//! across platforms.
+
+use std::fmt::{self, Write as _};
+
+use crate::pipeline::{
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, InputProfilePolicy, JpegXlOptions,
+    KernelLevel, OutputFormat, ResizeFilter, WebpOptions, WorkingPrecision,
+};
+
+use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
+
+/// Stable 256-bit (SHA-256) cache key for a [`Recipe`].
+///
+/// Computed from [`Recipe::canonical_json`] so equal recipes produce the exact
+/// same hash across platforms and regardless of builder ordering.
+///
+/// ```
+/// use ferrisma::pipeline::OutputFormat;
+/// use ferrisma::recipe::{Crop, Quality, Recipe};
+///
+/// let a = Recipe::new()
+///     .variant(Crop::aspect(16, 9))
+///     .widths([640, 320])
+///     .formats([OutputFormat::WebP, OutputFormat::Avif])
+///     .quality(Quality::High);
+/// let b = Recipe::new()
+///     .variant(Crop::aspect(16, 9))
+///     .quality(Quality::High)
+///     .formats([OutputFormat::Avif, OutputFormat::WebP])
+///     .widths([320, 640]);
+/// assert_eq!(a.hash(), b.hash());
+/// assert_eq!(a.hash().to_string().len(), 64);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecipeHash([u8; 32]);
+
+impl RecipeHash {
+    /// Compute the SHA-256 digest of `bytes`.
+    pub(crate) fn sha256(bytes: &[u8]) -> Self {
+        Self(sha256_digest(bytes))
+    }
+
+    /// Raw 32-byte SHA-256 digest.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for RecipeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for RecipeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RecipeHash(\"{self}\")")
+    }
+}
+
+/// Produce the canonical, order-independent JSON representation of `recipe`.
+pub(crate) fn canonical_json(recipe: &Recipe) -> String {
+    let mut variants: Vec<String> = recipe.variants.iter().map(canonical_variant).collect();
+    variants.sort();
+    variants.dedup();
+
+    let mut out = String::with_capacity(256);
+    out.push('{');
+    let _ = write!(out, "\"v\":1");
+    let _ = write!(
+        out,
+        ",\"avif_decoder\":\"{}\"",
+        avif_decoder_name(recipe.avif_decoder)
+    );
+    out.push_str(",\"encoder_overrides\":{");
+    let mut first_override = true;
+    if let Some(avif) = &recipe.encoder_overrides.avif {
+        first_override = false;
+        out.push_str("\"avif\":");
+        write_avif_options(&mut out, avif);
+    }
+    if let Some(jxl) = &recipe.encoder_overrides.jpeg_xl {
+        if !first_override {
+            out.push(',');
+        }
+        first_override = false;
+        out.push_str("\"jxl\":");
+        write_jxl_options(&mut out, jxl);
+    }
+    if let Some(webp) = &recipe.encoder_overrides.webp {
+        if !first_override {
+            out.push(',');
+        }
+        out.push_str("\"webp\":");
+        write_webp_options(&mut out, webp);
+    }
+    out.push('}');
+    let _ = write!(out, ",\"filter\":\"{}\"", filter_name(recipe.filter));
+    if let Some(ceiling) = recipe.kernel_level_ceiling {
+        let _ = write!(out, ",\"kernel_level\":\"{}\"", kernel_level_name(ceiling));
+    }
+    let _ = write!(
+        out,
+        ",\"precision\":\"{}\"",
+        precision_name(recipe.precision)
+    );
+    let _ = write!(
+        out,
+        ",\"profile_policy\":\"{}\"",
+        profile_policy_name(recipe.profile_policy)
+    );
+    out.push_str(",\"variants\":[");
+    for (idx, variant) in variants.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(variant);
+    }
+    out.push_str("]}");
+    out
+}
+
+fn canonical_variant(variant: &Variant) -> String {
+    let mut out = String::with_capacity(128);
+    out.push('{');
+    out.push_str("\"crop\":");
+    write_crop(&mut out, variant);
+
+    // Canonical format list: deduplicated and sorted by fixed canonical order.
+    let mut formats: Vec<OutputFormat> = variant.formats.clone();
+    formats.sort_by_key(|f| format_order(*f));
+    formats.dedup();
+    out.push_str(",\"formats\":[");
+    for (idx, fmt) in formats.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", format_name(*fmt));
+    }
+    out.push(']');
+
+    // Canonical layout.
+    out.push_str(",\"layout\":");
+    match &variant.layout {
+        Layout::Widths(widths) => {
+            let mut sorted = widths.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            out.push_str("{\"kind\":\"widths\",\"widths\":[");
+            for (idx, w) in sorted.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{w}");
+            }
+            out.push_str("]}");
+        }
+        Layout::Css { width, densities } => {
+            let mut sorted = densities.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let _ = write!(out, "{{\"css_width\":{width},\"densities\":[");
+            for (idx, d) in sorted.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{d}");
+            }
+            out.push_str("],\"kind\":\"css\"}");
+        }
+    }
+
+    let _ = write!(out, ",\"quality\":\"{}\"", quality_name(variant.quality));
+
+    if !variant.quality_overrides.is_empty() {
+        out.push_str(",\"quality_for\":{");
+        for (idx, (width, quality)) in variant.quality_overrides.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{width}\":\"{}\"", quality_name(*quality));
+        }
+        out.push('}');
+    }
+
+    let _ = write!(
+        out,
+        ",\"without_enlargement\":{}",
+        variant.without_enlargement
+    );
+    out.push('}');
+    out
+}
+
+fn write_crop(out: &mut String, variant: &Variant) {
+    match variant.crop.kind {
+        CropKind::Full => {
+            out.push_str("{\"kind\":\"full\"}");
+        }
+        CropKind::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"height\":{height},\"kind\":\"rect\",\"width\":{width},\"x\":{x},\"y\":{y}}}"
+            );
+        }
+        CropKind::Aspect {
+            width,
+            height,
+            focus,
+        } => {
+            // Normalize aspect ratio by GCD so 16:9 and 32:18 canonicalize identically.
+            let g = gcd(width, height).max(1);
+            let aw = width / g;
+            let ah = height / g;
+            let _ = write!(out, "{{\"aspect\":[{aw},{ah}],\"focus\":");
+            write_focus(out, focus);
+            out.push_str(",\"kind\":\"aspect\"}");
+        }
+    }
+}
+
+fn write_focus(out: &mut String, focus: Focus) {
+    match focus {
+        Focus::Center => out.push_str("\"center\""),
+        Focus::Metadata => out.push_str("\"metadata\""),
+        Focus::Point { x, y } => {
+            let _ = write!(
+                out,
+                "{{\"kind\":\"point\",\"x\":{},\"y\":{}}}",
+                canonical_f32(x),
+                canonical_f32(y)
+            );
+        }
+        Focus::Region {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"height\":{},\"kind\":\"region\",\"width\":{},\"x\":{},\"y\":{}}}",
+                canonical_f32(height),
+                canonical_f32(width),
+                canonical_f32(x),
+                canonical_f32(y)
+            );
+        }
+    }
+}
+
+fn write_avif_options(out: &mut String, opts: &AvifOptions) {
+    let chroma = match opts.chroma() {
+        ChromaSubsampling::Yuv444 => "444",
+        ChromaSubsampling::Yuv420 => "420",
+    };
+    let _ = write!(
+        out,
+        "{{\"alpha_quality\":{},\"chroma\":\"{chroma}\",\"depth\":{},\"quality\":{},\"speed\":{}}}",
+        opts.alpha_quality(),
+        bit_depth_json(opts.depth()),
+        opts.quality(),
+        opts.speed(),
+    );
+}
+
+fn write_webp_options(out: &mut String, opts: &WebpOptions) {
+    match opts {
+        WebpOptions::Lossy(lossy) => {
+            let _ = write!(
+                out,
+                "{{\"method\":{},\"mode\":\"lossy\",\"quality\":{}}}",
+                lossy.method(),
+                canonical_f32(lossy.quality()),
+            );
+        }
+        WebpOptions::Lossless(lossless) => {
+            let _ = write!(
+                out,
+                "{{\"level\":{},\"mode\":\"lossless\"}}",
+                lossless.level()
+            );
+        }
+    }
+}
+
+fn write_jxl_options(out: &mut String, opts: &JpegXlOptions) {
+    match opts {
+        JpegXlOptions::Lossy(lossy) => {
+            let _ = write!(
+                out,
+                "{{\"depth\":{},\"distance\":{},\"mode\":\"lossy\"}}",
+                bit_depth_json(lossy.depth()),
+                canonical_f32(lossy.distance()),
+            );
+        }
+        JpegXlOptions::Lossless(lossless) => {
+            let _ = write!(
+                out,
+                "{{\"depth\":{},\"effort\":{},\"mode\":\"lossless\"}}",
+                bit_depth_json(lossless.depth()),
+                lossless.effort(),
+            );
+        }
+    }
+}
+
+fn bit_depth_json(depth: BitDepth) -> String {
+    match depth {
+        BitDepth::FollowInput => "\"follow-input\"".to_owned(),
+        BitDepth::Exact(bits) => bits.to_string(),
+    }
+}
+
+/// Canonical float token: normalizes `-0.0` to `0`, finite floats use exact
+/// Rust `Display` (Ryū shortest round-trip decimal), and non-finite values
+/// (which validation rejects before execution) are encoded as quoted strings.
+fn canonical_f32(value: f32) -> String {
+    if !value.is_finite() {
+        return format!("\"{value}\"");
+    }
+    let normalized = if value == 0.0 { 0.0_f32 } else { value };
+    format!("{normalized}")
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn format_order(format: OutputFormat) -> u8 {
+    match format {
+        OutputFormat::Avif => 0,
+        OutputFormat::WebP => 1,
+        OutputFormat::JpegXl => 2,
+    }
+}
+
+fn format_name(format: OutputFormat) -> &'static str {
+    match format {
+        OutputFormat::Avif => "avif",
+        OutputFormat::WebP => "webp",
+        OutputFormat::JpegXl => "jxl",
+    }
+}
+
+fn quality_name(quality: Quality) -> &'static str {
+    match quality {
+        Quality::Low => "low",
+        Quality::Medium => "medium",
+        Quality::High => "high",
+        Quality::Lossless => "lossless",
+    }
+}
+
+fn filter_name(filter: ResizeFilter) -> &'static str {
+    match filter {
+        ResizeFilter::Area => "area",
+        ResizeFilter::Lanczos3 => "lanczos3",
+    }
+}
+
+fn precision_name(precision: WorkingPrecision) -> &'static str {
+    match precision {
+        WorkingPrecision::F32 => "f32",
+        WorkingPrecision::F64Reference => "f64-reference",
+    }
+}
+
+fn profile_policy_name(policy: InputProfilePolicy) -> &'static str {
+    match policy {
+        InputProfilePolicy::Strict => "strict",
+        InputProfilePolicy::AssumeSrgbIfMissing => "assume-srgb",
+        InputProfilePolicy::UseRenderedIcc => "use-rendered-icc",
+    }
+}
+
+fn avif_decoder_name(decoder: AvifDecoder) -> &'static str {
+    match decoder {
+        AvifDecoder::Dav1d => "dav1d",
+        AvifDecoder::Libaom => "libaom",
+    }
+}
+
+fn kernel_level_name(level: KernelLevel) -> &'static str {
+    match level {
+        KernelLevel::Scalar => "scalar",
+        KernelLevel::Neon => "neon",
+        KernelLevel::Avx2 => "avx2",
+        KernelLevel::Avx512 => "avx512",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust FIPS 180-4 SHA-256 (zero external dependencies, forbid(unsafe_code))
+// ---------------------------------------------------------------------------
+
+const SHA256_K: [u32; 64] = [
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
+];
+
+#[allow(clippy::many_single_char_names)] // Standard FIPS 180-4 SHA-256 register names a..h.
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0_u32; 64];
+    for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[i] = u32::from_be_bytes(*chunk);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+fn sha256_digest(input: &[u8]) -> [u8; 32] {
+    let mut state: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    let (blocks, rem) = input.as_chunks::<64>();
+    for block in blocks {
+        sha256_compress(&mut state, block);
+    }
+
+    let mut pad = [0_u8; 64];
+    pad[..rem.len()].copy_from_slice(rem);
+    pad[rem.len()] = 0x80;
+    if rem.len() >= 56 {
+        sha256_compress(&mut state, &pad);
+        pad = [0_u8; 64];
+    }
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    pad[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    sha256_compress(&mut state, &pad);
+
+    let mut digest = [0_u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecipeHash;
+
+    /// Verify FIPS 180-4 SHA-256 test vectors.
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            RecipeHash::sha256(b"").to_string(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            RecipeHash::sha256(b"abc").to_string(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            RecipeHash::sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+                .to_string(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+}
