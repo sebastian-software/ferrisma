@@ -1,0 +1,8621 @@
+{
+  "schema": 1,
+  "date": "2026-12-08",
+  "metric": "ssimulacra2 0.5.1",
+  "corpus": [
+    {
+      "id": "kodim03",
+      "class": "photo",
+      "label": "Kodak 03 (Hats)",
+      "source": "libavif tests/data/kodim03_yuv420_8bpc.y4m",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "kodim23",
+      "class": "photo",
+      "label": "Kodak 23 (Parrots)",
+      "source": "libavif tests/data/kodim23_yuv420_8bpc.y4m",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "paris",
+      "class": "photo",
+      "label": "Paris street",
+      "source": "libavif tests/data/paris_icc_exif_xmp_at_end.png",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "dog",
+      "class": "skin",
+      "label": "Warm organic texture (Dog)",
+      "source": "libavif tests/data/dog_exif_extended_xmp_icc.jpg",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "warm-portrait",
+      "class": "skin",
+      "label": "Studio skin-tone shading",
+      "source": "deterministic procedural generator",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "instrument",
+      "class": "graphics",
+      "label": "Ferrisma instrument render",
+      "source": "homepage/public/ferrisma-instrument.webp",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "vector-ui",
+      "class": "graphics",
+      "label": "Flat vector UI & charts",
+      "source": "deterministic procedural generator",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "typography",
+      "class": "text",
+      "label": "Light & dark UI typography",
+      "source": "deterministic procedural generator",
+      "width": 768,
+      "height": 512
+    },
+    {
+      "id": "sky-gradient",
+      "class": "gradients",
+      "label": "Twilight sky & studio gradient",
+      "source": "deterministic procedural generator",
+      "width": 768,
+      "height": 512
+    }
+  ],
+  "summary_1x": {
+    "avif_420": {
+      "low": {
+        "target_ssimulacra2": 60.0,
+        "median_knob": 42.57,
+        "min_knob": 20.9,
+        "max_knob": 47.58,
+        "by_class_median": {
+          "graphics": 24.92,
+          "photo": 42.64,
+          "skin": 47.58
+        },
+        "by_image": {
+          "kodim03": 45.27,
+          "kodim23": 42.64,
+          "paris": 42.5,
+          "dog": 47.58,
+          "instrument": 28.94,
+          "vector-ui": 20.9
+        }
+      },
+      "medium": {
+        "target_ssimulacra2": 75.0,
+        "median_knob": 50.05,
+        "min_knob": 22.46,
+        "max_knob": 61.09,
+        "by_class_median": {
+          "gradients": 22.46,
+          "graphics": 45.46,
+          "photo": 59.11,
+          "skin": 43.87,
+          "text": 27.03
+        },
+        "by_image": {
+          "kodim03": 59.7,
+          "kodim23": 59.11,
+          "paris": 55.77,
+          "dog": 61.09,
+          "warm-portrait": 26.65,
+          "instrument": 50.05,
+          "vector-ui": 40.87,
+          "typography": 27.03,
+          "sky-gradient": 22.46
+        }
+      },
+      "high": {
+        "target_ssimulacra2": 85.0,
+        "median_knob": 73.73,
+        "min_knob": 50.01,
+        "max_knob": 82.41,
+        "by_class_median": {
+          "gradients": 50.01,
+          "graphics": 74.24,
+          "photo": 82.07,
+          "skin": 69.26,
+          "text": 67.96
+        },
+        "by_image": {
+          "kodim03": 82.07,
+          "kodim23": 82.41,
+          "paris": 73.22,
+          "dog": 80.87,
+          "warm-portrait": 57.64,
+          "instrument": 74.24,
+          "typography": 67.96,
+          "sky-gradient": 50.01
+        }
+      }
+    },
+    "avif_444": {
+      "low": {
+        "target_ssimulacra2": 60.0,
+        "median_knob": 42.19,
+        "min_knob": 27.4,
+        "max_knob": 46.61,
+        "by_class_median": {
+          "graphics": 27.4,
+          "photo": 42.19,
+          "skin": 46.61
+        },
+        "by_image": {
+          "kodim03": 44.56,
+          "kodim23": 41.71,
+          "paris": 42.19,
+          "dog": 46.61,
+          "instrument": 27.4
+        }
+      },
+      "medium": {
+        "target_ssimulacra2": 75.0,
+        "median_knob": 56.17,
+        "min_knob": 27.82,
+        "max_knob": 59.69,
+        "by_class_median": {
+          "graphics": 48.53,
+          "photo": 57.63,
+          "skin": 43.76
+        },
+        "by_image": {
+          "kodim03": 59.16,
+          "kodim23": 57.63,
+          "paris": 54.72,
+          "dog": 59.69,
+          "warm-portrait": 27.82,
+          "instrument": 48.53
+        }
+      },
+      "high": {
+        "target_ssimulacra2": 85.0,
+        "median_knob": 69.88,
+        "min_knob": 41.29,
+        "max_knob": 82.18,
+        "by_class_median": {
+          "gradients": 49.58,
+          "graphics": 55.59,
+          "photo": 81.29,
+          "skin": 67.65,
+          "text": 60.77
+        },
+        "by_image": {
+          "kodim03": 82.18,
+          "kodim23": 81.29,
+          "paris": 71.36,
+          "dog": 78.61,
+          "warm-portrait": 56.69,
+          "instrument": 69.88,
+          "vector-ui": 41.29,
+          "typography": 60.77,
+          "sky-gradient": 49.58
+        }
+      }
+    },
+    "webp": {
+      "low": {
+        "target_ssimulacra2": 60.0,
+        "median_knob": 47.24,
+        "min_knob": 21.43,
+        "max_knob": 61.36,
+        "by_class_median": {
+          "gradients": 21.43,
+          "graphics": 27.65,
+          "photo": 57.29,
+          "skin": 47.24,
+          "text": 40.84
+        },
+        "by_image": {
+          "kodim03": 61.36,
+          "kodim23": 57.29,
+          "paris": 50.48,
+          "dog": 47.24,
+          "vector-ui": 27.65,
+          "typography": 40.84,
+          "sky-gradient": 21.43
+        }
+      },
+      "medium": {
+        "target_ssimulacra2": 75.0,
+        "median_knob": 78.17,
+        "min_knob": 43.93,
+        "max_knob": 87.27,
+        "by_class_median": {
+          "gradients": 51.28,
+          "graphics": 58.94,
+          "photo": 83.18,
+          "skin": 72.82,
+          "text": 87.27
+        },
+        "by_image": {
+          "kodim03": 83.49,
+          "kodim23": 83.18,
+          "paris": 78.17,
+          "dog": 78.25,
+          "warm-portrait": 67.39,
+          "instrument": 43.93,
+          "vector-ui": 73.94,
+          "typography": 87.27,
+          "sky-gradient": 51.28
+        }
+      },
+      "high": {
+        "target_ssimulacra2": 85.0,
+        "median_knob": 92.81,
+        "min_knob": 83.78,
+        "max_knob": 96.27,
+        "by_class_median": {
+          "gradients": 96.27,
+          "graphics": 83.78,
+          "photo": 92.81,
+          "skin": 92.49
+        },
+        "by_image": {
+          "kodim03": 94.29,
+          "kodim23": 92.81,
+          "paris": 89.02,
+          "dog": 90.9,
+          "warm-portrait": 94.08,
+          "instrument": 83.78,
+          "sky-gradient": 96.27
+        }
+      }
+    },
+    "jxl": {
+      "low": {
+        "target_ssimulacra2": 60.0,
+        "median_knob": null,
+        "min_knob": null,
+        "max_knob": null,
+        "by_class_median": {},
+        "by_image": {}
+      },
+      "medium": {
+        "target_ssimulacra2": 75.0,
+        "median_knob": 2.33,
+        "min_knob": 2.19,
+        "max_knob": 2.83,
+        "by_class_median": {
+          "photo": 2.58,
+          "skin": 2.19
+        },
+        "by_image": {
+          "kodim03": 2.33,
+          "kodim23": 2.83,
+          "dog": 2.19
+        }
+      },
+      "high": {
+        "target_ssimulacra2": 85.0,
+        "median_knob": 1.7,
+        "min_knob": 1.15,
+        "max_knob": 2.69,
+        "by_class_median": {
+          "graphics": 2.32,
+          "photo": 1.35,
+          "skin": 1.15,
+          "text": 2.0
+        },
+        "by_image": {
+          "kodim03": 1.24,
+          "kodim23": 1.35,
+          "paris": 1.7,
+          "dog": 1.15,
+          "instrument": 1.96,
+          "vector-ui": 2.69,
+          "typography": 2.0
+        }
+      }
+    }
+  },
+  "density_summary": {
+    "avif_420": {
+      "low": {
+        "1x": {
+          "median_knob": 46.78,
+          "median_bytes": 3049,
+          "samples": 5
+        },
+        "2x": {
+          "median_knob": 20.59,
+          "median_bytes": 4429,
+          "samples": 4,
+          "vs_1x_ratio": 1.453,
+          "naive_median_bytes": 8441,
+          "savings_vs_naive_pct": 47.5
+        },
+        "3x": {
+          "median_knob": null,
+          "median_bytes": null,
+          "samples": 0,
+          "naive_median_bytes": 14762
+        }
+      },
+      "medium": {
+        "1x": {
+          "median_knob": 58.33,
+          "median_bytes": 4965,
+          "samples": 5
+        },
+        "2x": {
+          "median_knob": 37.54,
+          "median_bytes": 5476,
+          "samples": 4,
+          "vs_1x_ratio": 1.103,
+          "naive_median_bytes": 14838,
+          "savings_vs_naive_pct": 63.1
+        },
+        "3x": {
+          "median_knob": 21.38,
+          "median_bytes": 6017,
+          "samples": 5,
+          "vs_1x_ratio": 1.212,
+          "naive_median_bytes": 22210,
+          "savings_vs_naive_pct": 72.9
+        }
+      },
+      "high": {
+        "1x": {
+          "median_knob": 78.1,
+          "median_bytes": 8501,
+          "samples": 3
+        },
+        "2x": {
+          "median_knob": 53.08,
+          "median_bytes": 10999,
+          "samples": 4,
+          "vs_1x_ratio": 1.294,
+          "naive_median_bytes": 26974,
+          "savings_vs_naive_pct": 59.2
+        },
+        "3x": {
+          "median_knob": 42.27,
+          "median_bytes": 12641,
+          "samples": 6,
+          "vs_1x_ratio": 1.487,
+          "naive_median_bytes": 37928,
+          "savings_vs_naive_pct": 66.7
+        }
+      }
+    },
+    "webp": {
+      "low": {
+        "1x": {
+          "median_knob": 44.68,
+          "median_bytes": 6597,
+          "samples": 5
+        },
+        "2x": {
+          "median_knob": 67.75,
+          "median_bytes": 26141,
+          "samples": 1,
+          "vs_1x_ratio": 3.963,
+          "naive_median_bytes": 12447,
+          "savings_vs_naive_pct": -110.0
+        },
+        "3x": {
+          "median_knob": 20.82,
+          "median_bytes": 26330,
+          "samples": 1,
+          "vs_1x_ratio": 3.991,
+          "naive_median_bytes": 19337,
+          "savings_vs_naive_pct": -36.2
+        }
+      },
+      "medium": {
+        "1x": {
+          "median_knob": 74.74,
+          "median_bytes": 8694,
+          "samples": 4
+        },
+        "2x": {
+          "median_knob": 34.7,
+          "median_bytes": 11652,
+          "samples": 5,
+          "vs_1x_ratio": 1.34,
+          "naive_median_bytes": 16094,
+          "savings_vs_naive_pct": 27.6
+        },
+        "3x": {
+          "median_knob": 26.34,
+          "median_bytes": 11958,
+          "samples": 4,
+          "vs_1x_ratio": 1.375,
+          "naive_median_bytes": 25714,
+          "savings_vs_naive_pct": 53.5
+        }
+      },
+      "high": {
+        "1x": {
+          "median_knob": 86.32,
+          "median_bytes": 4043,
+          "samples": 1
+        },
+        "2x": {
+          "median_knob": 71.66,
+          "median_bytes": 18785,
+          "samples": 4,
+          "vs_1x_ratio": 4.646,
+          "naive_median_bytes": 32013,
+          "savings_vs_naive_pct": 41.3
+        },
+        "3x": {
+          "median_knob": 43.88,
+          "median_bytes": 20449,
+          "samples": 4,
+          "vs_1x_ratio": 5.058,
+          "naive_median_bytes": 55957,
+          "savings_vs_naive_pct": 63.5
+        }
+      }
+    },
+    "jxl": {
+      "low": {
+        "1x": {
+          "median_knob": null,
+          "median_bytes": null,
+          "samples": 0
+        },
+        "2x": {
+          "median_knob": null,
+          "median_bytes": null,
+          "samples": 0
+        },
+        "3x": {
+          "median_knob": null,
+          "median_bytes": null,
+          "samples": 0
+        }
+      },
+      "medium": {
+        "1x": {
+          "median_knob": 2.56,
+          "median_bytes": 6546,
+          "samples": 5
+        },
+        "2x": {
+          "median_knob": 2.26,
+          "median_bytes": 31533,
+          "samples": 1,
+          "vs_1x_ratio": 4.817,
+          "naive_median_bytes": 16234,
+          "savings_vs_naive_pct": -94.2
+        },
+        "3x": {
+          "median_knob": null,
+          "median_bytes": null,
+          "samples": 0,
+          "naive_median_bytes": 28462
+        }
+      },
+      "high": {
+        "1x": {
+          "median_knob": 1.29,
+          "median_bytes": 10300,
+          "samples": 5
+        },
+        "2x": {
+          "median_knob": 0.5,
+          "median_bytes": 60503,
+          "samples": 1,
+          "vs_1x_ratio": 5.874,
+          "naive_median_bytes": 25989,
+          "savings_vs_naive_pct": -132.8
+        },
+        "3x": {
+          "median_knob": 2.29,
+          "median_bytes": 53247,
+          "samples": 1,
+          "vs_1x_ratio": 5.17,
+          "naive_median_bytes": 47198,
+          "savings_vs_naive_pct": -12.8
+        }
+      }
+    }
+  },
+  "recommended_table": {
+    "avif": {
+      "low": {
+        "1x": 43,
+        "2x": 21,
+        "3x": 21,
+        "chroma": "420",
+        "speed": 6
+      },
+      "medium": {
+        "1x": 50,
+        "2x": 38,
+        "3x": 21,
+        "chroma": "420",
+        "speed": 6
+      },
+      "high": {
+        "1x": 70,
+        "2x": 53,
+        "3x": 42,
+        "chroma": "444",
+        "speed": 6
+      },
+      "lossless": {
+        "1x": 100,
+        "2x": 100,
+        "3x": 100,
+        "chroma": "444",
+        "speed": 6
+      }
+    },
+    "webp": {
+      "low": {
+        "1x": 47,
+        "2x": 31,
+        "3x": 23,
+        "method": 4
+      },
+      "medium": {
+        "1x": 78,
+        "2x": 35,
+        "3x": 26,
+        "method": 4
+      },
+      "high": {
+        "1x": 93,
+        "2x": 72,
+        "3x": 44,
+        "method": 4
+      },
+      "lossless": {
+        "level": 6
+      }
+    },
+    "jxl": {
+      "low": {
+        "1x": 2.9,
+        "2x": 2.9,
+        "3x": 2.9
+      },
+      "medium": {
+        "1x": 2.33,
+        "2x": 2.78,
+        "3x": 2.9
+      },
+      "high": {
+        "1x": 1.7,
+        "2x": 1.7,
+        "3x": 2.29
+      },
+      "lossless": {
+        "effort": 2
+      }
+    }
+  },
+  "measurements_1x": [
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 5088,
+      "ssimulacra2": 20.914
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 7512,
+      "ssimulacra2": 37.511
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 9970,
+      "ssimulacra2": 47.471
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 14007,
+      "ssimulacra2": 58.416
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 20256,
+      "ssimulacra2": 68.425
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 27272,
+      "ssimulacra2": 75.258
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 35539,
+      "ssimulacra2": 79.49
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 43596,
+      "ssimulacra2": 82.399
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 57684,
+      "ssimulacra2": 85.826
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 91614,
+      "ssimulacra2": 88.33
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 6490,
+      "ssimulacra2": 31.991
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 9589,
+      "ssimulacra2": 45.603
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 14392,
+      "ssimulacra2": 59.311
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 20892,
+      "ssimulacra2": 69.146
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 28459,
+      "ssimulacra2": 75.686
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 37178,
+      "ssimulacra2": 79.938
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 45161,
+      "ssimulacra2": 82.78
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 59388,
+      "ssimulacra2": 85.655
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 100461,
+      "ssimulacra2": 89.557
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 12800,
+      "ssimulacra2": 33.738
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 15824,
+      "ssimulacra2": 44.672
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 19170,
+      "ssimulacra2": 52.184
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 22260,
+      "ssimulacra2": 57.749
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 26200,
+      "ssimulacra2": 62.79
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 29856,
+      "ssimulacra2": 68.192
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 38100,
+      "ssimulacra2": 73.745
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 50714,
+      "ssimulacra2": 78.813
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 73072,
+      "ssimulacra2": 83.791
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 129312,
+      "ssimulacra2": 88.474
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 27539,
+      "ssimulacra2": 69.944
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 30928,
+      "ssimulacra2": 73.234
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 36124,
+      "ssimulacra2": 77.418
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 42532,
+      "ssimulacra2": 80.922
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 50687,
+      "ssimulacra2": 83.883
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 62625,
+      "ssimulacra2": 87.363
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 78266,
+      "ssimulacra2": 89.615
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 108757,
+      "ssimulacra2": 91.782
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 160408,
+      "ssimulacra2": 93.773
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 238623,
+      "ssimulacra2": 95.338
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 5212,
+      "ssimulacra2": 28.127
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 7254,
+      "ssimulacra2": 42.633
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 9341,
+      "ssimulacra2": 52.511
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 12828,
+      "ssimulacra2": 61.532
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 17812,
+      "ssimulacra2": 70.032
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 23923,
+      "ssimulacra2": 75.625
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 32597,
+      "ssimulacra2": 79.619
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 41888,
+      "ssimulacra2": 82.674
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 58802,
+      "ssimulacra2": 85.579
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 97741,
+      "ssimulacra2": 88.54
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 6593,
+      "ssimulacra2": 38.023
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 9212,
+      "ssimulacra2": 50.858
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 13381,
+      "ssimulacra2": 62.716
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 18687,
+      "ssimulacra2": 71.142
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 25527,
+      "ssimulacra2": 76.627
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 34352,
+      "ssimulacra2": 80.401
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 43206,
+      "ssimulacra2": 83.064
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 59886,
+      "ssimulacra2": 85.991
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 108159,
+      "ssimulacra2": 90.136
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 13218,
+      "ssimulacra2": 38.535
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 15948,
+      "ssimulacra2": 47.552
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 18604,
+      "ssimulacra2": 53.685
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 21340,
+      "ssimulacra2": 59.464
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 24332,
+      "ssimulacra2": 64.435
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 27412,
+      "ssimulacra2": 67.902
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 35554,
+      "ssimulacra2": 73.662
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 50838,
+      "ssimulacra2": 80.441
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 79268,
+      "ssimulacra2": 85.176
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 138476,
+      "ssimulacra2": 89.233
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 22926,
+      "ssimulacra2": 74.579
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 25727,
+      "ssimulacra2": 77.077
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 30154,
+      "ssimulacra2": 79.697
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 36074,
+      "ssimulacra2": 82.466
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 44050,
+      "ssimulacra2": 85.001
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 57687,
+      "ssimulacra2": 87.627
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 74184,
+      "ssimulacra2": 89.624
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 103473,
+      "ssimulacra2": 91.684
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 162978,
+      "ssimulacra2": 93.932
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 243057,
+      "ssimulacra2": 95.494
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 6820,
+      "ssimulacra2": 15.17
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 9969,
+      "ssimulacra2": 36.407
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 12770,
+      "ssimulacra2": 49.957
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 17146,
+      "ssimulacra2": 62.321
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 23091,
+      "ssimulacra2": 71.633
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 30273,
+      "ssimulacra2": 78.781
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 38352,
+      "ssimulacra2": 83.107
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 45924,
+      "ssimulacra2": 86.009
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 57580,
+      "ssimulacra2": 88.614
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 80349,
+      "ssimulacra2": 90.986
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 8806,
+      "ssimulacra2": 28.402
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 12307,
+      "ssimulacra2": 46.332
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 17556,
+      "ssimulacra2": 63.016
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 23826,
+      "ssimulacra2": 72.516
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 31541,
+      "ssimulacra2": 79.82
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 39533,
+      "ssimulacra2": 83.881
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 46605,
+      "ssimulacra2": 86.542
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 58373,
+      "ssimulacra2": 89.269
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 88133,
+      "ssimulacra2": 91.996
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 17454,
+      "ssimulacra2": 32.052
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 21486,
+      "ssimulacra2": 47.144
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 25574,
+      "ssimulacra2": 57.18
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 29134,
+      "ssimulacra2": 62.404
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 32944,
+      "ssimulacra2": 68.288
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 36970,
+      "ssimulacra2": 73.08
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 45684,
+      "ssimulacra2": 78.379
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 60042,
+      "ssimulacra2": 84.332
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 79154,
+      "ssimulacra2": 87.619
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 110312,
+      "ssimulacra2": 89.941
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 27926,
+      "ssimulacra2": 77.535
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 31442,
+      "ssimulacra2": 80.407
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 35576,
+      "ssimulacra2": 82.479
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 40882,
+      "ssimulacra2": 84.968
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 47015,
+      "ssimulacra2": 87.255
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 56877,
+      "ssimulacra2": 89.688
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 68503,
+      "ssimulacra2": 91.32
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 94891,
+      "ssimulacra2": 93.166
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 122697,
+      "ssimulacra2": 94.375
+    },
+    {
+      "image": "paris",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 169033,
+      "ssimulacra2": 95.46
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 8876,
+      "ssimulacra2": 10.868
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 13325,
+      "ssimulacra2": 30.405
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 17708,
+      "ssimulacra2": 42.445
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 24939,
+      "ssimulacra2": 55.082
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 35791,
+      "ssimulacra2": 66.076
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 49832,
+      "ssimulacra2": 74.229
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 66783,
+      "ssimulacra2": 79.904
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 80957,
+      "ssimulacra2": 82.992
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 103286,
+      "ssimulacra2": 86.289
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 149175,
+      "ssimulacra2": 88.734
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 11545,
+      "ssimulacra2": 24.232
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 17104,
+      "ssimulacra2": 40.857
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 25560,
+      "ssimulacra2": 56.591
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 36697,
+      "ssimulacra2": 67.045
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 51538,
+      "ssimulacra2": 75.32
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 69052,
+      "ssimulacra2": 80.763
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 83592,
+      "ssimulacra2": 83.992
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 106042,
+      "ssimulacra2": 87.081
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 162824,
+      "ssimulacra2": 91.12
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 26168,
+      "ssimulacra2": 37.789
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 33252,
+      "ssimulacra2": 50.279
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 40312,
+      "ssimulacra2": 58.378
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 47170,
+      "ssimulacra2": 64.394
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 54374,
+      "ssimulacra2": 69.271
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 61628,
+      "ssimulacra2": 73.005
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 77648,
+      "ssimulacra2": 78.325
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 104308,
+      "ssimulacra2": 83.315
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 137406,
+      "ssimulacra2": 86.218
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 194408,
+      "ssimulacra2": 87.875
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 44157,
+      "ssimulacra2": 69.255
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 50558,
+      "ssimulacra2": 72.169
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 58412,
+      "ssimulacra2": 75.806
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 69651,
+      "ssimulacra2": 79.526
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 83083,
+      "ssimulacra2": 82.942
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 104168,
+      "ssimulacra2": 86.48
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 126713,
+      "ssimulacra2": 88.943
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 162302,
+      "ssimulacra2": 91.214
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 214429,
+      "ssimulacra2": 93.391
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 297772,
+      "ssimulacra2": 95.023
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 1461,
+      "ssimulacra2": 70.793
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 1747,
+      "ssimulacra2": 75.658
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 2239,
+      "ssimulacra2": 78.646
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 3103,
+      "ssimulacra2": 81.441
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 4064,
+      "ssimulacra2": 83.769
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 5057,
+      "ssimulacra2": 85.515
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 6475,
+      "ssimulacra2": 86.095
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 7906,
+      "ssimulacra2": 87.201
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 10477,
+      "ssimulacra2": 88.121
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 16179,
+      "ssimulacra2": 88.95
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 1640,
+      "ssimulacra2": 73.269
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 2176,
+      "ssimulacra2": 77.799
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 3230,
+      "ssimulacra2": 81.877
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 4301,
+      "ssimulacra2": 84.194
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 5435,
+      "ssimulacra2": 85.57
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 6751,
+      "ssimulacra2": 86.475
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 8030,
+      "ssimulacra2": 87.374
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 10446,
+      "ssimulacra2": 88.206
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 17284,
+      "ssimulacra2": 89.314
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 5756,
+      "ssimulacra2": 61.551
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 6016,
+      "ssimulacra2": 68.012
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 6378,
+      "ssimulacra2": 71.517
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 6582,
+      "ssimulacra2": 73.666
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 6978,
+      "ssimulacra2": 75.072
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 7366,
+      "ssimulacra2": 76.464
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 8594,
+      "ssimulacra2": 78.932
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 12124,
+      "ssimulacra2": 81.325
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 19798,
+      "ssimulacra2": 84.488
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 38280,
+      "ssimulacra2": 86.863
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 6489,
+      "ssimulacra2": 87.664
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 7027,
+      "ssimulacra2": 88.405
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 7978,
+      "ssimulacra2": 89.405
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 9239,
+      "ssimulacra2": 90.448
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 10455,
+      "ssimulacra2": 91.434
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 12833,
+      "ssimulacra2": 92.475
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 15628,
+      "ssimulacra2": 93.457
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 21968,
+      "ssimulacra2": 94.362
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 31531,
+      "ssimulacra2": 95.242
+    },
+    {
+      "image": "warm-portrait",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 49031,
+      "ssimulacra2": 95.797
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 3631,
+      "ssimulacra2": 50.67
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 4895,
+      "ssimulacra2": 59.299
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 5973,
+      "ssimulacra2": 65.285
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 7696,
+      "ssimulacra2": 70.569
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 10053,
+      "ssimulacra2": 76.424
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 12952,
+      "ssimulacra2": 80.412
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 16640,
+      "ssimulacra2": 83.723
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 19222,
+      "ssimulacra2": 85.359
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 23164,
+      "ssimulacra2": 86.948
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 30919,
+      "ssimulacra2": 88.314
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 4306,
+      "ssimulacra2": 57.256
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 5808,
+      "ssimulacra2": 65.327
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 7845,
+      "ssimulacra2": 72.052
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 10331,
+      "ssimulacra2": 77.256
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 13244,
+      "ssimulacra2": 81.305
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 17032,
+      "ssimulacra2": 84.677
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 19761,
+      "ssimulacra2": 86.048
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 23868,
+      "ssimulacra2": 87.474
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 33602,
+      "ssimulacra2": 89.25
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 11524,
+      "ssimulacra2": 63.864
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 12962,
+      "ssimulacra2": 71.303
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 14886,
+      "ssimulacra2": 75.021
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 16236,
+      "ssimulacra2": 78.244
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 17568,
+      "ssimulacra2": 80.17
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 19272,
+      "ssimulacra2": 81.927
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 22328,
+      "ssimulacra2": 84.298
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 26668,
+      "ssimulacra2": 86.661
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 33736,
+      "ssimulacra2": 88.907
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 43770,
+      "ssimulacra2": 90.231
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 18237,
+      "ssimulacra2": 81.312
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 19783,
+      "ssimulacra2": 82.19
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 21654,
+      "ssimulacra2": 84.47
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 24246,
+      "ssimulacra2": 85.951
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 27259,
+      "ssimulacra2": 87.773
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 31594,
+      "ssimulacra2": 89.472
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 36447,
+      "ssimulacra2": 90.481
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 43345,
+      "ssimulacra2": 91.682
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 54459,
+      "ssimulacra2": 92.317
+    },
+    {
+      "image": "instrument",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 71501,
+      "ssimulacra2": 93.384
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 2656,
+      "ssimulacra2": 55.749
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 2901,
+      "ssimulacra2": 70.385
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 2975,
+      "ssimulacra2": 71.989
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 3004,
+      "ssimulacra2": 76.935
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 3018,
+      "ssimulacra2": 77.169
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 3273,
+      "ssimulacra2": 78.76
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 3292,
+      "ssimulacra2": 79.907
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 3473,
+      "ssimulacra2": 79.883
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 3735,
+      "ssimulacra2": 80.138
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 3975,
+      "ssimulacra2": 80.433
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 2848,
+      "ssimulacra2": 75.264
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 2895,
+      "ssimulacra2": 81.313
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 3045,
+      "ssimulacra2": 86.371
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 3043,
+      "ssimulacra2": 89.305
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 3164,
+      "ssimulacra2": 90.592
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 3259,
+      "ssimulacra2": 91.914
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 3475,
+      "ssimulacra2": 92.693
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 3648,
+      "ssimulacra2": 93.179
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 3736,
+      "ssimulacra2": 93.308
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 9396,
+      "ssimulacra2": 48.002
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 10002,
+      "ssimulacra2": 66.83
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 10930,
+      "ssimulacra2": 70.698
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 11548,
+      "ssimulacra2": 72.913
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 11864,
+      "ssimulacra2": 74.273
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 12572,
+      "ssimulacra2": 75.252
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 13492,
+      "ssimulacra2": 77.252
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 14894,
+      "ssimulacra2": 77.956
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 16702,
+      "ssimulacra2": 78.118
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 18996,
+      "ssimulacra2": 79.082
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 23011,
+      "ssimulacra2": 83.967
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 24788,
+      "ssimulacra2": 85.894
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 26422,
+      "ssimulacra2": 87.71
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 28712,
+      "ssimulacra2": 88.623
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 31123,
+      "ssimulacra2": 90.367
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 34670,
+      "ssimulacra2": 91.087
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 38773,
+      "ssimulacra2": 92.516
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 27320,
+      "ssimulacra2": 93.88
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 31469,
+      "ssimulacra2": 95.007
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 35760,
+      "ssimulacra2": 95.965
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 6483,
+      "ssimulacra2": 69.049
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 6656,
+      "ssimulacra2": 75.638
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 6782,
+      "ssimulacra2": 77.523
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 6952,
+      "ssimulacra2": 79.237
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 7242,
+      "ssimulacra2": 81.128
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 7583,
+      "ssimulacra2": 83.499
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 8237,
+      "ssimulacra2": 85.007
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 9331,
+      "ssimulacra2": 86.987
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 10532,
+      "ssimulacra2": 90.752
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 11108,
+      "ssimulacra2": 91.686
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 6746,
+      "ssimulacra2": 76.506
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 6913,
+      "ssimulacra2": 80.304
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 7234,
+      "ssimulacra2": 81.81
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 7614,
+      "ssimulacra2": 83.449
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 8241,
+      "ssimulacra2": 84.692
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 9916,
+      "ssimulacra2": 87.909
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 11154,
+      "ssimulacra2": 91.075
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 11902,
+      "ssimulacra2": 91.821
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 12670,
+      "ssimulacra2": 92.641
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 22706,
+      "ssimulacra2": 45.79
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 24916,
+      "ssimulacra2": 53.657
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 27482,
+      "ssimulacra2": 62.266
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 28470,
+      "ssimulacra2": 66.889
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 30710,
+      "ssimulacra2": 67.309
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 32100,
+      "ssimulacra2": 71.582
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 35222,
+      "ssimulacra2": 73.367
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 40102,
+      "ssimulacra2": 75.225
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 44902,
+      "ssimulacra2": 75.91
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 54792,
+      "ssimulacra2": 76.557
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 42125,
+      "ssimulacra2": 79.764
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 43608,
+      "ssimulacra2": 82.41
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 46680,
+      "ssimulacra2": 84.476
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 50189,
+      "ssimulacra2": 86.578
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 54893,
+      "ssimulacra2": 87.907
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 63078,
+      "ssimulacra2": 89.371
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 72570,
+      "ssimulacra2": 90.148
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 39295,
+      "ssimulacra2": 92.477
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 45433,
+      "ssimulacra2": 93.768
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 52432,
+      "ssimulacra2": 94.716
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 18.0,
+      "density": 1,
+      "bytes": 910,
+      "ssimulacra2": 72.612
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 28.0,
+      "density": 1,
+      "bytes": 1041,
+      "ssimulacra2": 77.97
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 36.0,
+      "density": 1,
+      "bytes": 1179,
+      "ssimulacra2": 81.105
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 1401,
+      "ssimulacra2": 83.105
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 1975,
+      "ssimulacra2": 85.626
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 2350,
+      "ssimulacra2": 87.116
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 2793,
+      "ssimulacra2": 87.486
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 3531,
+      "ssimulacra2": 87.849
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 4940,
+      "ssimulacra2": 88.486
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 7735,
+      "ssimulacra2": 88.754
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 24.0,
+      "density": 1,
+      "bytes": 1000,
+      "ssimulacra2": 76.95
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 1204,
+      "ssimulacra2": 79.994
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 1548,
+      "ssimulacra2": 83.435
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 52.0,
+      "density": 1,
+      "bytes": 2149,
+      "ssimulacra2": 85.679
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 60.0,
+      "density": 1,
+      "bytes": 2494,
+      "ssimulacra2": 86.664
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 2910,
+      "ssimulacra2": 87.237
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 3430,
+      "ssimulacra2": 87.781
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 84.0,
+      "density": 1,
+      "bytes": 4649,
+      "ssimulacra2": 88.265
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_444",
+      "format": "avif",
+      "knob": 92.0,
+      "density": 1,
+      "bytes": 8630,
+      "ssimulacra2": 88.999
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 20.0,
+      "density": 1,
+      "bytes": 4842,
+      "ssimulacra2": 58.648
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 32.0,
+      "density": 1,
+      "bytes": 4936,
+      "ssimulacra2": 70.005
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 44.0,
+      "density": 1,
+      "bytes": 5058,
+      "ssimulacra2": 73.005
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 56.0,
+      "density": 1,
+      "bytes": 5258,
+      "ssimulacra2": 76.294
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 68.0,
+      "density": 1,
+      "bytes": 5528,
+      "ssimulacra2": 77.595
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 76.0,
+      "density": 1,
+      "bytes": 5636,
+      "ssimulacra2": 79.32
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 6154,
+      "ssimulacra2": 81.573
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 88.0,
+      "density": 1,
+      "bytes": 7146,
+      "ssimulacra2": 80.191
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 93.0,
+      "density": 1,
+      "bytes": 8766,
+      "ssimulacra2": 82.736
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 98.0,
+      "density": 1,
+      "bytes": 16224,
+      "ssimulacra2": 86.193
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 3078,
+      "ssimulacra2": 91.146
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 3323,
+      "ssimulacra2": 91.818
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 3618,
+      "ssimulacra2": 92.556
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 4006,
+      "ssimulacra2": 93.296
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 4226,
+      "ssimulacra2": 93.705
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 4814,
+      "ssimulacra2": 94.284
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.75,
+      "density": 1,
+      "bytes": 5504,
+      "ssimulacra2": 94.681
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.5,
+      "density": 1,
+      "bytes": 6702,
+      "ssimulacra2": 95.045
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.3,
+      "density": 1,
+      "bytes": 10670,
+      "ssimulacra2": 95.405
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.15,
+      "density": 1,
+      "bytes": 21345,
+      "ssimulacra2": 95.629
+    }
+  ],
+  "measurements_density": [
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 1155,
+      "ssimulacra2": 30.126
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 1391,
+      "ssimulacra2": 40.245
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 1726,
+      "ssimulacra2": 49.445
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 2138,
+      "ssimulacra2": 56.091
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 2900,
+      "ssimulacra2": 65.087
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 3814,
+      "ssimulacra2": 71.893
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 5068,
+      "ssimulacra2": 77.634
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 6914,
+      "ssimulacra2": 82.468
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 8817,
+      "ssimulacra2": 85.504
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 4566,
+      "ssimulacra2": 40.127
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 5046,
+      "ssimulacra2": 49.009
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 5602,
+      "ssimulacra2": 55.866
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 6166,
+      "ssimulacra2": 61.651
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 6776,
+      "ssimulacra2": 67.79
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 7328,
+      "ssimulacra2": 71.537
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 8648,
+      "ssimulacra2": 76.655
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 12144,
+      "ssimulacra2": 83.676
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 5779,
+      "ssimulacra2": 73.393
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 6483,
+      "ssimulacra2": 75.682
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 7412,
+      "ssimulacra2": 78.518
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 8637,
+      "ssimulacra2": 81.331
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 9925,
+      "ssimulacra2": 84.497
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 12106,
+      "ssimulacra2": 87.426
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 15198,
+      "ssimulacra2": 89.935
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 19635,
+      "ssimulacra2": 92.99
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 2512,
+      "ssimulacra2": 58.057
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 3362,
+      "ssimulacra2": 65.26
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 4504,
+      "ssimulacra2": 71.839
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 5849,
+      "ssimulacra2": 76.922
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 8528,
+      "ssimulacra2": 82.674
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 11644,
+      "ssimulacra2": 85.783
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 15345,
+      "ssimulacra2": 88.379
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 21181,
+      "ssimulacra2": 90.213
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 27627,
+      "ssimulacra2": 91.869
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 7262,
+      "ssimulacra2": 62.703
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 8816,
+      "ssimulacra2": 69.653
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 10600,
+      "ssimulacra2": 74.766
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 12292,
+      "ssimulacra2": 78.758
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 14008,
+      "ssimulacra2": 80.919
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 16170,
+      "ssimulacra2": 83.152
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 20230,
+      "ssimulacra2": 86.345
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 32288,
+      "ssimulacra2": 90.654
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 15405,
+      "ssimulacra2": 86.549
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 17153,
+      "ssimulacra2": 87.56
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 19970,
+      "ssimulacra2": 88.918
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 23455,
+      "ssimulacra2": 90.196
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 27881,
+      "ssimulacra2": 92.161
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 34311,
+      "ssimulacra2": 93.312
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 43587,
+      "ssimulacra2": 94.392
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 59219,
+      "ssimulacra2": 95.591
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 4287,
+      "ssimulacra2": 69.409
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 5871,
+      "ssimulacra2": 75.468
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 8084,
+      "ssimulacra2": 80.143
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 10697,
+      "ssimulacra2": 83.334
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 15572,
+      "ssimulacra2": 86.991
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 21195,
+      "ssimulacra2": 89.426
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 28005,
+      "ssimulacra2": 91.489
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 38530,
+      "ssimulacra2": 92.729
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 51055,
+      "ssimulacra2": 93.574
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 10598,
+      "ssimulacra2": 73.838
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 13172,
+      "ssimulacra2": 78.014
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 16226,
+      "ssimulacra2": 81.46
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 19568,
+      "ssimulacra2": 84.448
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 22806,
+      "ssimulacra2": 86.406
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 26488,
+      "ssimulacra2": 88.122
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 34250,
+      "ssimulacra2": 90.163
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 57040,
+      "ssimulacra2": 93.064
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 27694,
+      "ssimulacra2": 91.337
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 30965,
+      "ssimulacra2": 91.989
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 36141,
+      "ssimulacra2": 92.889
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 42359,
+      "ssimulacra2": 93.751
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 50181,
+      "ssimulacra2": 94.395
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 62192,
+      "ssimulacra2": 95.194
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 81966,
+      "ssimulacra2": 95.894
+    },
+    {
+      "image": "kodim03",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 117063,
+      "ssimulacra2": 96.774
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 1275,
+      "ssimulacra2": 22.382
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 1597,
+      "ssimulacra2": 33.875
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 1960,
+      "ssimulacra2": 43.911
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 2459,
+      "ssimulacra2": 54.375
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 3368,
+      "ssimulacra2": 63.045
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 4327,
+      "ssimulacra2": 72.089
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 5626,
+      "ssimulacra2": 78.017
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 7478,
+      "ssimulacra2": 83.089
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 9486,
+      "ssimulacra2": 86.22
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 4936,
+      "ssimulacra2": 31.799
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 5450,
+      "ssimulacra2": 44.03
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 6068,
+      "ssimulacra2": 53.204
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 6662,
+      "ssimulacra2": 60.838
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 7188,
+      "ssimulacra2": 65.248
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 7832,
+      "ssimulacra2": 68.899
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 9360,
+      "ssimulacra2": 75.882
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 12850,
+      "ssimulacra2": 84.318
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 5703,
+      "ssimulacra2": 74.936
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 6147,
+      "ssimulacra2": 77.496
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 7000,
+      "ssimulacra2": 80.394
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 8115,
+      "ssimulacra2": 82.707
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 9486,
+      "ssimulacra2": 85.312
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 11500,
+      "ssimulacra2": 88.26
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 14323,
+      "ssimulacra2": 91.038
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 19197,
+      "ssimulacra2": 93.417
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 2807,
+      "ssimulacra2": 55.854
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 3601,
+      "ssimulacra2": 63.568
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 4803,
+      "ssimulacra2": 71.875
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 6081,
+      "ssimulacra2": 76.814
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 8354,
+      "ssimulacra2": 81.646
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 11070,
+      "ssimulacra2": 84.935
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 14331,
+      "ssimulacra2": 87.993
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 19710,
+      "ssimulacra2": 89.687
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 26321,
+      "ssimulacra2": 91.02
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 8038,
+      "ssimulacra2": 62.05
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 9408,
+      "ssimulacra2": 68.15
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 10956,
+      "ssimulacra2": 73.194
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 12602,
+      "ssimulacra2": 77.467
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 14218,
+      "ssimulacra2": 80.354
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 16018,
+      "ssimulacra2": 82.789
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 20066,
+      "ssimulacra2": 85.74
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 31738,
+      "ssimulacra2": 90.525
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 13834,
+      "ssimulacra2": 87.648
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 15173,
+      "ssimulacra2": 88.866
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 17465,
+      "ssimulacra2": 89.598
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 20346,
+      "ssimulacra2": 91.276
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 24097,
+      "ssimulacra2": 92.185
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 30304,
+      "ssimulacra2": 93.534
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 39201,
+      "ssimulacra2": 94.141
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 55264,
+      "ssimulacra2": 95.702
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 4472,
+      "ssimulacra2": 68.172
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 5887,
+      "ssimulacra2": 74.677
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 7761,
+      "ssimulacra2": 79.34
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 9871,
+      "ssimulacra2": 82.233
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 13951,
+      "ssimulacra2": 86.763
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 18908,
+      "ssimulacra2": 88.401
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 25032,
+      "ssimulacra2": 90.011
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 36407,
+      "ssimulacra2": 91.143
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 51550,
+      "ssimulacra2": 91.692
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 11400,
+      "ssimulacra2": 72.667
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 13612,
+      "ssimulacra2": 77.842
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 16368,
+      "ssimulacra2": 81.37
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 19106,
+      "ssimulacra2": 84.263
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 21928,
+      "ssimulacra2": 85.849
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 24940,
+      "ssimulacra2": 87.904
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 32346,
+      "ssimulacra2": 89.96
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 57678,
+      "ssimulacra2": 92.669
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 22979,
+      "ssimulacra2": 90.332
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 25960,
+      "ssimulacra2": 91.798
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 30325,
+      "ssimulacra2": 92.518
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 36477,
+      "ssimulacra2": 93.409
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 44214,
+      "ssimulacra2": 94.084
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 57513,
+      "ssimulacra2": 94.462
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 78483,
+      "ssimulacra2": 95.599
+    },
+    {
+      "image": "kodim23",
+      "class": "photo",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 113122,
+      "ssimulacra2": 96.941
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 1341,
+      "ssimulacra2": 9.665
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 1811,
+      "ssimulacra2": 24.138
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 2458,
+      "ssimulacra2": 37.089
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 3196,
+      "ssimulacra2": 47.594
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 4678,
+      "ssimulacra2": 59.209
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 6334,
+      "ssimulacra2": 67.28
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 8722,
+      "ssimulacra2": 75.214
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 12236,
+      "ssimulacra2": 80.937
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 15434,
+      "ssimulacra2": 84.868
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 6322,
+      "ssimulacra2": 40.524
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 7454,
+      "ssimulacra2": 50.851
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 8772,
+      "ssimulacra2": 60.759
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 10032,
+      "ssimulacra2": 66.442
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 11186,
+      "ssimulacra2": 70.384
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 12508,
+      "ssimulacra2": 73.685
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 15024,
+      "ssimulacra2": 78.545
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 21186,
+      "ssimulacra2": 84.238
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 7905,
+      "ssimulacra2": 69.226
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 8838,
+      "ssimulacra2": 71.644
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 10177,
+      "ssimulacra2": 75.289
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 11973,
+      "ssimulacra2": 79.186
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 14104,
+      "ssimulacra2": 82.818
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 17117,
+      "ssimulacra2": 86.038
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 21143,
+      "ssimulacra2": 89.554
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 25958,
+      "ssimulacra2": 91.719
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 3794,
+      "ssimulacra2": 50.123
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 5382,
+      "ssimulacra2": 59.093
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 7573,
+      "ssimulacra2": 67.29
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 9961,
+      "ssimulacra2": 73.28
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 14829,
+      "ssimulacra2": 80.065
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 20125,
+      "ssimulacra2": 84.616
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 27343,
+      "ssimulacra2": 88.273
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 38579,
+      "ssimulacra2": 90.897
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 49302,
+      "ssimulacra2": 92.212
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 12880,
+      "ssimulacra2": 65.223
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 16180,
+      "ssimulacra2": 72.279
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 20064,
+      "ssimulacra2": 77.898
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 23784,
+      "ssimulacra2": 80.69
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 27750,
+      "ssimulacra2": 83.558
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 31592,
+      "ssimulacra2": 85.375
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 39984,
+      "ssimulacra2": 88.18
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 60836,
+      "ssimulacra2": 90.551
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 23585,
+      "ssimulacra2": 85.826
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 26362,
+      "ssimulacra2": 86.944
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 30694,
+      "ssimulacra2": 88.62
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 36466,
+      "ssimulacra2": 90.113
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 43239,
+      "ssimulacra2": 90.927
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 53374,
+      "ssimulacra2": 92.64
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 66638,
+      "ssimulacra2": 93.869
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 84577,
+      "ssimulacra2": 95.076
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 7337,
+      "ssimulacra2": 65.402
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 10331,
+      "ssimulacra2": 71.804
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 14343,
+      "ssimulacra2": 77.84
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 18947,
+      "ssimulacra2": 81.907
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 27929,
+      "ssimulacra2": 86.137
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 37836,
+      "ssimulacra2": 89.558
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 51570,
+      "ssimulacra2": 91.733
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 72109,
+      "ssimulacra2": 93.392
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 93316,
+      "ssimulacra2": 94.299
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 20874,
+      "ssimulacra2": 75.557
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 26800,
+      "ssimulacra2": 80.447
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 34200,
+      "ssimulacra2": 84.191
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 40634,
+      "ssimulacra2": 86.413
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 47410,
+      "ssimulacra2": 87.608
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 54346,
+      "ssimulacra2": 89.632
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 71236,
+      "ssimulacra2": 91.72
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 115294,
+      "ssimulacra2": 93.367
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 44157,
+      "ssimulacra2": 90.71
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 50386,
+      "ssimulacra2": 91.344
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 58041,
+      "ssimulacra2": 92.314
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 68981,
+      "ssimulacra2": 93.107
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 82388,
+      "ssimulacra2": 93.867
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 103061,
+      "ssimulacra2": 94.394
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 130625,
+      "ssimulacra2": 95.09
+    },
+    {
+      "image": "dog",
+      "class": "skin",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 170136,
+      "ssimulacra2": 96.307
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 1238,
+      "ssimulacra2": 29.75
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 1465,
+      "ssimulacra2": 41.158
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 1618,
+      "ssimulacra2": 40.688
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 1810,
+      "ssimulacra2": 54.052
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 2168,
+      "ssimulacra2": 58.558
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 2508,
+      "ssimulacra2": 63.084
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 2976,
+      "ssimulacra2": 64.453
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 3627,
+      "ssimulacra2": 65.026
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 4282,
+      "ssimulacra2": 65.592
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 5126,
+      "ssimulacra2": 41.108
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 5492,
+      "ssimulacra2": 49.053
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 5954,
+      "ssimulacra2": 56.373
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 6310,
+      "ssimulacra2": 57.358
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 6622,
+      "ssimulacra2": 60.792
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 6934,
+      "ssimulacra2": 61.218
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 7648,
+      "ssimulacra2": 61.839
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 9004,
+      "ssimulacra2": 63.141
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 6163,
+      "ssimulacra2": 73.194
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 6617,
+      "ssimulacra2": 75.334
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 7315,
+      "ssimulacra2": 77.764
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 8051,
+      "ssimulacra2": 82.574
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 9094,
+      "ssimulacra2": 84.598
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 10139,
+      "ssimulacra2": 87.398
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 11998,
+      "ssimulacra2": 90.485
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 13765,
+      "ssimulacra2": 90.674
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 2123,
+      "ssimulacra2": 61.677
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 2386,
+      "ssimulacra2": 66.775
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 2810,
+      "ssimulacra2": 70.435
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 3245,
+      "ssimulacra2": 73.159
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 3950,
+      "ssimulacra2": 76.828
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 4686,
+      "ssimulacra2": 77.971
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 5774,
+      "ssimulacra2": 77.187
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 6973,
+      "ssimulacra2": 79.12
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 8080,
+      "ssimulacra2": 79.374
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 7410,
+      "ssimulacra2": 62.443
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 8200,
+      "ssimulacra2": 68.425
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 8978,
+      "ssimulacra2": 67.954
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 9722,
+      "ssimulacra2": 73.484
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 10392,
+      "ssimulacra2": 72.053
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 10910,
+      "ssimulacra2": 72.953
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 12360,
+      "ssimulacra2": 75.404
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 15464,
+      "ssimulacra2": 77.347
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 14185,
+      "ssimulacra2": 86.892
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 15314,
+      "ssimulacra2": 86.748
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 16806,
+      "ssimulacra2": 87.112
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 18660,
+      "ssimulacra2": 88.687
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 20733,
+      "ssimulacra2": 89.03
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 23807,
+      "ssimulacra2": 89.357
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 28207,
+      "ssimulacra2": 90.709
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 32178,
+      "ssimulacra2": 91.764
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 3121,
+      "ssimulacra2": 74.245
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 3618,
+      "ssimulacra2": 77.11
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 4116,
+      "ssimulacra2": 80.542
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 4617,
+      "ssimulacra2": 84.374
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 5248,
+      "ssimulacra2": 86.425
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 5843,
+      "ssimulacra2": 85.708
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 6724,
+      "ssimulacra2": 87.978
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 7498,
+      "ssimulacra2": 88.47
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 8323,
+      "ssimulacra2": 88.941
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 9574,
+      "ssimulacra2": 69.279
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 10212,
+      "ssimulacra2": 73.87
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 11352,
+      "ssimulacra2": 74.089
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 12266,
+      "ssimulacra2": 79.109
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 12930,
+      "ssimulacra2": 77.977
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 13766,
+      "ssimulacra2": 79.608
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 15400,
+      "ssimulacra2": 82.689
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 18314,
+      "ssimulacra2": 83.205
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 24215,
+      "ssimulacra2": 89.955
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 25942,
+      "ssimulacra2": 90.097
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 28149,
+      "ssimulacra2": 90.25
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 30444,
+      "ssimulacra2": 90.219
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 33012,
+      "ssimulacra2": 90.628
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 37193,
+      "ssimulacra2": 91.145
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 42899,
+      "ssimulacra2": 91.556
+    },
+    {
+      "image": "vector-ui",
+      "class": "graphics",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 40142,
+      "ssimulacra2": 91.8
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 1520,
+      "ssimulacra2": -2.433
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 2093,
+      "ssimulacra2": 14.332
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 2883,
+      "ssimulacra2": 28.519
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 3634,
+      "ssimulacra2": 43.081
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 4975,
+      "ssimulacra2": 55.397
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 6257,
+      "ssimulacra2": 63.575
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 7770,
+      "ssimulacra2": 70.8
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 9603,
+      "ssimulacra2": 74.354
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 11220,
+      "ssimulacra2": 76.767
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 7136,
+      "ssimulacra2": 35.125
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 8128,
+      "ssimulacra2": 43.722
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 9042,
+      "ssimulacra2": 54.301
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 9858,
+      "ssimulacra2": 56.477
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 10680,
+      "ssimulacra2": 61.787
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 11284,
+      "ssimulacra2": 63.194
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 12902,
+      "ssimulacra2": 66.468
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 16374,
+      "ssimulacra2": 69.845
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 8881,
+      "ssimulacra2": 64.151
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 9414,
+      "ssimulacra2": 66.677
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 10446,
+      "ssimulacra2": 68.506
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 11594,
+      "ssimulacra2": 72.716
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 13083,
+      "ssimulacra2": 75.539
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 15230,
+      "ssimulacra2": 81.004
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 17824,
+      "ssimulacra2": 84.286
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 19879,
+      "ssimulacra2": 87.519
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 5688,
+      "ssimulacra2": 30.474
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 7558,
+      "ssimulacra2": 43.321
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 9478,
+      "ssimulacra2": 54.355
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 11223,
+      "ssimulacra2": 62.247
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 14281,
+      "ssimulacra2": 65.48
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 17015,
+      "ssimulacra2": 68.186
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 20396,
+      "ssimulacra2": 70.604
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 25201,
+      "ssimulacra2": 71.415
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 29348,
+      "ssimulacra2": 71.731
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 15086,
+      "ssimulacra2": 44.053
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 17396,
+      "ssimulacra2": 47.623
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 20256,
+      "ssimulacra2": 53.974
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 22732,
+      "ssimulacra2": 57.232
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 24592,
+      "ssimulacra2": 58.404
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 26498,
+      "ssimulacra2": 60.368
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 30780,
+      "ssimulacra2": 62.33
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 39672,
+      "ssimulacra2": 63.859
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 27532,
+      "ssimulacra2": 71.286
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 29710,
+      "ssimulacra2": 73.992
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 32725,
+      "ssimulacra2": 75.659
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 36436,
+      "ssimulacra2": 76.971
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 40761,
+      "ssimulacra2": 79.037
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 46815,
+      "ssimulacra2": 81.732
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 54744,
+      "ssimulacra2": 83.59
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 61859,
+      "ssimulacra2": 85.332
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 9590,
+      "ssimulacra2": 69.507
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 11302,
+      "ssimulacra2": 77.792
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 12973,
+      "ssimulacra2": 78.621
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 15046,
+      "ssimulacra2": 82.555
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 16985,
+      "ssimulacra2": 84.208
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 18134,
+      "ssimulacra2": 84.717
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 19387,
+      "ssimulacra2": 85.545
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 21645,
+      "ssimulacra2": 86.224
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 24801,
+      "ssimulacra2": 86.876
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 23636,
+      "ssimulacra2": 54.682
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 26690,
+      "ssimulacra2": 60.71
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 30384,
+      "ssimulacra2": 65.6
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 33358,
+      "ssimulacra2": 68.78
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 35636,
+      "ssimulacra2": 71.592
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 38262,
+      "ssimulacra2": 72.389
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 43794,
+      "ssimulacra2": 74.721
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 54874,
+      "ssimulacra2": 76.029
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 47994,
+      "ssimulacra2": 84.041
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 51092,
+      "ssimulacra2": 84.503
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 55233,
+      "ssimulacra2": 85.458
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 60309,
+      "ssimulacra2": 87.088
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 67009,
+      "ssimulacra2": 88.174
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 75964,
+      "ssimulacra2": 88.365
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 86590,
+      "ssimulacra2": 88.766
+    },
+    {
+      "image": "typography",
+      "class": "text",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 72725,
+      "ssimulacra2": 89.346
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 1,
+      "bytes": 445,
+      "ssimulacra2": 70.657
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 488,
+      "ssimulacra2": 74.966
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 1,
+      "bytes": 531,
+      "ssimulacra2": 80.083
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 1,
+      "bytes": 558,
+      "ssimulacra2": 82.696
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 625,
+      "ssimulacra2": 85.812
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 1,
+      "bytes": 678,
+      "ssimulacra2": 87.278
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 1,
+      "bytes": 737,
+      "ssimulacra2": 88.796
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 1,
+      "bytes": 939,
+      "ssimulacra2": 89.499
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 1,
+      "bytes": 1144,
+      "ssimulacra2": 90.748
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 1,
+      "bytes": 3406,
+      "ssimulacra2": 63.202
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 1,
+      "bytes": 3462,
+      "ssimulacra2": 70.691
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 1,
+      "bytes": 3502,
+      "ssimulacra2": 74.621
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 1,
+      "bytes": 3526,
+      "ssimulacra2": 77.911
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 1,
+      "bytes": 3580,
+      "ssimulacra2": 79.058
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 1,
+      "bytes": 3622,
+      "ssimulacra2": 80.865
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 1,
+      "bytes": 3754,
+      "ssimulacra2": 82.801
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 1,
+      "bytes": 4212,
+      "ssimulacra2": 86.283
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 1,
+      "bytes": 799,
+      "ssimulacra2": 92.007
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 1,
+      "bytes": 854,
+      "ssimulacra2": 92.217
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 1,
+      "bytes": 889,
+      "ssimulacra2": 92.811
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 1,
+      "bytes": 954,
+      "ssimulacra2": 93.328
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 1,
+      "bytes": 1011,
+      "ssimulacra2": 94.044
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 1,
+      "bytes": 1122,
+      "ssimulacra2": 94.457
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 1,
+      "bytes": 1267,
+      "ssimulacra2": 95.376
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 1,
+      "bytes": 1692,
+      "ssimulacra2": 95.681
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 2,
+      "bytes": 653,
+      "ssimulacra2": 79.161
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 706,
+      "ssimulacra2": 83.02
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 2,
+      "bytes": 771,
+      "ssimulacra2": 85.558
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 2,
+      "bytes": 858,
+      "ssimulacra2": 87.704
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 992,
+      "ssimulacra2": 89.52
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 2,
+      "bytes": 1237,
+      "ssimulacra2": 90.3
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 2,
+      "bytes": 1508,
+      "ssimulacra2": 91.223
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 2,
+      "bytes": 1926,
+      "ssimulacra2": 91.555
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 2,
+      "bytes": 2605,
+      "ssimulacra2": 91.883
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 2,
+      "bytes": 3934,
+      "ssimulacra2": 72.824
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 2,
+      "bytes": 4088,
+      "ssimulacra2": 78.948
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 2,
+      "bytes": 4118,
+      "ssimulacra2": 82.464
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 2,
+      "bytes": 4202,
+      "ssimulacra2": 84.734
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 2,
+      "bytes": 4306,
+      "ssimulacra2": 86.756
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 2,
+      "bytes": 4486,
+      "ssimulacra2": 88.502
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 2,
+      "bytes": 4678,
+      "ssimulacra2": 89.318
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 2,
+      "bytes": 5644,
+      "ssimulacra2": 90.963
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 2,
+      "bytes": 1934,
+      "ssimulacra2": 94.025
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 2,
+      "bytes": 2003,
+      "ssimulacra2": 94.275
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 2,
+      "bytes": 2152,
+      "ssimulacra2": 95.002
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 2,
+      "bytes": 2365,
+      "ssimulacra2": 95.389
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 2,
+      "bytes": 2452,
+      "ssimulacra2": 95.808
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 2,
+      "bytes": 2781,
+      "ssimulacra2": 96.233
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 2,
+      "bytes": 3215,
+      "ssimulacra2": 96.608
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 2,
+      "bytes": 4365,
+      "ssimulacra2": 96.964
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 14.0,
+      "density": 3,
+      "bytes": 854,
+      "ssimulacra2": 82.643
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 935,
+      "ssimulacra2": 85.855
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 30.0,
+      "density": 3,
+      "bytes": 978,
+      "ssimulacra2": 87.765
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 38.0,
+      "density": 3,
+      "bytes": 1253,
+      "ssimulacra2": 89.021
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 1481,
+      "ssimulacra2": 90.329
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 54.0,
+      "density": 3,
+      "bytes": 2007,
+      "ssimulacra2": 91.306
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 62.0,
+      "density": 3,
+      "bytes": 2415,
+      "ssimulacra2": 92.037
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 72.0,
+      "density": 3,
+      "bytes": 3009,
+      "ssimulacra2": 92.163
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "avif_420",
+      "format": "avif",
+      "knob": 82.0,
+      "density": 3,
+      "bytes": 4383,
+      "ssimulacra2": 92.318
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 12.0,
+      "density": 3,
+      "bytes": 4736,
+      "ssimulacra2": 79.141
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 22.0,
+      "density": 3,
+      "bytes": 4886,
+      "ssimulacra2": 82.73
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 34.0,
+      "density": 3,
+      "bytes": 4906,
+      "ssimulacra2": 86.312
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 46.0,
+      "density": 3,
+      "bytes": 5110,
+      "ssimulacra2": 88.419
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 58.0,
+      "density": 3,
+      "bytes": 5324,
+      "ssimulacra2": 90.285
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 70.0,
+      "density": 3,
+      "bytes": 5532,
+      "ssimulacra2": 90.605
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 80.0,
+      "density": 3,
+      "bytes": 5940,
+      "ssimulacra2": 91.639
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "webp",
+      "format": "webp",
+      "knob": 90.0,
+      "density": 3,
+      "bytes": 7654,
+      "ssimulacra2": 92.707
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.9,
+      "density": 3,
+      "bytes": 3052,
+      "ssimulacra2": 94.52
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.5,
+      "density": 3,
+      "bytes": 3301,
+      "ssimulacra2": 95.242
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 2.1,
+      "density": 3,
+      "bytes": 3702,
+      "ssimulacra2": 95.614
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.7,
+      "density": 3,
+      "bytes": 4062,
+      "ssimulacra2": 96.015
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.35,
+      "density": 3,
+      "bytes": 4268,
+      "ssimulacra2": 96.209
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 1.0,
+      "density": 3,
+      "bytes": 4836,
+      "ssimulacra2": 96.53
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.7,
+      "density": 3,
+      "bytes": 5610,
+      "ssimulacra2": 96.655
+    },
+    {
+      "image": "sky-gradient",
+      "class": "gradients",
+      "encoder": "jxl",
+      "format": "jxl",
+      "knob": 0.45,
+      "density": 3,
+      "bytes": 7317,
+      "ssimulacra2": 96.923
+    }
+  ]
+}
