@@ -28,3 +28,15 @@ imported CMake targets, which follow the Rust archive on GNU linkers. Shared
 engines resolve through the Rust shared library's run path. Translation uses
 ADR 0007's libyuv header overlay only. Root sanitizer parity remains limited
 to container configurations, and AVM/AV2 stays a separate configuration.
+
+## Amendment log
+
+- 2026-12-08 (issue #162) — Supersede the historical container-only sanitizer
+  limit above: optional-engine configurations now accept `--sanitizer address`
+  in `tools/root_pipeline.py` (Release, `full` tier), sharing the same
+  uninstrumented pinned external engines built by `tools/prepare_optional_deps.py`
+  between both instrumented consumer sets (ADR 0052). On GNU Linux x86-64,
+  `.github/workflows/avif-root.yml` runs `linux-asan-deep` for
+  `libgav1-rav1e-svt-libyuv` and `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
+  in weekly `deep` and manual `all` dispatches. AVM/AV2 remains a separate
+  configuration.

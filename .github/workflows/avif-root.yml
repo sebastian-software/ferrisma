@@ -1,16 +1,17 @@
 # Codec checks share the workspace and keep their original oracle tiers.
 # ADR-0027 (amendment 2026-12-08): daily `nightly` runs the full Linux matrix
-# plus the `default` macOS development and production variants; the extra macOS
-# feature variants (`mini`, `extended-pixi`, `mini-extended-pixi`) and macOS
-# AddressSanitizer parity (`default`, `mini`, `extended-pixi`,
-# `mini-extended-pixi`) run weekly in `deep` (and `all` runs every variant on
-# manual dispatch).
+# plus the `default` macOS development and production variants; the Linux
+# optional-engine AddressSanitizer parity (`libgav1-rav1e-svt-libyuv`,
+# `mini-extended-pixi-libgav1-rav1e-svt-libyuv`), extra macOS feature variants
+# (`mini`, `extended-pixi`, `mini-extended-pixi`), and macOS AddressSanitizer
+# parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run weekly
+# in `deep` (and `all` runs every variant on manual dispatch).
 name: 'AVIF: Root platform validation'
 'on':
   workflow_dispatch:
     inputs:
       tier:
-        description: 'Validation tier: nightly (Linux all + macOS default), deep (extra macOS variants + ASan), or all'
+        description: 'Validation tier: nightly (Linux all + macOS default), deep (Linux optional-engine ASan + extra macOS variants + macOS ASan), or all'
         type: choice
         options: [nightly, deep, all]
         default: nightly
@@ -64,6 +65,22 @@ jobs:
       tier: full
       sanitizer: address
     name: 'AVIF: linux-asan-nightly'
+  linux-asan-deep:
+    if: (inputs.tier || 'nightly') != 'nightly'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant:
+        - libgav1-rav1e-svt-libyuv
+        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
+    uses: ./.github/workflows/avif-root-translate-linux.yml
+    with:
+      profile: release
+      variant: ${{ matrix.variant }}
+      tier: full
+      sanitizer: address
+    name: 'AVIF: linux-asan-deep'
   macos-nightly:
     strategy:
       fail-fast: false

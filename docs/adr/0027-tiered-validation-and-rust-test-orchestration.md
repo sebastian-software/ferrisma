@@ -279,11 +279,13 @@ measured, a supported host changes, or fixture and live oracle results diverge.
       `macos-latest` keeps `checks` (NEON + `--no-simd` Rust builds and tests).
     - **AVIF:** Daily `avif-root.yml` (`tier: nightly`) runs the full Linux
       matrix plus `default` development and production builds on `macos-26`;
-      the extra macOS feature variants (`mini`, `extended-pixi`,
-      `mini-extended-pixi`) and macOS root AddressSanitizer parity
-      (`macos-asan-deep`: `default`, `mini`, `extended-pixi`,
-      `mini-extended-pixi` in Release, issue #160 / libavif-rs ADR 0052) run
-      in weekly `deep` (`avif-root-deep` in `nightly-family.yml`, and on manual
-      `tier: all` dispatches). `dav1d` NEON, `sharpyuv`, and AOM macOS goldens
-      (plus `release` and `checked` Neon kernel tests in the same `macos-26`
-      job, issue #130) stay daily.
+      Linux optional-engine AddressSanitizer parity (`linux-asan-deep`:
+      `libgav1-rav1e-svt-libyuv`, `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
+      in Release, issue #162 / libavif-rs ADRs 0052 and 0053), the extra macOS
+      feature variants (`mini`, `extended-pixi`, `mini-extended-pixi`), and
+      macOS root AddressSanitizer parity (`macos-asan-deep`: `default`, `mini`,
+      `extended-pixi`, `mini-extended-pixi` in Release, issue #160 / libavif-rs
+      ADR 0052) run in weekly `deep` (`avif-root-deep` in `nightly-family.yml`,
+      and on manual `tier: all` dispatches). `dav1d` NEON, `sharpyuv`, and AOM
+      macOS goldens (plus `release` and `checked` Neon kernel tests in the same
+      `macos-26` job, issue #130) stay daily.

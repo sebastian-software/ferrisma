@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPOSITORY / 'tools'))
 import check_root_profile as subject
 import build_root_references as reference
 import check_aom_root_linkage as linkage
+import root_pipeline as pipeline
 import validate_root_profile as validator
 import root_variants
 
@@ -229,13 +230,70 @@ class RootConfigurationGuards(unittest.TestCase):
             with self.subTest(variant=variant), self.assertRaises(ValueError):
                 root_variants.features(variant)
 
-    def test_pipeline_rejects_sanitized_optional_engines(self):
-        result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
-                                 '--sanitizer', 'address', '--profile', 'release', '--tier', 'full',
-                                 '--variant', 'libgav1', '--clang-include', '/nonexistent'],
-                                cwd=REPOSITORY, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('without optional engines', result.stderr)
+    def test_pipeline_accepts_sanitized_optional_engines_and_plans_commands(self):
+        for variant, expected_features, expected_engines in [
+            ('libgav1-rav1e-svt-libyuv',
+             ['--libgav1', '--rav1e', '--svt', '--libyuv'],
+             ['--libgav1', '--rav1e', '--svt', '--libyuv']),
+            ('mini-extended-pixi-libgav1-rav1e-svt-libyuv',
+             ['--mini', '--extended-pixi', '--libgav1', '--rav1e', '--svt', '--libyuv'],
+             ['--libgav1', '--rav1e', '--svt', '--libyuv']),
+            ('libgav1', ['--libgav1'], ['--libgav1']),
+        ]:
+            for system, machine, native, triple in [
+                ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu'),
+                ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin'),
+            ]:
+                with self.subTest(variant=variant, native=native):
+                    args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
+                        ['--phase', 'all', '--profile', 'release', '--tier', 'full',
+                         '--sanitizer', 'address', '--variant', variant,
+                         '--clang-include', '/clang/include', '--jobs', '2'],
+                        system=system, machine=machine,
+                    )
+                    self.assertEqual(resolved_native, native)
+                    self.assertEqual(resolved_triple, triple)
+                    self.assertEqual(selected, root_variants.features(variant))
+                    self.assertEqual(engines, root_variants.engines(variant))
+                    plan = dict((phase, commands) for phase, _, commands in pipeline.plan_commands(
+                        args, selected, engines, resolved_native, resolved_triple))
+                    self.assertEqual(list(plan), ['references', 'generate', 'consumers', 'validate'])
+                    self.assertIn(['python3', 'tools/prepare_optional_deps.py', '--jobs', 2, *expected_engines],
+                                  plan['references'])
+                    self.assertIn(['python3', 'tools/aom_sanitizer.py', '--root-reference'], plan['references'])
+                    baseline = f'build/root-c-{native}-release-{variant}'
+                    candidate = f'build/root-rust-{native}-release-{variant}'
+                    manifest = f'translations/root-{native}-release-{variant}.json'
+                    refs = f'build/root-references-{triple}-release'
+                    self.assertIn(['python3', 'tools/build.py', 'baseline', '--asan', '--instrumented-aom-reference',
+                                   '--jobs', 2, *expected_features, '--root-references', refs,
+                                   '--build-dir', baseline + '-asan'], plan['references'])
+                    self.assertEqual(plan['consumers'], [[
+                        'python3', 'tools/build.py', 'port', '--jobs', 2, *expected_features, '--asan',
+                        '--root-references', refs, '--root-profile', manifest,
+                        '--build-dir', candidate + '-asan',
+                    ]])
+                    self.assertEqual(plan['validate'], [[
+                        'python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
+                        '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
+                        '--root-profile', manifest, '--tier', 'full', '--jobs', 2,
+                    ]])
+
+    def test_pipeline_rejects_sanitized_avm_and_production_optional_engines(self):
+        for variant, extra, fragment in [
+            ('avm', [], 'Unknown or noncanonical'),
+            ('libgav1-avm', [], 'Unknown or noncanonical'),
+            ('libgav1-rav1e-svt-libyuv', ['--package', 'production'], 'Production sanitizer parity'),
+            ('libgav1-rav1e-svt-libyuv', ['--profile', 'debug'], 'complete original suite'),
+            ('libgav1-rav1e-svt-libyuv', ['--tier', 'smoke'], 'complete original suite'),
+        ]:
+            with self.subTest(variant=variant, extra=extra):
+                result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
+                                         '--sanitizer', 'address', '--profile', 'release', '--tier', 'full',
+                                         '--variant', variant, '--clang-include', '/nonexistent', *extra],
+                                        cwd=REPOSITORY, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(fragment, result.stderr)
 
 
 class SanitizerReferenceGuards(unittest.TestCase):
@@ -285,10 +343,76 @@ class SanitizerReferenceGuards(unittest.TestCase):
             validator.library_commands(build, 'address')
 
     def test_sanitized_profile_never_shares_ordinary_outputs(self):
-        record = dict(generation_target='x86_64-unknown-linux-gnu', preprocessing_profile='release', variant='default')
-        self.assertNotEqual(subject.profile_work(record, 'address'), subject.profile_work(record))
-        ordinary, sanitized = subject.profile_target(record), subject.profile_target(record, 'address')
-        self.assertFalse(ordinary.is_relative_to(sanitized) or sanitized.is_relative_to(ordinary))
+        for variant in ['default', 'libgav1-rav1e-svt-libyuv', 'mini-extended-pixi-libgav1-rav1e-svt-libyuv']:
+            with self.subTest(variant=variant):
+                record = dict(generation_target='x86_64-unknown-linux-gnu', preprocessing_profile='release', variant=variant)
+                self.assertNotEqual(subject.profile_work(record, 'address'), subject.profile_work(record))
+                ordinary, sanitized = subject.profile_target(record), subject.profile_target(record, 'address')
+                self.assertFalse(ordinary.is_relative_to(sanitized) or sanitized.is_relative_to(ordinary))
+
+    def test_optional_engine_26_unit_closure_matches_sanitized_preprocessing(self):
+        units = len(root_variants.sources('libgav1-rav1e-svt-libyuv'))
+        self.assertEqual(units, 26)
+        reference = validator.library_commands(
+            self.database(self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv', units=units),
+            units=units,
+        )
+        sanitized = self.database(
+            self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan',
+            ['-fsanitize=address', '-fno-omit-frame-pointer'],
+            units=units,
+        )
+        self.assertEqual(validator.library_commands(sanitized, 'address', units=units), reference)
+        incomplete = self.database(
+            self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan-short',
+            ['-fsanitize=address', '-fno-omit-frame-pointer'],
+            units=units - 1,
+        )
+        with self.assertRaises(SystemExit):
+            validator.library_commands(incomplete, 'address', units=units)
+
+    def test_sanitized_engine_cache_requires_pinned_task_local_engines(self):
+        deps = self.root / 'build/deps'
+        rav1e = deps / 'rav1e-install/lib/librav1e.so'
+        svt = deps / 'svt-av1-install/lib/libSvtAv1Enc.so'
+        rav1e.parent.mkdir(parents=True)
+        svt.parent.mkdir(parents=True)
+        rav1e.touch()
+        svt.touch()
+        valid = (
+            'AVIF_CODEC_LIBGAV1:STRING=SYSTEM\n'
+            'AVIF_CODEC_RAV1E:STRING=SYSTEM\n'
+            'AVIF_CODEC_SVT:STRING=SYSTEM\n'
+            'AVIF_LIBYUV:STRING=SYSTEM\n'
+            f'RAV1E_LIBRARY:FILEPATH={rav1e}\n'
+            f'SVT_LIBRARY:FILEPATH={svt}\n'
+        )
+        self.assertEqual(
+            validator.check_engine_cache(valid, 'libgav1-rav1e-svt-libyuv', self.root),
+            ['libgav1', 'rav1e', 'svt', 'libyuv'],
+        )
+        # System rav1e outside build/deps is rejected.
+        system_rav1e = self.root / 'usr/lib/librav1e.so'
+        system_rav1e.parent.mkdir(parents=True)
+        system_rav1e.touch()
+        with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
+            validator.check_engine_cache(valid.replace(str(rav1e), str(system_rav1e)),
+                                         'libgav1-rav1e-svt-libyuv', self.root)
+        # Disabled engine when requested is rejected.
+        with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_SVT'):
+            validator.check_engine_cache(valid.replace('AVIF_CODEC_SVT:STRING=SYSTEM', 'AVIF_CODEC_SVT:STRING=OFF'),
+                                         'libgav1-rav1e-svt-libyuv', self.root)
+        # Container-only variant requires all optional engines OFF.
+        container = (
+            'AVIF_CODEC_LIBGAV1:STRING=OFF\n'
+            'AVIF_CODEC_RAV1E:STRING=OFF\n'
+            'AVIF_CODEC_SVT:STRING=OFF\n'
+            'AVIF_LIBYUV:STRING=OFF\n'
+        )
+        self.assertEqual(validator.check_engine_cache(container, 'default', self.root), [])
+        with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_LIBGAV1'):
+            validator.check_engine_cache(container.replace('AVIF_CODEC_LIBGAV1:STRING=OFF', 'AVIF_CODEC_LIBGAV1:STRING=SYSTEM'),
+                                         'default', self.root)
 
     def listing(self, *members):
         return ''.join(f'/x/libavif.a:{name}:{line}\n' for name, line in members)
@@ -307,12 +431,115 @@ class SanitizerReferenceGuards(unittest.TestCase):
             self.assertFalse(validator.instrumented(Path('/x/libavif.a'), ('avif.avif.',)))
 
     def test_consumer_requires_a_defined_runtime(self):
-        with patch.object(validator, 'symbols', return_value='0000000000401000 T __asan_init\n'):
-            self.assertTrue(validator.runtime_linked(Path('/x/avifenc')))
-            self.assertTrue(validator.runtime_linked(Path('/x/avifenc'), Path('/sysroot/librustc-nightly_rt.asan.a')))
-        with patch.object(validator, 'symbols', return_value='                 U __asan_init\n'):
-            self.assertFalse(validator.runtime_linked(Path('/x/avifenc')))
-            self.assertFalse(validator.runtime_linked(Path('/x/avifenc'), Path('/sysroot/librustc-nightly_rt.asan.a')))
+        exe = self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        runtime = self.root / 'sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a'
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        clean_graph = {
+            str(exe.resolve()): ['librav1e.so', 'libSvtAv1Enc.so', 'libc.so.6'],
+            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
+            str((self.root / 'deps/libSvtAv1Enc.so').resolve()): ['libc.so.6'],
+            '/lib/x86_64-linux-gnu/libc.so.6': [],
+        }
+        with patch.object(validator, 'symbols', return_value='0000000000401000 T __asan_init\n'), \
+             patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+            self.assertTrue(validator.runtime_linked(exe))
+            self.assertTrue(validator.runtime_linked(exe, runtime))
+        with patch.object(validator, 'symbols', return_value='                 U __asan_init\n'), \
+             patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+            self.assertFalse(validator.runtime_linked(exe))
+            self.assertFalse(validator.runtime_linked(exe, runtime))
+
+    def test_elf_static_consumer_rejects_conflicting_dynamic_or_wrong_map_runtime(self):
+        exe = self.root / 'root-rust-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        runtime = self.root / 'sysroot/lib/librustc-nightly_rt.asan.a'
+        other_static = self.root / 'clang/lib/libclang_rt.asan-x86_64.a'
+        other_extra = self.root / 'clang/lib/libclang_rt.asan_static-x86_64.a'
+        for path in [runtime, other_static, other_extra]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        clean_graph = {
+            str(exe.resolve()): ['librav1e.so', 'libSvtAv1Enc.so', 'libc.so.6'],
+            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
+            str((self.root / 'deps/libSvtAv1Enc.so').resolve()): ['libc.so.6'],
+        }
+        transitive_asan_graph = dict(clean_graph)
+        transitive_asan_graph[str((self.root / 'deps/librav1e.so').resolve())] = ['libasan.so.8', 'libc.so.6']
+        transitive_asan_graph['/lib/x86_64-linux-gnu/libasan.so.8'] = ['libc.so.6']
+        link_map = Path(str(exe) + '.map')
+        valid_map = (
+            f'LOAD {runtime.resolve()}\n'
+            f'LOAD {exe.parent / "CMakeFiles/avifenc.dir/apps/avifenc.c.o"}\n'
+            'Cross Reference Table\n\n'
+            'Symbol                                            File\n'
+            f'__asan_init                                       {runtime.resolve()}(asan_rtl.cpp.o)\n'
+            f'                                                  {exe.parent / "avifenc.c.o"}\n'
+        )
+        link_map.write_text(valid_map)
+        defined = '0000000000401000 T __asan_init\n'
+        with patch.object(validator, 'symbols', return_value=defined):
+            # Matching static runtime archive + clean dynamic graph passes.
+            with patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+                self.assertTrue(validator.runtime_linked(exe, runtime))
+            # Transitive dynamic ASan runtime mixed in via optional shared engine is rejected.
+            with patch.object(validator, 'elf_dynamic_graph', return_value=transitive_asan_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            # Wrong static ASan runtime defining __asan_init in link map is rejected.
+            link_map.write_text(valid_map.replace(str(runtime.resolve()), str(other_static.resolve())))
+            with patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            # Mixing a second static ASan archive into the link map is rejected.
+            link_map.write_text(f'LOAD {other_extra.resolve()}\n' + valid_map)
+            with patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+
+    def test_elf_dynamic_consumer_requires_exact_selected_asan_so(self):
+        runtime_dir = self.root / 'nightly/lib'
+        other_dir = self.root / 'other/lib'
+        runtime_dir.mkdir(parents=True)
+        other_dir.mkdir(parents=True)
+        runtime = runtime_dir / 'librustc-nightly_rt.asan.so'
+        other = other_dir / 'libasan.so.8'
+        runtime.touch()
+        other.touch()
+        exe = self.root / 'root-rust-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        imported = '                 U __asan_init\n'
+        exact_graph = {
+            str(exe.resolve()): ['librustc-nightly_rt.asan.so', 'librav1e.so', 'libc.so.6'],
+            str(runtime.resolve()): ['libc.so.6'],
+            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
+        }
+        mixed_graph = dict(exact_graph)
+        mixed_graph[str((self.root / 'deps/librav1e.so').resolve())] = ['libasan.so.8', 'libc.so.6']
+        mixed_graph[str(other.resolve())] = ['libc.so.6']
+        wrong_graph = {
+            str(exe.resolve()): ['libasan.so.8', 'libc.so.6'],
+            str(other.resolve()): ['libc.so.6'],
+        }
+        indirect_only_graph = {
+            str(exe.resolve()): ['librav1e.so', 'libc.so.6'],
+            str((self.root / 'deps/librav1e.so').resolve()): ['librustc-nightly_rt.asan.so'],
+            str(runtime.resolve()): ['libc.so.6'],
+        }
+        with patch.object(validator, 'symbols', return_value=imported):
+            with patch.object(validator, 'elf_dynamic_graph', return_value=exact_graph):
+                self.assertTrue(validator.runtime_linked(exe, runtime))
+            with patch.object(validator, 'elf_dynamic_graph', return_value=mixed_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            with patch.object(validator, 'elf_dynamic_graph', return_value=wrong_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+            with patch.object(validator, 'elf_dynamic_graph', return_value=indirect_only_graph):
+                self.assertFalse(validator.runtime_linked(exe, runtime))
+        # Defined T __asan_init when expecting a dynamic .so runtime is rejected.
+        with patch.object(validator, 'symbols', return_value='0000000000401000 T __asan_init\n'), \
+             patch.object(validator, 'elf_dynamic_graph', return_value=exact_graph):
+            self.assertFalse(validator.runtime_linked(exe, runtime))
 
     def test_macho_consumer_requires_exact_selected_asan_dylib(self):
         runtime_dir = self.root / 'nightly/lib'
