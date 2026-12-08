@@ -6,7 +6,7 @@
 # lines <safe> <unsafe>: the function-body lines of the non-test sources.
 # module <file below src> <unsafe regions> <of these without a SAFETY: comment>
 #   [forbid]: the file is under #![forbid(unsafe_code)].
-lines 316 511644
+lines 1978 511660
 module api.rs 0 0
 module jump.rs 0 0 forbid
 module lib.rs 0 0

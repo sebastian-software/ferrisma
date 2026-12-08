@@ -17,9 +17,6 @@ compile_error!("libaom's mapped nonlocal error handling requires panic=unwind");
               all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))))]
 compile_error!("The libaom translation profiles target macOS ARM64 and GNU Linux x86-64");
 
-#[macro_use]
-extern crate c2rust_bitfields;
-
 mod platform;
 mod jump;
 pub mod simd;
