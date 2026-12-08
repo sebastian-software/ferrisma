@@ -282,4 +282,5 @@ measured, a supported host changes, or fixture and live oracle results diverge.
       the extra macOS feature variants (`mini`, `extended-pixi`,
       `mini-extended-pixi`) move to weekly `deep` (`avif-root-deep` in
       `nightly-family.yml`). `dav1d` NEON, `sharpyuv`, and AOM macOS goldens
-      stay daily.
+      (plus `release` and `checked` Neon kernel tests in the same `macos-26`
+      job, issue #130) stay daily.
