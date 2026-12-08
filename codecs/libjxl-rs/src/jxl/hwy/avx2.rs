@@ -595,6 +595,10 @@ impl SimdF32 for Avx2 {
     fn q_neg_mul_add(self, mul: Self::Q, x: Self::Q, add: Self::Q) -> Self::Q {
         avx!(_mm_fnmadd_ps(mul, x, add))
     }
+    #[inline(always)]
+    fn table_lookup_lanes(self, v: Self::V, idx: Self::I) -> Self::V {
+        avx!(_mm256_permutevar8x32_ps(v, idx))
+    }
     // end capped4
 }
 

@@ -303,3 +303,50 @@ pub fn downsample_image3(image: &Image3<f32>, factor: usize) -> StatusOr<Image3<
     }
     Ok(downsampled)
 }
+
+pub fn lin_comb_f32(
+    lambda1: f32,
+    image1: &Plane<f32>,
+    lambda2: f32,
+    image2: &Plane<f32>,
+) -> StatusOr<Plane<f32>> {
+    let xsize = image1.xsize();
+    let ysize = image1.ysize();
+    if xsize != image2.xsize() || ysize != image2.ysize() {
+        return Err(StatusCode::GenericError);
+    }
+    let mut out = Plane::create_in(xsize, ysize, 0, image1.memory_manager())?;
+    for y in 0..ysize {
+        let row1 = image1.row(y);
+        let row2 = image2.row(y);
+        let row_out = out.row_mut(y);
+        for x in 0..xsize {
+            row_out[x] = super::base::float::mul_add_f32(lambda1, row1[x], lambda2 * row2[x]);
+        }
+    }
+    Ok(out)
+}
+
+pub fn scale_image_f32(lambda: f32, image: &mut Plane<f32>) {
+    let xsize = image.xsize();
+    for y in 0..image.ysize() {
+        let row = image.row_mut(y);
+        for v in &mut row[..xsize] {
+            *v *= lambda;
+        }
+    }
+}
+
+pub fn image_min_max_f32(image: &Plane<f32>) -> (f32, f32) {
+    let mut min = f32::MAX;
+    let mut max = f32::MIN;
+    let xsize = image.xsize();
+    for y in 0..image.ysize() {
+        let row = image.row(y);
+        for &v in &row[..xsize] {
+            min = super::base::float::min_f32(min, v);
+            max = super::base::float::max_f32(max, v);
+        }
+    }
+    (min, max)
+}

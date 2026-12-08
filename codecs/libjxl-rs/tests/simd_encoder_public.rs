@@ -2694,3 +2694,304 @@ mod checkpoints {
         );
     }
 }
+
+mod step7_vardct_all {
+    use super::driver;
+    use super::simd_common;
+    use super::target;
+    use jxl::jxl::base::rect::Rect;
+    use jxl::jxl::base::status::status_code;
+    use jxl::jxl::butteraugli::{ButteraugliParams, butteraugli_interface};
+    use jxl::jxl::convolve::WeightsSeparable5;
+    use jxl::jxl::enc_convolve_separable5::separable5;
+    use jxl::jxl::hwy;
+    use jxl::jxl::image::{Image3F, ImageF};
+    use std::fmt::Write as _;
+
+    fn next_u32(state: &mut u64) -> u32 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*state >> 32) as u32
+    }
+
+    fn fill_linear_image(img: &mut Image3F, seed: u64) {
+        let mut s = seed;
+        let xs = img.xsize();
+        let ys = img.ysize();
+        for c in 0..3 {
+            for y in 0..ys {
+                let row = img.plane_row_mut(c, y);
+                for (x, slot) in row.iter_mut().enumerate().take(xs) {
+                    let r = next_u32(&mut s);
+                    let mut base = (r & 0xFFFF) as f32 * (1.0f32 / 65535.0f32);
+                    if (((x >> 2) + (y >> 2)) & 1) != 0 {
+                        base = base * 0.5f32 + 0.25f32 * (c as f32);
+                    }
+                    *slot = base;
+                }
+            }
+        }
+    }
+
+    fn hex_f32(f: f32) -> String {
+        format!("{:08x}", f.to_bits())
+    }
+
+    fn hex_f64(d: f64) -> String {
+        format!("{:016x}", d.to_bits())
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "test script builder")]
+    fn make_epub_script(
+        xsize: usize,
+        ysize: usize,
+        gray: bool,
+        alpha: bool,
+        content: usize,
+        distance: f32,
+        extra_encoder_ops: &str,
+        extra_settings: &str,
+        already_downsampled_factor: Option<usize>,
+    ) -> String {
+        let channels = (if gray { 1usize } else { 3usize }) + usize::from(alpha);
+        let (in_x, in_y) = match already_downsampled_factor {
+            Some(f) => (xsize.div_ceil(f), ysize.div_ceil(f)),
+            None => (xsize, ysize),
+        };
+        let size = in_x * in_y * channels;
+        let mut info = format!("Bw:{xsize},h:{ysize}");
+        if gray {
+            info.push_str(",c:1");
+        }
+        if alpha {
+            info.push_str(",ec:1,ab:8");
+        }
+        let color = if gray { "G1" } else { "G0" };
+        let dist_op = if distance == 0.0 {
+            "y0,1".to_string()
+        } else {
+            format!("d0,{}", distance.to_bits())
+        };
+        let out_cap = (size * 4).max(65536);
+        format!(
+            "epub-run 0 0 A {extra_encoder_ops} {info} {color} s- {dist_op} {extra_settings} a0,{channels},2,0,0,{size},{content},{in_x},{in_y} Z p{out_cap}"
+        )
+    }
+
+    #[test]
+    fn enc_public_vardct_all_efforts_and_butteraugli_match_the_original_target() {
+        let _guard = super::lock();
+        hwy::set_encoder_simd_for_test(Some(true));
+
+        // 1. Bit-exact Butteraugli diffmap words under SIMD target.
+        let b_cases: &[(usize, usize, f32, f32, f32, u64, u64)] = &[
+            (8, 8, 80.0, 1.0, 1.0, 1, 2),
+            (17, 13, 80.0, 0.8, 1.0, 21, 22),
+            (33, 29, 80.0, 1.5, 1.25, 31, 32),
+            (24, 24, 1000.0, 1.0, 1.0, 41, 42),
+            (48, 32, 80.0, 1.0, 1.0, 51, 52),
+        ];
+        let b_reqs: Vec<String> = b_cases
+            .iter()
+            .map(|&(xs, ys, it, hf, xm, s0, s1)| {
+                format!(
+                    "butteraugli-diffmap {xs} {ys} {} {} {} {s0} {s1}",
+                    hex_f32(it),
+                    hex_f32(hf),
+                    hex_f32(xm)
+                )
+            })
+            .collect();
+        let b_cpp = simd_common::oracle(&b_reqs);
+        for ((&(xs, ys, it, hf, xm, s0, s1), cpp), req) in b_cases.iter().zip(&b_cpp).zip(&b_reqs) {
+            let mut rgb0 = Image3F::create(xs, ys).unwrap();
+            let mut rgb1 = Image3F::create(xs, ys).unwrap();
+            fill_linear_image(&mut rgb0, s0);
+            fill_linear_image(&mut rgb1, s1);
+            let params = ButteraugliParams {
+                hf_asymmetry: hf,
+                xmul: xm,
+                intensity_target: it,
+            };
+            let mut diffmap = ImageF::default();
+            let mut diffvalue = 0.0f64;
+            let st = butteraugli_interface(&rgb0, &rgb1, &params, &mut diffmap, &mut diffvalue);
+            let mut out = format!("{} {}", status_code(&st), hex_f64(diffvalue));
+            if st.is_ok() {
+                for y in 0..diffmap.ysize() {
+                    let row = diffmap.row(y);
+                    for &v in row.iter().take(diffmap.xsize()) {
+                        write!(out, " {}", hex_f32(v)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(
+                out,
+                *cpp,
+                "SIMD ({}) butteraugli mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 2. Bit-exact Separable5 words under SIMD target.
+        let s_cases: &[(usize, usize, u64, f32, f32, f32)] = &[
+            (5, 7, 3, 0.36, 0.24, 0.08),
+            (15, 13, 6, 0.5, 0.18, 0.07),
+            (17, 17, 8, 0.38, 0.23, 0.08),
+            (33, 19, 9, 0.4, 0.22, 0.08),
+        ];
+        let s_reqs: Vec<String> = s_cases
+            .iter()
+            .map(|&(xs, ys, seed, w0, w1, w2)| {
+                format!(
+                    "enc-separable5 {xs} {ys} {seed} {} {} {}",
+                    hex_f32(w0),
+                    hex_f32(w1),
+                    hex_f32(w2)
+                )
+            })
+            .collect();
+        let s_cpp = simd_common::oracle(&s_reqs);
+        for ((&(xs, ys, seed, w0, w1, w2), cpp), req) in s_cases.iter().zip(&s_cpp).zip(&s_reqs) {
+            let mut img = ImageF::create(xs, ys).unwrap();
+            let mut out_img = ImageF::create(xs, ys).unwrap();
+            let mut s = seed;
+            for y in 0..ys {
+                let row = img.row_mut(y);
+                for slot in row.iter_mut().take(xs) {
+                    *slot =
+                        ((next_u32(&mut s) & 0xFFFF) as i32 - 32768) as f32 * (1.0f32 / 4096.0f32);
+                }
+            }
+            let w = [w0, w0, w0, w0, w1, w1, w1, w1, w2, w2, w2, w2];
+            let weights = WeightsSeparable5 { horz: w, vert: w };
+            let st = separable5(&img, Rect::new(0, 0, xs, ys), &weights, None, &mut out_img);
+            let mut out = format!("{}", status_code(&st));
+            if st.is_ok() {
+                for y in 0..ys {
+                    let row = out_img.row(y);
+                    for &v in row.iter().take(xs) {
+                        write!(out, " {}", hex_f32(v)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(
+                out,
+                *cpp,
+                "SIMD ({}) separable5 mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 3. Byte-exact VarDCT encodes across efforts e1-e11, distances, dots,
+        // resampling, noise, photon noise, Gaborish/EPF, disable_perceptual,
+        // decoding_speed_tier, alpha resampling, and grayscale d8.
+        let mut reqs = Vec::new();
+        for effort in 1..=11 {
+            let (xs, ys) = if effort >= 10 {
+                (16, 16)
+            } else if effort >= 8 {
+                (24, 17)
+            } else {
+                (48, 33)
+            };
+            for d in [0.1f32, 1.0, 3.5, 12.0] {
+                reqs.push(make_epub_script(
+                    xs,
+                    ys,
+                    false,
+                    false,
+                    4,
+                    d,
+                    "",
+                    &format!("o0,0,{effort}"),
+                    None,
+                ));
+            }
+        }
+        reqs.push(make_epub_script(
+            64, 64, false, false, 3, 3.5, "", "o0,7,1", None,
+        ));
+        reqs.push(make_epub_script(
+            64, 64, false, false, 4, 1.5, "", "o0,6,1", None,
+        ));
+        reqs.push(make_epub_script(
+            48,
+            48,
+            false,
+            false,
+            4,
+            1.0,
+            "",
+            &format!("f0,5,{}", 800.0f32.to_bits()),
+            None,
+        ));
+        reqs.push(make_epub_script(
+            32, 32, false, false, 4, 1.0, "", "o0,39,1", None,
+        ));
+        reqs.push(make_epub_script(
+            32,
+            32,
+            false,
+            false,
+            4,
+            1.0,
+            "",
+            "o0,10,0 o0,9,0",
+            None,
+        ));
+        reqs.push(make_epub_script(
+            32, 32, false, false, 4, 1.0, "", "o0,1,3", None,
+        ));
+        reqs.push(make_epub_script(
+            64,
+            64,
+            false,
+            true,
+            4,
+            1.0,
+            "",
+            "o0,2,2 o0,3,2",
+            None,
+        ));
+        reqs.push(make_epub_script(64, 64, true, false, 4, 8.0, "", "", None));
+        reqs.push(make_epub_script(
+            32,
+            32,
+            false,
+            false,
+            4,
+            1.0,
+            "",
+            "o0,0,9 o0,2,2",
+            None,
+        ));
+        reqs.push(make_epub_script(
+            16,
+            16,
+            false,
+            false,
+            4,
+            1.0,
+            "",
+            "o0,0,10 o0,2,2",
+            None,
+        ));
+
+        let originals = simd_common::oracle(&reqs);
+        for (req, cpp) in reqs.iter().zip(&originals) {
+            let mut args = req.split_whitespace();
+            assert_eq!(args.next(), Some("epub-run"));
+            let rust = driver::observe(&mut args);
+            assert!(rust.admission.is_none(), "admitted history: {req}");
+            assert_eq!(
+                rust.text,
+                *cpp,
+                "SIMD ({}) VarDCT byte mismatch: {req}",
+                target().name()
+            );
+        }
+        hwy::set_encoder_simd_for_test(None);
+    }
+}

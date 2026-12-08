@@ -500,5 +500,13 @@ impl SimdF32 for Neon {
     fn q_neg_mul_add(self, mul: Self::Q, x: Self::Q, add: Self::Q) -> Self::Q {
         self.neg_mul_add(mul, x, add)
     }
+    #[inline(always)]
+    fn table_lookup_lanes(self, v: Self::V, idx: Self::I) -> Self::V {
+        let byte_idx = self.add_i32(
+            self.mul_i32(idx, self.set_i32(0x0404_0404)),
+            self.set_i32(0x0302_0100),
+        );
+        self.bitcast_to_f32(self.table_lookup_bytes(self.bitcast_to_i32(v), byte_idx))
+    }
     // end capped4
 }

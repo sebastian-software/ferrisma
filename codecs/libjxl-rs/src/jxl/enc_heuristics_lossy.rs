@@ -37,34 +37,50 @@ use super::chroma_from_luma::{COLOR_TILE_DIM_IN_BLOCKS, ColorCorrelationMap};
 use super::cms_interface::JxlCmsInterface;
 use super::common::SpeedTier;
 use super::enc_ac_strategy::{AcStrategyHeuristics, AcsConfigScalars, AcsPlanes};
-use super::enc_adaptive_quantization::{initial_quant_dc, initial_quant_field};
+use super::enc_adaptive_quantization::{
+    find_best_quantizer, initial_quant_dc, initial_quant_field,
+};
 use super::enc_cache::PassesEncoderState;
 use super::enc_chroma_from_luma::{CfLHeuristics, compute_tile, init_dc_storage};
-use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, FrameResult};
+use super::enc_frame_vardct::FrameResult;
 use super::enc_gaborish::gaborish_inverse;
 use super::enc_heuristics::find_best_block_entropy_model;
+use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, ENC_TILE_DIM_IN_BLOCKS};
 use super::enc_patch_dictionary::{PatchDictionaryEncoder, find_best_patch_dictionary};
+use super::enc_quant_weights::{dequant_matrices_set_custom, dequant_matrices_set_custom_dc};
+use super::enc_splines::find_splines;
 use super::frame_dimensions::BLOCK_DIM;
 use super::frame_header::FrameHeader;
 use super::image::{Image3F, ImageF, ImageI, Plane, Sample};
 use super::image_ops::{fill_image, fill_plane};
 use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
-use super::quant_weights::DequantMatrices;
+use super::quant_weights::{
+    DctQuantWeightParams, DequantMatrices, NUM_QUANT_TABLES, QuantEncoding,
+};
 use super::quantizer::Quantizer;
-use super::splines::Splines;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// FindBestDequantMatrices: the default matrices. Custom matrices for
-/// `max_error_mode` and `disable_perceptual_optimizations` are outside the
-/// admitted profile.
+/// `FindBestDequantMatrices` from `lib/jxl/enc_heuristics.cc`.
 fn find_best_dequant_matrices(
-    enc_state: &mut PassesEncoderState<'_>,
+    cparams: &CompressParams<'_>,
+    modular_frame_encoder: &mut ModularFrameEncoder<'_>,
     dequant_matrices: &mut DequantMatrices,
 ) -> FrameResult {
     *dequant_matrices = DequantMatrices::default();
-    if enc_state.cparams.max_error_mode || enc_state.cparams.disable_perceptual_optimizations {
-        return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+    if cparams.max_error_mode || cparams.disable_perceptual_optimizations {
+        const MSE_WEIGHTS: [f32; 3] = [0.001, 0.001, 0.001];
+        let wp = if cparams.disable_perceptual_optimizations {
+            MSE_WEIGHTS
+        } else {
+            cparams.max_error
+        };
+        let weights = [[1.0f32 / wp[0]], [1.0f32 / wp[1]], [1.0f32 / wp[2]]];
+        let dct_params = DctQuantWeightParams::from_bands(&weights);
+        let encodings = vec![QuantEncoding::dct(&dct_params); NUM_QUANT_TABLES as usize];
+        dequant_matrices_set_custom(dequant_matrices, &encodings, modular_frame_encoder)?;
+        let dc_weights = [1.0f32 / wp[0], 1.0f32 / wp[1], 1.0f32 / wp[2]];
+        dequant_matrices_set_custom_dc(dequant_matrices, &dc_weights)?;
     }
     Ok(())
 }
@@ -324,9 +340,11 @@ impl TileShared<'_> {
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
 /// duration of this call.
+#[allow(clippy::too_many_arguments, reason = "Matches C++ signature.")]
 pub unsafe fn lossy_frame_heuristics(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
+    modular_frame_encoder: &mut ModularFrameEncoder<'_>,
     linear: Option<&Image3F>,
     opsin: &mut Image3F,
     rect: Rect,
@@ -342,14 +360,17 @@ pub unsafe fn lossy_frame_heuristics(
     // Find and subtract splines.
     let override_splines = cparams.custom_splines.has_any();
     if override_splines {
-        // Custom splines are set only by internal callers.
-        return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+        enc_state
+            .shared
+            .image_features
+            .splines
+            .borrow_mut()
+            .set_data(cparams.custom_splines);
     }
     if !streaming_mode && cparams.speed_tier <= SpeedTier::Squirrel {
-        // FindSplines: spline detection is not implemented at the pinned
-        // revision; it returns an empty Splines with the image's manager.
-        *enc_state.shared.image_features.splines.borrow_mut() =
-            Splines::new_in(opsin.memory_manager());
+        if !override_splines {
+            *enc_state.shared.image_features.splines.borrow_mut() = find_splines(opsin);
+        }
         let correlation = enc_state.shared.cmap.base();
         let mut splines = enc_state.shared.image_features.splines.borrow_mut();
         splines.initialize_draw_cache(opsin.xsize(), opsin.ysize(), &correlation)?;
@@ -430,7 +451,7 @@ pub unsafe fn lossy_frame_heuristics(
 
     if initialize_global_state {
         let mut matrices = std::mem::take(&mut enc_state.shared.matrices);
-        let result = find_best_dequant_matrices(enc_state, &mut matrices);
+        let result = find_best_dequant_matrices(&cparams, modular_frame_encoder, &mut matrices);
         enc_state.shared.matrices = matrices;
         result?;
     }
@@ -606,11 +627,19 @@ pub unsafe fn lossy_frame_heuristics(
         let epf_sharpness = &mut enc_state.shared.epf_sharpness;
         let full = Rect::new(0, 0, epf_sharpness.xsize(), epf_sharpness.ysize());
         fill_plane(4u8, epf_sharpness, full);
-        // FindBestQuantizer.
-        if cparams.max_error_mode || (linear.is_some() && cparams.speed_tier <= SpeedTier::Kitten) {
-            // FindBestQuantizationMaxError and FindBestQuantization (with
-            // Butteraugli) are not translated.
-            return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe {
+            find_best_quantizer(
+                frame_header,
+                linear,
+                opsin,
+                &mut initial_quant_field_image,
+                enc_state,
+                cms,
+                pool,
+                None,
+                1.0,
+            )?;
         }
     }
 

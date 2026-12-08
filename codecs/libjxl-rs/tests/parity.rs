@@ -85,6 +85,8 @@ mod default_cms;
 mod encoder_color;
 #[path = "parity/encoder_public.rs"]
 mod encoder_public;
+#[path = "parity/encoder_vardct_all.rs"]
+mod encoder_vardct_all;
 #[path = "parity/extra_channels.rs"]
 mod extra_channels;
 #[path = "parity/gain_map.rs"]

@@ -7,7 +7,7 @@
 // the original's own state must show that it enters the excluded branch there
 // (ADR 0001); such histories are reported separately and are not parity.
 #[path = "../support/encoder_public.rs"]
-mod driver;
+pub(crate) mod driver;
 
 use driver::JxlEncoderAdmission;
 
