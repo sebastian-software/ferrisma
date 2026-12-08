@@ -15,9 +15,14 @@
 //! the image's planes (`bytes_per_row` rounds every row to 128 bytes). The
 //! pre-broadcast constants hold `Lanes` copies of each of the 12 entries.
 use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::cms::opsin_params::{OPSIN_ABSORBANCE_BIAS, OPSIN_ABSORBANCE_MATRIX};
+use super::cms_interface::JxlCmsInterface;
+use super::color_encoding_internal::ColorEncoding;
+use super::enc_image_bundle::{apply_color_transform, apply_color_transform_in_place};
 use super::enc_xyb::XybInputEncoding;
+use super::frame_dimensions::GROUP_DIM;
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
 use super::image::{Image3F, ImageF};
 use super::image_ops::copy_image3_to;
@@ -389,4 +394,268 @@ pub fn to_xyb_simd(
         }
     }
     Ok(())
+}
+
+/// Complete `ToXYB` on a SIMD target, including the CMS `ApplyColorTransform`
+/// branch for non-sRGB enum encodings, ICC profiles, and CMYK (`black` plane).
+///
+/// # Safety
+/// Same CMS contract as [`crate::jxl::enc_xyb::to_xyb_with_cms`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's ToXYB parameters"
+)]
+pub unsafe fn to_xyb_with_cms_simd(
+    t: Target,
+    c_current: &ColorEncoding,
+    intensity_target: f32,
+    black: Option<&ImageF>,
+    pool: Option<&ThreadPool>,
+    image: &mut Image3F,
+    cms: &JxlCmsInterface,
+    linear: Option<&mut Image3F>,
+) -> Status {
+    let image_size = (image.xsize(), image.ysize());
+    if let Some(black) = black
+        && image_size != (black.xsize(), black.ysize())
+    {
+        return Err(StatusCode::GenericError);
+    }
+    if let Some(linear) = &linear
+        && image_size != (linear.xsize(), linear.ysize())
+    {
+        return Err(StatusCode::GenericError);
+    }
+
+    let memory_manager = image.memory_manager();
+    if !memory_manager.is_some() {
+        return Err(StatusCode::GenericError);
+    }
+
+    let mut mem = AlignedMemory::create(memory_manager, t.lanes() * 12 * size_of::<f32>(), 0)?;
+    let premul_absorb = mem.f32s_mut();
+    compute_premul_absorb_simd(t, intensity_target, premul_absorb);
+
+    let c_linear_srgb = ColorEncoding::linear_srgb(c_current.is_gray());
+    if c_linear_srgb.same_color_encoding(c_current) {
+        if let Some(linear) = linear {
+            copy_image3_to(image, linear)?;
+        }
+        rows_to_xyb(t, premul_absorb, pool, image, RowKind::Linear)?;
+        return Ok(());
+    }
+
+    if c_current.is_srgb() {
+        if let Some(linear) = linear {
+            srgb_to_xyb_and_linear(t, premul_absorb, pool, image, linear)?;
+        } else {
+            rows_to_xyb(t, premul_absorb, pool, image, RowKind::Srgb)?;
+        }
+        return Ok(());
+    }
+
+    let rect = Rect::new(0, 0, image.xsize(), image.ysize());
+    if let Some(linear) = linear {
+        // SAFETY: Caller upholds the CMS contract.
+        unsafe {
+            apply_color_transform(
+                c_current,
+                intensity_target,
+                image,
+                black,
+                rect,
+                c_linear_srgb,
+                cms,
+                pool,
+                linear,
+            )
+        }?;
+        copy_image3_to(linear, image)?;
+    } else {
+        // SAFETY: Caller upholds the CMS contract.
+        unsafe {
+            apply_color_transform_in_place(
+                c_current,
+                intensity_target,
+                image,
+                black,
+                rect,
+                c_linear_srgb,
+                cms,
+                pool,
+            )
+        }?;
+    }
+    rows_to_xyb(t, premul_absorb, pool, image, RowKind::Linear)
+}
+
+/// One row of `RgbToYcbcr` for distinct input and output slices.
+struct RgbToYcbcrRow<'a> {
+    r: &'a [f32],
+    g: &'a [f32],
+    b: &'a [f32],
+    y: &'a mut [f32],
+    cb: &'a mut [f32],
+    cr: &'a mut [f32],
+    xsize: usize,
+}
+impl Kernel for RgbToYcbcrRow<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<D: SimdF32>(self, d: D) {
+        let k128 = d.set(128.0f32 / 255.0);
+        let kr = d.set(0.299f32);
+        let kg = d.set(0.587f32);
+        let kb = d.set(0.114f32);
+        let k_amp_r = d.set(0.701f32);
+        let k_amp_b = d.set(0.886f32);
+        let k_diff_r = d.add(k_amp_r, kr);
+        let k_diff_b = d.add(k_amp_b, kb);
+        let k_norm_r = d.div(d.set(1.0f32), d.add(k_amp_r, d.add(kg, kb)));
+        let k_norm_b = d.div(d.set(1.0f32), d.add(kr, d.add(kg, k_amp_b)));
+        let mut x = 0;
+        while x < self.xsize {
+            let r = d.load(&self.r[x..]);
+            let g = d.load(&self.g[x..]);
+            let b = d.load(&self.b[x..]);
+            let r_base = d.mul(r, kr);
+            let r_diff = d.mul(r, k_diff_r);
+            let g_base = d.mul(g, kg);
+            let b_base = d.mul(b, kb);
+            let b_diff = d.mul(b, k_diff_b);
+            let y_base = d.add(r_base, d.add(g_base, b_base));
+            let y_vec = d.sub(y_base, k128);
+            let cb_vec = d.mul(d.sub(b_diff, y_base), k_norm_b);
+            let cr_vec = d.mul(d.sub(r_diff, y_base), k_norm_r);
+            d.store(y_vec, &mut self.y[x..]);
+            d.store(cb_vec, &mut self.cb[x..]);
+            d.store(cr_vec, &mut self.cr[x..]);
+            x += D::LANES;
+        }
+    }
+}
+
+/// One row of in-place `RgbToYcbcr`.
+struct RgbToYcbcrInPlaceRow<'a> {
+    rows: [&'a mut [f32]; 3],
+    xsize: usize,
+}
+impl Kernel for RgbToYcbcrInPlaceRow<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<D: SimdF32>(self, d: D) {
+        let [row0, row1, row2] = self.rows;
+        let k128 = d.set(128.0f32 / 255.0);
+        let kr = d.set(0.299f32);
+        let kg = d.set(0.587f32);
+        let kb = d.set(0.114f32);
+        let k_amp_r = d.set(0.701f32);
+        let k_amp_b = d.set(0.886f32);
+        let k_diff_r = d.add(k_amp_r, kr);
+        let k_diff_b = d.add(k_amp_b, kb);
+        let k_norm_r = d.div(d.set(1.0f32), d.add(k_amp_r, d.add(kg, kb)));
+        let k_norm_b = d.div(d.set(1.0f32), d.add(kr, d.add(kg, k_amp_b)));
+        let mut x = 0;
+        while x < self.xsize {
+            let r = d.load(&row0[x..]);
+            let g = d.load(&row1[x..]);
+            let b = d.load(&row2[x..]);
+            let r_base = d.mul(r, kr);
+            let r_diff = d.mul(r, k_diff_r);
+            let g_base = d.mul(g, kg);
+            let b_base = d.mul(b, kb);
+            let b_diff = d.mul(b, k_diff_b);
+            let y_base = d.add(r_base, d.add(g_base, b_base));
+            let y_vec = d.sub(y_base, k128);
+            let cb_vec = d.mul(d.sub(b_diff, y_base), k_norm_b);
+            let cr_vec = d.mul(d.sub(r_diff, y_base), k_norm_r);
+            d.store(y_vec, &mut row0[x..]);
+            d.store(cb_vec, &mut row1[x..]);
+            d.store(cr_vec, &mut row2[x..]);
+            x += D::LANES;
+        }
+    }
+}
+
+/// Original `RgbToYcbcr` for a SIMD target.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's RgbToYcbcr parameters"
+)]
+pub fn rgb_to_ycbcr_simd(
+    t: Target,
+    r_plane: &ImageF,
+    g_plane: &ImageF,
+    b_plane: &ImageF,
+    y_plane: &mut ImageF,
+    cb_plane: &mut ImageF,
+    cr_plane: &mut ImageF,
+    pool: Option<&ThreadPool>,
+) -> Status {
+    let xsize = r_plane.xsize();
+    let ysize = r_plane.ysize();
+    if xsize == 0 || ysize == 0 {
+        return Ok(());
+    }
+    const GROUP_AREA: usize = GROUP_DIM * GROUP_DIM;
+    let lines_per_group = GROUP_AREA.div_ceil(xsize);
+    let num_stripes = ysize.div_ceil(lines_per_group);
+    let mut outputs = (y_plane, cb_plane, cr_plane);
+    let transform =
+        |(y_plane, cb_plane, cr_plane): &mut (&mut ImageF, &mut ImageF, &mut ImageF),
+         idx: u32,
+         _thread: usize|
+         -> Status {
+            let y0 = (idx as usize) * lines_per_group;
+            let y1 = (y0 + lines_per_group).min(ysize);
+            for y in y0..y1 {
+                dispatch(
+                    t,
+                    RgbToYcbcrRow {
+                        r: r_plane.row(y),
+                        g: g_plane.row(y),
+                        b: b_plane.row(y),
+                        y: y_plane.row_mut(y),
+                        cb: cb_plane.row_mut(y),
+                        cr: cr_plane.row_mut(y),
+                        xsize,
+                    },
+                );
+            }
+            Ok(())
+        };
+    // SAFETY: Stripes write only the exclusively borrowed output planes.
+    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stripes as u32, &mut outputs, transform) }
+}
+
+/// In-place `RgbToYcbcr` for a SIMD target.
+pub fn rgb_to_ycbcr_in_place_simd(
+    t: Target,
+    image: &mut Image3F,
+    pool: Option<&ThreadPool>,
+) -> Status {
+    let xsize = image.xsize();
+    let ysize = image.ysize();
+    if xsize == 0 || ysize == 0 {
+        return Ok(());
+    }
+    const GROUP_AREA: usize = GROUP_DIM * GROUP_DIM;
+    let lines_per_group = GROUP_AREA.div_ceil(xsize);
+    let num_stripes = ysize.div_ceil(lines_per_group);
+    let transform = |image: &mut Image3F, idx: u32, _thread: usize| -> Status {
+        let y0 = (idx as usize) * lines_per_group;
+        let y1 = (y0 + lines_per_group).min(ysize);
+        for y in y0..y1 {
+            dispatch(
+                t,
+                RgbToYcbcrInPlaceRow {
+                    rows: image.plane_rows_mut(y),
+                    xsize,
+                },
+            );
+        }
+        Ok(())
+    };
+    // SAFETY: Stripes write only the exclusively borrowed image.
+    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stripes as u32, image, transform) }
 }

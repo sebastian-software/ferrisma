@@ -80,6 +80,7 @@
 #include "lib/jxl/enc_transforms.h"
 #include "lib/jxl/enc_xyb.h"
 #include "lib/jxl/image.h"
+#include "lib/jxl/padded_bytes.h"
 
 JxlColorEncoding ReadColorEncoding(std::istringstream& in);
 
@@ -156,6 +157,35 @@ void EsxPrintImage(const jxl::Image3F& image, size_t padded) {
     for (size_t y = 0; y < image.ysize(); ++y)
       for (size_t x = 0; x < padded; ++x) EsxWord(image.ConstPlaneRow(c, y)[x]);
   }
+}
+std::vector<uint8_t> EsxUnhex(const std::string& hex) {
+  std::vector<uint8_t> bytes;
+  if (hex == "-") return bytes;
+  if (hex.size() % 2 != 0) throw std::runtime_error("odd hex length");
+  bytes.resize(hex.size() / 2);
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+  }
+  return bytes;
+}
+jxl::ColorEncoding EsxReadColorEncoding(std::istringstream& in) {
+  std::string kind;
+  in >> kind;
+  jxl::ColorEncoding c;
+  if (kind == "enum") {
+    const JxlColorEncoding ext = ReadColorEncoding(in);
+    if (!c.FromExternal(ext)) throw std::runtime_error("FromExternal failed");
+    if (!c.CreateICC()) throw std::runtime_error("CreateICC failed");
+  } else if (kind == "icc") {
+    std::string hex;
+    in >> hex;
+    if (!c.SetICC(EsxUnhex(hex), JxlGetDefaultCms())) {
+      throw std::runtime_error("SetICC failed");
+    }
+  } else {
+    throw std::runtime_error("unknown color encoding kind");
+  }
+  return c;
 }
 // The scratch of the encoder's callers (enc_group.cc ComputeCoefficients:
 // scratch_space = fmem + 3 * kMaxCoeffArea within 5 * kMaxCoeffArea +
@@ -245,6 +275,74 @@ bool EncoderSimdCommand(const std::string& command, std::istringstream& in,
     std::cout << ' ' << int(status.code());
     EsxPrintImage(image, padded);
     if (linear_mode != 0) EsxPrintImage(linear, padded);
+    return true;
+  }
+  if (command == "esx-xyb-cms") {
+    const jxl::ColorEncoding c_current = EsxReadColorEncoding(in);
+    const float intensity = EsxFloat(in);
+    unsigned has_black, linear_mode;
+    size_t xsize, ysize;
+    in >> has_black >> linear_mode >> xsize >> ysize;
+    const size_t padded = RoundUp8(xsize);
+    auto image = EsxImage(mm, xsize, ysize);
+    EsxCheckPadding(image, padded);
+    for (size_t c = 0; c < 3; ++c)
+      for (size_t y = 0; y < ysize; ++y)
+        for (size_t x = 0; x < padded; ++x) image.PlaneRow(c, y)[x] = EsxFloat(in);
+    jxl::ImageF black;
+    if (has_black != 0) {
+      auto plane = jxl::ImageF::Create(mm, xsize, ysize);
+      if (!plane.ok()) throw std::runtime_error("encoder SIMD black allocation");
+      black = std::move(plane).value_();
+      for (size_t y = 0; y < ysize; ++y)
+        for (size_t x = 0; x < xsize; ++x) black.Row(y)[x] = EsxFloat(in);
+    }
+    jxl::Image3F linear;
+    if (linear_mode != 0) {
+      linear = EsxImage(mm, xsize, ysize);
+      EsxCheckPadding(linear, padded);
+      for (size_t c = 0; c < 3; ++c)
+        for (size_t y = 0; y < linear.ysize(); ++y)
+          for (size_t x = 0; x < padded; ++x)
+            linear.PlaneRow(c, y)[x] = EsxSentinel(5 + c, y * padded + x);
+    }
+    const jxl::Status status =
+        jxl::ToXYB(c_current, intensity, has_black != 0 ? &black : nullptr, nullptr, &image,
+                   *JxlGetDefaultCms(), linear_mode != 0 ? &linear : nullptr);
+    std::cout << "XC " << int(status.code());
+    EsxPrintImage(image, xsize);
+    if (linear_mode != 0) EsxPrintImage(linear, xsize);
+    return true;
+  }
+  if (command == "esx-ycbcr") {
+    unsigned in_place;
+    size_t xsize, ysize;
+    in >> in_place >> xsize >> ysize;
+    const size_t padded = RoundUp8(xsize);
+    auto image = EsxImage(mm, xsize, ysize);
+    EsxCheckPadding(image, padded);
+    for (size_t c = 0; c < 3; ++c)
+      for (size_t y = 0; y < ysize; ++y)
+        for (size_t x = 0; x < padded; ++x) image.PlaneRow(c, y)[x] = EsxFloat(in);
+    if (in_place != 0) {
+      const jxl::Status status = jxl::RgbToYcbcr(
+          image.Plane(0), image.Plane(1), image.Plane(2),
+          &image.Plane(0), &image.Plane(1), &image.Plane(2), nullptr);
+      std::cout << "Y " << int(status.code());
+      EsxPrintImage(image, padded);
+    } else {
+      auto out = EsxImage(mm, xsize, ysize);
+      EsxCheckPadding(out, padded);
+      for (size_t c = 0; c < 3; ++c)
+        for (size_t y = 0; y < ysize; ++y)
+          for (size_t x = 0; x < padded; ++x)
+            out.PlaneRow(c, y)[x] = EsxSentinel(5 + c, y * padded + x);
+      const jxl::Status status = jxl::RgbToYcbcr(
+          image.Plane(0), image.Plane(1), image.Plane(2),
+          &out.Plane(0), &out.Plane(1), &out.Plane(2), nullptr);
+      std::cout << "Y " << int(status.code());
+      EsxPrintImage(out, padded);
+    }
     return true;
   }
   if (command == "esx-pixels" || command == "esx-llf") {

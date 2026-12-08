@@ -40,7 +40,7 @@ fn capture(family: &str, requests: &[String]) {
 }
 
 /// Compares one family of epub-run histories with the original.
-fn compare(family: &str, requests: Vec<String>) {
+pub(super) fn compare(family: &str, requests: Vec<String>) {
     compare_counted(family, requests);
 }
 
@@ -471,11 +471,11 @@ fn frame_branch_evidence(checkpoint: JxlEncoderAdmission, frame: &str, request: 
     }
 }
 
-fn run(mm: u32, fail: usize, script: &str) -> String {
+pub(super) fn run(mm: u32, fail: usize, script: &str) -> String {
     format!("epub-run {mm} {fail} {script}")
 }
 
-fn bits(value: f32) -> u32 {
+pub(super) fn bits(value: f32) -> u32 {
     value.to_bits()
 }
 
@@ -1129,7 +1129,7 @@ fn public_encoder_output_wrapper_buffer_mode_matches_original() {
 
 /// A ProcessOutput schedule: 0, 1, 7 and 64 bytes, then doubling, until the
 /// sum exceeds `total`.
-fn output_schedule(total: usize) -> String {
+pub(super) fn output_schedule(total: usize) -> String {
     let mut ops = vec!["p0".to_string(), "p1".into(), "p7".into()];
     let mut sum = 8;
     let mut avail = 64;
@@ -1204,7 +1204,7 @@ fn lossy_history(
 /// Every history of an admitted lossy family must match without admission,
 /// and the original must encode it: the last ProcessOutput succeeds with a
 /// codestream.
-fn compare_admitted(family: &str, requests: Vec<String>) {
+pub(super) fn compare_admitted(family: &str, requests: Vec<String>) {
     let count = requests.len();
     let originals = original_runs_and_probes(&requests);
     for (request, cpp) in requests.iter().zip(&originals.runs) {
@@ -1486,7 +1486,7 @@ fn public_encoder_lossy_vardct_admissions_and_rejections_match_original() {
 }
 
 /// The codestream bytes that one Rust history wrote through ProcessOutput.
-fn encoded_bytes(request: &str) -> Vec<u8> {
+pub(super) fn encoded_bytes(request: &str) -> Vec<u8> {
     let mut args = request.split_whitespace();
     assert_eq!(args.next(), Some("epub-run"));
     let observation = driver::observe(&mut args);

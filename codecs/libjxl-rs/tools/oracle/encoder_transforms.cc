@@ -30,10 +30,14 @@
 #include "lib/jxl/color_encoding_internal.h"
 #include "lib/jxl/convolve.h"
 #include "lib/jxl/enc_gaborish.h"
+#include "lib/jxl/enc_image_bundle.h"
 #include "lib/jxl/enc_transforms.h"
 #include "lib/jxl/enc_xyb.h"
 #include "lib/jxl/image.h"
+#include "lib/jxl/image_bundle.h"
+#include "lib/jxl/image_metadata.h"
 #include "lib/jxl/image_ops.h"
+#include "lib/jxl/padded_bytes.h"
 
 JxlColorEncoding ReadColorEncoding(std::istringstream& in);
 
@@ -94,6 +98,35 @@ jxl::WeightsSymmetric5 EtxWeights5(std::istringstream& in) {
     for (size_t i = 0; i < 4; ++i) p[i] = v;
   }
   return w;
+}
+std::vector<uint8_t> EtxUnhex(const std::string& hex) {
+  std::vector<uint8_t> bytes;
+  if (hex == "-") return bytes;
+  if (hex.size() % 2 != 0) throw std::runtime_error("odd hex length");
+  bytes.resize(hex.size() / 2);
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+  }
+  return bytes;
+}
+jxl::ColorEncoding EtxReadColorEncoding(std::istringstream& in) {
+  std::string kind;
+  in >> kind;
+  jxl::ColorEncoding c;
+  if (kind == "enum") {
+    const JxlColorEncoding ext = ReadColorEncoding(in);
+    if (!c.FromExternal(ext)) throw std::runtime_error("FromExternal failed");
+    if (!c.CreateICC()) throw std::runtime_error("CreateICC failed");
+  } else if (kind == "icc") {
+    std::string hex;
+    in >> hex;
+    if (!c.SetICC(EtxUnhex(hex), JxlGetDefaultCms())) {
+      throw std::runtime_error("SetICC failed");
+    }
+  } else {
+    throw std::runtime_error("unknown color encoding kind");
+  }
+  return c;
 }
 }  // namespace
 
@@ -281,6 +314,133 @@ bool EncoderTransformsCommand(const std::string& command, std::istringstream& in
     std::cout << ' ' << int(status.code());
     EtxPrintImage(image);
     if (linear_mode != 0) EtxPrintImage(linear);
+    return true;
+  }
+  if (command == "etx-xyb-cms") {
+    const jxl::ColorEncoding c_current = EtxReadColorEncoding(in);
+    const float intensity = EtxFloat(in);
+    unsigned black_mode, linear_mode;
+    size_t xsize, ysize;
+    in >> black_mode >> linear_mode >> xsize >> ysize;
+    auto image = EtxImage(mm, xsize, ysize);
+    for (size_t c = 0; c < 3; ++c) EtxReadPlane(in, &image.Plane(c));
+    jxl::ImageF black;
+    if (black_mode == 1) {
+      black = EtxPlane(mm, xsize, ysize);
+      EtxReadPlane(in, &black);
+    } else if (black_mode == 2) {
+      black = EtxPlane(mm, xsize + 1, ysize);
+      jxl::ZeroFillImage(&black);
+    }
+    jxl::Image3F linear;
+    if (linear_mode != 0) {
+      linear = EtxImage(mm, xsize, ysize + (linear_mode == 2));
+      for (size_t c = 0; c < 3; ++c) EtxCanary(&linear.Plane(c), 3 + c);
+    }
+    const jxl::Status status =
+        jxl::ToXYB(c_current, intensity, black_mode != 0 ? &black : nullptr, nullptr, &image,
+                   *JxlGetDefaultCms(), linear_mode != 0 ? &linear : nullptr);
+    std::cout << "XC " << int(status.code());
+    EtxPrintImage(image);
+    if (linear_mode != 0) EtxPrintImage(linear);
+    return true;
+  }
+  if (command == "etx-ycbcr") {
+    unsigned in_place;
+    size_t xsize, ysize;
+    in >> in_place >> xsize >> ysize;
+    auto image = EtxImage(mm, xsize, ysize);
+    for (size_t c = 0; c < 3; ++c) EtxReadPlane(in, &image.Plane(c));
+    if (in_place != 0) {
+      const jxl::Status status = jxl::RgbToYcbcr(
+          image.Plane(0), image.Plane(1), image.Plane(2),
+          &image.Plane(0), &image.Plane(1), &image.Plane(2), nullptr);
+      std::cout << "Y " << int(status.code());
+      EtxPrintImage(image);
+    } else {
+      auto out = EtxImage(mm, xsize, ysize);
+      for (size_t c = 0; c < 3; ++c) EtxCanary(&out.Plane(c), 1 + c);
+      const jxl::Status status = jxl::RgbToYcbcr(
+          image.Plane(0), image.Plane(1), image.Plane(2),
+          &out.Plane(0), &out.Plane(1), &out.Plane(2), nullptr);
+      std::cout << "Y " << int(status.code());
+      EtxPrintImage(out);
+    }
+    return true;
+  }
+  if (command == "etx-bundle-xform") {
+    unsigned mode;
+    in >> mode;
+    const jxl::ColorEncoding c_src = EtxReadColorEncoding(in);
+    const jxl::ColorEncoding c_dst = EtxReadColorEncoding(in);
+    const float intensity = EtxFloat(in);
+    unsigned has_black;
+    size_t xsize, ysize;
+    in >> has_black >> xsize >> ysize;
+    const jxl::Rect rect = EtxRect(in);
+    auto color = EtxImage(mm, xsize, ysize);
+    for (size_t c = 0; c < 3; ++c) EtxReadPlane(in, &color.Plane(c));
+    jxl::ImageF black;
+    if (has_black != 0) {
+      black = EtxPlane(mm, xsize, ysize);
+      EtxReadPlane(in, &black);
+    }
+    if (mode == 0) {
+      auto out = EtxImage(mm, rect.xsize(), rect.ysize());
+      for (size_t c = 0; c < 3; ++c) EtxCanary(&out.Plane(c), 1 + c);
+      const jxl::Status status = jxl::ApplyColorTransform(
+          c_src, intensity, color, has_black != 0 ? &black : nullptr, rect, c_dst,
+          *JxlGetDefaultCms(), nullptr, &out);
+      std::cout << "B0 " << int(status.code());
+      EtxPrintImage(out);
+    } else if (mode == 1) {
+      const jxl::Status status = jxl::ApplyColorTransform(
+          c_src, intensity, color, has_black != 0 ? &black : nullptr, rect, c_dst,
+          *JxlGetDefaultCms(), nullptr, &color);
+      std::cout << "B1 " << int(status.code());
+      EtxPrintImage(color);
+    } else {
+      jxl::ImageMetadata metadata;
+      metadata.SetIntensityTarget(intensity);
+      metadata.color_encoding = c_src;
+      if (has_black != 0) {
+        jxl::ExtraChannelInfo eci;
+        eci.type = jxl::ExtraChannel::kBlack;
+        metadata.extra_channel_info.push_back(eci);
+      }
+      jxl::ImageBundle ib(mm, &metadata);
+      if (!ib.SetFromImage(std::move(color), c_src)) {
+        throw std::runtime_error("SetFromImage failed");
+      }
+      if (has_black != 0) {
+        std::vector<jxl::ImageF> ecs;
+        ecs.push_back(std::move(black));
+        if (!ib.SetExtraChannels(std::move(ecs))) {
+          throw std::runtime_error("SetExtraChannels failed");
+        }
+      }
+      if (mode == 2) {
+        const jxl::Status status = ib.TransformTo(c_dst, *JxlGetDefaultCms(), nullptr);
+        std::cout << "B2 " << int(status.code()) << ' ' << ib.c_current().SameColorEncoding(c_dst);
+        EtxPrintImage(*ib.color());
+      } else if (mode == 3) {
+        auto out = EtxImage(mm, rect.xsize(), rect.ysize());
+        for (size_t c = 0; c < 3; ++c) EtxCanary(&out.Plane(c), 1 + c);
+        const jxl::Status status = ib.CopyTo(rect, c_dst, *JxlGetDefaultCms(), &out, nullptr);
+        std::cout << "B3 " << int(status.code());
+        EtxPrintImage(out);
+      } else if (mode == 4) {
+        jxl::ImageBundle store(mm, &metadata);
+        const jxl::ImageBundle* out_ptr = nullptr;
+        const jxl::Status status =
+            jxl::TransformIfNeeded(ib, c_dst, *JxlGetDefaultCms(), nullptr, &store, &out_ptr);
+        std::cout << "B4 " << int(status.code()) << ' ' << (out_ptr == &store ? 1 : 0) << ' '
+                  << (out_ptr ? out_ptr->c_current().SameColorEncoding(c_dst) : false);
+        if (out_ptr) EtxPrintImage(out_ptr->color());
+      } else {
+        throw std::runtime_error("unknown bundle xform mode");
+      }
+    }
     return true;
   }
   throw std::runtime_error("unknown encoder transform command");

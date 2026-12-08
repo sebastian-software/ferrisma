@@ -7,11 +7,15 @@
 //! access, SetFromImage, and VerifySizes retain source checkpoints. General
 //! alpha access and VerifyMetadata are included. General import/export, copy,
 //! and remaining methods are absent.
+use super::base::data_parallel::ThreadPool;
 use super::base::libcpp_vector::Vector;
+use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
+use super::cms_interface::JxlCmsInterface;
 use super::color_encoding_internal::ColorEncoding;
+use super::enc_image_bundle::{apply_color_transform, apply_color_transform_in_place};
 use super::frame_header::{BlendMode, ColorTransform, FrameOrigin, YCbCrChromaSubsampling};
-use super::image::{Image3, Plane};
+use super::image::{Image3, Image3F, Plane};
 use super::image_metadata::{ExtraChannel, ImageMetadata};
 use super::jpeg::jpeg_data::JpegData;
 use super::memory_manager_internal::MemoryManagerPtr;
@@ -198,6 +202,74 @@ impl<'a> ImageBundle<'a> {
     pub fn c_current(&self) -> &ColorEncoding {
         &self.c_current
     }
+    pub fn override_profile(&mut self, new_c_current: ColorEncoding) {
+        self.c_current = new_c_current;
+    }
+    /// `ImageBundle::TransformTo` from `enc_image_bundle.cc`: transforms
+    /// `color` in place to `c_desired` and updates `c_current`.
+    ///
+    /// # Safety
+    /// Same CMS contract as [`apply_color_transform_in_place`].
+    pub unsafe fn transform_to(
+        &mut self,
+        c_desired: &ColorEncoding,
+        cms: &JxlCmsInterface,
+        pool: Option<&ThreadPool>,
+    ) -> Status {
+        let rect = Rect::new(0, 0, self.color.xsize(), self.color.ysize());
+        let intensity = self
+            .metadata
+            .expect("source requires metadata")
+            .intensity_target();
+        let black = self.black_index().map(|idx| &self.extra_channels[idx]);
+        // SAFETY: Caller upholds the CMS contract.
+        unsafe {
+            apply_color_transform_in_place(
+                &self.c_current,
+                intensity,
+                &mut self.color,
+                black,
+                rect,
+                c_desired,
+                cms,
+                pool,
+            )
+        }?;
+        self.c_current.clone_from(c_desired);
+        Ok(())
+    }
+    /// `ImageBundle::CopyTo` from `enc_image_bundle.cc`: copies `rect`,
+    /// converts to `c_desired`, and writes into `out`.
+    ///
+    /// # Safety
+    /// Same CMS contract as [`apply_color_transform`].
+    pub unsafe fn copy_to(
+        &self,
+        rect: Rect,
+        c_desired: &ColorEncoding,
+        cms: &JxlCmsInterface,
+        out: &mut Image3F,
+        pool: Option<&ThreadPool>,
+    ) -> Status {
+        let intensity = self
+            .metadata
+            .expect("source requires metadata")
+            .intensity_target();
+        // SAFETY: Caller upholds the CMS contract.
+        unsafe {
+            apply_color_transform(
+                &self.c_current,
+                intensity,
+                &self.color,
+                self.black(),
+                rect,
+                c_desired,
+                cms,
+                pool,
+                out,
+            )
+        }
+    }
     pub fn has_alpha(&self) -> bool {
         self.metadata
             .expect("source requires metadata")
@@ -222,6 +294,33 @@ impl<'a> ImageBundle<'a> {
             .position(|a| a.channel_type == ExtraChannel::ALPHA)
             .unwrap();
         Some(&self.extra_channels[index])
+    }
+    pub fn has_black(&self) -> bool {
+        self.metadata
+            .expect("source requires metadata")
+            .find(ExtraChannel::BLACK)
+            .is_some()
+    }
+    fn black_index(&self) -> Option<usize> {
+        self.metadata
+            .expect("source requires metadata")
+            .extra_channel_info
+            .iter()
+            .position(|ec| ec.channel_type == ExtraChannel::BLACK)
+    }
+    pub fn black(&self) -> Option<&Plane<f32>> {
+        let index = self.black_index()?;
+        Some(&self.extra_channels[index])
+    }
+    /// `ImageBundle::SetExtraChannels` from `image_bundle.cc`.
+    pub fn set_extra_channels(&mut self, extra_channels: Vec<Plane<f32>>) -> Status {
+        for plane in &extra_channels {
+            if plane.xsize() == 0 || plane.ysize() == 0 {
+                return Err(StatusCode::GenericError);
+            }
+        }
+        self.extra_channels = Vector(extra_channels);
+        self.verify_sizes()
     }
     pub fn verify_metadata(&self) -> Status {
         if self.c_current.icc().is_empty() {

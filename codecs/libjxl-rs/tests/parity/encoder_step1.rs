@@ -758,11 +758,11 @@ fn upstream_speed_tier_test_squirrel_matches_original() {
     assert_eq!(compare_ejxl("es1-speed-tier", &cases, &not_admitted), 2);
 }
 
-/// jxl_test.cc RoundtripLossless8LightningGradient (encoder step 8, issue #111):
+/// jxl_test.cc RoundtripLossless8LightningGradient (encoder step 8, issue #111;
+/// embedded-ICC variant enabled in encoder step 6, issue #113):
 /// tmshre_riaphotographs_srgb8.png (500x500 RGB 8-bit), lossless at effort 1
-/// (kLightning), compared byte-for-byte with the scalar oracle and decoded back.
-/// The embedded-ICC variant stays outside the admitted profile until
-/// `enc_icc_codec.cc` is ported.
+/// (kLightning), both sRGB and embedded-ICC, compared byte-for-byte with the
+/// scalar oracle and decoded back.
 #[test]
 fn upstream_jxl_test_lossless_lightning_gradient_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -771,24 +771,20 @@ fn upstream_jxl_test_lossless_lightning_gradient_matches_original() {
     srgb_case.options = vec![(0, 1)];
     let mut icc_case = EjxlCase::new(Source::Png("riaphotographs", 500), 500, 500, 0.0);
     icc_case.options = vec![(0, 1)];
-    let not_admitted = [NotAdmitted {
-        case: icc_case,
-        reason: "lossless embedded ICC profile encoding (`enc_icc_codec.cc`) is not yet ported",
-    }];
     assert_eq!(
         compare_ejxl(
             "es1-jxl-test-lightning-lossless",
-            &[srgb_case],
-            &not_admitted
+            &[srgb_case, icc_case],
+            &[]
         ),
-        1
+        2
     );
 }
 
 /// speed_tier_test.cc, the lossless kLightning instance (effort 10 - 9 = 1,
-/// distance 0.0) on bliznaca (62x62 shrink8 and 500x500 full), issue #111.
-/// The lossy effort-1 VarDCT cases (distance 1.0) and embedded-ICC lossless
-/// case remain outside this step's admitted profile.
+/// distance 0.0) on bliznaca (62x62 shrink8 and 500x500 full, both sRGB and
+/// embedded ICC), issue #111 & #113. The lossy effort-1 VarDCT cases
+/// (distance 1.0) remain outside effort-1 fast lossless.
 #[test]
 fn upstream_speed_tier_test_lightning_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -804,6 +800,7 @@ fn upstream_speed_tier_test_lightning_matches_original() {
     let cases = vec![
         lightning(bliznaca_srgb, 500 / 8, 500 / 8, 0.0),
         lightning(bliznaca_srgb, 500, 500, 0.0),
+        lightning(bliznaca_icc, 500 / 8, 500 / 8, 0.0),
     ];
     let not_admitted = [
         NotAdmitted {
@@ -814,13 +811,9 @@ fn upstream_speed_tier_test_lightning_matches_original() {
             case: lightning(bliznaca_icc, 500, 500, 1.0),
             reason: "lossy VarDCT effort 1 (distance 1.0), outside effort-1 fast lossless",
         },
-        NotAdmitted {
-            case: lightning(bliznaca_icc, 500 / 8, 500 / 8, 0.0),
-            reason: "lossless embedded ICC profile encoding (`enc_icc_codec.cc`) is not yet ported",
-        },
     ];
     assert_eq!(
         compare_ejxl("es1-speed-tier-lightning", &cases, &not_admitted),
-        2
+        3
     );
 }

@@ -81,6 +81,8 @@ mod decoder_input;
 mod decoder_public;
 #[path = "parity/default_cms.rs"]
 mod default_cms;
+#[path = "parity/encoder_color.rs"]
+mod encoder_color;
 #[path = "parity/encoder_public.rs"]
 mod encoder_public;
 #[path = "parity/extra_channels.rs"]

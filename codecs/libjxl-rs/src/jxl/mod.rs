@@ -70,6 +70,8 @@ pub mod enc_heuristics_ar;
 pub mod enc_heuristics_lossy;
 pub mod enc_huffman;
 pub mod enc_huffman_tree;
+pub mod enc_icc_codec;
+pub mod enc_image_bundle;
 pub mod enc_lz77;
 mod enc_lz77_costs;
 pub mod enc_modular;

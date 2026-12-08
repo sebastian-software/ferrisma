@@ -16,18 +16,22 @@ mod simd_common;
 
 use jxl::jxl::ac_strategy::{AcStrategy, AcStrategyImage, AcStrategyType, NUM_VALID_STRATEGIES};
 use jxl::jxl::base::status::status_code;
+use jxl::jxl::cms::jxl_cms::get_default_cms;
 use jxl::jxl::color_encoding::{
     ColorSpace, JxlColorEncoding, Primaries, RenderingIntent, TransferFunction, WhitePoint,
 };
 use jxl::jxl::color_encoding_internal::ColorEncoding;
 use jxl::jxl::enc_transforms::{afvdct4x4, dc_from_lowest_frequencies, transform_from_pixels};
-use jxl::jxl::enc_xyb::{XybInputEncoding, to_xyb};
+use jxl::jxl::enc_xyb::{
+    XybInputEncoding, rgb_to_ycbcr, rgb_to_ycbcr_in_place, to_xyb, to_xyb_with_cms,
+};
 use jxl::jxl::enc_xyb_simd::{compute_premul_absorb_simd, linear_rgb_row_to_xyb_simd};
-use jxl::jxl::hwy::{self, Target};
+use jxl::jxl::hwy::{self, DispatchScope, Target};
 use jxl::jxl::image::{Image3F, ImageF, ImageI};
 use jxl::jxl::image_ops::zero_fill_image;
 use simd_common::{check_rows, next, special_words, target};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 type Args<'a> = std::str::SplitWhitespace<'a>;
@@ -487,6 +491,252 @@ fn xyb_requests() -> Vec<String> {
 #[test]
 fn enc_simd_to_xyb_through_the_encoder_dispatch_matches_the_original_target() {
     check_through_dispatch("esx-xyb", &xyb_requests(), observe_xyb);
+}
+
+fn hex_bytes(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 2);
+    for byte in data {
+        write!(out, "{byte:02x}").unwrap();
+    }
+    out
+}
+
+fn unhex_bytes(s: &str) -> Vec<u8> {
+    assert!(s.len().is_multiple_of(2));
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn observe_xyb_cms(request: &str) -> String {
+    let mut args = request.split_whitespace();
+    assert_eq!(args.next(), Some("esx-xyb-cms"));
+    let kind = args.next().unwrap();
+    let mut c_current = ColorEncoding::default();
+    let cms = get_default_cms();
+    match kind {
+        "enum" => {
+            let external = JxlColorEncoding {
+                color_space: ColorSpace(number(&mut args)),
+                white_point: WhitePoint(number(&mut args)),
+                primaries: Primaries(number(&mut args)),
+                transfer_function: TransferFunction(number(&mut args)),
+                rendering_intent: RenderingIntent(number(&mut args)),
+                gamma: f64_arg(&mut args),
+                white_point_xy: [f64_arg(&mut args), f64_arg(&mut args)],
+                primaries_red_xy: [f64_arg(&mut args), f64_arg(&mut args)],
+                primaries_green_xy: [f64_arg(&mut args), f64_arg(&mut args)],
+                primaries_blue_xy: [f64_arg(&mut args), f64_arg(&mut args)],
+            };
+            c_current.from_external(&external).unwrap();
+            c_current.create_icc().unwrap();
+        }
+        "icc" => {
+            let mut bytes = unhex_bytes(args.next().unwrap());
+            // SAFETY: Default CMS interface is valid.
+            unsafe { c_current.set_icc(&mut bytes, Some(cms)) }.unwrap();
+        }
+        other => panic!("unknown color encoding kind {other}"),
+    }
+    let intensity = float(&mut args);
+    let has_black: usize = number(&mut args);
+    let linear_mode: usize = number(&mut args);
+    let xsize: usize = number(&mut args);
+    let ysize: usize = number(&mut args);
+    let padded = round_up8(xsize);
+    let mut image = Image3F::create(xsize, ysize).unwrap();
+    for c in 0..3 {
+        for y in 0..ysize {
+            for v in &mut image.plane_row_mut(c, y)[..padded] {
+                *v = float(&mut args);
+            }
+        }
+    }
+    let mut black = ImageF::default();
+    if has_black != 0 {
+        black = ImageF::create(xsize, ysize).unwrap();
+        for y in 0..ysize {
+            for x in 0..xsize {
+                black.row_mut(y)[x] = float(&mut args);
+            }
+        }
+    }
+    let mut linear = Image3F::default();
+    if linear_mode != 0 {
+        linear = Image3F::create(xsize, ysize).unwrap();
+        for c in 0..3 {
+            for y in 0..ysize {
+                for (x, v) in linear.plane_row_mut(c, y)[..padded].iter_mut().enumerate() {
+                    *v = sentinel(5 + c as u32, y * padded + x);
+                }
+            }
+        }
+    }
+    let status = DispatchScope::Encoding(hwy::encoder_target()).enter(|| {
+        // SAFETY: Default CMS interface is valid.
+        unsafe {
+            to_xyb_with_cms(
+                &c_current,
+                intensity,
+                (has_black != 0).then_some(&black),
+                None,
+                &mut image,
+                cms,
+                (linear_mode != 0).then_some(&mut linear),
+            )
+        }
+    });
+    let mut out = format!("XC {}", status_code(&status));
+    print_image(&mut out, &image, xsize);
+    if linear_mode != 0 {
+        print_image(&mut out, &linear, xsize);
+    }
+    out
+}
+
+fn observe_ycbcr(request: &str) -> String {
+    let mut args = request.split_whitespace();
+    assert_eq!(args.next(), Some("esx-ycbcr"));
+    let in_place: usize = number(&mut args);
+    let xsize: usize = number(&mut args);
+    let ysize: usize = number(&mut args);
+    let padded = round_up8(xsize);
+    let mut image = Image3F::create(xsize, ysize).unwrap();
+    for c in 0..3 {
+        for y in 0..ysize {
+            for v in &mut image.plane_row_mut(c, y)[..padded] {
+                *v = float(&mut args);
+            }
+        }
+    }
+    let mut out = String::new();
+    if in_place != 0 {
+        let status = rgb_to_ycbcr_in_place(&mut image, None);
+        write!(out, "Y {}", status_code(&status)).unwrap();
+        print_image(&mut out, &image, padded);
+    } else {
+        let mut p0 = ImageF::create(xsize, ysize).unwrap();
+        let mut p1 = ImageF::create(xsize, ysize).unwrap();
+        let mut p2 = ImageF::create(xsize, ysize).unwrap();
+        for (c, p) in [&mut p0, &mut p1, &mut p2].into_iter().enumerate() {
+            for y in 0..ysize {
+                for (x, v) in p.row_mut(y)[..padded].iter_mut().enumerate() {
+                    *v = sentinel(5 + c as u32, y * padded + x);
+                }
+            }
+        }
+        let status = rgb_to_ycbcr(
+            image.plane(0),
+            image.plane(1),
+            image.plane(2),
+            &mut p0,
+            &mut p1,
+            &mut p2,
+            None,
+        );
+        write!(out, "Y {}", status_code(&status)).unwrap();
+        for p in [&p0, &p1, &p2] {
+            out.push_str(" P");
+            for y in 0..ysize {
+                for &v in &p.row(y)[..padded] {
+                    word(&mut out, v);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn enc_simd_xyb_cms_matches_the_original_target() {
+    let p3 = {
+        let mut c = srgb();
+        c.primaries = Primaries::P3;
+        format!("enum {}", external_args(&c))
+    };
+    let pq = {
+        let mut c = srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::PQ;
+        format!("enum {}", external_args(&c))
+    };
+    let hlg = {
+        let mut c = srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::HLG;
+        format!("enum {}", external_args(&c))
+    };
+    let gamma22 = {
+        let mut c = srgb();
+        c.transfer_function = TransferFunction::GAMMA;
+        c.gamma = 1.0 / 2.2;
+        format!("enum {}", external_args(&c))
+    };
+    let icc_spec = |rel: &str| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(rel);
+        format!("icc {}", hex_bytes(&std::fs::read(path).unwrap()))
+    };
+    let p3_icc = icc_spec("encoder-color/DisplayP3-v4.icc");
+    let cmyk_icc = icc_spec("encoder-color/CGATS001Compat-v2-micro.icc");
+
+    let mut requests = Vec::new();
+    let specs: [(&str, f32, usize); 6] = [
+        (&p3, 255.0, 0),
+        (&pq, 10000.0, 0),
+        (&hlg, 1000.0, 0),
+        (&gamma22, 255.0, 0),
+        (&p3_icc, 255.0, 0),
+        (&cmyk_icc, 255.0, 1),
+    ];
+    for (idx, &(spec, intensity, has_black)) in specs.iter().enumerate() {
+        for &(x, y) in &[(1usize, 1usize), (9, 3), (17, 2), (33, 2)] {
+            let padded = round_up8(x);
+            for linear_mode in [0usize, 1] {
+                let mut s = format!(
+                    "esx-xyb-cms {spec} {} {has_black} {linear_mode} {x} {y}",
+                    intensity.to_bits()
+                );
+                for c in 0..3 {
+                    push_words(
+                        &mut s,
+                        &sample_words(padded * y, 1, (idx * 29 + x * 5 + c) as u64),
+                    );
+                }
+                if has_black != 0 {
+                    push_words(
+                        &mut s,
+                        &sample_words(x * y, 1, (idx * 29 + x * 5 + 3) as u64),
+                    );
+                }
+                requests.push(s);
+            }
+        }
+    }
+    check_through_dispatch("esx-xyb-cms", &requests, observe_xyb_cms);
+}
+
+#[test]
+fn enc_simd_rgb_to_ycbcr_matches_the_original_target() {
+    let mut requests = Vec::new();
+    for in_place in [0usize, 1] {
+        for &(x, y) in &[(1usize, 1usize), (7, 3), (8, 2), (17, 3), (33, 2)] {
+            let padded = round_up8(x);
+            for kind in [0usize, 1, 2] {
+                let mut s = format!("esx-ycbcr {in_place} {x} {y}");
+                for c in 0..3 {
+                    push_words(
+                        &mut s,
+                        &sample_words(padded * y, kind, (in_place * 31 + x * 7 + c) as u64),
+                    );
+                }
+                requests.push(s);
+            }
+        }
+    }
+    check_through_dispatch("esx-ycbcr", &requests, observe_ycbcr);
 }
 
 #[test]

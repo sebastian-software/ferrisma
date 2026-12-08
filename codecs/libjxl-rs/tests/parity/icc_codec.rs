@@ -1,7 +1,10 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 use super::*;
-use jxl::jxl::{icc_codec as codec, icc_codec_common as common, padded_bytes::PaddedBytes};
+use jxl::jxl::{
+    enc_aux_out::LayerType, enc_bit_writer::BitWriter, enc_icc_codec, icc_codec as codec,
+    icc_codec_common as common, padded_bytes::PaddedBytes,
+};
 pub(super) fn handles(kind: &str) -> bool {
     kind.starts_with("ic-")
 }
@@ -92,6 +95,33 @@ pub(super) fn observe(kind: &str, args: &mut std::str::SplitWhitespace<'_>) -> S
             let size = number(args);
             let data = unhex(args.next().unwrap());
             write!(out, "{}", status_code(&codec::check_preamble(&data, size))).unwrap();
+        }
+        "ic-encode" => {
+            let data = unhex(args.next().unwrap());
+            let mut result = PaddedBytes::default();
+            let s = enc_icc_codec::predict_icc(&data, &mut result);
+            write!(out, "{} {}", status_code(&s), hex(result.as_slice())).unwrap();
+        }
+        "ic-write" => {
+            let data = unhex(args.next().unwrap());
+            let mut writer = BitWriter::new();
+            let s = enc_icc_codec::write_icc(&data, &mut writer, LayerType::Header, None);
+            let bits = writer.bits_written();
+            if s.is_ok() {
+                writer
+                    .with_max_bits(
+                        8,
+                        LayerType::Header,
+                        None,
+                        |w, _| {
+                            w.zero_pad_to_byte();
+                            Ok(())
+                        },
+                        false,
+                    )
+                    .unwrap();
+            }
+            write!(out, "{} {bits} {}", status_code(&s), hex(writer.get_span())).unwrap();
         }
         "ic-unpredict" => {
             let data = unhex(args.next().unwrap());
@@ -408,6 +438,93 @@ fn icc_preamble_and_malformed_command_varints_preserve_source_checks() {
             cases.push(unpredict(&data));
             cases.push(format!("ic-preamble 128 {}", hex(&data)));
         }
+    }
+    exact(cases);
+}
+
+#[test]
+fn icc_predict_and_write_icc_match_original_byte_for_byte() {
+    use jxl::jxl::color_encoding_internal::ColorEncoding;
+
+    let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut profiles: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"a".to_vec(),
+        b"ab".to_vec(),
+        b"aaaa".to_vec(),
+        vec![0u8; 128],
+        ColorEncoding::srgb(false).icc().to_vec(),
+        ColorEncoding::srgb(true).icc().to_vec(),
+        ColorEncoding::linear_srgb(false).icc().to_vec(),
+        ColorEncoding::linear_srgb(true).icc().to_vec(),
+    ];
+
+    for rel in [
+        "decode-test/scRGB-v2.icc",
+        "encoder-step1/bliznaca.icc",
+        "encoder-step1/flower.icc",
+        "encoder-step1/riaphotographs.icc",
+        "encoder-color/CGATS001Compat-v2-micro.icc",
+        "encoder-color/DisplayP3-v4.icc",
+        "encoder-color/ProPhoto-v4.icc",
+        "encoder-color/Rec2020-v4.icc",
+        "encoder-color/sGrey-v4.icc",
+        "encoder-color/sRGB-D2700.icc",
+    ] {
+        let bytes = std::fs::read(data_dir.join(rel)).unwrap();
+        profiles.push(bytes);
+    }
+
+    // Truncated prefixes of a real ICC profile (as in icc_codec_test.cc).
+    let d2700 = std::fs::read(data_dir.join("encoder-color/sRGB-D2700.icc")).unwrap();
+    for len in [1usize, 7, 8, 40, 41, 42, 127, 128, 129, 132, 144, 200, 256] {
+        profiles.push(d2700[..len.min(d2700.len())].to_vec());
+    }
+
+    // Large >= 16384-byte profile exercising the LZ77b3w3f threshold in WriteICC.
+    let mut large = d2700.clone();
+    while large.len() < 18_000 {
+        large.extend_from_slice(&d2700);
+    }
+    profiles.push(large);
+
+    // Synthetic profile with curv (>16 bytes) and gbd  tags to cover all
+    // PredictICC branches (PredictAndShuffle with width 2 and width 4).
+    let mut synth = vec![0u8; 128];
+    let num_tags = 2u32;
+    synth.extend_from_slice(&num_tags.to_be_bytes());
+    let tag_table_end = 128 + 4 + (num_tags as usize) * 12;
+    let curv_start = tag_table_end as u32;
+    let curv_size = 8 + 64u32;
+    let gbd_start = curv_start + curv_size;
+    let gbd_size = 8 + 32u32;
+    // Tag 0: rTRC -> curv
+    synth.extend_from_slice(b"rTRC");
+    synth.extend_from_slice(&curv_start.to_be_bytes());
+    synth.extend_from_slice(&curv_size.to_be_bytes());
+    // Tag 1: custom -> gbd
+    synth.extend_from_slice(b"gbd ");
+    synth.extend_from_slice(&gbd_start.to_be_bytes());
+    synth.extend_from_slice(&gbd_size.to_be_bytes());
+    // curv payload
+    synth.extend_from_slice(b"curv\0\0\0\0");
+    for i in 0..32u16 {
+        synth.extend_from_slice(&(i.wrapping_mul(1024)).to_be_bytes());
+    }
+    // gbd payload
+    synth.extend_from_slice(b"gbd \0\0\0\0");
+    for i in 0..8u32 {
+        synth.extend_from_slice(&(i.wrapping_mul(0x0102_0304)).to_be_bytes());
+    }
+    let total = synth.len() as u32;
+    synth[..4].copy_from_slice(&total.to_be_bytes());
+    profiles.push(synth);
+
+    let mut cases = Vec::new();
+    for profile in &profiles {
+        let encoded_hex = hex(profile);
+        cases.push(format!("ic-encode {encoded_hex}"));
+        cases.push(format!("ic-write {encoded_hex}"));
     }
     exact(cases);
 }

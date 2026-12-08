@@ -6,6 +6,7 @@
 use super::*;
 use jxl::jxl::ac_strategy::{AcStrategy, AcStrategyType};
 use jxl::jxl::base::rect::Rect;
+use jxl::jxl::cms::jxl_cms::get_default_cms;
 use jxl::jxl::color_encoding::{
     ColorSpace, Primaries, RenderingIntent, TransferFunction, WhitePoint,
 };
@@ -14,9 +15,17 @@ use jxl::jxl::convolve::{WeightsSymmetric3, WeightsSymmetric5};
 use jxl::jxl::convolve_slow::slow_symmetric3;
 use jxl::jxl::convolve_symmetric5::symmetric5;
 use jxl::jxl::enc_gaborish::gaborish_inverse;
+use jxl::jxl::enc_image_bundle::{
+    apply_color_transform, apply_color_transform_in_place, transform_if_needed,
+};
 use jxl::jxl::enc_transforms::{afvdct4x4, dc_from_lowest_frequencies, transform_from_pixels};
-use jxl::jxl::enc_xyb::{XybInputEncoding, compute_premul_absorb, linear_rgb_row_to_xyb, to_xyb};
+use jxl::jxl::enc_xyb::{
+    XybInputEncoding, compute_premul_absorb, linear_rgb_row_to_xyb, rgb_to_ycbcr,
+    rgb_to_ycbcr_in_place, to_xyb, to_xyb_with_cms,
+};
 use jxl::jxl::image::{Image3F, ImageF};
+use jxl::jxl::image_bundle::ImageBundle;
+use jxl::jxl::image_metadata::{ExtraChannel, ExtraChannelInfo, ImageMetadata};
 use jxl::jxl::image_ops::{fill_image3, zero_fill_image, zero_fill_image3};
 
 const CANARY: f32 = -123.25;
@@ -70,6 +79,27 @@ fn print_image(out: &mut String, image: &Image3F) {
 }
 fn image(xsize: usize, ysize: usize) -> Image3F {
     Image3F::create(xsize, ysize).unwrap()
+}
+
+fn read_color_encoding(args: &mut std::str::SplitWhitespace<'_>) -> ColorEncoding {
+    let kind = args.next().unwrap();
+    let mut c = ColorEncoding::default();
+    match kind {
+        "enum" => {
+            let external = super::cms::color_encoding(args);
+            c.from_external(&external).unwrap();
+            c.create_icc().unwrap();
+        }
+        "icc" => {
+            let hex = args.next().unwrap();
+            let mut bytes = unhex(hex);
+            let cms = get_default_cms();
+            // SAFETY: Default CMS interface is valid.
+            unsafe { c.set_icc(&mut bytes, Some(cms)) }.unwrap();
+        }
+        other => panic!("unknown color encoding kind {other}"),
+    }
+    c
 }
 
 // The enc_gaborish_test.cc GaborishKernel helper. Its only arguments are
@@ -318,6 +348,208 @@ pub(super) fn observe(kind: &str, args: &mut std::str::SplitWhitespace<'_>) -> S
             print_image(&mut out, &img);
             if linear_mode != 0 {
                 print_image(&mut out, &linear);
+            }
+        }
+        "etx-xyb-cms" => {
+            let c_current = read_color_encoding(args);
+            let intensity = float(args);
+            let black_mode: usize = number(args);
+            let linear_mode: usize = number(args);
+            let xsize: usize = number(args);
+            let ysize: usize = number(args);
+            let mut img = image(xsize, ysize);
+            for c in 0..3 {
+                read_plane(args, img.plane_mut(c));
+            }
+            let mut black = ImageF::default();
+            if black_mode == 1 {
+                black = ImageF::create(xsize, ysize).unwrap();
+                read_plane(args, &mut black);
+            } else if black_mode == 2 {
+                black = ImageF::create(xsize + 1, ysize).unwrap();
+                zero_fill_image(&mut black);
+            }
+            let mut linear = Image3F::default();
+            if linear_mode != 0 {
+                linear = image(xsize, ysize + usize::from(linear_mode == 2));
+                for c in 0..3 {
+                    canary(linear.plane_mut(c), 3 + c as u32);
+                }
+            }
+            let cms = get_default_cms();
+            // SAFETY: Default CMS interface is valid and stateless across rows.
+            let status = unsafe {
+                to_xyb_with_cms(
+                    &c_current,
+                    intensity,
+                    (black_mode != 0).then_some(&black),
+                    None,
+                    &mut img,
+                    cms,
+                    (linear_mode != 0).then_some(&mut linear),
+                )
+            };
+            write!(out, "XC {}", status_code(&status)).unwrap();
+            print_image(&mut out, &img);
+            if linear_mode != 0 {
+                print_image(&mut out, &linear);
+            }
+        }
+        "etx-ycbcr" => {
+            let in_place: usize = number(args);
+            let xsize: usize = number(args);
+            let ysize: usize = number(args);
+            let mut img = image(xsize, ysize);
+            for c in 0..3 {
+                read_plane(args, img.plane_mut(c));
+            }
+            if in_place != 0 {
+                let status = rgb_to_ycbcr_in_place(&mut img, None);
+                write!(out, "Y {}", status_code(&status)).unwrap();
+                print_image(&mut out, &img);
+            } else {
+                let mut p0 = ImageF::create(xsize, ysize).unwrap();
+                let mut p1 = ImageF::create(xsize, ysize).unwrap();
+                let mut p2 = ImageF::create(xsize, ysize).unwrap();
+                canary(&mut p0, 1);
+                canary(&mut p1, 2);
+                canary(&mut p2, 3);
+                let status = rgb_to_ycbcr(
+                    img.plane(0),
+                    img.plane(1),
+                    img.plane(2),
+                    &mut p0,
+                    &mut p1,
+                    &mut p2,
+                    None,
+                );
+                write!(out, "Y {}", status_code(&status)).unwrap();
+                print_plane(&mut out, &p0);
+                print_plane(&mut out, &p1);
+                print_plane(&mut out, &p2);
+            }
+        }
+        "etx-bundle-xform" => {
+            let mode: usize = number(args);
+            let c_src = read_color_encoding(args);
+            let c_dst = read_color_encoding(args);
+            let intensity = float(args);
+            let has_black: usize = number(args);
+            let xsize: usize = number(args);
+            let ysize: usize = number(args);
+            let r = rect(args);
+            let mut color = image(xsize, ysize);
+            for c in 0..3 {
+                read_plane(args, color.plane_mut(c));
+            }
+            let mut black = ImageF::default();
+            if has_black != 0 {
+                black = ImageF::create(xsize, ysize).unwrap();
+                read_plane(args, &mut black);
+            }
+            let cms = get_default_cms();
+            match mode {
+                0 => {
+                    let mut dst = image(r.xsize(), r.ysize());
+                    for c in 0..3 {
+                        canary(dst.plane_mut(c), 1 + c as u32);
+                    }
+                    // SAFETY: Default CMS interface is valid.
+                    let status = unsafe {
+                        apply_color_transform(
+                            &c_src,
+                            intensity,
+                            &color,
+                            (has_black != 0).then_some(&black),
+                            r,
+                            &c_dst,
+                            cms,
+                            None,
+                            &mut dst,
+                        )
+                    };
+                    write!(out, "B0 {}", status_code(&status)).unwrap();
+                    print_image(&mut out, &dst);
+                }
+                1 => {
+                    // SAFETY: Default CMS interface is valid.
+                    let status = unsafe {
+                        apply_color_transform_in_place(
+                            &c_src,
+                            intensity,
+                            &mut color,
+                            (has_black != 0).then_some(&black),
+                            r,
+                            &c_dst,
+                            cms,
+                            None,
+                        )
+                    };
+                    write!(out, "B1 {}", status_code(&status)).unwrap();
+                    print_image(&mut out, &color);
+                }
+                2..=4 => {
+                    let mut metadata = ImageMetadata::default();
+                    metadata.set_intensity_target(intensity);
+                    metadata.color_encoding = c_src.clone();
+                    if has_black != 0 {
+                        let eci = ExtraChannelInfo {
+                            channel_type: ExtraChannel::BLACK,
+                            ..Default::default()
+                        };
+                        metadata.extra_channel_info.push(eci);
+                    }
+                    let mut ib = ImageBundle::new(Some(&metadata));
+                    let mut color_opt = Some(color);
+                    ib.set_from_image(&mut color_opt, &c_src).unwrap();
+                    if has_black != 0 {
+                        ib.set_extra_channels(vec![black]).unwrap();
+                    }
+                    match mode {
+                        2 => {
+                            // SAFETY: Default CMS interface is valid.
+                            let status = unsafe { ib.transform_to(&c_dst, cms, None) };
+                            write!(
+                                out,
+                                "B2 {} {}",
+                                status_code(&status),
+                                u8::from(ib.c_current().same_color_encoding(&c_dst))
+                            )
+                            .unwrap();
+                            print_image(&mut out, ib.color());
+                        }
+                        3 => {
+                            let mut dst = image(r.xsize(), r.ysize());
+                            for c in 0..3 {
+                                canary(dst.plane_mut(c), 1 + c as u32);
+                            }
+                            // SAFETY: Default CMS interface is valid.
+                            let status = unsafe { ib.copy_to(r, &c_dst, cms, &mut dst, None) };
+                            write!(out, "B3 {}", status_code(&status)).unwrap();
+                            print_image(&mut out, &dst);
+                        }
+                        4 => {
+                            let mut store = ImageBundle::new(Some(&metadata));
+                            // SAFETY: Default CMS interface is valid.
+                            let res =
+                                unsafe { transform_if_needed(&ib, &c_dst, cms, None, &mut store) };
+                            match res {
+                                Ok(out_ib) => {
+                                    let is_store = u8::from(!std::ptr::eq(out_ib, &ib));
+                                    let same =
+                                        u8::from(out_ib.c_current().same_color_encoding(&c_dst));
+                                    write!(out, "B4 0 {is_store} {same}").unwrap();
+                                    print_image(&mut out, out_ib.color());
+                                }
+                                Err(code) => {
+                                    write!(out, "B4 {} 0 0", status_code(&Err(code))).unwrap();
+                                }
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                _ => panic!("unknown bundle xform mode {mode}"),
             }
         }
         _ => panic!("unknown encoder transform request {kind}"),
@@ -956,6 +1188,222 @@ fn encoder_to_xyb_matches_srgb_and_linear_branches_linear_output_and_checks() {
             push_words(&mut s, &plane_values(2, 0, c as u64));
         }
         cases.push(s);
+    }
+    compare(cases);
+}
+
+#[test]
+fn encoder_xyb_cms_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let p3 = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::P3;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let pq = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::PQ;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let hlg = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::HLG;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let gamma22 = {
+        let mut c = super::cms::srgb();
+        c.transfer_function = TransferFunction::GAMMA;
+        c.gamma = 1.0 / 2.2;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let gray_gamma = {
+        let mut c = super::cms::srgb();
+        c.color_space = ColorSpace::GRAY;
+        c.transfer_function = TransferFunction::GAMMA;
+        c.gamma = 1.0 / 2.2;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let icc_spec = |rel: &str| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(rel);
+        format!("icc {}", hex(&std::fs::read(path).unwrap()))
+    };
+    let cmyk = icc_spec("encoder-color/CGATS001Compat-v2-micro.icc");
+    let p3_icc = icc_spec("encoder-color/DisplayP3-v4.icc");
+    let rec2020_icc = icc_spec("encoder-color/Rec2020-v4.icc");
+    let sgrey_icc = icc_spec("encoder-color/sGrey-v4.icc");
+    let d2700_icc = icc_spec("encoder-color/sRGB-D2700.icc");
+
+    let mut cases = Vec::new();
+    let specs: [(&str, u32, usize); 9] = [
+        (&p3, 255.0f32.to_bits(), 0),
+        (&pq, 10000.0f32.to_bits(), 0),
+        (&hlg, 1000.0f32.to_bits(), 0),
+        (&gamma22, 255.0f32.to_bits(), 0),
+        (&gray_gamma, 255.0f32.to_bits(), 0),
+        (&p3_icc, 255.0f32.to_bits(), 0),
+        (&rec2020_icc, 255.0f32.to_bits(), 0),
+        (&sgrey_icc, 255.0f32.to_bits(), 0),
+        (&d2700_icc, 255.0f32.to_bits(), 0),
+    ];
+    for (idx, &(spec, intensity, black_mode)) in specs.iter().enumerate() {
+        for &(x, y) in &[(1usize, 1usize), (7, 3), (17, 5)] {
+            for linear_mode in [0usize, 1] {
+                let mut s =
+                    format!("etx-xyb-cms {spec} {intensity} {black_mode} {linear_mode} {x} {y}");
+                for c in 0..3 {
+                    push_words(
+                        &mut s,
+                        &plane_values(x * y, 1, (idx * 17 + x * 3 + c) as u64),
+                    );
+                }
+                cases.push(s);
+            }
+        }
+    }
+    // CMYK ICC with a real black plane, both with and without linear output,
+    // plus missing-black and size-mismatch error paths.
+    for &(x, y) in &[(1usize, 1usize), (9, 4), (17, 3)] {
+        for linear_mode in [0usize, 1] {
+            let mut s = format!(
+                "etx-xyb-cms {cmyk} {} 1 {linear_mode} {x} {y}",
+                255.0f32.to_bits()
+            );
+            for c in 0..4 {
+                push_words(&mut s, &plane_values(x * y, 1, (101 + x * 5 + c) as u64));
+            }
+            cases.push(s);
+        }
+    }
+    for (black_mode, linear_mode) in [(0usize, 0usize), (2, 0), (1, 2)] {
+        let mut s = format!(
+            "etx-xyb-cms {cmyk} {} {black_mode} {linear_mode} 4 2",
+            255.0f32.to_bits()
+        );
+        let planes = if black_mode == 1 { 4 } else { 3 };
+        for c in 0..planes {
+            push_words(&mut s, &plane_values(8, 1, (200 + c) as u64));
+        }
+        cases.push(s);
+    }
+    compare(cases);
+}
+
+#[test]
+fn encoder_rgb_to_ycbcr_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let mut cases = Vec::new();
+    for in_place in [0usize, 1] {
+        for &(x, y) in &[(1usize, 1usize), (7, 3), (8, 2), (17, 5), (33, 2)] {
+            for kind in [0usize, 1] {
+                let mut s = format!("etx-ycbcr {in_place} {x} {y}");
+                for c in 0..3 {
+                    push_words(
+                        &mut s,
+                        &plane_values(x * y, kind, (in_place * 31 + x + c) as u64),
+                    );
+                }
+                cases.push(s);
+            }
+        }
+    }
+    compare(cases);
+}
+
+#[test]
+fn encoder_image_bundle_color_transforms_match_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let srgb = format!("enum {}", super::cms::external_args(&super::cms::srgb()));
+    let lin_srgb = format!(
+        "enum {}",
+        xyb_encoding(
+            ColorSpace::RGB,
+            TransferFunction::LINEAR,
+            RenderingIntent::RELATIVE
+        )
+    );
+    let gray_srgb = format!(
+        "enum {}",
+        xyb_encoding(
+            ColorSpace::GRAY,
+            TransferFunction::SRGB,
+            RenderingIntent::RELATIVE
+        )
+    );
+    let lin_gray = format!(
+        "enum {}",
+        xyb_encoding(
+            ColorSpace::GRAY,
+            TransferFunction::LINEAR,
+            RenderingIntent::RELATIVE
+        )
+    );
+    let p3 = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::P3;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let pq = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::PQ;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let hlg = {
+        let mut c = super::cms::srgb();
+        c.primaries = Primaries::BT2100;
+        c.transfer_function = TransferFunction::HLG;
+        format!("enum {}", super::cms::external_args(&c))
+    };
+    let cmyk = {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/encoder-color/CGATS001Compat-v2-micro.icc");
+        format!("icc {}", hex(&std::fs::read(path).unwrap()))
+    };
+    let p3_icc = {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/encoder-color/DisplayP3-v4.icc");
+        format!("icc {}", hex(&std::fs::read(path).unwrap()))
+    };
+
+    let pairs: [(&str, &str, f32, usize); 8] = [
+        (&p3, &lin_srgb, 255.0, 0),
+        (&pq, &lin_srgb, 10000.0, 0),
+        (&hlg, &lin_srgb, 1000.0, 0),
+        (&srgb, &gray_srgb, 255.0, 0),
+        (&gray_srgb, &lin_gray, 255.0, 0),
+        (&p3_icc, &srgb, 255.0, 0),
+        (&srgb, &srgb, 255.0, 0),
+        (&cmyk, &lin_srgb, 255.0, 1),
+    ];
+    let mut cases = Vec::new();
+    for (idx, &(src, dst, intensity, has_black)) in pairs.iter().enumerate() {
+        let (x, y) = (13usize, 9usize);
+        for mode in 0..=4usize {
+            let (rx0, ry0, rxs, rys) = if mode == 0 || mode == 3 {
+                (2, 1, 9, 6)
+            } else {
+                (0, 0, x, y)
+            };
+            let mut s = format!(
+                "etx-bundle-xform {mode} {src} {dst} {} {has_black} {x} {y} {rx0} {ry0} {rxs} {rys}",
+                intensity.to_bits()
+            );
+            let planes = if has_black != 0 { 4 } else { 3 };
+            for c in 0..planes {
+                push_words(
+                    &mut s,
+                    &plane_values(x * y, 1, (idx * 23 + mode * 5 + c) as u64),
+                );
+            }
+            cases.push(s);
+        }
     }
     compare(cases);
 }

@@ -102,6 +102,7 @@ use super::enc_fast_lossless::{
 use super::enc_fields::write_codestream_headers;
 use super::enc_frame::FrameInfo;
 use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, encode_frame};
+use super::enc_icc_codec::write_icc;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::encode_internal::JxlEncoderFrameIndexBoxEntry;
 // encoder container
@@ -261,9 +262,8 @@ impl JxlEncoderFrameSettingId {
 /// The source checkpoints at which the encoder returns an admission result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JxlEncoderAdmission {
-    /// ProcessOneEnqueuedInput at an untranslated branch: an ICC profile
-    /// (WriteICC, step 6) or a box queued with `compress_box` (BrotliCompress
-    /// into a brob box, step 11).
+    /// ProcessOneEnqueuedInput at an untranslated branch: currently a box
+    /// queued with `compress_box` (BrotliCompress into a brob box, step 11).
     EnqueuedInput,
     /// EncodeFrame when CanDoStreamingEncoding selects the streaming encode.
     StreamingFrame,
@@ -2650,11 +2650,16 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
             return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
         }
         // Only send ICC (at least several hundred bytes) if fields aren't enough.
-        if enc.metadata.m.color_encoding.want_icc() {
-            // WriteICC (enc_icc_codec.cc) is step 6.
-            return Err(EnqueuedInputFailure::Admission(
-                JxlEncoderAdmission::EnqueuedInput,
-            ));
+        if enc.metadata.m.color_encoding.want_icc()
+            && write_icc(
+                enc.metadata.m.color_encoding.icc(),
+                &mut writer,
+                LayerType::Header,
+                None,
+            )
+            .is_err()
+        {
+            return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
         }
         writer.with_max_bits(
             8,
@@ -2931,16 +2936,21 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         frame_cparams.output_mode = output_mode;
         let default_memory_manager = uses_default_memory_manager(enc);
         let mut jxlp_ctr = enc.jxlp_counter as u32;
-        match encode_frame(
-            &frame_cparams,
-            &frame_info,
-            &enc.metadata,
-            &input_frame.frame_data,
-            enc.thread_pool.as_deref(),
-            &mut enc.output_processor,
-            default_memory_manager,
-            Some(&mut jxlp_ctr),
-        ) {
+        // SAFETY: `enc.cms` is the default CMS or a caller CMS admitted under
+        // `jxl_encoder_set_cms`'s contract.
+        match unsafe {
+            encode_frame(
+                &frame_cparams,
+                &frame_info,
+                &enc.metadata,
+                &input_frame.frame_data,
+                &enc.cms,
+                enc.thread_pool.as_deref(),
+                &mut enc.output_processor,
+                default_memory_manager,
+                Some(&mut jxlp_ctr),
+            )
+        } {
             Ok(()) => {}
             Err(EncodeFrameError::Admission(checkpoint)) => {
                 return Err(EnqueuedInputFailure::Admission(match checkpoint {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "lib/jxl/icc_codec.cc"
+#include "lib/jxl/enc_aux_out.h"
 #include "lib/jxl/enc_icc_codec.h"
 // Public source symbol intentionally omitted from the production header.
 namespace jxl { Status PredictICC(const uint8_t*, size_t, PaddedBytes*); }
@@ -74,6 +75,20 @@ bool IccCodecCommand(const std::string& command, std::istringstream& in,
     auto s=command=="ic-encode" ? jxl::PredictICC(data.data(),data.size(),&result)
                                 : jxl::UnpredictICC(data.data(),data.size(),&result);
     std::cout << int(s.code()) << ' ' << Hex(jxl::Bytes(result)); return true;
+  }
+  if (command == "ic-write") {
+    std::string hex; in >> hex; auto data=Unhex(hex); jxl::BitWriter writer(mm);
+    auto s=jxl::WriteICC(jxl::Span<const uint8_t>(data),&writer,jxl::LayerType::Header,nullptr);
+    size_t bits = writer.BitsWritten();
+    if (s) {
+      auto pad = writer.WithMaxBits(8, jxl::LayerType::Header, nullptr, [&] {
+        writer.ZeroPadToByte();
+        return true;
+      });
+      if (!pad) throw std::runtime_error("ICC pad allocation");
+    }
+    std::cout << int(s.code()) << ' ' << bits << ' ' << Hex(writer.GetSpan());
+    return true;
   }
   throw std::runtime_error("unknown ICC command");
 }
