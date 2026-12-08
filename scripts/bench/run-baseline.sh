@@ -3,7 +3,7 @@
 # sequential throughput of the current Ferrisma CLI on one machine.
 # Usage: scripts/bench/run-baseline.sh CORPUS_DIR OUT_DIR [RUNS]
 #
-# CORPUS_DIR/single/*.{jpg,jpeg,avif,jxl}: each image is resized to a width
+# CORPUS_DIR/single/*.{jpg,jpeg,webp,avif,jxl}: each image is resized to a width
 # of BENCH_WIDTH (default 1600) with its aspect ratio preserved, RUNS times
 # under hyperfine, then once more under /usr/bin/time for peak RSS and the
 # CLI's stage report. CORPUS_DIR/small/*: processed one after another to a
@@ -54,9 +54,9 @@ case "$profile" in
   *) echo "BENCH_PROFILE must be strict, assume-srgb or rendered-icc" >&2; exit 2 ;;
 esac
 case "$filter" in
-  lanczos) filter_args=() ;;
-  area) filter_args=(--area) ;;
-  *) echo "BENCH_FILTER must be lanczos or area" >&2; exit 2 ;;
+  lanczos | lanczos3) filter_args=() ;;
+  area) filter_args=(--filter=area) ;;
+  *) echo "BENCH_FILTER must be lanczos, lanczos3 or area" >&2; exit 2 ;;
 esac
 case "$precision" in
   f32) precision_args=() ;;
@@ -116,10 +116,8 @@ command -v vipsthumbnail >/dev/null && vips_available=1
     echo "avif decoder: $avif_decoder port (--avif-decoder=$avif_decoder)"
   fi
   echo "jpeg xl decoder: libjxl-rs (workspace; the only one since 2026-11-15)"
-  for crate in moxcms; do
-    version=$(grep -A1 "^name = \"$crate\"$" "$repo/Cargo.lock" | awk -F'"' '/version/{print $2}' || true)
-    echo "crate: $crate ${version:-not in Cargo.lock}"
-  done
+  version=$(grep -A1 '^name = "moxcms"$' "$repo/Cargo.lock" | awk -F'"' '/version/{print $2}' || true)
+  echo "crate: moxcms ${version:-not in Cargo.lock}"
   command -v magick >/dev/null && magick --version | head -1
   if [[ $sharp_available == 1 ]]; then
     echo "sharp: $(NODE_PATH="$BENCH_SHARP_NODE_MODULES" node -p 'require("sharp/package.json").version') on node $(node --version)"
@@ -184,7 +182,7 @@ results=$out/results.csv
 echo "backend,image,input_bytes,input_width,input_height,output_width,output_height,runs,mean_s,stddev_s,min_s,max_s,mean_cpu_s,peak_rss_kib,output_bytes,open_us,decode_us,transform_us,encode_us,total_us,comparable_quality" > "$results"
 
 shopt -s nullglob
-for image in "$corpus"/single/*.jpg "$corpus"/single/*.jpeg "$corpus"/single/*.avif "$corpus"/single/*.jxl; do
+for image in "$corpus"/single/*.jpg "$corpus"/single/*.jpeg "$corpus"/single/*.webp "$corpus"/single/*.avif "$corpus"/single/*.jxl; do
   name=$(basename "$image")
   read -r in_w in_h <<< "$(dimensions "$image")"
   if [[ -z "${in_w:-}" || -z "${in_h:-}" ]]; then
