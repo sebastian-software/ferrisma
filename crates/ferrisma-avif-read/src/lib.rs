@@ -89,11 +89,155 @@ pub struct ContainerInfo {
     pub findings: ContainerFindings,
 }
 
+/// Native planar YUV subsampling layout of an AVIF image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YuvFormat {
+    Yuv444,
+    Yuv422,
+    Yuv420,
+    Yuv400,
+}
+
+impl YuvFormat {
+    fn from_raw(raw: read::avifPixelFormat) -> Result<Self, ReadError> {
+        match raw {
+            read::AVIF_PIXEL_FORMAT_YUV444 => Ok(Self::Yuv444),
+            read::AVIF_PIXEL_FORMAT_YUV422 => Ok(Self::Yuv422),
+            read::AVIF_PIXEL_FORMAT_YUV420 => Ok(Self::Yuv420),
+            read::AVIF_PIXEL_FORMAT_YUV400 => Ok(Self::Yuv400),
+            _ => Err(ReadError::Unsupported),
+        }
+    }
+
+    /// Chroma plane dimensions `(width, height)` for luma dimensions `(w, h)`,
+    /// or `None` for monochrome (`Yuv400`).
+    #[must_use]
+    pub const fn chroma_dimensions(self, width: u32, height: u32) -> Option<(u32, u32)> {
+        match self {
+            Self::Yuv444 => Some((width, height)),
+            Self::Yuv422 => Some((width.div_ceil(2), height)),
+            Self::Yuv420 => Some((width.div_ceil(2), height.div_ceil(2))),
+            Self::Yuv400 => None,
+        }
+    }
+}
+
+/// Sample range of a native YUV AVIF image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YuvRange {
+    Limited,
+    Full,
+}
+
+impl YuvRange {
+    fn from_raw(raw: read::avifRange) -> Self {
+        if raw == read::AVIF_RANGE_FULL {
+            Self::Full
+        } else {
+            Self::Limited
+        }
+    }
+}
+
+/// AV1 / H.273 chroma sample siting relative to luma samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChromaSamplePosition {
+    /// Unspecified / centered between subsampled luma samples.
+    Unknown,
+    /// Vertically centered, horizontally co-sited with the left luma sample.
+    Vertical,
+    /// Co-sited with the top-left luma sample.
+    Colocated,
+    /// Reserved value in AV1; unsupported for chroma-aware processing.
+    Reserved,
+}
+
+impl ChromaSamplePosition {
+    fn from_raw(raw: read::avifChromaSamplePosition) -> Self {
+        match raw {
+            read::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => Self::Vertical,
+            read::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
+            read::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Borrowed byte-strided plane of a decoded AVIF `avifImage`.
+///
+/// For 8-bit images each sample is 1 byte (`u8`). For 10-bit and 12-bit images
+/// each sample is 2 bytes (`u16` in host byte order). Trailing stride padding
+/// after the active samples of the last row is excluded so the slice never
+/// reads past the decoded buffer.
+#[derive(Clone, Copy, Debug)]
+pub struct YuvPlane<'a> {
+    pub bytes: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub row_bytes: usize,
+    pub sample_bytes: usize,
+}
+
+impl<'a> YuvPlane<'a> {
+    /// Active sample bytes for row `y` (excluding stride padding).
+    #[must_use]
+    pub fn row(&self, y: u32) -> Option<&'a [u8]> {
+        if y >= self.height {
+            return None;
+        }
+        let start = usize::try_from(y).ok()?.checked_mul(self.row_bytes)?;
+        let active = usize::try_from(self.width)
+            .ok()?
+            .checked_mul(self.sample_bytes)?;
+        let end = start.checked_add(active)?;
+        self.bytes.get(start..end)
+    }
+
+    /// Active sample bytes for row `y`, starting at column `x` for `width`
+    /// samples (excluding stride padding).
+    #[must_use]
+    pub fn row_slice(&self, y: u32, x: u32, width: u32) -> Option<&'a [u8]> {
+        if y >= self.height || x.checked_add(width).is_none_or(|end| end > self.width) {
+            return None;
+        }
+        let row_start = usize::try_from(y).ok()?.checked_mul(self.row_bytes)?;
+        let col_offset = usize::try_from(x).ok()?.checked_mul(self.sample_bytes)?;
+        let span = usize::try_from(width)
+            .ok()?
+            .checked_mul(self.sample_bytes)?;
+        let start = row_start.checked_add(col_offset)?;
+        let end = start.checked_add(span)?;
+        self.bytes.get(start..end)
+    }
+}
+
+/// Borrowed view over decoded native YUV(A) planes owned by [`Decoder`],
+/// avoiding `avifImageYUVToRGB` and any full-frame RGB copy.
+#[derive(Clone, Copy, Debug)]
+pub struct YuvFrame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u8,
+    pub yuv_format: YuvFormat,
+    pub yuv_range: YuvRange,
+    pub chroma_sample_position: ChromaSamplePosition,
+    pub color_primaries: u16,
+    pub transfer_characteristics: u16,
+    pub matrix_coefficients: u16,
+    pub alpha_premultiplied: bool,
+    pub y: YuvPlane<'a>,
+    pub u: Option<YuvPlane<'a>>,
+    pub v: Option<YuvPlane<'a>>,
+    pub alpha: Option<YuvPlane<'a>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    pub yuv_format: YuvFormat,
+    pub chroma_sample_position: ChromaSamplePosition,
     pub alpha: bool,
     pub alpha_premultiplied: bool,
     pub primaries: u16,
@@ -112,6 +256,8 @@ pub struct SequenceInfo {
     pub max_width: u32,
     pub max_height: u32,
     pub depth: u8,
+    pub yuv_format: YuvFormat,
+    pub chroma_sample_position: ChromaSamplePosition,
     pub monochrome: bool,
     pub primaries: u8,
     pub transfer: u8,
@@ -430,6 +576,8 @@ impl<'a> Decoder<'a> {
             width,
             height,
             depth,
+            image_yuv_format,
+            image_chroma_pos,
             alpha,
             alpha_premultiplied,
             primaries,
@@ -465,6 +613,8 @@ impl<'a> Decoder<'a> {
                 image.width,
                 image.height,
                 image.depth,
+                image.yuvFormat,
+                image.yuvChromaSamplePosition,
                 decoder.alphaPresent != 0,
                 image.alphaPremultiplied != 0,
                 image.colorPrimaries,
@@ -487,11 +637,14 @@ impl<'a> Decoder<'a> {
             })?;
         let mut sequence = None;
         for header in headers {
+            let yuv_format = YuvFormat::from_raw(header.yuvFormat)?;
             let current = SequenceInfo {
                 max_width: header.maxWidth,
                 max_height: header.maxHeight,
                 depth: u8::try_from(header.bitDepth).map_err(|_| ReadError::Unsupported)?,
-                monochrome: header.yuvFormat == read::AVIF_PIXEL_FORMAT_YUV400,
+                yuv_format,
+                chroma_sample_position: ChromaSamplePosition::from_raw(header.chromaSamplePosition),
+                monochrome: yuv_format == YuvFormat::Yuv400,
                 primaries: u8::try_from(header.colorPrimaries)
                     .map_err(|_| ReadError::Unsupported)?,
                 transfer: u8::try_from(header.transferCharacteristics)
@@ -519,11 +672,23 @@ impl<'a> Decoder<'a> {
                 limit: max_pixels,
             });
         }
+        let yuv_format = if image_yuv_format == read::AVIF_PIXEL_FORMAT_NONE {
+            sequence.yuv_format
+        } else {
+            YuvFormat::from_raw(image_yuv_format)?
+        };
+        let chroma_sample_position = if image_yuv_format == read::AVIF_PIXEL_FORMAT_NONE {
+            sequence.chroma_sample_position
+        } else {
+            ChromaSamplePosition::from_raw(image_chroma_pos)
+        };
         let icc = Self::extract_icc(bytes, meta.and_then(|m| m.icc_range))?;
         let info = ImageInfo {
             width,
             height,
             depth,
+            yuv_format,
+            chroma_sample_position,
             alpha,
             alpha_premultiplied,
             primaries,
@@ -711,6 +876,134 @@ impl<'a> Decoder<'a> {
             samples,
         )
     }
+
+    /// Decode the primary still image and borrow its native YUV (and optional
+    /// alpha) planes directly from libavif's `avifImage`, without running
+    /// `avifImageYUVToRGB` or allocating an RGB frame.
+    ///
+    /// The returned [`YuvFrame`] borrows `&mut self`, preventing re-decoding
+    /// or mutating the decoder while the borrowed planes remain in use.
+    pub fn decode_yuv(&mut self) -> Result<YuvFrame<'_>, ReadError> {
+        let image_ptr = self.next_image()?;
+        // SAFETY: `next_image` returned a non-null `avifImage` owned by `self`
+        // whose decoded planes remain valid and immutable for the lifetime of
+        // the `&mut self` borrow.
+        unsafe {
+            let image = &*image_ptr;
+            if image.width == 0 || image.height == 0 {
+                return Err(ReadError::InvalidInput);
+            }
+            let depth = u8::try_from(image.depth).map_err(|_| ReadError::Unsupported)?;
+            if !matches!(depth, 8 | 10 | 12) {
+                return Err(ReadError::Unsupported);
+            }
+            let sample_bytes = if depth > 8 { 2 } else { 1 };
+            let yuv_format = YuvFormat::from_raw(image.yuvFormat)?;
+            let yuv_range = YuvRange::from_raw(image.yuvRange);
+            let chroma_sample_position =
+                ChromaSamplePosition::from_raw(image.yuvChromaSamplePosition);
+            let y = build_yuv_plane(
+                image.yuvPlanes[0],
+                image.yuvRowBytes[0],
+                image.width,
+                image.height,
+                sample_bytes,
+            )?;
+            let (u, v) =
+                if let Some((cw, ch)) = yuv_format.chroma_dimensions(image.width, image.height) {
+                    let u = build_yuv_plane(
+                        image.yuvPlanes[1],
+                        image.yuvRowBytes[1],
+                        cw,
+                        ch,
+                        sample_bytes,
+                    )?;
+                    let v = build_yuv_plane(
+                        image.yuvPlanes[2],
+                        image.yuvRowBytes[2],
+                        cw,
+                        ch,
+                        sample_bytes,
+                    )?;
+                    (Some(u), Some(v))
+                } else {
+                    (None, None)
+                };
+            let alpha = if !image.alphaPlane.is_null() {
+                Some(build_yuv_plane(
+                    image.alphaPlane,
+                    image.alphaRowBytes,
+                    image.width,
+                    image.height,
+                    sample_bytes,
+                )?)
+            } else {
+                None
+            };
+            Ok(YuvFrame {
+                width: image.width,
+                height: image.height,
+                depth,
+                yuv_format,
+                yuv_range,
+                chroma_sample_position,
+                color_primaries: image.colorPrimaries,
+                transfer_characteristics: image.transferCharacteristics,
+                matrix_coefficients: image.matrixCoefficients,
+                alpha_premultiplied: image.alphaPremultiplied != 0,
+                y,
+                u,
+                v,
+                alpha,
+            })
+        }
+    }
+}
+
+/// Build a safe borrowed plane view from a decoded `avifImage` plane pointer.
+///
+/// # Safety
+/// `ptr` (when non-null) must point to at least `(height - 1) * row_bytes +
+/// width * sample_bytes` initialized bytes that remain valid and immutable for
+/// `'a`.
+unsafe fn build_yuv_plane<'a>(
+    ptr: *mut u8,
+    row_bytes: u32,
+    width: u32,
+    height: u32,
+    sample_bytes: usize,
+) -> Result<YuvPlane<'a>, ReadError> {
+    if ptr.is_null() || width == 0 || height == 0 {
+        return Err(ReadError::InvalidInput);
+    }
+    let row_bytes = usize::try_from(row_bytes).map_err(|_| ReadError::OutputSize)?;
+    let active_row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(sample_bytes))
+        .ok_or(ReadError::OutputSize)?;
+    if row_bytes < active_row_bytes {
+        return Err(ReadError::InvalidInput);
+    }
+    let last_row_offset = usize::try_from(height - 1)
+        .ok()
+        .and_then(|rows| rows.checked_mul(row_bytes))
+        .ok_or(ReadError::OutputSize)?;
+    let span = last_row_offset
+        .checked_add(active_row_bytes)
+        .ok_or(ReadError::OutputSize)?;
+    if isize::try_from(span).is_err() {
+        return Err(ReadError::OutputSize);
+    }
+    // SAFETY: Caller guarantees `ptr` is valid for `span` initialized bytes
+    // over lifetime `'a`, and we checked `span <= isize::MAX`.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast_const(), span) };
+    Ok(YuvPlane {
+        bytes,
+        width,
+        height,
+        row_bytes,
+        sample_bytes,
+    })
 }
 
 #[cfg(test)]
@@ -975,5 +1268,76 @@ mod tests {
             Decoder::extract_icc(&[], Some((0, MAX_ICC_BYTES + 1))),
             Err(ReadError::ProfileTooLarge)
         );
+    }
+
+    #[test]
+    fn decode_yuv_borrows_native_planes_with_metadata_for_8_10_12_bit_and_alpha() {
+        use super::{ChromaSamplePosition, Codec, YuvFormat};
+
+        let ten_bit_alpha =
+            include_bytes!("../../../tests/fixtures/avif-deep/d10-420-alpha-q60.avif");
+        for codec in [Codec::Dav1d, Codec::Libaom] {
+            let (mut decoder, info) =
+                Decoder::parse_with(ten_bit_alpha, 100_000_000, codec).unwrap();
+            assert_eq!(info.depth, 10);
+            assert_eq!(info.yuv_format, YuvFormat::Yuv420);
+            assert!(info.alpha);
+            let frame = decoder.decode_yuv().unwrap();
+            assert_eq!(frame.width, info.width);
+            assert_eq!(frame.height, info.height);
+            assert_eq!(frame.depth, 10);
+            assert_eq!(frame.yuv_format, YuvFormat::Yuv420);
+            assert_eq!(frame.chroma_sample_position, ChromaSamplePosition::Unknown);
+            assert!(!frame.alpha_premultiplied);
+            assert_eq!(frame.y.sample_bytes, 2);
+            assert_eq!(frame.y.width, info.width);
+            assert_eq!(frame.y.height, info.height);
+            let u = frame.u.expect("4:2:0 must expose U plane");
+            let v = frame.v.expect("4:2:0 must expose V plane");
+            assert_eq!(
+                (u.width, u.height),
+                (info.width.div_ceil(2), info.height.div_ceil(2))
+            );
+            assert_eq!((v.width, v.height), (u.width, u.height));
+            let alpha = frame.alpha.expect("alpha fixture must expose alpha plane");
+            assert_eq!((alpha.width, alpha.height), (info.width, info.height));
+            assert!(frame.y.row(0).is_some());
+            assert!(frame.y.row(info.height).is_none());
+            assert!(u.row(0).is_some());
+            assert!(v.row(0).is_some());
+            assert!(alpha.row(0).is_some());
+        }
+
+        let grid_8bit = include_bytes!(
+            "../../../codecs/libavif-rs/upstream/libavif/tests/data/sofa_grid1x5_420.avif"
+        );
+        let (mut decoder, info) = Decoder::parse(grid_8bit, 100_000_000).unwrap();
+        let frame = decoder.decode_yuv().unwrap();
+        assert_eq!(frame.depth, 8);
+        assert_eq!(frame.yuv_format, YuvFormat::Yuv420);
+        assert_eq!(frame.y.sample_bytes, 1);
+        assert_eq!(frame.y.width, info.width);
+        assert_eq!(frame.y.height, info.height);
+        assert!(frame.u.is_some() && frame.v.is_some());
+        assert!(frame.alpha.is_none());
+
+        let twelve_bit = include_bytes!(
+            "../../../codecs/libavif-rs/upstream/libavif/android_jni/avifandroidjni/src/androidTest/assets/avif/fox.profile2.12bpc.yuv444.avif"
+        );
+        let (mut decoder, _) = Decoder::parse(twelve_bit, 100_000_000).unwrap();
+        let frame = decoder.decode_yuv().unwrap();
+        assert_eq!(frame.depth, 12);
+        assert_eq!(frame.yuv_format, YuvFormat::Yuv444);
+        assert_eq!(frame.y.sample_bytes, 2);
+        assert_eq!(frame.u.unwrap().width, frame.width);
+        assert_eq!(frame.u.unwrap().height, frame.height);
+
+        let mono = include_bytes!(
+            "../../../codecs/libavif-rs/upstream/libavif/android_jni/avifandroidjni/src/androidTest/assets/avif/fox.profile0.10bpc.yuv420.monochrome.avif"
+        );
+        let (mut decoder, _) = Decoder::parse(mono, 100_000_000).unwrap();
+        let frame = decoder.decode_yuv().unwrap();
+        assert_eq!(frame.yuv_format, YuvFormat::Yuv400);
+        assert!(frame.u.is_none() && frame.v.is_none());
     }
 }

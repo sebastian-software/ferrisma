@@ -16,7 +16,82 @@ use std::ffi::CStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chroma {
     Yuv444,
+    Yuv422,
     Yuv420,
+}
+
+impl Chroma {
+    const fn avif_pixel_format(self) -> u32 {
+        match self {
+            Self::Yuv444 => AVIF_PIXEL_FORMAT_YUV444,
+            Self::Yuv422 => AVIF_PIXEL_FORMAT_YUV422,
+            Self::Yuv420 => AVIF_PIXEL_FORMAT_YUV420,
+        }
+    }
+
+    /// Chroma plane dimensions `(width, height)` for luma dimensions `(w, h)`.
+    #[must_use]
+    pub const fn chroma_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Yuv444 => (width, height),
+            Self::Yuv422 => (width.div_ceil(2), height),
+            Self::Yuv420 => (width.div_ceil(2), height.div_ceil(2)),
+        }
+    }
+}
+
+/// Sample range for direct native YUV encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvRange {
+    Limited,
+    Full,
+}
+
+impl YuvRange {
+    const fn avif_range(self) -> u32 {
+        match self {
+            Self::Limited => AVIF_RANGE_LIMITED,
+            Self::Full => AVIF_RANGE_FULL,
+        }
+    }
+}
+
+/// AV1 / H.273 chroma sample position for direct native YUV encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromaSamplePosition {
+    Unknown,
+    Vertical,
+    Colocated,
+}
+
+impl ChromaSamplePosition {
+    const fn avif_position(self) -> u32 {
+        match self {
+            Self::Unknown => AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
+            Self::Vertical => AVIF_CHROMA_SAMPLE_POSITION_VERTICAL,
+            Self::Colocated => AVIF_CHROMA_SAMPLE_POSITION_COLOCATED,
+        }
+    }
+}
+
+/// Configuration for encoding native planar YUV(A) samples directly into AVIF
+/// without an RGB-to-YUV conversion buffer or `avifImageRGBToYUV` pass.
+#[derive(Clone, Copy, Debug)]
+pub struct YuvConfig {
+    pub width: u32,
+    pub height: u32,
+    pub has_alpha: bool,
+    pub quality: u8,
+    pub alpha_quality: u8,
+    pub speed: u8,
+    pub threads: usize,
+    pub chroma: Chroma,
+    pub depth: u8,
+    pub range: YuvRange,
+    pub chroma_sample_position: ChromaSamplePosition,
+    pub color_primaries: u16,
+    pub transfer_characteristics: u16,
+    pub matrix_coefficients: u16,
 }
 
 /// Configuration for one still image. `has_alpha` false ignores the row's
@@ -120,10 +195,15 @@ const AVIF_RESULT_OK: u32 = 0;
 const AVIF_RESULT_INVALID_ARGUMENT: u32 = 24;
 const AVIF_RESULT_OUT_OF_MEMORY: u32 = 26;
 const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
+const AVIF_PIXEL_FORMAT_YUV422: u32 = 2;
 const AVIF_PIXEL_FORMAT_YUV420: u32 = 3;
 const AVIF_RGB_FORMAT_RGB: u32 = 0;
 const AVIF_RGB_FORMAT_RGBA: u32 = 1;
+const AVIF_RANGE_LIMITED: u32 = 0;
 const AVIF_RANGE_FULL: u32 = 1;
+const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: u32 = 0;
+const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: u32 = 1;
+const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: u32 = 2;
 const AVIF_COLOR_PRIMARIES_BT709: u16 = 1;
 const AVIF_TRANSFER_CHARACTERISTICS_SRGB: u16 = 13;
 const AVIF_MATRIX_COEFFICIENTS_BT601: u16 = 6;
@@ -312,10 +392,7 @@ impl Frame {
 
     fn new_with_mode(request: Config, serial_conversion: bool) -> Result<Self, EncodeError> {
         required_frame_bytes_with_mode(&request, serial_conversion)?;
-        let format = match request.chroma {
-            Chroma::Yuv444 => AVIF_PIXEL_FORMAT_YUV444,
-            Chroma::Yuv420 => AVIF_PIXEL_FORMAT_YUV420,
-        };
+        let format = request.chroma.avif_pixel_format();
         let image = new_image(&request, format)?;
         allocate_planes(&image, request.has_alpha)?;
         let strip_rows = strip_rows(&request, serial_conversion);
@@ -571,25 +648,373 @@ fn strip_rows(request: &Config, serial_conversion: bool) -> u32 {
     }
 }
 
-/// The active RGB(A) strip plus libavif's YUV(A) planes, which are alive
-/// together while rows stream into the encoder.
-fn frame_bytes(request: &Config, serial_conversion: bool) -> Option<usize> {
-    let width = usize::try_from(request.width).ok()?;
-    let height = usize::try_from(request.height).ok()?;
+/// Tightly packed YUV(A) plane bytes without any RGB conversion strip.
+fn yuv_planes_bytes(
+    width: u32,
+    height: u32,
+    chroma: Chroma,
+    depth: u8,
+    has_alpha: bool,
+) -> Option<usize> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
     let pixels = width.checked_mul(height)?;
-    let sample: usize = if request.depth > 8 { 2 } else { 1 };
-    let chroma = match request.chroma {
+    let sample: usize = if depth > 8 { 2 } else { 1 };
+    let chroma_samples = match chroma {
         Chroma::Yuv444 => pixels.checked_mul(2)?,
+        Chroma::Yuv422 => width.div_ceil(2).checked_mul(height)?.checked_mul(2)?,
         Chroma::Yuv420 => width
             .div_ceil(2)
             .checked_mul(height.div_ceil(2))?
             .checked_mul(2)?,
     };
-    let alpha = if request.has_alpha { pixels } else { 0 };
-    let planes = pixels
-        .checked_add(chroma)?
+    let alpha = if has_alpha { pixels } else { 0 };
+    pixels
+        .checked_add(chroma_samples)?
         .checked_add(alpha)?
-        .checked_mul(sample)?;
+        .checked_mul(sample)
+}
+
+/// Validate a native YUV encode request and return the tightly packed YUV(A)
+/// plane sample bytes required by [`YuvFrame::new`]. Unlike
+/// [`required_frame_bytes`], no RGB(A) conversion strip is allocated.
+///
+/// # Errors
+/// Returns `InvalidOptions` for unsupported settings or size overflow.
+pub fn required_yuv_frame_bytes(request: &YuvConfig) -> Result<usize, EncodeError> {
+    let invalid = |message: &str| EncodeError::new(ErrorKind::InvalidOptions, message);
+    if !matches!(request.depth, 8 | 10 | 12) {
+        return Err(invalid("libavif-rs backend depth must be 8, 10 or 12"));
+    }
+    if request.quality > MAX_QUALITY {
+        return Err(invalid("libavif quality must be between 0 and 100"));
+    }
+    if request.alpha_quality > MAX_QUALITY {
+        return Err(invalid("libavif alpha quality must be between 0 and 100"));
+    }
+    if request.speed > MAX_SPEED {
+        return Err(invalid("libavif speed must be between 0 and 10"));
+    }
+    if request.width == 0 || request.height == 0 {
+        return Err(invalid("output dimensions must be nonzero"));
+    }
+    let bytes = yuv_planes_bytes(
+        request.width,
+        request.height,
+        request.chroma,
+        request.depth,
+        request.has_alpha,
+    )
+    .ok_or_else(|| invalid("output frame size overflows"))?;
+    if isize::try_from(bytes).is_err() {
+        return Err(invalid("output frame size overflows"));
+    }
+    Ok(bytes)
+}
+
+/// An owned `avifImage` populated directly with native YUV (and optional
+/// straight alpha) planes without an RGB conversion buffer or
+/// `avifImageRGBToYUV` call.
+pub struct YuvFrame {
+    request: YuvConfig,
+    image: Image,
+    y_next: u32,
+    u_next: u32,
+    v_next: u32,
+    a_next: u32,
+}
+
+impl YuvFrame {
+    /// Validate `request`, create an `avifImage` with the caller's exact CICP,
+    /// range, chroma subsampling, and chroma sample position, and allocate its
+    /// YUV(A) planes directly (no RGB strip).
+    ///
+    /// # Errors
+    /// Returns an error for invalid options or failed allocation.
+    pub fn new(request: YuvConfig) -> Result<Self, EncodeError> {
+        required_yuv_frame_bytes(&request)?;
+        let image = new_yuv_image(&request)?;
+        allocate_planes(&image, request.has_alpha)?;
+        Ok(Self {
+            request,
+            image,
+            y_next: 0,
+            u_next: 0,
+            v_next: 0,
+            a_next: 0,
+        })
+    }
+
+    /// Append luma (`Y`) row `y` in increasing order as native-endian sample
+    /// bytes (`width` bytes at 8-bit, `width * 2` bytes at 10/12-bit).
+    ///
+    /// # Errors
+    /// Returns an error for out-of-order rows, wrong slice length, or samples
+    /// exceeding `2^depth - 1`.
+    pub fn write_y_row_bytes(&mut self, y: u32, row: &[u8]) -> Result<(), EncodeError> {
+        self.write_plane_row_bytes(0, y, row)
+    }
+
+    /// Append `U` (`Cb`) row `y` in increasing order as native-endian sample bytes.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-order rows, wrong slice length, or samples
+    /// exceeding `2^depth - 1`.
+    pub fn write_u_row_bytes(&mut self, y: u32, row: &[u8]) -> Result<(), EncodeError> {
+        self.write_plane_row_bytes(1, y, row)
+    }
+
+    /// Append `V` (`Cr`) row `y` in increasing order as native-endian sample bytes.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-order rows, wrong slice length, or samples
+    /// exceeding `2^depth - 1`.
+    pub fn write_v_row_bytes(&mut self, y: u32, row: &[u8]) -> Result<(), EncodeError> {
+        self.write_plane_row_bytes(2, y, row)
+    }
+
+    /// Append straight-alpha row `y` in increasing order as native-endian
+    /// sample bytes.
+    ///
+    /// # Errors
+    /// Returns an error when `has_alpha` is false, for out-of-order rows, wrong
+    /// slice length, or samples exceeding `2^depth - 1`.
+    pub fn write_alpha_row_bytes(&mut self, y: u32, row: &[u8]) -> Result<(), EncodeError> {
+        if !self.request.has_alpha {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame was created without an alpha plane",
+            ));
+        }
+        self.write_plane_row_bytes(3, y, row)
+    }
+
+    /// Append luma (`Y`) row `y` of `u16` samples (`depth > 8`).
+    ///
+    /// # Errors
+    /// Returns an error for 8-bit frames, out-of-order rows, wrong length, or
+    /// samples exceeding `2^depth - 1`.
+    pub fn write_y_row_u16(&mut self, y: u32, row: &[u16]) -> Result<(), EncodeError> {
+        self.write_plane_row_u16(0, y, row)
+    }
+
+    /// Append `U` (`Cb`) row `y` of `u16` samples (`depth > 8`).
+    ///
+    /// # Errors
+    /// Returns an error for 8-bit frames, out-of-order rows, wrong length, or
+    /// samples exceeding `2^depth - 1`.
+    pub fn write_u_row_u16(&mut self, y: u32, row: &[u16]) -> Result<(), EncodeError> {
+        self.write_plane_row_u16(1, y, row)
+    }
+
+    /// Append `V` (`Cr`) row `y` of `u16` samples (`depth > 8`).
+    ///
+    /// # Errors
+    /// Returns an error for 8-bit frames, out-of-order rows, wrong length, or
+    /// samples exceeding `2^depth - 1`.
+    pub fn write_v_row_u16(&mut self, y: u32, row: &[u16]) -> Result<(), EncodeError> {
+        self.write_plane_row_u16(2, y, row)
+    }
+
+    /// Append straight-alpha row `y` of `u16` samples (`depth > 8`).
+    ///
+    /// # Errors
+    /// Returns an error when `has_alpha` is false, for 8-bit frames,
+    /// out-of-order rows, wrong length, or samples exceeding `2^depth - 1`.
+    pub fn write_alpha_row_u16(&mut self, y: u32, row: &[u16]) -> Result<(), EncodeError> {
+        if !self.request.has_alpha {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame was created without an alpha plane",
+            ));
+        }
+        self.write_plane_row_u16(3, y, row)
+    }
+
+    fn plane_dims(&self, plane: usize) -> (u32, u32) {
+        if plane == 0 || plane == 3 {
+            (self.request.width, self.request.height)
+        } else {
+            self.request
+                .chroma
+                .chroma_dimensions(self.request.width, self.request.height)
+        }
+    }
+
+    fn plane_next_mut(&mut self, plane: usize) -> &mut u32 {
+        match plane {
+            0 => &mut self.y_next,
+            1 => &mut self.u_next,
+            2 => &mut self.v_next,
+            _ => &mut self.a_next,
+        }
+    }
+
+    fn write_plane_row_bytes(
+        &mut self,
+        plane: usize,
+        y: u32,
+        row: &[u8],
+    ) -> Result<(), EncodeError> {
+        let (width, height) = self.plane_dims(plane);
+        let sample_bytes: usize = if self.request.depth > 8 { 2 } else { 1 };
+        let expected_bytes = width as usize * sample_bytes;
+        let expected_y = *self.plane_next_mut(plane);
+        if y != expected_y || y >= height || row.len() != expected_bytes {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame received a plane row out of order or of the wrong length",
+            ));
+        }
+        if self.request.depth > 8 {
+            let max = (1_u32 << self.request.depth) - 1;
+            for &pair in row.as_chunks::<2>().0 {
+                let sample = u16::from_ne_bytes(pair);
+                if u32::from(sample) > max {
+                    return Err(EncodeError::new(
+                        ErrorKind::Failed,
+                        "libavif-rs native YUV frame received a sample above the image depth",
+                    ));
+                }
+            }
+        }
+        // SAFETY: `self.image.0` is an exclusively owned `avifImage` whose
+        // planes were allocated by `avifImageAllocatePlanes` for `width` x
+        // `height` at `self.request.depth`; we verify non-null pointer and
+        // row stride before copying `expected_bytes` into row `y`.
+        unsafe {
+            let image = &*self.image.0;
+            let (base, row_bytes) = if plane < 3 {
+                (image.yuvPlanes[plane], image.yuvRowBytes[plane] as usize)
+            } else {
+                (image.alphaPlane, image.alphaRowBytes as usize)
+            };
+            if base.is_null() || row_bytes < expected_bytes {
+                return Err(EncodeError::new(
+                    ErrorKind::Failed,
+                    "libavif-rs native YUV plane storage is uninitialized or too narrow",
+                ));
+            }
+            let dst = base.add(y as usize * row_bytes);
+            std::ptr::copy_nonoverlapping(row.as_ptr(), dst, expected_bytes);
+        }
+        *self.plane_next_mut(plane) = y + 1;
+        Ok(())
+    }
+
+    fn write_plane_row_u16(
+        &mut self,
+        plane: usize,
+        y: u32,
+        row: &[u16],
+    ) -> Result<(), EncodeError> {
+        if self.request.depth <= 8 {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame at 8-bit expects byte rows, not u16 rows",
+            ));
+        }
+        let (width, height) = self.plane_dims(plane);
+        let expected_y = *self.plane_next_mut(plane);
+        if y != expected_y || y >= height || row.len() != width as usize {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame received a plane row out of order or of the wrong length",
+            ));
+        }
+        let max = (1_u32 << self.request.depth) - 1;
+        if row.iter().any(|&sample| u32::from(sample) > max) {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame received a sample above the image depth",
+            ));
+        }
+        let expected_bytes = width as usize * 2;
+        // SAFETY: `self.image.0` is an exclusively owned `avifImage` whose
+        // planes were allocated for `width` x `height` at `depth > 8` (`u16`
+        // samples in host byte order); we verify non-null pointer and row
+        // stride before copying `expected_bytes` from `row`.
+        unsafe {
+            let image = &*self.image.0;
+            let (base, row_bytes) = if plane < 3 {
+                (image.yuvPlanes[plane], image.yuvRowBytes[plane] as usize)
+            } else {
+                (image.alphaPlane, image.alphaRowBytes as usize)
+            };
+            if base.is_null() || row_bytes < expected_bytes {
+                return Err(EncodeError::new(
+                    ErrorKind::Failed,
+                    "libavif-rs native YUV plane storage is uninitialized or too narrow",
+                ));
+            }
+            let dst = base.add(y as usize * row_bytes);
+            std::ptr::copy_nonoverlapping(row.as_ptr().cast::<u8>(), dst, expected_bytes);
+        }
+        *self.plane_next_mut(plane) = y + 1;
+        Ok(())
+    }
+
+    /// Encode the populated native YUV(A) planes into an AVIF byte vector.
+    ///
+    /// # Errors
+    /// Returns an error if any plane is incomplete or if encoding fails.
+    pub fn finish(self) -> Result<Vec<u8>, EncodeError> {
+        self.encode()?.into_bytes()
+    }
+
+    /// Encode the populated native YUV(A) planes and enforce `max_output_bytes`.
+    ///
+    /// # Errors
+    /// Returns an error if any plane is incomplete, encoding fails, or the
+    /// encoded output exceeds `max_output_bytes`.
+    pub fn finish_with_limit(self, max_output_bytes: usize) -> Result<Vec<u8>, BoundedEncodeError> {
+        let output = self.encode()?;
+        if output.0.size > max_output_bytes {
+            return Err(BoundedEncodeError::OutputLimitExceeded {
+                needed: output.0.size,
+                limit: max_output_bytes,
+            });
+        }
+        output.into_bytes().map_err(BoundedEncodeError::from)
+    }
+
+    fn encode(self) -> Result<Output, EncodeError> {
+        let (_, chroma_height) = self
+            .request
+            .chroma
+            .chroma_dimensions(self.request.width, self.request.height);
+        let alpha_complete = !self.request.has_alpha || self.a_next == self.request.height;
+        if self.y_next != self.request.height
+            || self.u_next != chroma_height
+            || self.v_next != chroma_height
+            || !alpha_complete
+        {
+            return Err(EncodeError::new(
+                ErrorKind::Failed,
+                "libavif-rs native YUV frame finished before every plane row was written",
+            ));
+        }
+        encode_image_params(
+            self.request.quality,
+            self.request.alpha_quality,
+            self.request.speed,
+            self.request.threads,
+            &self.image,
+        )
+    }
+}
+
+/// The active RGB(A) strip plus libavif's YUV(A) planes, which are alive
+/// together while rows stream into the encoder.
+fn frame_bytes(request: &Config, serial_conversion: bool) -> Option<usize> {
+    let width = usize::try_from(request.width).ok()?;
+    let planes = yuv_planes_bytes(
+        request.width,
+        request.height,
+        request.chroma,
+        request.depth,
+        request.has_alpha,
+    )?;
     let strip_height = usize::try_from(strip_rows(request, serial_conversion)).ok()?;
     let strip_bytes = width
         .checked_mul(strip_height)?
@@ -1039,7 +1464,55 @@ fn new_image(request: &Config, format: u32) -> Result<Image, EncodeError> {
     Ok(image)
 }
 
+/// A planeless image of the native YUV request's size, depth, format, CICP,
+/// sample range, and chroma sample position.
+fn new_yuv_image(request: &YuvConfig) -> Result<Image, EncodeError> {
+    // SAFETY: plain arguments; a null result is handled below.
+    let image = unsafe {
+        image_api::avifImageCreate(
+            request.width,
+            request.height,
+            u32::from(request.depth),
+            request.chroma.avif_pixel_format(),
+        )
+    };
+    if image.is_null() {
+        return Err(EncodeError::new(
+            ErrorKind::ResourceExhausted,
+            "libavif could not create the image",
+        ));
+    }
+    let image = Image(image);
+    // SAFETY: `image.0` is a valid, exclusively owned `avifImage`; these are
+    // plain fields of it.
+    unsafe {
+        (*image.0).colorPrimaries = request.color_primaries;
+        (*image.0).transferCharacteristics = request.transfer_characteristics;
+        (*image.0).matrixCoefficients = request.matrix_coefficients;
+        (*image.0).yuvRange = request.range.avif_range();
+        (*image.0).yuvChromaSamplePosition = request.chroma_sample_position.avif_position();
+        (*image.0).alphaPremultiplied = 0;
+    }
+    Ok(image)
+}
+
 fn encode_image(request: &Config, image: &Image) -> Result<Output, EncodeError> {
+    encode_image_params(
+        request.quality,
+        request.alpha_quality,
+        request.speed,
+        request.threads,
+        image,
+    )
+}
+
+fn encode_image_params(
+    quality: u8,
+    alpha_quality: u8,
+    speed: u8,
+    threads: usize,
+    image: &Image,
+) -> Result<Output, EncodeError> {
     // SAFETY: no arguments; a null result is handled below.
     let encoder = unsafe { write::avifEncoderCreate() };
     if encoder.is_null() {
@@ -1049,16 +1522,16 @@ fn encode_image(request: &Config, image: &Image) -> Result<Output, EncodeError> 
         ));
     }
     let encoder = Encoder(encoder);
-    let threads = request.threads.clamp(1, MAX_THREADS);
+    let threads = threads.clamp(1, MAX_THREADS);
     // SAFETY: `encoder.0` is a valid, exclusively owned `avifEncoder`; these
     // are plain fields of it.
     unsafe {
         // Select the reference encoder explicitly even if Cargo feature
         // unification enables additional libavif codecs.
         (*encoder.0).codecChoice = write::AVIF_CODEC_CHOICE_AOM;
-        (*encoder.0).quality = i32::from(request.quality);
-        (*encoder.0).qualityAlpha = i32::from(request.alpha_quality);
-        (*encoder.0).speed = i32::from(request.speed);
+        (*encoder.0).quality = i32::from(quality);
+        (*encoder.0).qualityAlpha = i32::from(alpha_quality);
+        (*encoder.0).speed = i32::from(speed);
         (*encoder.0).maxThreads = i32::try_from(threads).unwrap_or(1);
         (*encoder.0).autoTiling = i32::from(threads != 1);
     }
@@ -1118,10 +1591,9 @@ mod tests {
     /// Every plane's sample bytes, row by row without padding.
     fn planes(image: &Image, request: &Config) -> Vec<Vec<u8>> {
         let sample = if request.depth > 8 { 2 } else { 1 };
-        let (chroma_width, chroma_height) = match request.chroma {
-            Chroma::Yuv444 => (request.width, request.height),
-            Chroma::Yuv420 => (request.width.div_ceil(2), request.height.div_ceil(2)),
-        };
+        let (chroma_width, chroma_height) = request
+            .chroma
+            .chroma_dimensions(request.width, request.height);
         // SAFETY: `image.0` is a valid image whose planes `rgb_to_yuv`
         // allocated with these dimensions; the reads stay inside them.
         unsafe {
@@ -1172,10 +1644,7 @@ mod tests {
     /// Reference full-frame RGBA conversion (`AVIF_RGB_FORMAT_RGBA`), matching
     /// the pre-streaming baseline (`main` at `503007eb`).
     fn full_frame_rgba_image(request: &Config, rgba: &FrameSamples) -> Image {
-        let format = match request.chroma {
-            Chroma::Yuv444 => AVIF_PIXEL_FORMAT_YUV444,
-            Chroma::Yuv420 => AVIF_PIXEL_FORMAT_YUV420,
-        };
+        let format = request.chroma.avif_pixel_format();
         let image = new_image(request, format).unwrap();
         let mut copy = match rgba {
             FrameSamples::U8(buf) => FrameSamples::U8(buf.clone()),
@@ -1228,10 +1697,7 @@ mod tests {
                             depth,
                             sample_depth,
                         };
-                        let format = match chroma {
-                            Chroma::Yuv444 => AVIF_PIXEL_FORMAT_YUV444,
-                            Chroma::Yuv420 => AVIF_PIXEL_FORMAT_YUV420,
-                        };
+                        let format = chroma.avif_pixel_format();
                         // Deep rows: native u16 samples masked to the depth.
                         let full_rgba: FrameSamples = if sample_depth > 8 {
                             FrameSamples::U16(
@@ -1808,10 +2274,7 @@ mod tests {
                 depth,
                 sample_depth: depth,
             };
-            let pixel_format = match chroma {
-                Chroma::Yuv420 => AVIF_PIXEL_FORMAT_YUV420,
-                Chroma::Yuv444 => AVIF_PIXEL_FORMAT_YUV444,
-            };
+            let pixel_format = chroma.avif_pixel_format();
             let image = new_image(&request, pixel_format).unwrap();
             let mut dummy = vec![0_u8; 8 * 8 * 8];
             // SAFETY: `image.0` is a valid live `avifImage`.
@@ -1965,5 +2428,67 @@ mod tests {
         let standalone = encode(false);
         let concurrent = encode(true);
         assert_eq!(concurrent, standalone);
+    }
+
+    #[test]
+    fn native_yuv_frame_encodes_without_rgb_strip_and_validates_bounds() {
+        let yuv_config = YuvConfig {
+            width: 16,
+            height: 12,
+            has_alpha: true,
+            quality: 90,
+            alpha_quality: 90,
+            speed: 10,
+            threads: 1,
+            chroma: Chroma::Yuv420,
+            depth: 10,
+            range: YuvRange::Limited,
+            chroma_sample_position: ChromaSamplePosition::Vertical,
+            color_primaries: AVIF_COLOR_PRIMARIES_BT709,
+            transfer_characteristics: AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+            matrix_coefficients: 1,
+        };
+        let rgb_config = Config {
+            width: 16,
+            height: 12,
+            has_alpha: true,
+            quality: 90,
+            alpha_quality: 90,
+            speed: 10,
+            threads: 1,
+            chroma: Chroma::Yuv420,
+            depth: 10,
+            sample_depth: 10,
+        };
+        let yuv_bytes = required_yuv_frame_bytes(&yuv_config).unwrap();
+        let rgb_bytes = required_frame_bytes(&rgb_config).unwrap();
+        assert!(
+            yuv_bytes < rgb_bytes,
+            "native YUV omits RGB strip: {yuv_bytes} vs {rgb_bytes}"
+        );
+
+        let mut frame = YuvFrame::new(yuv_config).unwrap();
+        // Out-of-range 10-bit sample (1024 > 1023) is rejected.
+        let bad_row = vec![1024_u16; 16];
+        assert!(frame.write_y_row_u16(0, &bad_row).is_err());
+
+        let y_row = vec![512_u16; 16];
+        let c_row = vec![512_u16; 8];
+        let a_row = vec![1023_u16; 16];
+        for y in 0..12 {
+            frame.write_y_row_u16(y, &y_row).unwrap();
+            frame.write_alpha_row_u16(y, &a_row).unwrap();
+        }
+        for cy in 0..6 {
+            frame.write_u_row_u16(cy, &c_row).unwrap();
+            frame.write_v_row_u16(cy, &c_row).unwrap();
+        }
+        let encoded = frame.finish().unwrap();
+        assert!(!encoded.is_empty());
+
+        // Incomplete frame is rejected before encoding.
+        let mut partial = YuvFrame::new(yuv_config).unwrap();
+        partial.write_y_row_u16(0, &y_row).unwrap();
+        assert!(partial.finish().is_err());
     }
 }

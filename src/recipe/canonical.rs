@@ -267,6 +267,7 @@ fn write_focus(out: &mut String, focus: Focus) {
 fn write_avif_options(out: &mut String, opts: &AvifOptions) {
     let chroma = match opts.chroma() {
         ChromaSubsampling::Yuv444 => "444",
+        ChromaSubsampling::Yuv422 => "422",
         ChromaSubsampling::Yuv420 => "420",
     };
     let _ = write!(

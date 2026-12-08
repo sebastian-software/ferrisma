@@ -128,10 +128,30 @@ fn discards(findings: ContainerFindings, has_icc: bool, premultiplied: bool) -> 
     discarded
 }
 
+/// Native planar YUV metadata extracted from the parsed AVIF container and
+/// AV1 sequence header before any pixel decode (ADR-0046, issue #57).
+#[cfg_attr(
+    not(feature = "avif-write"),
+    allow(dead_code, reason = "consumed by the AVIF-to-AVIF native YUV path")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AvifNativeYuvInfo {
+    pub yuv_format: ferrisma_avif_read::YuvFormat,
+    pub yuv_range: ferrisma_avif_read::YuvRange,
+    pub chroma_sample_position: ferrisma_avif_read::ChromaSamplePosition,
+    pub color_primaries: u16,
+    pub transfer_characteristics: u16,
+    pub matrix_coefficients: u16,
+    pub has_alpha: bool,
+    pub alpha_premultiplied: bool,
+    pub depth: u8,
+}
+
 pub(crate) struct AvifSource<'a> {
     decoder: Decoder<'a>,
     decoded: bool,
     info: DecoderInfo,
+    native_yuv: AvifNativeYuvInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
 }
@@ -265,13 +285,50 @@ impl<'a> AvifSource<'a> {
             rendered_icc: decoded_info.icc,
             rendered_cicp,
         };
+        let native_yuv = AvifNativeYuvInfo {
+            yuv_format: decoded_info.yuv_format,
+            yuv_range: if container
+                .nclx
+                .map_or(sequence.full_range, |nclx| nclx.full_range)
+            {
+                ferrisma_avif_read::YuvRange::Full
+            } else {
+                ferrisma_avif_read::YuvRange::Limited
+            },
+            chroma_sample_position: decoded_info.chroma_sample_position,
+            color_primaries: container
+                .nclx
+                .map_or(u16::from(sequence.primaries), |nclx| nclx.primaries),
+            transfer_characteristics: container
+                .nclx
+                .map_or(u16::from(sequence.transfer), |nclx| nclx.transfer),
+            matrix_coefficients: container
+                .nclx
+                .map_or(u16::from(sequence.matrix), |nclx| nclx.matrix),
+            has_alpha,
+            alpha_premultiplied: has_alpha && decoded_info.alpha_premultiplied,
+            depth: sequence.bit_depth,
+        };
         Ok(Self {
             decoder,
             decoded: false,
             info,
+            native_yuv,
             orientation,
             discarded,
         })
+    }
+
+    #[cfg(feature = "avif-write")]
+    pub(crate) fn native_yuv_info(&self) -> AvifNativeYuvInfo {
+        self.native_yuv
+    }
+
+    #[cfg(feature = "avif-write")]
+    pub(crate) fn decode_native_yuv(&mut self) -> Result<ferrisma_avif_read::YuvFrame<'_>, Error> {
+        let frame = self.decoder.decode_yuv().map_err(bridge_error)?;
+        self.decoded = true;
+        Ok(frame)
     }
 
     #[cfg(test)]

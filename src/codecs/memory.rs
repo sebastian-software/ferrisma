@@ -408,6 +408,7 @@ fn estimate_avif_encoder(
     let sample_bytes: usize = if ctx.depth > 8 { 2 } else { 1 };
     let chroma_planes_x2: usize = match chroma {
         ChromaSubsampling::Yuv444 => 6,
+        ChromaSubsampling::Yuv422 => 4,
         ChromaSubsampling::Yuv420 => 3,
     };
     let yuv_bytes = pixels

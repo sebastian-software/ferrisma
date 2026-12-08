@@ -66,6 +66,8 @@ pub enum ChromaSubsampling {
     /// Full-resolution chroma, the AVIF default.
     #[default]
     Yuv444,
+    /// Half-resolution chroma horizontally, full-resolution vertically.
+    Yuv422,
     /// Half-resolution chroma in both directions, centered 2×2 average.
     Yuv420,
 }
@@ -866,6 +868,55 @@ pub enum DecodeScaling {
     JpegHalf,
 }
 
+/// Explicit opt-in policy for AVIF-to-AVIF native planar YUV execution,
+/// avoiding the RGB round-trip (ADR-0046, issue #57).
+///
+/// The default [`Self::Disabled`] always executes the linear-light RGB
+/// working-space pipeline (ADR-0014, ADR-0016, ADR-0021). Native planar YUV
+/// processing operates in the input's gamma-encoded YCbCr domain and defines a
+/// different image transform from linear-light RGB resampling; it is never
+/// enabled silently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NativeYuvPolicy {
+    /// Always execute the default linear-light RGB working-space pipeline.
+    #[default]
+    Disabled,
+    /// Require an eligible AVIF-to-AVIF native planar YUV path; refuse with a
+    /// typed error if any precondition is unmet (never fall back silently to
+    /// RGB). Even-origin crop-only requests preserve exact chroma phase
+    /// without resampling; odd-origin subsampled crop-only requests are
+    /// refused with [`RefusalReason::ChromaPhaseRequiresResampling`]. Resize
+    /// requests use chroma-siting-aligned gamma-domain planar resampling.
+    GammaDomainStrict,
+    /// Execute the AVIF-to-AVIF native planar YUV path when every precondition
+    /// is met; otherwise fall back explicitly to the linear-light RGB pipeline
+    /// and report [`ExecutionPath::LinearRgb`] in
+    /// [`ProcessingReport::execution_path`]. Odd-origin subsampled crop-only
+    /// requests never shift chroma phase silently; they route to the
+    /// linear-light RGB path under this policy.
+    GammaDomainOrFallback,
+}
+
+/// Pixel-processing domain and execution path that ran for one transcode
+/// (ADR-0046, issue #57).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExecutionPath {
+    /// Default linear-light RGB working-space pipeline (ADR-0014, ADR-0016,
+    /// ADR-0021).
+    #[default]
+    LinearRgb,
+    /// Opt-in AVIF-to-AVIF native planar YUV crop-only passthrough:
+    /// zero-phase-shift aligned plane forwarding with no RGB conversion and no
+    /// resampling (ADR-0011, ADR-0046).
+    NativeYuvCropPassthrough,
+    /// Opt-in AVIF-to-AVIF chroma-aware gamma-domain planar YUV resize:
+    /// siting-aligned separable luma/chroma resampling directly on native
+    /// YUV(A) planes without an RGB round-trip (ADR-0046).
+    NativeYuvPlanarResize,
+}
+
 /// Everything one transcode is asked to do: the output and its encoder
 /// settings, the geometry, the color policy, the execution and the limits.
 /// Encoder scratch allocations are opaque and not constrained by the budget.
@@ -895,6 +946,7 @@ pub struct TransformOptions {
     geometry: OutputGeometry,
     crop: Option<Crop>,
     decode_scaling: DecodeScaling,
+    native_yuv_policy: NativeYuvPolicy,
     filter: ResizeFilter,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
@@ -935,6 +987,7 @@ impl TransformOptions {
             geometry,
             crop: None,
             decode_scaling: DecodeScaling::FullResolution,
+            native_yuv_policy: NativeYuvPolicy::Disabled,
             filter: ResizeFilter::Lanczos3,
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
@@ -1020,6 +1073,11 @@ impl TransformOptions {
         /// The resolution the decoder may use, defaulting to
         /// [`DecodeScaling::FullResolution`].
         decode_scaling, with_decode_scaling: DecodeScaling
+    );
+    setting!(
+        /// Explicit opt-in policy for AVIF-to-AVIF native planar YUV execution
+        /// (ADR-0046, issue #57), defaulting to [`NativeYuvPolicy::Disabled`].
+        native_yuv_policy, with_native_yuv_policy: NativeYuvPolicy
     );
     setting!(
         /// The AV1 decoder for AVIF input; default [`AvifDecoder::Dav1d`]
@@ -1336,6 +1394,17 @@ pub struct ProcessingReport {
     /// setting. When it is below `input_depth`, `discarded` names
     /// [`Discarded::PrecisionReduced`] (since 2026-11-15).
     pub output_depth: u8,
+    /// The native AVIF YUV policy requested in [`TransformOptions`] (ADR-0046,
+    /// issue #57).
+    pub native_yuv_policy: NativeYuvPolicy,
+    /// The pixel-processing path that actually executed this image (ADR-0046,
+    /// issue #57).
+    pub execution_path: ExecutionPath,
+    /// Known RGB(A) pixel-buffer bytes avoided by executing on a native YUV
+    /// path (decoded full-frame RGB(A) buffer plus encoder RGB(A) conversion
+    /// strip); zero when [`Self::execution_path`] is
+    /// [`ExecutionPath::LinearRgb`].
+    pub avoided_rgb_materialization_bytes: usize,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -1484,6 +1553,18 @@ pub enum RefusalReason {
     /// RGB samples (since 2026-11-15). A gray profile beside gray samples is
     /// converted. Kind: [`ProcessingErrorKind::UnsupportedColor`].
     IccColorSpaceMismatch,
+    /// Under [`NativeYuvPolicy::GammaDomainStrict`], a crop-only request on
+    /// subsampled YUV (4:2:0 or 4:2:2) has an odd crop origin on a subsampled
+    /// axis, which cannot preserve chroma phase without resampling (ADR-0011,
+    /// ADR-0046). Kind: [`ProcessingErrorKind::UnsupportedInput`].
+    ChromaPhaseRequiresResampling,
+    /// Under [`NativeYuvPolicy::GammaDomainStrict`], an otherwise valid AVIF
+    /// input or output option violates a native planar YUV precondition (for
+    /// example non-identity orientation, embedded ICC transform, premultiplied
+    /// alpha, bit-depth change, chroma-subsampling mismatch, monochrome,
+    /// identity RGB matrix, or reserved chroma siting; ADR-0046). Kind:
+    /// [`ProcessingErrorKind::UnsupportedInput`].
+    NativeYuvPrecondition,
 }
 
 /// Public error that never exposes backend-specific types.
@@ -1616,6 +1697,9 @@ impl From<Error> for ProcessingError {
             Error::UnsupportedLayout => Some(RefusalReason::UnsupportedLayout),
             Error::UnsupportedAlphaMode => Some(RefusalReason::AlphaAssociation),
             Error::UnsupportedImageTransform => Some(RefusalReason::GeometricTransform),
+            Error::ChromaPhaseRequiresResampling => {
+                Some(RefusalReason::ChromaPhaseRequiresResampling)
+            }
             #[cfg(feature = "avif-read")]
             Error::AvifAlphaOrientationMismatch => Some(RefusalReason::GeometricTransform),
             // `UnsupportedColorEncoding` and `UnsupportedCodecLayout` remain
@@ -2290,6 +2374,7 @@ fn run(
     };
     // The built-in AVIF writer is the workspace libavif/AOM backend; it
     // reads every AVIF setting from the request.
+    let has_external_backend = backend.is_some();
     #[cfg(feature = "avif-write")]
     let own = (backend.is_none() && output_format == OutputFormat::Avif).then(LibavifBackend::new);
     #[cfg(feature = "avif-write")]
@@ -2325,6 +2410,16 @@ fn run(
             "avif_decoder applies to AVIF input only",
         ));
     }
+    if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict
+        && (format != ImageFormat::Avif
+            || output_format != OutputFormat::Avif
+            || has_external_backend)
+    {
+        return Err(ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "NativeYuvPolicy::GammaDomainStrict requires AVIF input and the built-in AVIF output",
+        ));
+    }
     if encoded.len() > options.max_input_bytes {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InputLimitExceeded,
@@ -2340,7 +2435,170 @@ fn run(
         deadline: options.deadline(),
     };
     control.check()?;
-    let OpenedSource { source, half_scale } = open_transform_source(encoded, format, options)?;
+    // Explicitly opt-in AVIF-to-AVIF native planar YUV path (ADR-0046, issue #57).
+    // Opens the AVIF container once and either executes directly on native YUV
+    // planes or reuses the already-opened source on fallback to the linear-light
+    // RGB path.
+    #[cfg(all(feature = "avif-read", feature = "avif-write"))]
+    let preopened_avif: Option<Box<dyn DecodeSource + '_>> = if options.native_yuv_policy
+        != NativeYuvPolicy::Disabled
+        && format == ImageFormat::Avif
+        && output_format == OutputFormat::Avif
+        && !has_external_backend
+    {
+        let OutputSettings::Avif(avif_options) = &options.output else {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::Internal,
+                "AVIF output format did not carry AvifOptions",
+            ));
+        };
+        let avif_source = crate::codecs::avif::AvifSource::new_bounded(
+            encoded,
+            options.max_input_pixels,
+            options.avif_decoder,
+        )?;
+        control.check()?;
+        let display_size = avif_source
+            .orientation()
+            .display_size(avif_source.info().size)?;
+        let display_pixels = u64::from(display_size.width) * u64::from(display_size.height);
+        if display_pixels > options.max_input_pixels {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InputLimitExceeded,
+                format!(
+                    "image has {display_pixels} pixels; configured limit is {}",
+                    options.max_input_pixels
+                ),
+            ));
+        }
+        // Preserve standard color-error precedence (ADR-0015, ADR-0016, ADR-0042).
+        let has_icc = avif_source.info().rendered_icc.is_some();
+        let native_color_signal = if has_icc {
+            if options.profile_policy != InputProfilePolicy::UseRenderedIcc {
+                return Err(ProcessingError::refused(
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::RenderedIccRequiresOptIn),
+                    "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                ));
+            }
+            None
+        } else if let Some(cicp) = avif_source.info().rendered_cicp {
+            if matches!(cicp, [_, 16 | 18, ..]) {
+                return Err(ProcessingError::refused(
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::HdrTransfer),
+                    "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                ));
+            }
+            // Admit typed SDR working family (sRGB, Display P3, linear sRGB)
+            // plus standard BT.709 SDR (`[1, 1, 0, 1]`) for native YUV CICP
+            // preservation; refuse all other unknown SDR encodings.
+            if crate::color_contract::is_typed_working_family(cicp) || cicp == [1, 1, 0, 1] {
+                Some(ColorSignal::Cicp)
+            } else {
+                return Err(ProcessingError::refused(
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::UnsupportedColorEncoding),
+                    "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                ));
+            }
+        } else {
+            match options.profile_policy {
+                InputProfilePolicy::AssumeSrgbIfMissing => Some(ColorSignal::AssumedSrgb),
+                InputProfilePolicy::Strict => {
+                    return Err(ProcessingError::refused(
+                        ProcessingErrorKind::UnsupportedColor,
+                        Some(RefusalReason::ColorSignalMissing),
+                        "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                    ));
+                }
+                InputProfilePolicy::UseRenderedIcc => None,
+            }
+        };
+        let crop = if let Some(crop) = options.crop {
+            Rect::new(crop.x, crop.y, crop.width, crop.height)?
+        } else {
+            Rect::new(0, 0, display_size.width, display_size.height)?
+        };
+        if !crop.fits(display_size) {
+            return Err(Error::OutOfBounds.into());
+        }
+        let (crop, target_size) = resolve_target(crop, &options.geometry)?;
+        let admitted = admitted_output_depths(backend, output_format);
+        let output_depth = crate::output_depth::resolve(
+            options.output.requested_depth(),
+            avif_source.info().depth,
+            admitted,
+        )
+        .map_err(|_| {
+            ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "the requested output depth is not one this encoder writes",
+            )
+        })?;
+        if let Some(color_signal) = native_color_signal {
+            match crate::native_yuv::plan_native_yuv(
+                avif_source.native_yuv_info(),
+                avif_source.orientation().is_identity(),
+                has_icc,
+                color_signal,
+                avif_options,
+                output_depth,
+                crop,
+                target_size,
+            ) {
+                Ok(plan) => {
+                    return crate::native_yuv::execute_native_yuv(
+                        avif_source,
+                        plan,
+                        avif_options,
+                        options,
+                        color_signal,
+                        crop,
+                        target_size,
+                        transform_threads,
+                        encoder_threads,
+                        control,
+                        started,
+                    );
+                }
+                Err(ineligible) => {
+                    if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                        return Err(crate::native_yuv::strict_ineligible_error(&ineligible));
+                    }
+                    Some(Box::new(avif_source))
+                }
+            }
+        } else {
+            if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                if has_icc {
+                    return Err(crate::native_yuv::strict_ineligible_error(
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(
+                            "native YUV cannot execute an embedded ICC color transform",
+                        ),
+                    ));
+                }
+                return Err(ProcessingError::refused(
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::RenderedIccMissing),
+                    "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                ));
+            }
+            Some(Box::new(avif_source))
+        }
+    } else {
+        None
+    };
+    #[cfg(not(all(feature = "avif-read", feature = "avif-write")))]
+    let preopened_avif: Option<Box<dyn DecodeSource + '_>> = None;
+    let OpenedSource { source, half_scale } = if let Some(source) = preopened_avif {
+        OpenedSource {
+            source,
+            half_scale: None,
+        }
+    } else {
+        open_transform_source(encoded, format, options)?
+    };
     control.check()?;
     let decoder_internal_memory = estimate_decoder_internal_memory(DecoderMemoryContext {
         format,
@@ -2770,6 +3028,9 @@ fn run(
         encoder_backend,
         input_depth,
         output_depth,
+        native_yuv_policy: options.native_yuv_policy,
+        execution_path: ExecutionPath::LinearRgb,
+        avoided_rgb_materialization_bytes: 0,
         discarded,
         timings: StageTimings {
             open,

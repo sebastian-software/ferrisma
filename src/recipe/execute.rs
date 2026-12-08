@@ -1363,6 +1363,9 @@ fn encode_from_shared(
         encoder_backend: enc_backend,
         input_depth,
         output_depth: target.output_depth,
+        native_yuv_policy: crate::pipeline::NativeYuvPolicy::Disabled,
+        execution_path: crate::pipeline::ExecutionPath::LinearRgb,
+        avoided_rgb_materialization_bytes: 0,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -2208,6 +2211,9 @@ fn execute_single_target(
         encoder_backend: enc_backend,
         input_depth,
         output_depth: target.output_depth,
+        native_yuv_policy: crate::pipeline::NativeYuvPolicy::Disabled,
+        execution_path: crate::pipeline::ExecutionPath::LinearRgb,
+        avoided_rgb_materialization_bytes: 0,
         discarded,
         timings: StageTimings {
             open: open_duration,
