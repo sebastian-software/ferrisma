@@ -537,6 +537,227 @@ fn public_encoder_lossless_streaming_takes_the_original_streaming_path() {
     compare_lossless("lossless-streaming-evidence", requests);
 }
 
+/// One fast-lossless history (effort 1 / kLightning, issue #111): 8/16-bit
+/// gray/GA/RGB/RGBA, custom bit depths, odd sizes, multi-group, container,
+/// buffer mode, or output processor.
+#[expect(clippy::too_many_arguments, reason = "One history's fields")]
+fn fast_lossless_history(
+    prefix: &str,
+    xsize: usize,
+    ysize: usize,
+    gray: bool,
+    depth: usize,
+    alpha: bool,
+    content: usize,
+    variant: usize,
+    settings: &str,
+    processor: Option<&str>,
+) -> String {
+    let (data_type, bytes) = if depth > 8 { (3, 2) } else { (2, 1) };
+    let channels = if gray { 1 } else { 3 } + usize::from(alpha);
+    let endianness = variant % 3;
+    let align = [0, 1, 4, 16, 3][variant % 5];
+    let row = xsize * channels * bytes;
+    let stride = if align < 2 || row.is_multiple_of(align) {
+        row
+    } else {
+        row + align - row % align
+    };
+    let size = stride * (ysize - 1) + row;
+    let mut info = format!("Bw:{xsize},h:{ysize},orig:1");
+    if depth != 8 {
+        info.push_str(&format!(",bits:{depth}"));
+    }
+    if alpha {
+        info.push_str(&format!(",ec:1,ab:{depth}"));
+    }
+    if gray {
+        info.push_str(",c:1");
+    }
+    let color = match variant % 2 {
+        0 => String::new(),
+        _ => format!(" G{}", u8::from(gray)),
+    };
+    let bit_depth_opt = if !depth.is_multiple_of(8) {
+        " W0,1,0,0"
+    } else {
+        ""
+    };
+    let content = content + if alpha { 16 * (2 + variant % 2) } else { 0 };
+    let frame =
+        format!("a0,{channels},{data_type},{endianness},{align},{size},{content},{xsize},{ysize}");
+    let output = match processor {
+        Some(processor) => format!("{processor} i r"),
+        None => {
+            let chunk = 4 << 20;
+            let count = (size + size / 4 + 4096).div_ceil(chunk) + 1;
+            if size < chunk {
+                output_schedule(size + size / 4 + 4096)
+            } else {
+                vec![format!("p{chunk}"); count].join(" ")
+            }
+        }
+    };
+    run(
+        0,
+        0,
+        &format!(
+            "{prefix}{info}{color} s- o0,0,1 y0,1{bit_depth_opt}{settings} {frame} Z {output}"
+        ),
+    )
+}
+
+/// Effort 1 fast lossless (`enc_fast_lossless`, issue #111): byte-exact parity
+/// against the scalar oracle for 8-bit and 16-bit gray/GA/RGB/RGBA, 10/12/14/15-bit
+/// custom depths, odd sizes, single-group and multi-group, palette and non-palette
+/// content, container mode, buffer mode, and output-processor mode.
+#[test]
+fn public_encoder_fast_lossless_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let sizes = [
+        (1, 1),
+        (1, 17),
+        (17, 1),
+        (7, 9),
+        (15, 16),
+        (16, 17),
+        (31, 33),
+        (256, 256),
+        (257, 259),
+        (513, 300),
+    ];
+    let mut requests = Vec::new();
+    let mut variant = 0usize;
+    for &(xsize, ysize) in &sizes {
+        for gray in [false, true] {
+            for depth in [8usize, 16] {
+                for alpha in [false, true] {
+                    let prefix = if depth > 12 {
+                        "L10 "
+                    } else if variant.is_multiple_of(7) {
+                        "U1 "
+                    } else {
+                        ""
+                    };
+                    let processor = match variant % 4 {
+                        2 => Some("w0,0,0,0"),
+                        3 => Some("w4,1,0,0"),
+                        _ => None,
+                    };
+                    requests.push(fast_lossless_history(
+                        prefix,
+                        xsize,
+                        ysize,
+                        gray,
+                        depth,
+                        alpha,
+                        variant % 5,
+                        variant,
+                        "",
+                        processor,
+                    ));
+                    variant += 1;
+                }
+            }
+        }
+    }
+    // Custom bit depths covering From9To13, Exactly14, and MoreThan14.
+    for depth in [10usize, 12, 14, 15] {
+        for gray in [false, true] {
+            for alpha in [false, true] {
+                let prefix = if depth > 12 { "L10 " } else { "" };
+                requests.push(fast_lossless_history(
+                    prefix,
+                    37,
+                    29,
+                    gray,
+                    depth,
+                    alpha,
+                    1 + variant % 4,
+                    variant,
+                    "",
+                    None,
+                ));
+                variant += 1;
+            }
+        }
+    }
+    compare_lossless("fast-lossless", requests);
+}
+
+/// Effort 1 fast lossless chunked input and streaming output-processor modes
+/// (issue #111): single-group and multi-group, seekable and non-seekable,
+/// output modes 0, 1 and 2 (mapped to 1), with and without container and alpha.
+#[test]
+fn public_encoder_fast_lossless_chunked_and_streaming_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let mut buffer_requests = Vec::new();
+    let mut processor_requests = Vec::new();
+    let mut variant = 0usize;
+    for &(xsize, ysize) in &[(17usize, 19usize), (257, 259)] {
+        for gray in [false, true] {
+            for depth in [8usize, 16] {
+                for alpha in [false, true] {
+                    let (data_type, bytes) = if depth > 8 { (3, 2) } else { (2, 1) };
+                    let channels = if gray { 1 } else { 3 } + usize::from(alpha);
+                    let endianness = variant % 3;
+                    let align = if xsize < 64 { 128 } else { 0 };
+                    let row = xsize * channels * bytes;
+                    let stride = if align > 1 && !row.is_multiple_of(align) {
+                        row + align - row % align
+                    } else {
+                        row
+                    };
+                    let mut info = format!("Bw:{xsize},h:{ysize},orig:1");
+                    if depth != 8 {
+                        info.push_str(&format!(",bits:{depth}"));
+                    }
+                    if alpha {
+                        info.push_str(&format!(",ec:1,ab:{depth}"));
+                    }
+                    if gray {
+                        info.push_str(",c:1");
+                    }
+                    let prefix = if depth > 12 || variant.is_multiple_of(3) {
+                        "L10 "
+                    } else {
+                        ""
+                    };
+                    let mode = [0, 1, 2][variant % 3];
+                    let content =
+                        (1 + variant % 4) + if alpha { 16 * (2 + variant % 2) } else { 0 };
+                    let num_ec = usize::from(alpha);
+                    let chunked = format!(
+                        "c0,1,{channels},{data_type},{endianness},{align},{content},{xsize},{ysize},{},0,{data_type},{num_ec}",
+                        stride - row
+                    );
+                    let bound = output_schedule(xsize * ysize * channels * bytes * 2 + 4096);
+                    let setup = format!(
+                        "{prefix}{info} G{} s- o0,0,1 y0,1 o0,40,{mode}",
+                        u8::from(gray)
+                    );
+                    // Chunked input + buffer output.
+                    buffer_requests.push(run(0, 0, &format!("{setup} {chunked} Z {bound}")));
+                    // Chunked input + streaming output processor (seekable & non-seekable).
+                    for &(seek, small) in &[(0usize, 0usize), (0, 1), (4, 1)] {
+                        let processor = format!("w{seek},{small},0,0");
+                        processor_requests.push(run(
+                            0,
+                            0,
+                            &format!("{setup} {processor} {chunked} Z i r"),
+                        ));
+                    }
+                    variant += 1;
+                }
+            }
+        }
+    }
+    compare_admitted("fast-lossless-chunked", buffer_requests);
+    compare_admitted_processor("fast-lossless-chunked-processor", processor_requests);
+}
+
 // encoder runners (encoder step 13)
 /// The lossless part of the runner gate's smoke sample, with every runner
 /// configuration: multi-group one-shot frames with a learned global tree

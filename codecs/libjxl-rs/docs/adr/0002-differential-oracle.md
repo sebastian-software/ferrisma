@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-10-31
-- Updated: 2026-12-03 (the encoder's reference configuration and gate, moved here from the removed encoder plan; before: 2026-11-16, results on stable toolchains)
+- Updated: 2026-12-08 (enc_fast_lossless scalar/SIMD reference contract, issue #111; before: 2026-12-03, the encoder's reference configuration and gate, moved here from the removed encoder plan)
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** NaN payload bits are no longer part of the comparison: every finite word, infinity and signed zero stays bit-identical, a NaN must meet a NaN, and two NaNs compare equal whatever their sign and payload, except where the original only copies data (for example lossless float samples), where NaNs stay bit-exact. The competing-NaN-operand rules below (out-of-line accumulator-first additions, `-O0` observation units chosen to pin NaN payloads) are no longer required for the gate; the oracle's comparison changes accordingly. The oracle also gains a second half: a SIMD build of libjxl at the v1.0 level (NEON; AVX2 and the lower x86 levels) compared with the port's SIMD paths (#96), on AArch64 and on x86-64. Inputs that contain NaN or infinity follow ADR-0041's open question O1 (working rule pending owner confirmation). The mechanics change in separate work; the history below is unchanged.
 
@@ -1337,10 +1337,29 @@ thread count.
   padding). `enc_fast_lossless.cc` bypasses Highway: its own
   `FJXL_ENABLE_NEON`, `FJXL_ENABLE_AVX2` and `FJXL_ENABLE_AVX512` defaults
   compile NEON on AArch64 and dispatch AVX2 and AVX-512 at run time on x86,
-  so the scalar Highway setting does not reach a scalar path there. No
-  expected output is defined for that unit until this record says whether the
-  oracle compiles it with those paths disabled or the port translates each
-  target path the reference reaches (#111).
+  so the scalar Highway setting does not reach a scalar path there.
+  *Decision (2026-12-08, issue #111):* In `enc_fast_lossless.cc`, `kChunkSize`
+  is 8 for scalar (`default_implementation`), 16 for NEON (`FJXL_NEON`) and
+  AVX2 (`FJXL_AVX2`), and 32 for AVX-512 (`FJXL_AVX512`). Because
+  `LLPrepare` rounds the sampled width `x_max` down to a multiple of
+  `kChunkSize` and `ChannelRowProcessor::ProcessChunk` only starts or
+  continues LZ77 zero-runs at `kChunkSize` boundaries, those chunk sizes
+  produce distinct lossless bitstreams. Following engine
+  [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)
+  and
+  [ADR-0044](../../../../docs/adr/0044-no-assembly-acceleration-through-rust-intrinsics.md),
+  the oracle's `SCALAR` build disables `enc_fast_lossless.cc`'s own SIMD
+  switches (`FJXL_ENABLE_NEON=0`, `FJXL_ENABLE_AVX2=0`,
+  `FJXL_ENABLE_AVX512=0`) so it executes the scalar path (`kChunkSize = 8`);
+  the `NEON` build keeps `FJXL_ENABLE_NEON=1` (`kChunkSize = 16`); and the
+  `AVX2` build sets `FJXL_ENABLE_AVX512=0` while keeping `FJXL_ENABLE_AVX2=1`
+  (`kChunkSize = 16` on AVX2 CPUs, scalar fallback otherwise), capping
+  `enc_fast_lossless.cc` at AVX2 like Highway's `HWY_AVX2` cap. The Rust port
+  (`src/jxl/enc_fast_lossless.rs`) translates the scalar (`kChunkSize = 8`),
+  NEON (`core::arch::aarch64`, `kChunkSize = 16`), and AVX2
+  (`core::arch::x86_64`, `kChunkSize = 16`, AVX-512 off) paths and selects
+  among them through `hwy::encoder_target()`, giving byte-exact parity with
+  both the scalar and SIMD oracle builds on AArch64 and x86-64.
 - **libc++ algorithms.** `std::sort`, `std::nth_element`, `std::stable_sort`
   and priority-queue order for equal keys follow the recorded libc++ version
   (`src/jxl/base/libcpp_sort.rs`, `libcpp_nth_element.rs`). Every new call

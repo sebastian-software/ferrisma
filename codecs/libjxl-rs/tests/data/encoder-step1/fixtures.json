@@ -20,6 +20,24 @@
       }
     },
     {
+      "name": "riaphotographs",
+      "source": "external/wesaturate/500px/tmshre_riaphotographs_srgb8.png",
+      "source_sha256": "fa85b95a14533303b64d9015537a6f21e50094dcc42ca9c48f93ed242a9781f6",
+      "source_size": [
+        500,
+        500
+      ],
+      "channels": 3,
+      "crop": [
+        500,
+        500
+      ],
+      "files": {
+        "riaphotographs.u8": "16ecd20ff13473122d1b2dd007eac6eb7126b6c36adaf94199c6f8cb9dbe4770",
+        "riaphotographs.icc": "1c0cff4852aa585811a336d05c8b8c99d8428f4b2160271ca45de1a7801a5884"
+      }
+    },
+    {
       "name": "flower",
       "source": "jxl/flower/flower.png",
       "source_sha256": "77ea5436547c82c9be2f72308f13b64de3dc889d8c9f3708be3638e6e17cff41",

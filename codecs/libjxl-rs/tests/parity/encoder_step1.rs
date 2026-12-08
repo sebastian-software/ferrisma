@@ -443,6 +443,10 @@ enum Source {
     /// SetDimensions: the raw fixture (8-bit RGB, big endian, its iCCP
     /// profile primary, one frame with the PNG decoder's frame header).
     Png(&'static str, usize),
+    /// Same raw pixel crop and PNG frame header as `Png`, with explicit CICP
+    /// sRGB color encoding instead of an embedded ICC profile (for lossless
+    /// roundtrips where `enc_icc_codec.cc` is not yet ported).
+    PngSrgb(&'static str, usize),
 }
 
 /// One test::Roundtrip call: its EncodeImageJXL inputs.
@@ -478,7 +482,7 @@ impl EjxlCase {
     /// kReplace, full size, last), cropped by TestImage::CropLayerInfo.
     fn frame_info(&self) -> JxlFrameHeader {
         let mut h = JxlFrameHeader::default();
-        if let Source::Png(..) = self.source {
+        if let Source::Png(..) | Source::PngSrgb(..) = self.source {
             h.duration = 100;
             h.is_last = 1;
             h.layer_info.xsize = self.xsize as u32;
@@ -519,6 +523,12 @@ impl EjxlCase {
                 out,
                 " i {} f {} {source_xsize}",
                 fixture(&format!("{name}.icc")).display(),
+                fixture(&format!("{name}.u8")).display()
+            )
+            .unwrap(),
+            Source::PngSrgb(name, source_xsize) => write!(
+                out,
+                " e 0 1 1 13 1 f {} {source_xsize}",
                 fixture(&format!("{name}.u8")).display()
             )
             .unwrap(),
@@ -571,6 +581,27 @@ impl EjxlCase {
                     pixels.extend_from_slice(&source[start..start + row]);
                 }
                 (PackedColor::Icc(icc), pixels, JxlEndianness(2))
+            }
+            Source::PngSrgb(name, source_xsize) => {
+                let source = std::fs::read(fixture(&format!("{name}.u8"))).unwrap();
+                let row = self.xsize * channels;
+                let mut pixels = Vec::with_capacity(row * self.ysize);
+                for y in 0..self.ysize {
+                    let start = y * source_xsize * channels;
+                    pixels.extend_from_slice(&source[start..start + row]);
+                }
+                (
+                    PackedColor::Encoding(JxlColorEncoding {
+                        color_space: ColorSpace(0),
+                        white_point: WhitePoint(1),
+                        primaries: Primaries(1),
+                        transfer_function: TransferFunction(13),
+                        rendering_intent: RenderingIntent(1),
+                        ..JxlColorEncoding::default()
+                    }),
+                    pixels,
+                    JxlEndianness(2),
+                )
             }
         };
         let format = JxlPixelFormat {
@@ -725,4 +756,71 @@ fn upstream_speed_tier_test_squirrel_matches_original() {
         reason: "lossless (distance 0, uses_original_profile), outside the step 1 profile",
     }];
     assert_eq!(compare_ejxl("es1-speed-tier", &cases, &not_admitted), 2);
+}
+
+/// jxl_test.cc RoundtripLossless8LightningGradient (encoder step 8, issue #111):
+/// tmshre_riaphotographs_srgb8.png (500x500 RGB 8-bit), lossless at effort 1
+/// (kLightning), compared byte-for-byte with the scalar oracle and decoded back.
+/// The embedded-ICC variant stays outside the admitted profile until
+/// `enc_icc_codec.cc` is ported.
+#[test]
+fn upstream_jxl_test_lossless_lightning_gradient_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let mut srgb_case = EjxlCase::new(Source::PngSrgb("riaphotographs", 500), 500, 500, 0.0);
+    srgb_case.options = vec![(0, 1)];
+    let mut icc_case = EjxlCase::new(Source::Png("riaphotographs", 500), 500, 500, 0.0);
+    icc_case.options = vec![(0, 1)];
+    let not_admitted = [NotAdmitted {
+        case: icc_case,
+        reason: "lossless embedded ICC profile encoding (`enc_icc_codec.cc`) is not yet ported",
+    }];
+    assert_eq!(
+        compare_ejxl(
+            "es1-jxl-test-lightning-lossless",
+            &[srgb_case],
+            &not_admitted
+        ),
+        1
+    );
+}
+
+/// speed_tier_test.cc, the lossless kLightning instance (effort 10 - 9 = 1,
+/// distance 0.0) on bliznaca (62x62 shrink8 and 500x500 full), issue #111.
+/// The lossy effort-1 VarDCT cases (distance 1.0) and embedded-ICC lossless
+/// case remain outside this step's admitted profile.
+#[test]
+fn upstream_speed_tier_test_lightning_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let lightning = |source, xsize, ysize, distance| {
+        let mut case = EjxlCase::new(source, xsize, ysize, distance);
+        case.allow_expert_options = true;
+        case.options = vec![(0, 1)];
+        case
+    };
+    let bliznaca_srgb = Source::PngSrgb("bliznaca", 500);
+    let bliznaca_icc = Source::Png("bliznaca", 500);
+    let cases = vec![
+        lightning(bliznaca_srgb, 500 / 8, 500 / 8, 0.0),
+        lightning(bliznaca_srgb, 500, 500, 0.0),
+    ];
+    let not_admitted = [
+        NotAdmitted {
+            case: lightning(bliznaca_icc, 500 / 8, 500 / 8, 1.0),
+            reason: "lossy VarDCT effort 1 (distance 1.0), outside effort-1 fast lossless",
+        },
+        NotAdmitted {
+            case: lightning(bliznaca_icc, 500, 500, 1.0),
+            reason: "lossy VarDCT effort 1 (distance 1.0), outside effort-1 fast lossless",
+        },
+        NotAdmitted {
+            case: lightning(bliznaca_icc, 500 / 8, 500 / 8, 0.0),
+            reason: "lossless embedded ICC profile encoding (`enc_icc_codec.cc`) is not yet ported",
+        },
+    ];
+    assert_eq!(
+        compare_ejxl("es1-speed-tier-lightning", &cases, &not_admitted),
+        2
+    );
 }

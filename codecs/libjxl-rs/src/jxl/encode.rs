@@ -40,12 +40,13 @@
 //! complete. A call that would enter an untranslated branch returns
 //! JXL_ENC_ERROR with JXL_ENC_ERR_NOT_SUPPORTED at that source checkpoint,
 //! after every check the original performs before it. The checkpoints are
-//! [`JxlEncoderAdmission`]: the fast-lossless branch of AddImageFrameInternal
-//! (enc_fast_lossless.cc); ProcessOneEnqueuedInput's ICC branch and its
+//! [`JxlEncoderAdmission`]: ProcessOneEnqueuedInput's ICC branch and its
 //! brob compression of a box (BrotliCompress, step 11); and the frame
 //! encoder's checkpoints (streaming, the admitted
 //! frame profile and patches), see
 //! `enc_frame_vardct.rs`.
+//! The fast-lossless branch of AddImageFrameInternal is translated in
+//! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
 //! JxlEncoderSetParallelRunner (encoder step 13) stores the caller's runner
 //! in a ThreadPool that every RunOnPool schedule of the frame encoder
@@ -66,9 +67,8 @@
 //!   settings, each vector from its last element, as the source's reverse
 //!   member order and libc++'s vector clear do.
 //! - The thread pool is a MemoryManagerUniquePtr owner, allocated through the
-//!   encoder's manager as in JxlEncoderSetParallelRunner. The fast-lossless
-//!   frame and the statistics owner, which only untranslated functions
-//!   install, have no field yet.
+//!   encoder's manager as in JxlEncoderSetParallelRunner. The statistics owner,
+//!   which only untranslated functions install, has no field yet.
 //! - The output processor of encode.h is a `repr(C)` struct of optional C
 //!   function pointers with its opaque value, as in the source.
 //! - JXL_API_ERROR and JXL_API_ERROR_NOSET return JXL_ENC_ERROR; the release
@@ -96,6 +96,9 @@ use super::common::SpeedTier;
 use super::decode::{Aliased, JPEGXL_MAJOR_VERSION, JPEGXL_MINOR_VERSION, JPEGXL_PATCH_VERSION};
 use super::enc_aux_out::LayerType;
 use super::enc_bit_writer::BitWriter;
+use super::enc_fast_lossless::{
+    JxlFastLosslessFrameState, jxl_fast_lossless_prepare_frame, jxl_fast_lossless_process_frame,
+};
 use super::enc_fields::write_codestream_headers;
 use super::enc_frame::FrameInfo;
 use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, encode_frame};
@@ -258,8 +261,6 @@ impl JxlEncoderFrameSettingId {
 /// The source checkpoints at which the encoder returns an admission result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JxlEncoderAdmission {
-    /// AddImageFrameInternal when CanDoFastLossless selects enc_fast_lossless.
-    FastLosslessFrame,
     /// ProcessOneEnqueuedInput at an untranslated branch: an ICC profile
     /// (WriteICC, step 6) or a box queued with `compress_box` (BrotliCompress
     /// into a brob box, step 11).
@@ -531,6 +532,29 @@ fn queue_frame(
     }
     queued_input.output_mode = om;
     queued_input.frame = Some(frame);
+    enc.input_queue.push(queued_input);
+    enc.num_queued_frames += 1;
+}
+
+fn queue_fast_lossless_frame(
+    frame_settings: &JxlEncoderFrameSettings,
+    enc: &mut JxlEncoder,
+    fast_lossless_frame: Box<JxlFastLosslessFrameState>,
+) {
+    let mut queued_input = JxlEncoderQueuedInput::new();
+    queued_input.fast_lossless_frame = Some(fast_lossless_frame);
+    let mut om = frame_settings.values.cparams.output_mode;
+    if om < 0 {
+        om = if frame_settings.values.cparams.buffering == 3 {
+            1
+        } else {
+            0
+        };
+    }
+    if om == 2 {
+        om = 1; // OOO streaming not implemented for fast_lossless
+    }
+    queued_input.output_mode = om;
     enc.input_queue.push(queued_input);
     enc.num_queued_frames += 1;
 }
@@ -1801,7 +1825,37 @@ fn add_image_frame_outside_decoding(
 
     // All required conditions to do fast-lossless.
     if can_do_fast_lossless(frame_settings, enc, &pixel_format, has_alpha) {
-        return admission(enc, JxlEncoderAdmission::FastLosslessFrame);
+        let big_endian = pixel_format.endianness == super::types::JxlEndianness::BIG
+            || (pixel_format.endianness == super::types::JxlEndianness::NATIVE
+                && !cfg!(target_endian = "little"));
+        let oneshot = !frame_data.streaming_input();
+        let input = frame_data.get_input_source();
+        let Some(mut frame_state) = jxl_fast_lossless_prepare_frame(
+            input,
+            frame_data.xsize(),
+            frame_data.ysize(),
+            num_channels as usize,
+            enc.metadata.m.bit_depth.bits_per_sample as usize,
+            big_endian,
+            /*effort=*/ 2,
+            oneshot,
+        ) else {
+            return api_error(enc, JxlEncoderError::GENERIC);
+        };
+        if !streaming
+            && jxl_fast_lossless_process_frame(
+                &mut frame_state,
+                Some(input),
+                /*is_last=*/ false,
+                enc.thread_pool.as_deref(),
+                None,
+            )
+            .is_err()
+        {
+            return api_error(enc, JxlEncoderError::GENERIC);
+        }
+        queue_fast_lossless_frame(frame_settings, enc, frame_state);
+        return JxlEncoderStatus::SUCCESS;
     }
 
     if !streaming {
@@ -2656,9 +2710,10 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
             // could simply always be done, but there's no reason to add an
             // extra box with box header overhead if the codestream will
             // already come immediately after the signature and level boxes.
-            // A fast-lossless frame cannot be queued (encode_internal.rs).
-            let partial_header =
-                enc.store_jpeg_metadata || (enc.use_boxes && enc.input_queue[0].frame.is_none());
+            let partial_header = enc.store_jpeg_metadata
+                || (enc.use_boxes
+                    && enc.input_queue[0].frame.is_none()
+                    && enc.input_queue[0].fast_lossless_frame.is_none());
 
             if partial_header {
                 let box_max_size = header_bytes.len() + 4;
@@ -2698,7 +2753,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
     // Choose frame or box processing: exactly one of the two owners (box or
     // frame) in the input queue item is non-null.
     // encoder container
-    if enc.input_queue[0].frame.is_none() {
+    if enc.input_queue[0].frame.is_none() && enc.input_queue[0].fast_lossless_frame.is_none() {
         // Not a frame, so is a box instead
         let mut input = enc.input_queue.remove(0);
         let queued_box = input
@@ -2719,20 +2774,25 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
     }
     // end encoder container
     let mut input = enc.input_queue.remove(0);
-    let mut input_frame = input.frame.take().expect("checked above");
+    let mut input_frame = input.frame.take();
+    let mut fast_lossless_frame = input.fast_lossless_frame.take();
     enc.num_queued_frames -= 1;
-    for idx in 0..input_frame.ec_initialized.len() {
-        if input_frame.ec_initialized[idx] == 0 {
-            return Err(enqueued_api_error(enc, JxlEncoderError::API_USAGE));
+    if let Some(input_frame) = input_frame.as_deref_mut() {
+        for idx in 0..input_frame.ec_initialized.len() {
+            if input_frame.ec_initialized[idx] == 0 {
+                return Err(enqueued_api_error(enc, JxlEncoderError::API_USAGE));
+            }
+        }
+        if enc.metadata.m.xyb_encoded {
+            input_frame.option_values.cparams.color_transform = ColorTransform::XYB;
+        } else {
+            input_frame.option_values.cparams.color_transform = ColorTransform::NONE;
         }
     }
-    if enc.metadata.m.xyb_encoded {
-        input_frame.option_values.cparams.color_transform = ColorTransform::XYB;
-    } else {
-        input_frame.option_values.cparams.color_transform = ColorTransform::NONE;
-    }
 
-    let (duration, timecode) = if enc.metadata.m.have_animation {
+    let (duration, timecode) = if let Some(input_frame) = input_frame.as_deref()
+        && enc.metadata.m.have_animation
+    {
         (
             input_frame.option_values.header.duration,
             input_frame.option_values.header.timecode,
@@ -2817,83 +2877,100 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
     let n1 = enc.jxlp_counter;
     // end encoder container
 
-    frame_index_box_add_frame(
-        &mut enc.frame_index_box,
-        enc.codestream_bytes_written_end_of_frame as u64,
-        duration,
-        input_frame.option_values.frame_index_box,
-    );
+    if let Some(ref input_frame) = input_frame {
+        frame_index_box_add_frame(
+            &mut enc.frame_index_box,
+            enc.codestream_bytes_written_end_of_frame as u64,
+            duration,
+            input_frame.option_values.frame_index_box,
+        );
 
-    let layer_info = input_frame.option_values.header.layer_info;
-    let save_as_reference = layer_info.save_as_reference as usize;
-    if save_as_reference >= 3 {
-        return Err(enqueued_api_error(enc, JxlEncoderError::API_USAGE));
-    }
-
-    let mut frame_info = FrameInfo {
-        is_last: last_frame,
-        save_as_reference,
-        source: layer_info.blend_info.source as usize,
-        clamp: layer_info.blend_info.clamp != 0,
-        alpha_channel: layer_info.blend_info.alpha as i32,
-        ..FrameInfo::default()
-    };
-    let num_extra_channels = enc.metadata.m.num_extra_channels as usize;
-    frame_info
-        .extra_channel_blending_info
-        .resize_with(num_extra_channels, BlendingInfo::default);
-    // If extra channel blend info has not been set, use the blend mode from
-    // the layer_info.
-    let default_blend_info = layer_info.blend_info;
-    for i in 0..num_extra_channels {
-        let from = input_frame
-            .option_values
-            .extra_channel_blend_info
-            .get(i)
-            .copied()
-            .unwrap_or(default_blend_info);
-        let to = &mut frame_info.extra_channel_blending_info[i];
-        to.mode = BlendMode(from.blendmode.0);
-        to.source = from.source;
-        to.alpha_channel = from.alpha;
-        to.clamp = from.clamp != 0;
-    }
-    frame_info.origin.x0 = layer_info.crop_x0;
-    frame_info.origin.y0 = layer_info.crop_y0;
-    frame_info.blendmode = BlendMode(layer_info.blend_info.blendmode.0);
-    frame_info.blend = layer_info.blend_info.blendmode != JxlBlendMode::REPLACE;
-    frame_info.image_bit_depth = input_frame.option_values.image_bit_depth;
-    frame_info.duration = duration;
-    frame_info.timecode = timecode;
-    frame_info.name = input_frame.option_values.frame_name.clone();
-    let mut frame_cparams = input_frame.option_values.cparams.clone();
-    frame_cparams.output_mode = output_mode;
-    let default_memory_manager = uses_default_memory_manager(enc);
-    let mut jxlp_ctr = enc.jxlp_counter as u32;
-    match encode_frame(
-        &frame_cparams,
-        &frame_info,
-        &enc.metadata,
-        &input_frame.frame_data,
-        enc.thread_pool.as_deref(),
-        &mut enc.output_processor,
-        default_memory_manager,
-        Some(&mut jxlp_ctr),
-    ) {
-        Ok(()) => {}
-        Err(EncodeFrameError::Admission(checkpoint)) => {
-            return Err(EnqueuedInputFailure::Admission(match checkpoint {
-                FrameAdmission::StreamingFrame => JxlEncoderAdmission::StreamingFrame,
-                FrameAdmission::FrameProfile => JxlEncoderAdmission::FrameProfile,
-                FrameAdmission::PatchDictionary => JxlEncoderAdmission::PatchDictionary,
-            }));
+        let layer_info = input_frame.option_values.header.layer_info;
+        let save_as_reference = layer_info.save_as_reference as usize;
+        if save_as_reference >= 3 {
+            return Err(enqueued_api_error(enc, JxlEncoderError::API_USAGE));
         }
-        Err(EncodeFrameError::Status(_)) => {
+
+        let mut frame_info = FrameInfo {
+            is_last: last_frame,
+            save_as_reference,
+            source: layer_info.blend_info.source as usize,
+            clamp: layer_info.blend_info.clamp != 0,
+            alpha_channel: layer_info.blend_info.alpha as i32,
+            ..FrameInfo::default()
+        };
+        let num_extra_channels = enc.metadata.m.num_extra_channels as usize;
+        frame_info
+            .extra_channel_blending_info
+            .resize_with(num_extra_channels, BlendingInfo::default);
+        // If extra channel blend info has not been set, use the blend mode from
+        // the layer_info.
+        let default_blend_info = layer_info.blend_info;
+        for i in 0..num_extra_channels {
+            let from = input_frame
+                .option_values
+                .extra_channel_blend_info
+                .get(i)
+                .copied()
+                .unwrap_or(default_blend_info);
+            let to = &mut frame_info.extra_channel_blending_info[i];
+            to.mode = BlendMode(from.blendmode.0);
+            to.source = from.source;
+            to.alpha_channel = from.alpha;
+            to.clamp = from.clamp != 0;
+        }
+        frame_info.origin.x0 = layer_info.crop_x0;
+        frame_info.origin.y0 = layer_info.crop_y0;
+        frame_info.blendmode = BlendMode(layer_info.blend_info.blendmode.0);
+        frame_info.blend = layer_info.blend_info.blendmode != JxlBlendMode::REPLACE;
+        frame_info.image_bit_depth = input_frame.option_values.image_bit_depth;
+        frame_info.duration = duration;
+        frame_info.timecode = timecode;
+        frame_info.name = input_frame.option_values.frame_name.clone();
+        let mut frame_cparams = input_frame.option_values.cparams.clone();
+        frame_cparams.output_mode = output_mode;
+        let default_memory_manager = uses_default_memory_manager(enc);
+        let mut jxlp_ctr = enc.jxlp_counter as u32;
+        match encode_frame(
+            &frame_cparams,
+            &frame_info,
+            &enc.metadata,
+            &input_frame.frame_data,
+            enc.thread_pool.as_deref(),
+            &mut enc.output_processor,
+            default_memory_manager,
+            Some(&mut jxlp_ctr),
+        ) {
+            Ok(()) => {}
+            Err(EncodeFrameError::Admission(checkpoint)) => {
+                return Err(EnqueuedInputFailure::Admission(match checkpoint {
+                    FrameAdmission::StreamingFrame => JxlEncoderAdmission::StreamingFrame,
+                    FrameAdmission::FrameProfile => JxlEncoderAdmission::FrameProfile,
+                    FrameAdmission::PatchDictionary => JxlEncoderAdmission::PatchDictionary,
+                }));
+            }
+            Err(EncodeFrameError::Status(_)) => {
+                return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
+            }
+        }
+        enc.jxlp_counter = jxlp_ctr as usize;
+        enc.last_used_cparams = input_frame.option_values.cparams.clone();
+    } else {
+        let fast_lossless_frame = fast_lossless_frame
+            .as_deref_mut()
+            .expect("queued frame has frame or fast_lossless_frame");
+        if jxl_fast_lossless_process_frame(
+            fast_lossless_frame,
+            None,
+            last_frame,
+            enc.thread_pool.as_deref(),
+            Some(&mut enc.output_processor),
+        )
+        .is_err()
+        {
             return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
         }
     }
-    enc.jxlp_counter = jxlp_ctr as usize;
-    enc.last_used_cparams = input_frame.option_values.cparams.clone();
 
     let content_size = enc.output_processor.current_position() - content_start;
     enc.codestream_bytes_written_end_of_frame = enc
@@ -2969,6 +3046,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         append_box_with_contents(enc, &make_box_type(b"jxli"), &index_box_content)?;
         // end encoder container
     }
+    drop(fast_lossless_frame);
     drop(input_frame);
     drop(input);
     Ok(())
