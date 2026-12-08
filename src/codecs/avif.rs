@@ -19,9 +19,11 @@
 //! as the source orientation and applied by the pipeline (ADR-0019).
 //! 10/12-bit input is emitted as normalized float samples.
 
-use ferrisma_avif_read::{Codec, Decoder, ReadError, Samples, StrictReadError};
+use ferrisma_avif_read::{Codec, ContainerFindings, Decoder, ReadError, Samples, StrictReadError};
 
-use super::avif_meta::{MetaError, PrimaryProperties, SequenceColor, primary_properties};
+#[cfg(test)]
+use super::avif_meta::PrimaryProperties;
+use super::avif_meta::{Nclx, SequenceColor};
 use crate::color::AlphaMode;
 use crate::decoder::{
     ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo,
@@ -46,6 +48,7 @@ fn bridge_error(error: ReadError) -> Error {
         ReadError::Allocation => Error::AllocationFailed,
         ReadError::InvalidInput | ReadError::OutputSize => Error::DecodeFailed,
         ReadError::Unsupported => Error::UnsupportedCodecLayout,
+        ReadError::ProfileTooLarge => Error::UnsupportedColorEncoding,
         ReadError::Animation => Error::UnsupportedAnimation,
         ReadError::PixelLimit { pixels, limit } => Error::InputPixelLimitExceeded { pixels, limit },
     }
@@ -59,15 +62,15 @@ fn same_decode_matrix(signalled: u16, bitstream: u8) -> bool {
 
 /// Describe the RGB samples emitted for this file as CICP, or `None` when
 /// neither the container nor the bitstream specifies primaries or transfer.
-pub(crate) fn rendered_cicp(
-    properties: &PrimaryProperties,
+fn rendered_cicp_from_signals(
+    nclx: Option<Nclx>,
     sequence: SequenceColor,
 ) -> Result<Option<[u8; 4]>, Error> {
     // Constant-luminance BT.2020 needs a separately verified output contract.
     if sequence.matrix == 10 {
         return Err(Error::UnsupportedLayout);
     }
-    let (primaries, transfer) = if let Some(nclx) = properties.nclx {
+    let (primaries, transfer) = if let Some(nclx) = nclx {
         let field_conflicts =
             |container: u16, bitstream: u8| bitstream != 2 && container != u16::from(bitstream);
         if !same_decode_matrix(nclx.matrix, sequence.matrix)
@@ -91,6 +94,14 @@ pub(crate) fn rendered_cicp(
     Ok(Some([primaries, transfer, 0, 1]))
 }
 
+#[cfg(test)]
+pub(crate) fn rendered_cicp(
+    properties: &PrimaryProperties,
+    sequence: SequenceColor,
+) -> Result<Option<[u8; 4]>, Error> {
+    rendered_cicp_from_signals(properties.nclx, sequence)
+}
+
 /// The libavif output for an adapter layout.
 fn samples(layout: ChannelLayout) -> Samples {
     match layout {
@@ -104,14 +115,13 @@ fn samples(layout: ChannelLayout) -> Samples {
 /// What the read leaves out of the output (ADR-0042 D2).
 /// A precision reduction is the pipeline's to report: it depends on the
 /// output depth (ADR-0021, amendment of 2026-11-15).
-fn discards(properties: &PrimaryProperties, premultiplied: bool) -> DiscardedSet {
-    let findings = properties.findings;
+fn discards(findings: ContainerFindings, has_icc: bool, premultiplied: bool) -> DiscardedSet {
     let mut discarded = DiscardedSet::default();
     discarded.insert_if(findings.gain_map, Discarded::GainMap);
     discarded.insert_if(findings.exif, Discarded::Exif);
     discarded.insert_if(findings.xmp, Discarded::Xmp);
     discarded.insert_if(findings.other_metadata, Discarded::OtherMetadata);
-    discarded.insert_if(properties.icc.is_some(), Discarded::IccProfile);
+    discarded.insert_if(has_icc, Discarded::IccProfile);
     discarded.insert_if(findings.unknown_properties, Discarded::UnknownContainerData);
     // libavif un-premultiplies: the wrapper requests straight RGB.
     discarded.insert_if(premultiplied, Discarded::Unpremultiplied);
@@ -127,34 +137,35 @@ pub(crate) struct AvifSource<'a> {
 }
 
 impl<'a> AvifSource<'a> {
-    /// Parse metadata and check frame dimensions *before* the decoder
-    /// allocates a pixel surface. This is not an RSS limit: parsing and the
-    /// later decode can still allocate opaque codec memory.
+    /// Parse the ISOBMFF container once into a retained decoder handle and
+    /// check frame dimensions, transforms, essential properties, and color
+    /// signals *before* the decoder allocates a pixel surface. This is not an
+    /// RSS limit: parsing and the later decode can still allocate opaque codec
+    /// memory.
     #[allow(clippy::too_many_lines)] // The checks stay in the order they run.
     pub(crate) fn new_bounded(
         bytes: &'a [u8],
         max_pixels: u64,
         avif_decoder: AvifDecoder,
     ) -> Result<Self, Error> {
-        let properties = primary_properties(bytes).map_err(|error| match error {
-            MetaError::Allocation => Error::AllocationFailed,
-            MetaError::ProfileTooLarge => Error::UnsupportedColorEncoding,
-            // Well-formed, but marked essential and not understood: an
-            // unsupported input, not a malformed one.
-            MetaError::UnsupportedEssentialProperty(kind) => {
-                Error::UnsupportedEssentialProperty(kind)
-            }
-            _ => Error::DecodeFailed,
-        })?;
+        let (decoder, decoded_info) = Decoder::parse_strict(bytes, max_pixels, codec(avif_decoder))
+            .map_err(|error| match error {
+                StrictReadError::Read(error) => bridge_error(error),
+                StrictReadError::AlphaOrientationMismatch => Error::AvifAlphaOrientationMismatch,
+                StrictReadError::UnsupportedImageTransform => Error::UnsupportedImageTransform,
+                StrictReadError::UnsupportedEssentialProperty(kind) => {
+                    Error::UnsupportedEssentialProperty(kind)
+                }
+            })?;
+        let container = decoded_info.container;
         // irot/imir are applied by the pipeline (ADR-0019); clap and an imir
         // that precedes irot are not supported yet.
-        if properties.clean_aperture || properties.mirror_before_rotation {
+        if container.clean_aperture || container.mirror_before_rotation {
             return Err(Error::UnsupportedImageTransform);
         }
-        let orientation = Orientation::from_avif(properties.rotation, properties.mirror)
+        let orientation = Orientation::from_avif(container.rotation, container.mirror)
             .ok_or(Error::UnsupportedImageTransform)?;
-        let (width, height) = properties.extent.ok_or(Error::DecodeFailed)?;
-        let size = Size::new(width, height)?;
+        let size = Size::new(decoded_info.width, decoded_info.height)?;
         let rendered_pixels = u64::from(size.width) * u64::from(size.height);
         if rendered_pixels > max_pixels {
             return Err(Error::InputPixelLimitExceeded {
@@ -162,14 +173,6 @@ impl<'a> AvifSource<'a> {
                 limit: max_pixels,
             });
         }
-        let (decoder, decoded_info) =
-            Decoder::parse_with_matching_alpha_orientation(bytes, max_pixels, codec(avif_decoder))
-                .map_err(|error| match error {
-                    StrictReadError::Read(error) => bridge_error(error),
-                    StrictReadError::AlphaOrientationMismatch => {
-                        Error::AvifAlphaOrientationMismatch
-                    }
-                })?;
         let coded_pixels = u64::from(decoded_info.sequence.max_width)
             .checked_mul(u64::from(decoded_info.sequence.max_height))
             .ok_or(Error::GeometryOverflow)?;
@@ -187,8 +190,14 @@ impl<'a> AvifSource<'a> {
             matrix: decoded_info.sequence.matrix,
             full_range: decoded_info.sequence.full_range,
         };
+        let container_nclx = container.nclx.map(|nclx| Nclx {
+            primaries: nclx.primaries,
+            transfer: nclx.transfer,
+            matrix: nclx.matrix,
+            full_range: nclx.full_range,
+        });
         // The container/bitstream consistency checks run either way.
-        let signalled_cicp = rendered_cicp(&properties, sequence)?;
+        let signalled_cicp = rendered_cicp_from_signals(container_nclx, sequence)?;
         // MIAF (ISO/IEC 23000-22, 7.3.6.4): with an ICC `colr` the profile
         // governs color primaries and transfer; matrix coefficients and range
         // come from `nclx`, and libavif's YUV-to-RGB conversion has used
@@ -197,7 +206,7 @@ impl<'a> AvifSource<'a> {
         // `UseRenderedIcc` the file is refused like any ICC file. Until then
         // the `nclx` primaries and transfer were reported beside the
         // profile and had to agree with it (`CicpBesideIcc`).
-        let rendered_cicp = if properties.icc.is_some() {
+        let rendered_cicp = if decoded_info.icc.is_some() {
             None
         } else {
             signalled_cicp
@@ -206,9 +215,7 @@ impl<'a> AvifSource<'a> {
         if decoded_info.image_count > 1 {
             return Err(Error::UnsupportedAnimation);
         }
-        if decoded_info.width != width
-            || decoded_info.height != height
-            || decoded_info.depth != u32::from(sequence.bit_depth)
+        if decoded_info.depth != u32::from(sequence.bit_depth)
             || decoded_info.image_count != 1
             || decoded_info.alpha_premultiplied && !has_alpha
         {
@@ -219,7 +226,7 @@ impl<'a> AvifSource<'a> {
         }
         // libavif's parsed image describes container signaling. Retain the
         // independent AV1 sequence-header check above for emitted RGB meaning.
-        if let Some(nclx) = properties.nclx
+        if let Some(nclx) = container.nclx
             && (decoded_info.primaries != nclx.primaries
                 || decoded_info.transfer != nclx.transfer
                 || decoded_info.matrix != nclx.matrix
@@ -227,10 +234,11 @@ impl<'a> AvifSource<'a> {
         {
             return Err(Error::ContradictoryColorSignals);
         }
-        if decoded_info.icc != properties.icc {
-            return Err(Error::ContradictoryColorSignals);
-        }
-        let discarded = discards(&properties, has_alpha && decoded_info.alpha_premultiplied);
+        let discarded = discards(
+            container.findings,
+            decoded_info.icc.is_some(),
+            has_alpha && decoded_info.alpha_premultiplied,
+        );
         let layout = match (sequence.monochrome, has_alpha) {
             (true, false) => ChannelLayout::Gray,
             (true, true) => ChannelLayout::GrayAlpha,
@@ -254,7 +262,7 @@ impl<'a> AvifSource<'a> {
                 AlphaMode::Opaque
             },
             access: DecodeAccess::FullFrameFallback,
-            rendered_icc: properties.icc,
+            rendered_icc: decoded_info.icc,
             rendered_cicp,
         };
         Ok(Self {
@@ -689,5 +697,223 @@ mod tests {
             }
         }
         assert!(checked >= 16, "only {checked} fixtures decoded");
+    }
+}
+
+#[cfg(test)]
+mod single_parse_tests {
+    use super::AvifSource;
+    use crate::codecs::avif_meta::primary_properties;
+    use crate::decoder::DecodeSource;
+    use crate::error::Error;
+    use crate::geometry::Rect;
+    use crate::memory::MemoryBudget;
+    use crate::pipeline::AvifDecoder;
+    use ferrisma_avif_read::{Codec, Decoder, thread_container_parse_count};
+    use std::path::{Path, PathBuf};
+
+    const LIBAVIF_DATA: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/codecs/libavif-rs/upstream/libavif/tests/data/"
+    );
+
+    #[test]
+    fn avif_source_parses_container_header_once_across_preflight_and_decode() {
+        let bytes = std::fs::read(format!("{LIBAVIF_DATA}paris_icc_exif_xmp.avif")).unwrap();
+        let before = thread_container_parse_count();
+        let mut source = AvifSource::new(&bytes).unwrap();
+        assert_eq!(source.decoder.container_parse_count(), 1);
+        assert_eq!(thread_container_parse_count() - before, 1);
+        assert!(source.info().rendered_icc.is_some());
+        assert!(!source.decoded);
+
+        let size = source.info().size;
+        let budget = MemoryBudget::new(64 << 20);
+        let mut rows = 0;
+        source
+            .read_region(
+                Rect::new(0, 0, size.width, size.height).unwrap(),
+                &budget,
+                &mut |_, _| {
+                    rows += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(rows, size.height);
+        assert!(source.decoded);
+        assert_eq!(source.decoder.container_parse_count(), 1);
+        assert_eq!(thread_container_parse_count() - before, 1);
+
+        // Even a second region request reuses the retained decoder without
+        // re-parsing the ISOBMFF container.
+        source
+            .read_region(Rect::new(0, 0, 4, 4).unwrap(), &budget, &mut |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(source.decoder.container_parse_count(), 1);
+        assert_eq!(thread_container_parse_count() - before, 1);
+    }
+
+    #[test]
+    fn avif_refusals_parse_container_header_once() {
+        let cases: &[(&str, Error)] = &[
+            (
+                "clap_irot_imir_non_essential.avif",
+                Error::UnsupportedImageTransform,
+            ),
+            (
+                "abc_color_irot_alpha_NOirot.avif",
+                Error::AvifAlphaOrientationMismatch,
+            ),
+            ("colors-animated-8bpc.avif", Error::UnsupportedAnimation),
+        ];
+        for (name, expected) in cases {
+            let bytes = std::fs::read(format!("{LIBAVIF_DATA}{name}")).unwrap();
+            let before = thread_container_parse_count();
+            assert_eq!(
+                AvifSource::new(&bytes).err().as_ref(),
+                Some(expected),
+                "{name}"
+            );
+            assert_eq!(thread_container_parse_count() - before, 1, "{name}");
+        }
+    }
+
+    #[cfg(feature = "webp-write")]
+    #[test]
+    fn transcode_avif_parses_container_header_once() {
+        use crate::pipeline::{
+            ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, ResizeFit,
+            ResizeOptions, TransformOptions, WebpOptions, transcode,
+        };
+
+        let bytes = std::fs::read(format!("{LIBAVIF_DATA}colors_sdr_srgb.avif")).unwrap();
+        let options = TransformOptions::new(OutputGeometry::Resize(
+            ResizeOptions::default()
+                .with_width(32)
+                .with_fit(ResizeFit::Inside),
+        ))
+        .with_output(crate::pipeline::OutputSettings::WebP(WebpOptions::default()))
+        .with_profile_policy(InputProfilePolicy::Strict);
+
+        let before = thread_container_parse_count();
+        let output = transcode(&bytes, ImageFormat::Avif, &options).unwrap();
+        assert_eq!(output.format, OutputFormat::WebP);
+        assert_eq!(thread_container_parse_count() - before, 1);
+    }
+
+    fn collect_avif(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect_avif(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "avif") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Cross-check the single-parse container metadata returned by
+    /// `ferrisma-avif-read` against the test-only independent `avif_meta`
+    /// parser across every committed AVIF fixture accepted by `parse_strict`.
+    #[test]
+    fn single_parse_container_metadata_matches_independent_oracle_across_corpus() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for rel in [
+            "codecs/libavif-rs/upstream/libavif/tests/data",
+            "codecs/libavif-rs/upstream/libavif/android_jni/avifandroidjni/src/androidTest/assets/avif",
+            "tests/fixtures",
+        ] {
+            collect_avif(&root.join(rel), &mut files);
+        }
+
+        let mut matched = 0;
+        for path in &files {
+            let bytes = std::fs::read(path).unwrap();
+            let before = thread_container_parse_count();
+            let parsed = Decoder::parse_strict(&bytes, 100_000_000, Codec::Dav1d);
+            assert_eq!(
+                thread_container_parse_count() - before,
+                1,
+                "{}",
+                path.display()
+            );
+            let Ok((decoder, info)) = parsed else {
+                continue;
+            };
+            assert_eq!(decoder.container_parse_count(), 1, "{}", path.display());
+            let oracle = primary_properties(&bytes)
+                .unwrap_or_else(|err| panic!("oracle failed on {}: {err:?}", path.display()));
+            assert_eq!(
+                oracle.extent,
+                Some((info.width, info.height)),
+                "{}",
+                path.display()
+            );
+            assert_eq!(oracle.icc, info.icc, "{}", path.display());
+            assert_eq!(
+                oracle.rotation,
+                info.container.rotation,
+                "{}",
+                path.display()
+            );
+            assert_eq!(oracle.mirror, info.container.mirror, "{}", path.display());
+            assert_eq!(
+                oracle.clean_aperture,
+                info.container.clean_aperture,
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                oracle.mirror_before_rotation,
+                info.container.mirror_before_rotation,
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                oracle
+                    .nclx
+                    .map(|n| (n.primaries, n.transfer, n.matrix, n.full_range)),
+                info.container
+                    .nclx
+                    .map(|n| (n.primaries, n.transfer, n.matrix, n.full_range)),
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                (
+                    oracle.findings.gain_map,
+                    oracle.findings.exif,
+                    oracle.findings.xmp,
+                    oracle.findings.other_metadata,
+                    oracle.findings.unknown_properties,
+                ),
+                (
+                    info.container.findings.gain_map,
+                    info.container.findings.exif,
+                    info.container.findings.xmp,
+                    info.container.findings.other_metadata,
+                    info.container.findings.unknown_properties,
+                ),
+                "{}",
+                path.display()
+            );
+            // Also verify both AV1 decoders see the exact same container parse.
+            let (_, aom_info) = Decoder::parse_strict(&bytes, 100_000_000, Codec::Libaom).unwrap();
+            assert_eq!(info.container, aom_info.container, "{}", path.display());
+            assert_eq!(
+                AvifSource::new_bounded(&bytes, 100_000_000, AvifDecoder::Dav1d).is_ok(),
+                AvifSource::new_bounded(&bytes, 100_000_000, AvifDecoder::Libaom).is_ok(),
+                "{}",
+                path.display()
+            );
+            matched += 1;
+        }
+        assert!(matched >= 50, "only {matched} fixtures compared");
     }
 }
