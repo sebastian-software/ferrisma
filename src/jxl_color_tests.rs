@@ -351,3 +351,94 @@ fn hdr_fixtures_without_cicp_declare_their_enum_encoding() {
         assert_eq!(encoding.tf, tf, "{name}");
     }
 }
+
+/// Issue #211 / ADR-0015: ICC-signalled JPEG XL files whose embedded PQ or HLG
+/// profile is NOT recognized as an enum encoding by libjxl (`original_icc ==
+/// true`, `data_transfer == None`, `data_encoding == None`). Without opt-in
+/// they are refused as `RenderedIccRequiresOptIn`; under `UseRenderedIcc` the
+/// profile's own `cicp` tag forces fail-closed refusal (`CicpBesideIcc`).
+#[test]
+fn unrecognized_hdr_icc_jxl_is_not_enum_and_fails_closed_via_profile_cicp() {
+    use crate::pipeline::RefusalReason;
+
+    for (name, expected_cicp) in [
+        ("icc-unrecognized-pq", [9_u8, 16, 0, 1]),
+        ("icc-unrecognized-hlg", [9_u8, 18, 0, 1]),
+    ] {
+        let bytes = fixture(name);
+        let inspected = ferrisma_jxl_decoder::inspect(&bytes, 1 << 24).unwrap();
+        assert!(inspected.original_icc, "{name}: must carry embedded ICC");
+        assert_eq!(
+            inspected.data_transfer, None,
+            "{name}: libjxl must not recognize this ICC as an enum transfer"
+        );
+        assert_eq!(inspected.data_encoding, None, "{name}: no enum encoding");
+        assert_eq!(
+            icc_cicp_tag(&inspected.rendered_icc),
+            Some(expected_cicp),
+            "{name}: rendered ICC carries the HDR cicp tag"
+        );
+
+        // Cross-check with jxl-oxide that the hand-built JXL ICC stream is valid.
+        let oxide = jxl_oxide::JxlImage::builder()
+            .read(bytes.as_slice())
+            .unwrap();
+        assert_eq!(
+            oxide.rendered_icc().as_slice(),
+            inspected.rendered_icc.as_slice(),
+            "{name}: jxl-oxide recovers the same embedded ICC"
+        );
+
+        for policy in [
+            InputProfilePolicy::Strict,
+            InputProfilePolicy::AssumeSrgbIfMissing,
+        ] {
+            let err = transcode_with(
+                &bytes,
+                ImageFormat::JpegXl,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 4,
+                    height: 4,
+                })
+                .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                .with_profile_policy(policy)
+                .with_transform_threads(Threads::ONE),
+                &Capture(Mutex::new(Vec::new())),
+            )
+            .unwrap_err();
+            assert_eq!(
+                (err.kind(), err.refusal_reason()),
+                (
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::RenderedIccRequiresOptIn)
+                ),
+                "{name} under {policy:?}"
+            );
+        }
+
+        #[cfg(feature = "icc")]
+        {
+            let err = transcode_with(
+                &bytes,
+                ImageFormat::JpegXl,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 4,
+                    height: 4,
+                })
+                .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
+                .with_transform_threads(Threads::ONE),
+                &Capture(Mutex::new(Vec::new())),
+            )
+            .unwrap_err();
+            assert_eq!(
+                (err.kind(), err.refusal_reason()),
+                (
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::CicpBesideIcc)
+                ),
+                "{name} under UseRenderedIcc"
+            );
+        }
+    }
+}

@@ -16,6 +16,10 @@ tracked file by a documented byte patch; nothing here is hand-edited.
 | `icc-nclx-12-13-6.avif` | libavif's `paris_icc_exif_xmp.avif` (avifenc: sRGB `prof` plus `nclx` 2/2/6) with the `nclx` primaries and transfer rewritten to 12/13 (Display P3); the AV1 sequence header keeps 2/2 | `tools/patch.py` | `ce4dc0ee2f9dbd85997d74b4dac36962dcb327c59031addb88b3ee7fab608ebf` |
 | `rgb-icc-cicp-p3.jpg` | `../sample.jpg` with `../icc/paris-srgb.icc` extended by a `cicp` tag 12/13/0/1 (an sRGB profile whose tag says Display P3) | `tools/patch.py` | `d6611acfd77d0f873710c3d7fec2d90b4af2519f5ba6c061ab810ace9f285484` |
 | `premultiplied-alpha.avif` | libavif's `abc_color_irot_alpha_irot.avif` with a `prem` reference (color item 1 to alpha item 2) appended to `iref`, which libavif reads as associated alpha; `iref`, `meta` and the two `iloc` offsets grow by 14 bytes | `tools/patch.py` | `9345ae041868be2737350f7b7ff127bb8bfcf2a0dba048222e35cc5f54fd4ccd` |
+| `apple-p3-icc.avif` | 48 x 32 RGB8 lossless identity-matrix AVIF of `../icc/apple-crop.rgb` with `../icc/DisplayP3-v4.icc` embedded (`nclx` 2/2/0) for cross-format Display P3 ICC parity (#211) | `avifenc` + `tag_png.py` | `c453f44397f58c1077dbdcf7ac16b50efc64426d37a2e52afc0bfc224914c01d` |
+| `apple-p3-icc.jxl` | 48 x 32 RGB8 lossless JPEG XL of `../icc/apple-crop.rgb` with `../icc/DisplayP3-v4.icc` embedded in a JXL ICC stream (`want_icc = true`) | `ferrisma --jxl-lossless` + `../jxl-color/tools/embed_icc.py` | `60ed0a4de3ac5d0f63177318dd69b036e7cd8261a5b19f561c7c2e07f1981874` |
+| `seine-p3-icc.avif` | 48 x 32 RGB8 lossless identity-matrix AVIF of `../icc/seine-crop.rgb` with `../icc/DisplayP3-v4.icc` embedded (`nclx` 2/2/0) | `avifenc` + `tag_png.py` | `7e2cb3c28fc4f2de10a6a2e698c880af14e45f21a4e9befba7fec05399a1fdd0` |
+| `seine-p3-icc.jxl` | 48 x 32 RGB8 lossless JPEG XL of `../icc/seine-crop.rgb` with `../icc/DisplayP3-v4.icc` embedded in a JXL ICC stream (`want_icc = true`) | `ferrisma --jxl-lossless` + `../jxl-color/tools/embed_icc.py` | `a932e1e2f284dc11a0b3faedc364dcea1b8dcf616ea10417d84d60305692bb3a` |
 
 ## Inputs
 
@@ -66,3 +70,27 @@ with authored premultiplied samples.
 
 The files are licensed like the repository's own test data; the embedded
 profile keeps the provenance recorded in `../icc/README.md`.
+
+### Cross-format Display P3 ICC photographic crops (#211, 2026-12-08)
+
+Regenerate `apple-p3-icc.{avif,jxl}` and `seine-p3-icc.{avif,jxl}` from
+`tests/fixtures/icc/{apple,seine}-crop.rgb` with ImageMagick, `avifenc` 1.4.2,
+Ferrisma's lossless JPEG XL encoder, and `tests/fixtures/jxl-color/tools/embed_icc.py`:
+
+```sh
+out=$(mktemp -d)
+for name in apple seine; do
+  magick -size 48x32 -depth 8 "rgb:tests/fixtures/icc/${name}-crop.rgb" -strip "PNG24:$out/${name}.png"
+  python3 -I tests/fixtures/avif-color/tools/tag_png.py "$out/${name}.png" tests/fixtures/icc/DisplayP3-v4.icc "$out/${name}-p3.png"
+  avifenc --codec aom --jobs 1 --speed 6 --depth 8 --yuv 444 --range full --cicp 2/2/0 --lossless "$out/${name}-p3.png" "tests/fixtures/parity/${name}-p3-icc.avif"
+  magick -size 48x32 -depth 8 "rgb:tests/fixtures/icc/${name}-crop.rgb" -strip -define webp:lossless=true "$out/${name}.webp"
+  cargo run -q --features cli --bin ferrisma -- "$out/${name}.webp" "$out/${name}-srgb.jxl" 48 32 --assume-srgb --jxl-lossless
+  python3 -I tests/fixtures/jxl-color/tools/embed_icc.py "$out/${name}-srgb.jxl" tests/fixtures/icc/DisplayP3-v4.icc "tests/fixtures/parity/${name}-p3-icc.jxl"
+done
+rm -rf "$out"
+```
+
+`tests/icc_photo.rs::cross_format_display_p3_icc_photos_agree_across_webp_jxl_and_avif`
+verifies `jxl-oxide` recovers the exact embedded `DisplayP3-v4.icc` from both
+JPEG XL files and checks WebP, AVIF, and JPEG XL parity against LittleCMS 2.20
+and through Area and Lanczos3 resampling.

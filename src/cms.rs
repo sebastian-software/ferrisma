@@ -1930,6 +1930,26 @@ mod tests {
         // A PQ profile is rejected by its own tag, even without decoder CICP.
         let pq = moxcms::ColorProfile::new_display_p3_pq().encode().unwrap();
         assert_eq!(signalled(pq, None), Err(Error::CicpBesideIcc(super::HDR)));
+        // Even a non-RGB or limited-range HDR cicp tag (e.g. YCbCr BT.2100 PQ/HLG)
+        // inside a profile is still refused as HDR, never ignored as malformed.
+        for (transfer, name) in [
+            (moxcms::TransferCharacteristics::Smpte2084, "PQ"),
+            (moxcms::TransferCharacteristics::Hlg, "HLG"),
+        ] {
+            let mut profile = ColorProfile::new_srgb();
+            profile.cicp = Some(moxcms::CicpProfile {
+                color_primaries: moxcms::CicpColorPrimaries::Bt2020,
+                transfer_characteristics: transfer,
+                matrix_coefficients: moxcms::MatrixCoefficients::Bt2020Ncl,
+                full_range: false,
+            });
+            let bytes = profile.encode().unwrap();
+            assert_eq!(
+                signalled(bytes, None),
+                Err(Error::CicpBesideIcc(super::HDR)),
+                "limited-range YCbCr {name} tag inside ICC profile"
+            );
+        }
     }
 
     /// Hostile profiles fail with a controlled error, never a panic.
@@ -2939,14 +2959,14 @@ mod tests {
         assert_eq!(out[3..], table.apply([128, 200, 255]));
     }
 
-    /// The repository has no LUT-based profile fixture (#17, #211), so this
-    /// profile is built with moxcms' own writer and read back: sRGB with an
-    /// `A2B0` (perceptual) and an `A2B1` (colorimetric) lut16 table that
-    /// map RGB to XYZ through two different 2x2x2 grids, the perceptual one
-    /// at half the colorimetric one. The engine must convert with the
-    /// colorimetric table (owner decision 2026-11-15, ADR-0016): its output
-    /// equals moxcms with `RelativeColorimetric` and differs from moxcms
-    /// with `Perceptual`, the library default used before.
+    /// Synthetic LUT-based profile built through moxcms' writer and read back:
+    /// sRGB with an `A2B0` (perceptual) and an `A2B1` (colorimetric) lut16
+    /// table that map RGB to XYZ through two different 2x2x2 grids, the
+    /// perceptual one at half the colorimetric one. The engine must convert
+    /// with the colorimetric table (owner decision 2026-11-15, ADR-0016): its
+    /// output equals moxcms with `RelativeColorimetric` and differs from
+    /// moxcms with `Perceptual`, the library default used before. Real LUT
+    /// fixtures (`mAB ` and `mft2`) are checked separately below.
     #[test]
     fn lut_profiles_convert_with_the_relative_colorimetric_table() {
         use moxcms::{
@@ -3034,6 +3054,198 @@ mod tests {
             .map(|(engine, perceptual)| (engine - perceptual).abs())
             .fold(0.0_f32, f32::max);
         assert!(largest > 0.1, "the perceptual table differs by {largest}");
+    }
+
+    fn check_real_lut_profile(
+        name: &str,
+        icc: &[u8],
+        linear: &ColorProfile,
+        flat_u8: &[u8],
+        flat_input: &[f32],
+        lcms_oracle: &[[f32; 3]; 7],
+    ) {
+        let parsed = ColorProfile::new_from_slice(icc).unwrap();
+        assert!(parsed.lut_a_to_b_perceptual.is_some(), "{name}: A2B0");
+        assert!(parsed.lut_a_to_b_colorimetric.is_some(), "{name}: A2B1");
+
+        let mut u8_grid = p3_grid(flat_u8.to_vec());
+        u8_grid.info.rendered_icc = Some(icc.to_vec());
+        let mut u8_source = IccSrgbSource::new(Box::new(u8_grid)).unwrap();
+        assert!(
+            u8_source.conversion().rgb_table.is_none(),
+            "{name}: 8-bit LUT profiles stay on moxcms"
+        );
+        let engine_u8 = read_rows(&mut u8_source, 7).remove(0);
+
+        let info = DecoderInfo {
+            depth: 8,
+            size: Size::new(7, 1).unwrap(),
+            layout: ChannelLayout::Rgb,
+            sample: SampleType::F32,
+            access: DecodeAccess::CodecRegionRequest,
+            alpha: AlphaMode::Opaque,
+            rendered_icc: Some(icc.to_vec()),
+            rendered_cicp: None,
+        };
+        let mut source = IccSrgbSource::new(Box::new(FloatRow {
+            info,
+            row: flat_input.to_vec(),
+        }))
+        .unwrap();
+        assert!(
+            source.conversion().rgb_table.is_none(),
+            "{name}: LUT profiles stay on moxcms"
+        );
+        let engine = read_rows(&mut source, 7).remove(0);
+        assert_eq!(
+            engine_u8.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            engine.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{name}: U8 and F32 LUT paths must be bit-identical"
+        );
+
+        let direct = |rendering_intent| {
+            let transform = parsed
+                .create_transform_f32(
+                    Layout::Rgb,
+                    linear,
+                    Layout::Rgb,
+                    TransformOptions {
+                        rendering_intent,
+                        ..TransformOptions::default()
+                    },
+                )
+                .unwrap();
+            let mut output = vec![0.0_f32; flat_input.len()];
+            transform.transform(flat_input, &mut output).unwrap();
+            output
+        };
+        let relative = direct(RenderingIntent::RelativeColorimetric);
+        let perceptual = direct(RenderingIntent::Perceptual);
+        assert_eq!(
+            engine.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            relative.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{name}: engine must match moxcms RelativeColorimetric bit-for-bit"
+        );
+        let intent_gap = engine
+            .iter()
+            .zip(&perceptual)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            intent_gap > 0.1,
+            "{name}: RelativeColorimetric and Perceptual must diverge (gap {intent_gap})"
+        );
+
+        // moxcms' LUT path clamps destination values to [0, 1] (ADR-0016);
+        // compare against LittleCMS clamped to [0, 1] and verify in-gamut
+        // samples match unclamped.
+        let mut in_gamut_checked = 0_usize;
+        for (index, (got, want)) in engine
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(lcms_oracle)
+            .enumerate()
+        {
+            let in_gamut = want.iter().all(|v| (0.0..=1.0).contains(v));
+            for (channel, (&got, &want)) in got.iter().zip(want).enumerate() {
+                let target = if in_gamut { want } else { want.clamp(0.0, 1.0) };
+                let diff = (got - target).abs();
+                assert!(
+                    diff < 8.0e-4,
+                    "{name} sample {index} ch {channel}: got {got} vs LittleCMS {target} (unclamped {want}, diff {diff:e})"
+                );
+            }
+            in_gamut_checked += usize::from(in_gamut);
+        }
+        assert!(in_gamut_checked >= 2, "{name}: must check in-gamut samples");
+    }
+
+    /// Issue #211: real LUT-based ICC profile fixtures (`mAB ` v4 Lab-PCS ICC
+    /// Registry sRGB Preference display profile and `mft2` v2 XYZ-PCS Adobe
+    /// RGB (1998) LUT16 profile generated by `LittleCMS` 2.20, both with header
+    /// intent set to perceptual). Both stay on moxcms' LUT path (no
+    /// `ChannelTable`), explicitly select `RenderingIntent::RelativeColorimetric`
+    /// (`A2B1`) over `Perceptual` (`A2B0`), match `moxcms` directly bit-for-bit,
+    /// and match `LittleCMS` 2.20 within `8e-4` linear (with moxcms' documented
+    /// `[0, 1]` LUT-path clamp for out-of-gamut Adobe RGB primaries).
+    #[test]
+    #[allow(clippy::unreadable_literal, clippy::excessive_precision)] // Exact LittleCMS oracle values.
+    fn real_lut_profiles_select_relative_colorimetric_and_match_littlecms() {
+        const SAMPLES_U8: [[u8; 3]; 7] = [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [51, 153, 230],
+            [128, 128, 128],
+            [204, 64, 38],
+            [255, 255, 255],
+        ];
+        // LittleCMS 2.20 relative-colorimetric linear-sRGB outputs from
+        // `tests/fixtures/icc/tools/lut_profiles.c`.
+        const ADOBE_LUT16_LCMS: [[f32; 3]; 7] = [
+            [1.39838111, -3.15778998e-05, 1.05806184e-05],
+            [-0.39837414, 1.0000031, -0.0429605134],
+            [-3.93798327e-05, -3.34118613e-06, 1.04294109],
+            [-0.0889519304, 0.325153828, 0.817251265],
+            [0.219598874, 0.21964559, 0.219642609],
+            [0.837047219, 0.0478121489, 0.0138122188],
+            [1.00001395, 0.999996841, 0.999986351],
+        ];
+        const PREF_MAB_LCMS: [[f32; 3]; 7] = [
+            [1.00005841, 0.0125055052, 0.0124849724],
+            [0.0125163617, 0.999986827, 0.0124843931],
+            [0.0125854881, 0.0124655655, 1.00000215],
+            [0.0453028157, 0.327037275, 0.793846309],
+            [0.225697473, 0.225653723, 0.225637957],
+            [0.608836472, 0.0631214082, 0.031632416],
+            [1.00007081, 0.999977887, 1.00000143],
+        ];
+
+        let mut linear = ColorProfile::new_srgb();
+        let identity = ToneReprCurve::Lut(Vec::new());
+        linear.red_trc = Some(identity.clone());
+        linear.green_trc = Some(identity.clone());
+        linear.blue_trc = Some(identity);
+        linear.cicp = None;
+        let flat_u8: Vec<u8> = SAMPLES_U8.iter().flatten().copied().collect();
+        let flat_input: Vec<f32> = flat_u8.iter().map(|&v| f32::from(v) / 255.0).collect();
+
+        for (name, icc, oracle) in [
+            (
+                "adobe-rgb-lut16.icc (mft2)",
+                include_bytes!("../tests/fixtures/icc/adobe-rgb-lut16.icc").as_slice(),
+                &ADOBE_LUT16_LCMS,
+            ),
+            (
+                "sRGB_v4_ICC_preference_displayclass.icc (mAB)",
+                include_bytes!("../tests/fixtures/icc/sRGB_v4_ICC_preference_displayclass.icc")
+                    .as_slice(),
+                &PREF_MAB_LCMS,
+            ),
+        ] {
+            check_real_lut_profile(name, icc, &linear, &flat_u8, &flat_input, oracle);
+        }
+    }
+
+    /// Issue #211: real unsupported LUT profiles fail closed with their typed
+    /// errors: a CMYK LUT16 profile beside RGB samples returns
+    /// `IccColorSpaceMismatch`, and a `DeviceLink` (`link`) LUT16 profile
+    /// returns `UnsupportedColorEncoding`.
+    #[test]
+    fn unsupported_lut_profile_classes_and_color_spaces_fail_closed() {
+        let cmyk_lut = include_bytes!("../tests/fixtures/icc/cmyk-lut16.icc").to_vec();
+        assert_eq!(
+            signalled(cmyk_lut, None),
+            Err(Error::IccColorSpaceMismatch),
+            "CMYK LUT16 profile beside RGB samples"
+        );
+        let devicelink_lut = include_bytes!("../tests/fixtures/icc/devicelink-lut16.icc").to_vec();
+        assert_eq!(
+            signalled(devicelink_lut, None),
+            Err(Error::UnsupportedColorEncoding),
+            "DeviceLink LUT16 profile class"
+        );
     }
 
     /// Issue #219: `IccTableCache` reuses verified tables on exact byte

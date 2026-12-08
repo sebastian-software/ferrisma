@@ -96,9 +96,71 @@ The engine output (JPEG adapter or lossless WebP with an `ICCP` chunk,
 rendered-ICC policy, identity geometry) must lie, per sample, between the
 sRGB8 encodings of the LittleCMS value plus and minus `8e-4` linear (the
 bound below). All 18,432 samples of each case do; 103 LittleCMS samples of
-the P3 case lie outside `[0, 1]`. The evidence covers one photograph, two
-matrix-shaper profiles, and the Preference LUT profile, all with relative
-colorimetric intent.
+the P3 case lie outside `[0, 1]`.
+
+## Real LUT-based profiles and multi-photograph corpus (issue #211, 2026-12-08)
+
+`tools/lut_profiles.c` (LittleCMS 2.20, header creation date pinned to
+2026-11-10) generates three compact ICC v2 `mft2` (LUT16) fixtures:
+
+- `adobe-rgb-lut16.icc` (3,720 bytes): monitor RGB→XYZ profile whose header
+  intent is Perceptual (`0`), with `A2B1` encoding Adobe RGB (1998)
+  (256-entry gamma 2.19921875 input curves and a strictly affine 2×2×2
+  `u1Fixed15` CLUT) and `A2B0` encoding a distinct perceptual table scaled by
+  `0.7×`. Alongside the ICC registry `sRGB_v4_ICC_preference_displayclass.icc`
+  (`mAB `), it verifies in `cms::tests::real_lut_profiles_select_relative_colorimetric_and_match_littlecms`
+  that Ferrisma selects `RelativeColorimetric` (`A2B1`), stays on `moxcms`'
+  LUT path (no `ChannelTable`), matches `moxcms` bit-for-bit, diverges from
+  `Perceptual` (`A2B0`), and matches LittleCMS 2.20 within `8e-4` linear.
+- `cmyk-lut16.icc` (780 bytes): CMYK→XYZ LUT16 profile for fail-closed
+  `IccColorSpaceMismatch` refusal beside RGB samples.
+- `devicelink-lut16.icc` (540 bytes): `link` (DeviceLink) RGB→RGB LUT16
+  profile for fail-closed `UnsupportedColor` refusal of unsupported profile
+  classes.
+
+`tools/corpus.c` (LittleCMS 2.20, same settings as `photo.c`) extends
+`tests/icc_photo.rs` from one photograph to four tracked libavif test
+photographs (`apple_gainmap_new.jpg` with its native Apple Display P3 v4
+profile, `seine_sdr_gainmap_srgb.jpg` with its ICC v2.1 sRGB profile, and
+12 MP EXIF-6 `dog_exif_extended_xmp_icc.jpg` cropped in upright coordinates),
+using compact 48×32 crops (`*-crop.rgb`, 4,608 bytes each) and LittleCMS
+linear-sRGB `.f32` references (18,432 bytes each):
+
+```sh
+cc -O2 tests/fixtures/icc/tools/lut_profiles.c -o /tmp/ferrisma-icc-lut $(pkg-config --cflags --libs lcms2) -lm
+/tmp/ferrisma-icc-lut
+
+magick codecs/libavif-rs/upstream/libavif/tests/data/apple_gainmap_new.jpg -crop 48x32+80+120 +repage -depth 8 rgb:tests/fixtures/icc/apple-crop.rgb
+magick codecs/libavif-rs/upstream/libavif/tests/data/seine_sdr_gainmap_srgb.jpg -crop 48x32+40+160 +repage -depth 8 rgb:tests/fixtures/icc/seine-crop.rgb
+magick codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg -auto-orient -crop 48x32+1800+1800 +repage -depth 8 rgb:tests/fixtures/icc/dog-crop.rgb
+
+out=$(mktemp -d)
+magick codecs/libavif-rs/upstream/libavif/tests/data/apple_gainmap_new.jpg "icc:$out/apple-p3.icc"
+magick codecs/libavif-rs/upstream/libavif/tests/data/seine_sdr_gainmap_srgb.jpg "icc:$out/seine-srgb-v2.icc"
+magick codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg "icc:$out/dog-srgb.icc"
+cc -O2 tests/fixtures/icc/tools/corpus.c -o /tmp/ferrisma-icc-corpus $(pkg-config --cflags --libs lcms2)
+/tmp/ferrisma-icc-corpus "$out"
+rm -rf "$out"
+```
+
+| File | SHA-256 |
+| --- | --- |
+| `adobe-rgb-lut16.icc` | `abc72af76f9c379919f3d9ae968de3bdda640a65bd8c0e4d8dc0a8b55d59395a` |
+| `cmyk-lut16.icc` | `15ed679f7fda2cd2ac6141f7e826a0aae72407b0dcc0532647da25cdf48d4c40` |
+| `devicelink-lut16.icc` | `2e41bebb7680b52a71d28670488be3eb0ce9f6e0bbf09f13cd9c7ecd4c5fd6ec` |
+| `apple-crop.rgb` | `ec63bc5e57f53c2ecbe1119e5e60341d02bcb8091f03055772143e92a0c1b1cf` |
+| `apple-crop-native-p3.f32` | `a20ff8fba1bc4defd166af9b5fe79de9e6a1bd5f464e3e841da78a9dc020827e` |
+| `apple-crop-as-p3.f32` | `ff3923ee5655c603169e2ecaed8cfc0263b0e4142137be83160e698e9a85c298` |
+| `apple-crop-adobe-lut16.f32` | `62a5f1c9461442616dbad959aa2c67cd489ef0ef20c2582304b5aae5ddef2149` |
+| `seine-crop.rgb` | `ef01417f49e55e0cda5502e95efa7a79abddf535e8b43561d846d8acef56707c` |
+| `seine-crop-srgb-v2.f32` | `5be3644fbfe3bb54d75bd2706c2da84bd8639463e45bfb956df099e35615c03c` |
+| `seine-crop-as-p3.f32` | `2df715b9696e3e2ce762d438867239c47dfcc96daf331ee91f774bc77152bef0` |
+| `dog-crop.rgb` | `9d0134f688651cbfd8d41702b8e5923bc8ef1cf2b65d01581474c872c0531dab` |
+| `dog-crop-srgb-icc.f32` | `45225101edb4fb9427f37d5871915d030575fc270a55f47d447f4a13a136fcbe` |
+| `dog-crop-as-p3.f32` | `bf7f10c736074836ee0ccb06a7272e97bc85a1221f6ece511c9408b2bfce8ea8` |
+
+The derived crops inherit the BSD-2-Clause license of the libavif test data
+repository; the LittleCMS-generated LUT16 profiles are CC0.
 
 ## Tolerances of the profile samples
 

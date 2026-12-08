@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None
 - **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0012](0012-codec-source-contract.md), [0013](0013-sample-domain-resize.md), [0014](0014-linear-srgb-straight-alpha.md)
 
@@ -312,3 +312,4 @@ reports any more. Evidence: `tests/fixtures/parity/rgb-icc-cicp-p3.jpg`
 `ColorSignal::RenderedIccWithAgreeingCicp` is no longer produced by a
 built-in reader and is kept for one that reports CICP beside a profile.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
+- 2026-12-08 — Issue #211 evidence complete: added unrecognized PQ and HLG embedded ICC fixtures for JPEG XL (`tests/fixtures/jxl-color/icc-unrecognized-{pq,hlg}.jxl`, verified `original_icc == true` and `data_transfer == None` in `jxl_color_tests::unrecognized_hdr_icc_jxl_is_not_enum_and_fails_closed_via_profile_cicp`) and matching embedded HDR ICC AVIF fixtures (`tests/fixtures/avif-color/icc-{pq,hlg}.avif`), confirming identical fail-closed refusal (`RenderedIccRequiresOptIn` without opt-in, `CicpBesideIcc` under `UseRenderedIcc`) across AVIF and JPEG XL.
