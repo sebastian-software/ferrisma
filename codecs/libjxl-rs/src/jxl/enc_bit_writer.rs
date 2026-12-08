@@ -45,6 +45,10 @@ impl BitWriter {
         self.bits_written
     }
 
+    pub fn memory_manager(&self) -> MemoryManagerPtr {
+        self.storage.memory_manager()
+    }
+
     pub fn get_span(&self) -> &[u8] {
         assert_eq!(self.bits_written % 8, 0);
         &self.storage.bytes()[..self.bits_written / 8]

@@ -1594,6 +1594,91 @@ fn enc_public_streaming_gate_9x4097_matches_the_original_target() {
     thin_streaming_gate("streaming-gate-9x4097", (9, 4097));
 }
 
+#[test]
+fn enc_public_color_icc_and_hdr_matches_the_original_target() {
+    let _guard = lock();
+    let icc_hex = |rel: &str| {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(rel);
+        driver::hex(&std::fs::read(path).expect("ICC fixture must exist"))
+    };
+    let p3_icc = icc_hex("encoder-color/DisplayP3-v4.icc");
+    let rec2020_icc = icc_hex("encoder-color/Rec2020-v4.icc");
+    let sgrey_icc = icc_hex("encoder-color/sGrey-v4.icc");
+    let cmyk_icc = icc_hex("encoder-color/CGATS001Compat-v2-micro.icc");
+    let gamma = (1.0f64 / 2.2).to_bits();
+
+    let mut requests = Vec::new();
+    let (w, h) = (33usize, 29usize);
+    let enum_cases: [(&str, bool, &str, u32, usize); 6] = [
+        ("C0.1.11.13.0.1", false, "", 2, 1),
+        ("C0.1.11.8.0.1", false, ",bits:16,exp:5", 5, 2),
+        ("C0.1.9.16.0.1", false, ",bits:16", 3, 2),
+        ("C0.1.9.18.0.1", false, ",bits:16", 3, 2),
+        (&format!("C0.1.1.65535.{gamma}.1"), false, "", 2, 1),
+        (&format!("C1.1.1.65535.{gamma}.1"), true, "", 2, 1),
+    ];
+    for (idx, &(color_op, gray, depth, data_type, bytes)) in enum_cases.iter().enumerate() {
+        let channels = if gray { 1 } else { 3 };
+        let size = w * h * channels * bytes;
+        let bound = size * 4 + 4096;
+        for orig in [0u8, 1] {
+            let c_field = if gray { ",c:1" } else { "" };
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{w},h:{h}{depth}{c_field},orig:{orig} {color_op} s- d0,{} \
+                     a0,{channels},{data_type},0,0,{size},{},{w},{h} Z {}",
+                    bits(1.0),
+                    1 + (idx + orig as usize) % 4,
+                    output_schedule(bound),
+                ),
+            ));
+        }
+    }
+    for (idx, (icc, gray)) in [(&p3_icc, false), (&rec2020_icc, false), (&sgrey_icc, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let channels = if gray { 1 } else { 3 };
+        let size = w * h * channels;
+        let bound = size * 4 + icc.len() + 4096;
+        let c_field = if gray { ",c:1" } else { "" };
+        for orig in [0u8, 1] {
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{w},h:{h}{c_field},orig:{orig} Q{icc} s- d0,{} \
+                     a0,{channels},2,0,0,{size},{},{w},{h} Z {}",
+                    bits(1.0),
+                    1 + (idx + orig as usize) % 4,
+                    output_schedule(bound),
+                ),
+            ));
+        }
+    }
+    // CMYK (XYB + original-profile).
+    for orig in [0u8, 1] {
+        let cmy_size = w * h * 3;
+        let k_size = w * h;
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:{w},h:{h},ec:1,orig:{orig} K0,4,8,0,0,0,0,0,0,0,0 Q{cmyk_icc} s- d0,{} \
+                 a0,3,2,0,0,{cmy_size},2,{w},{h} E0,1,2,0,0,{k_size},0,3,{w},{h} Z {}",
+                bits(1.0),
+                output_schedule(cmy_size * 4 + cmyk_icc.len() + 4096),
+            ),
+        ));
+    }
+    let result = compare_family("color-icc-hdr", &requests);
+    assert_family("color-icc-hdr", &result);
+}
+
 // ---------------------------------------------------------------------------
 // Lossless effort 2 (`LosslessThunderConfig::encode_pixels`).
 

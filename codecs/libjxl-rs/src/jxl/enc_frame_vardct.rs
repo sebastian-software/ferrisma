@@ -49,6 +49,7 @@ use super::base::override_option::{Override, apply_override};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::chroma_from_luma::ColorCorrelationMap;
+use super::cms_interface::JxlCmsInterface;
 use super::coeff_order::COEFF_ORDER_MAX_SIZE;
 use super::coeff_order_fwd::CoeffOrder;
 use super::common::SpeedTier;
@@ -78,7 +79,7 @@ use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE, MIN_BUTTERAUGLI_FOR_DOTS};
 use super::enc_quant_weights::{dequant_matrices_encode_dc, dequant_matrices_encode_default};
 use super::enc_toc::{write_toc_permutation, write_toc_sizes};
-use super::enc_xyb::{XybInputEncoding, to_xyb};
+use super::enc_xyb::to_xyb_with_cms;
 use super::encode_internal::{
     JxlEncoderChunkedFrameAdapter, JxlEncoderOutputProcessorWrapper, append_data, bits_per_channel,
     bytes_per_pixel,
@@ -141,10 +142,11 @@ fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
 /// by `admitted_lossless_profile`; the lossy profile is:
 ///
 /// - effort 7 (kSquirrel), VarDCT with XYB (`uses_original_profile = false`)
-///   at distances from kMinButteraugliDistance (0.05) to below
-///   kMinButteraugliForDots (3.0), the default 1.0 included;
-/// - gray or RGB with an enum sRGB or linear sRGB encoding and no ICC
-///   profile, with the extra channels of [`admitted_extra_channels`];
+///   or original-profile (`uses_original_profile = true`,
+///   `color_transform = NONE`) at distances from kMinButteraugliDistance (0.05)
+///   to below kMinButteraugliForDots (3.0), the default 1.0 included;
+/// - gray, RGB or CMYK with any enum color encoding or ICC profile, with the
+///   extra channels of [`admitted_extra_channels`];
 /// - one frame, the last one, displayed at full size, without crop,
 ///   blending, duration, timecode or name (a reference slot only on the last
 ///   frame), in an image without animation or preview;
@@ -184,8 +186,8 @@ pub fn admitted_frame_profile(
     default_memory_manager
         && cparams.speed_tier == SpeedTier::Squirrel
         && !cparams.modular_mode
-        && cparams.color_transform == ColorTransform::XYB
-        && m.xyb_encoded
+        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
+            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
         && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE
         && cparams.butteraugli_distance < MIN_BUTTERAUGLI_FOR_DOTS
         && !cparams.max_error_mode
@@ -219,8 +221,6 @@ pub fn admitted_frame_profile(
         && admitted_extra_channels(m)
         && !m.have_animation
         && !m.have_preview
-        && !m.color_encoding.want_icc()
-        && XybInputEncoding::new(&m.color_encoding).is_some()
         && frame_info.is_last
         && !frame_info.is_preview
         && frame_info.frame_type == FrameType::REGULAR
@@ -245,7 +245,7 @@ pub fn admitted_frame_profile(
 }
 
 /// The admitted extra channels: any number of extra channels of every type
-/// except black (CMYK), each at full resolution (`dim_shift` 0). Alpha is
+/// (including black / CMYK), each at full resolution (`dim_shift` 0). Alpha is
 /// straight or premultiplied; a channel is lossless (the default
 /// extra-channel distance 0) or lossy (JxlEncoderSetExtraChannelDistance),
 /// with any `keep_invisible`.
@@ -254,9 +254,7 @@ fn admitted_extra_channels(m: &ImageMetadata) -> bool {
         return true;
     }
     m.num_extra_channels as usize == m.extra_channel_info.len()
-        && m.extra_channel_info
-            .iter()
-            .all(|eci| eci.channel_type != ExtraChannel::BLACK && eci.dim_shift == 0)
+        && m.extra_channel_info.iter().all(|eci| eci.dim_shift == 0)
 }
 
 // encoder lossless streaming
@@ -329,7 +327,6 @@ fn admitted_lossless_profile(
             .all(|eci| !eci.bit_depth.floating_point_sample)
         && !m.have_animation
         && !m.have_preview
-        && !m.color_encoding.want_icc()
         && frame_info.is_last
         && !frame_info.is_preview
         && frame_info.frame_type == FrameType::REGULAR
@@ -1277,16 +1274,18 @@ fn encode_groups(
     Ok(())
 }
 
-/// ComputeEncodingData for a VarDCT frame of the admitted profile, whole or
-/// one DC group in streaming mode, with its extra channels coded by the
-/// modular frame encoder. The original's other branches (JPEG input, a black
-/// channel, non-XYB or color-transformed input, extra-channel resampling,
-/// modular mode) are admission results at their checkpoints.
+/// ComputeEncodingData for a VarDCT or Modular frame of the admitted profile,
+/// whole or one DC group in streaming mode, with its extra channels coded by
+/// the modular frame encoder.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
 #[expect(
     clippy::too_many_arguments,
     reason = "Preserve the source's ComputeEncodingData parameters"
 )]
-fn compute_encoding_data<'m>(
+unsafe fn compute_encoding_data<'m>(
     cparams: &CompressParams<'static>,
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
@@ -1295,6 +1294,7 @@ fn compute_encoding_data<'m>(
     y0: usize,
     xsize: usize,
     ysize: usize,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     mutable_frame_header: &mut FrameHeader<'m>,
     enc_modular: &mut ModularFrameEncoder<'_>,
@@ -1349,15 +1349,11 @@ fn compute_encoding_data<'m>(
         .extra_channel_info
         .iter()
         .position(|eci| eci.channel_type == ExtraChannel::ALPHA);
-    if metadata
+    let black_idx = metadata
         .m
         .extra_channel_info
         .iter()
-        .any(|eci| eci.channel_type == ExtraChannel::BLACK)
-    {
-        // The black channel feeds ToXYB's CMYK branch (step 6).
-        return admission(FrameAdmission::FrameProfile);
-    }
+        .position(|eci| eci.channel_type == ExtraChannel::BLACK);
     let c_enc = metadata.m.color_encoding.clone();
 
     // Make the image patch bigger than the currently processed group in
@@ -1425,25 +1421,21 @@ fn compute_encoding_data<'m>(
             // The linear image feeds FindBestQuantization (Butteraugli).
             return admission(FrameAdmission::FrameProfile);
         }
-        let Some(encoding) = XybInputEncoding::new(&c_enc) else {
-            // ApplyColorTransform through the CMS is not translated.
-            return admission(FrameAdmission::FrameProfile);
-        };
-        to_xyb(
-            encoding,
-            metadata.m.intensity_target(),
-            None,
-            pool,
-            &mut color,
-            None,
-        )?;
-    } else if mutable_frame_header.encoding == FrameEncoding::VAR_DCT {
-        // RGB or YCbCr input, or a special frame already in XYB: VarDCT
-        // without the XYB transform is outside the profile.
-        return admission(FrameAdmission::FrameProfile);
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe {
+            to_xyb_with_cms(
+                &c_enc,
+                metadata.m.intensity_target(),
+                black_idx.map(|i| &extra_channels[i]),
+                pool,
+                &mut color,
+                cms,
+                None,
+            )
+        }?;
     } else {
-        // encoder lossless streaming: nothing to do for the admitted
-        // lossless Modular frame (RGB or gray without a color transform).
+        // Nothing to do: original-profile RGB/CMYK/gray (`ColorTransform::NONE`),
+        // YCbCr, or a special frame already in XYB.
     }
     let lossless = cparams.is_lossless();
     if let Some(alpha_idx) = alpha_idx
@@ -1596,11 +1588,16 @@ fn permute_groups(
 
 /// EncodeFrameOneShot. The frame bytes reach the output processor through
 /// AppendData, as in the source.
-fn encode_frame_one_shot(
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
+unsafe fn encode_frame_one_shot(
     cparams: &CompressParams<'static>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
 ) -> FrameResult {
@@ -1620,21 +1617,25 @@ fn encode_frame_one_shot(
     let num_passes = enc_state.progressive_splitter.get_num_passes();
     let mut enc_modular = ModularFrameEncoder::create(&frame_header, cparams, false)?;
     let mut group_codes = Vec::new();
-    compute_encoding_data(
-        cparams,
-        frame_info,
-        metadata,
-        frame_data,
-        0,
-        0,
-        frame_data.xsize(),
-        frame_data.ysize(),
-        pool,
-        &mut frame_header,
-        &mut enc_modular,
-        &mut enc_state,
-        &mut group_codes,
-    )?;
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        compute_encoding_data(
+            cparams,
+            frame_info,
+            metadata,
+            frame_data,
+            0,
+            0,
+            frame_data.xsize(),
+            frame_data.ysize(),
+            cms,
+            pool,
+            &mut frame_header,
+            &mut enc_modular,
+            &mut enc_state,
+            &mut group_codes,
+        )
+    }?;
 
     let mut writer = BitWriter::new();
     let special: Vec<&BitWriter> = enc_state
@@ -1959,12 +1960,21 @@ fn write_group_section(
 /// EncodeFrameStreaming for output modes 0 (collected sections), 1
 /// (streaming output with the TOC written after the groups) and 2
 /// (out-of-order jxlp boxes, encoder container).
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
 #[expect(clippy::needless_range_loop, reason = "Keep the source index loops.")]
-fn encode_frame_streaming(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's EncodeFrameStreaming parameters"
+)]
+unsafe fn encode_frame_streaming(
     cparams: &CompressParams<'static>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
     jxlp_counter: Option<&mut u32>,
@@ -2059,21 +2069,25 @@ fn encode_frame_streaming(
         enc_state.dc_group_index = dc_ix;
         enc_state.histogram_idx = vec![i; group_xsize * group_ysize];
         let mut group_codes = Vec::new();
-        compute_encoding_data(
-            cparams,
-            frame_info,
-            metadata,
-            frame_data,
-            x0,
-            y0,
-            xsize,
-            ysize,
-            pool,
-            &mut frame_header,
-            &mut enc_modular,
-            &mut enc_state,
-            &mut group_codes,
-        )?;
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe {
+            compute_encoding_data(
+                cparams,
+                frame_info,
+                metadata,
+                frame_data,
+                x0,
+                y0,
+                xsize,
+                ysize,
+                cms,
+                pool,
+                &mut frame_header,
+                &mut enc_modular,
+                &mut enc_state,
+                &mut group_codes,
+            )
+        }?;
         if !enc_state.special_frames.is_empty() {
             return Err(StatusCode::GenericError.into());
         }
@@ -2349,15 +2363,20 @@ pub fn can_do_streaming_encoding(
 /// whether the encoder uses the default manager, which the admitted profile
 /// requires: the original routes every image allocation of the frame encoder
 /// through the caller's manager.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
 #[expect(
     clippy::too_many_arguments,
     reason = "Preserve the source's EncodeFrame parameters"
 )]
-pub fn encode_frame(
+pub unsafe fn encode_frame(
     cparams_orig: &CompressParams<'static>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
     default_memory_manager: bool,
@@ -2431,15 +2450,19 @@ pub fn encode_frame(
         });
     }
     if streaming {
-        return encode_frame_streaming(
-            &cparams,
-            frame_info,
-            metadata,
-            frame_data,
-            pool,
-            output_processor,
-            jxlp_counter,
-        );
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        return unsafe {
+            encode_frame_streaming(
+                &cparams,
+                frame_info,
+                metadata,
+                frame_data,
+                cms,
+                pool,
+                output_processor,
+                jxlp_counter,
+            )
+        };
     }
     // encoder container
     if cparams.output_mode == 2 && jxlp_counter.is_some() {
@@ -2447,14 +2470,18 @@ pub fn encode_frame(
         output_processor.seek(output_processor.current_position() + 12)?;
     }
     // end encoder container
-    encode_frame_one_shot(
-        &cparams,
-        frame_info,
-        metadata,
-        frame_data,
-        pool,
-        output_processor,
-    )
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        encode_frame_one_shot(
+            &cparams,
+            frame_info,
+            metadata,
+            frame_data,
+            cms,
+            pool,
+            output_processor,
+        )
+    }
 }
 
 #[cfg(test)]

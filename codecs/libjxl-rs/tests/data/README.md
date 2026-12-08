@@ -258,6 +258,26 @@ Authors under the Creative Commons Attribution 4.0 International license; see
 was used; it is not needed to run the tests. `tests/parity/decode_test_inventory.rs`
 passes the files to the oracle and replays the test histories on them.
 
+## Encoder step 6 color and ICC profiles
+
+`encoder-color/` holds six ICC profiles copied unchanged from the pinned libjxl
+testdata submodule, revision `73695d303670c90e4d506ea89d9901b081385089`, for
+independent `WriteICC` and encoder color/ICC/CMYK parity tests (issue #113):
+
+| File | Testdata path | SHA-256 |
+| --- | --- | --- |
+| `CGATS001Compat-v2-micro.icc` | `external/Compact-ICC-Profiles/profiles/CGATS001Compat-v2-micro.icc` | `73e1ba37d2bad5bab2a964f40a9eed96209666efc067c3322626214bbef234a0` |
+| `DisplayP3-v4.icc` | `external/Compact-ICC-Profiles/profiles/DisplayP3-v4.icc` | `cb51de38e482ee974c0c76b9689e16aad04bad16e226fed2f30c842d15ff3a3d` |
+| `ProPhoto-v4.icc` | `external/Compact-ICC-Profiles/profiles/ProPhoto-v4.icc` | `090daf740c136b4a63bf979d64f034b4a65aa5abbb04a0917729222afe2bb5c2` |
+| `Rec2020-v4.icc` | `external/Compact-ICC-Profiles/profiles/Rec2020-v4.icc` | `135ebd418b668c0ca56a8dea6d262c4deccae8166e0ca8264b7d7f35863ccb4b` |
+| `sGrey-v4.icc` | `external/Compact-ICC-Profiles/profiles/sGrey-v4.icc` | `00c0f94e09127520a17dc0e1d9264b5702081d96dbdb1549ee88e3631ce42a9d` |
+| `sRGB-D2700.icc` | `jxl/color_management/sRGB-D2700.icc` | `8d119174fd4a24d853ea7bab5295bb043449fd15bc177ccf354c29b58fe472ea` |
+
+The five `Compact-ICC-Profiles` files are under CC0
+(`decode-test/LICENSE-Compact-ICC-Profiles-CC0.txt`); `sRGB-D2700.icc` is from
+the libjxl testdata repository under CC BY 4.0
+(`decode-test/LICENSE-testdata-CC-BY-4.0.txt`).
+
 ## Gain map bundles
 
 `gain-map.requests` holds the 946 protocol lines of `tests/parity/gain_map.rs`
