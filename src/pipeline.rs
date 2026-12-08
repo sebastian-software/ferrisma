@@ -7,6 +7,10 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use crate::cancellation::ProcessingControl;
+use crate::codecs::memory::{
+    DecoderMemoryContext, EncoderMemoryContext, estimate_decoder_internal_memory,
+    estimate_encoder_internal_memory,
+};
 use crate::color::ColorEncoding;
 use crate::decoder::{DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo};
 use crate::error::Error;
@@ -23,6 +27,7 @@ use crate::quality_execute::execute_quality;
 use crate::webp_sink::WebpSink;
 
 pub use crate::cancellation::CancellationToken;
+pub use crate::codecs::memory::CodecMemoryEstimate;
 pub use crate::decoder::WorkCount;
 pub use crate::discarded::{Discarded, DiscardedSet};
 pub use crate::encoder_backend::{
@@ -1271,6 +1276,21 @@ pub struct ProcessingReport {
     pub opaque_decoder_memory: bool,
     /// The encoder allocated memory that the engine cannot observe or bound.
     pub opaque_encoder_memory: bool,
+    /// Unenforced estimate of codec-internal working memory allocated inside
+    /// the decoder outside [`Self::peak_managed_bytes`] (ADR-0004, issue #48).
+    ///
+    /// Distinct from engine-managed allocations: this value is derived from
+    /// input dimensions, bit depth, layout, thread count, and decoder mode,
+    /// and is never an enforced hard cap.
+    pub decoder_internal_memory: CodecMemoryEstimate,
+    /// Unenforced estimate of codec-internal working memory allocated inside
+    /// the encoder outside Ferrisma's direct pixel-buffer ownership (ADR-0004,
+    /// issue #48), or [`CodecMemoryEstimate::Opaque`] for external encoder
+    /// backends.
+    ///
+    /// Distinct from [`Self::peak_managed_bytes`] and
+    /// [`Self::encoder_output_frame_bytes`]; never an enforced hard cap.
+    pub encoder_internal_memory: CodecMemoryEstimate,
     /// Requested versus decoded source regions and the decoder's work.
     pub decoder_work: DecoderWork,
     /// The color signal the conversion into the working space used.
@@ -2117,6 +2137,16 @@ fn validate_thread_counts(options: &TransformOptions) -> Result<(usize, usize), 
     ))
 }
 
+/// Finished encode output plus internal accounting details used to compute
+/// [`ProcessingReport::encoder_internal_memory`].
+pub(crate) struct FinishedEncode {
+    pub(crate) image: EncodedImage,
+    pub(crate) encoder_threads: usize,
+    pub(crate) is_builtin: bool,
+    pub(crate) actual_has_alpha: Option<bool>,
+    pub(crate) jxl_codec_internal_bytes: Option<usize>,
+}
+
 /// The output side of one transcode: the built-in sink or a backend's.
 pub(crate) enum Sink<'b> {
     #[cfg(feature = "webp-write")]
@@ -2174,12 +2204,30 @@ impl Sink<'_> {
         }
     }
 
-    pub(crate) fn finish(self, threads: usize) -> Result<(EncodedImage, usize), ProcessingError> {
+    pub(crate) fn finish(self, threads: usize) -> Result<FinishedEncode, ProcessingError> {
         match self {
             #[cfg(feature = "webp-write")]
-            Self::WebP(sink) => Ok((sink.finish()?, threads)),
+            Self::WebP(sink) => {
+                let (image, has_alpha) = sink.finish_with_alpha()?;
+                Ok(FinishedEncode {
+                    image,
+                    encoder_threads: threads,
+                    is_builtin: true,
+                    actual_has_alpha: Some(has_alpha),
+                    jxl_codec_internal_bytes: None,
+                })
+            }
             #[cfg(feature = "jpeg-xl-write")]
-            Self::JpegXl(sink) => Ok(sink.finish_with_threads()?),
+            Self::JpegXl(sink) => {
+                let (image, actual_threads, codec_internal_bytes) = sink.finish_with_threads()?;
+                Ok(FinishedEncode {
+                    image,
+                    encoder_threads: actual_threads,
+                    is_builtin: true,
+                    actual_has_alpha: None,
+                    jxl_codec_internal_bytes: Some(codec_internal_bytes),
+                })
+            }
             Self::Backend {
                 encoder,
                 frame_reservation,
@@ -2187,7 +2235,13 @@ impl Sink<'_> {
             } => {
                 let image = encoder.finish()?;
                 drop(frame_reservation);
-                Ok((image, threads))
+                Ok(FinishedEncode {
+                    image,
+                    encoder_threads: threads,
+                    is_builtin: false,
+                    actual_has_alpha: None,
+                    jxl_codec_internal_bytes: None,
+                })
             }
         }
     }
@@ -2288,6 +2342,16 @@ fn run(
     control.check()?;
     let OpenedSource { source, half_scale } = open_transform_source(encoded, format, options)?;
     control.check()?;
+    let decoder_internal_memory = estimate_decoder_internal_memory(DecoderMemoryContext {
+        format,
+        avif_decoder: options.avif_decoder,
+        stored_size: source.info().size,
+        layout: source.info().layout,
+        depth: source.info().depth,
+        access: source.info().access,
+        decode_threads: transform_threads,
+        jpeg_progressive: source.is_progressive_jpeg(),
+    });
     let mut source = control.wrap_source(source);
     // Alpha is processed straight (ADR-0014); an association the reader
     // did not convert is refused under every policy, before color, rather
@@ -2621,7 +2685,20 @@ fn run(
             (kernel_level, kernel_level_reason)
         };
     let encode_started = Instant::now();
-    let (encoded_image, encoder_threads) = output_sink.finish(encoder_threads)?;
+    let finished_encode = output_sink.finish(encoder_threads)?;
+    let encoder_internal_memory = estimate_encoder_internal_memory(EncoderMemoryContext {
+        output: &options.output,
+        encoder_backend,
+        is_builtin: finished_encode.is_builtin,
+        width: target_size.width,
+        height: target_size.height,
+        has_alpha: finished_encode.actual_has_alpha.unwrap_or(transparent),
+        depth: output_depth,
+        encoder_threads: finished_encode.encoder_threads,
+        jxl_codec_internal_bytes: finished_encode.jxl_codec_internal_bytes,
+    });
+    let encoded_image = finished_encode.image;
+    let encoder_threads = finished_encode.encoder_threads;
     control.check()?;
     if encoded_image.format != output_format {
         return Err(ProcessingError::new(
@@ -2660,6 +2737,8 @@ fn run(
         batch_icc_cache_peak_bytes: 0,
         opaque_decoder_memory: processed.decoder.opaque_codec_memory_unbounded,
         opaque_encoder_memory: encoded_image.opaque_memory,
+        decoder_internal_memory,
+        encoder_internal_memory,
         decoder_work: DecoderWork {
             crop: public_rect(
                 half_scale

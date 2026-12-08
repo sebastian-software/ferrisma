@@ -303,6 +303,12 @@ pub(crate) trait DecodeSource {
     fn discarded(&self) -> crate::discarded::DiscardedSet {
         crate::discarded::DiscardedSet::default()
     }
+    /// True only for progressive JPEG streams, which retain a full-frame DCT
+    /// coefficient array inside libjpeg (queried before wrapping for
+    /// codec-internal memory estimation, ADR-0004).
+    fn is_progressive_jpeg(&self) -> bool {
+        false
+    }
     /// Hint the minimum managed-memory working set (bytes) the downstream
     /// executor needs after `read_region` begins delivering callbacks, so a
     /// source with an adjustable pre-allocated window (such as `OrientedSource`'s

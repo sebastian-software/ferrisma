@@ -239,8 +239,13 @@ impl WebpSink {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> Result<EncodedImage, Error> {
+        self.finish_with_alpha().map(|(image, _)| image)
+    }
+
     #[allow(clippy::too_many_lines)] // Reservations, encode, and mux stay in one lifetime scope.
-    pub(crate) fn finish(mut self) -> Result<EncodedImage, Error> {
+    pub(crate) fn finish_with_alpha(mut self) -> Result<(EncodedImage, bool), Error> {
         if self.next_y != self.height {
             return Err(Error::IncompleteOutput);
         }
@@ -312,11 +317,14 @@ impl WebpSink {
                 limit: self.max_output_bytes,
             });
         }
-        Ok(EncodedImage::new(
-            OutputFormat::WebP,
-            encoded.bytes.into_owned(),
-            input_bytes + actual_converted,
-            true,
+        Ok((
+            EncodedImage::new(
+                OutputFormat::WebP,
+                encoded.bytes.into_owned(),
+                input_bytes + actual_converted,
+                true,
+            ),
+            self.has_alpha,
         ))
     }
 }

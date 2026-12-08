@@ -7,6 +7,7 @@ pub(crate) mod jpeg;
 pub(crate) mod jxl;
 #[cfg(feature = "jpeg-xl-read")]
 mod jxl_container;
+pub(crate) mod memory;
 
 #[cfg(feature = "avif-read")]
 pub(crate) mod avif;

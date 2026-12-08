@@ -664,10 +664,10 @@ impl JxlSink {
 
     #[cfg(test)]
     pub(crate) fn finish(self) -> Result<EncodedImage, Error> {
-        self.finish_with_threads().map(|(image, _)| image)
+        self.finish_with_threads().map(|(image, _, _)| image)
     }
 
-    pub(crate) fn finish_with_threads(mut self) -> Result<(EncodedImage, usize), Error> {
+    pub(crate) fn finish_with_threads(mut self) -> Result<(EncodedImage, usize, usize), Error> {
         if self.next_y != self.height {
             return Err(Error::IncompleteOutput);
         }
@@ -681,12 +681,14 @@ impl JxlSink {
         }
         let samples = pixels * channels;
         match self.mode {
-            Mode::Lossless => self.finish_lossless(samples).map(|image| (image, 1)),
+            Mode::Lossless => self
+                .finish_lossless(samples)
+                .map(|(image, codec_bytes)| (image, 1, codec_bytes)),
             Mode::Lossy { distance } => self.finish_lossy(samples, distance),
         }
     }
 
-    fn finish_lossless(&self, samples: usize) -> Result<EncodedImage, Error> {
+    fn finish_lossless(&self, samples: usize) -> Result<(EncodedImage, usize), Error> {
         let codec_bytes = lossless_codec_reservation_bytes_for_frame(
             self.width,
             self.height,
@@ -725,15 +727,22 @@ impl JxlSink {
             bridge::Error::OutOfMemory => Error::AllocationFailed,
             _ => Error::EncodeFailed,
         })?;
-        Ok(EncodedImage::new(
-            OutputFormat::JpegXl,
-            bytes,
-            self.frame.allocated_bytes() + codec_bytes,
-            true,
+        Ok((
+            EncodedImage::new(
+                OutputFormat::JpegXl,
+                bytes,
+                self.frame.allocated_bytes() + codec_bytes,
+                true,
+            ),
+            codec_bytes,
         ))
     }
 
-    fn finish_lossy(&self, samples: usize, distance: f32) -> Result<(EncodedImage, usize), Error> {
+    fn finish_lossy(
+        &self,
+        samples: usize,
+        distance: f32,
+    ) -> Result<(EncodedImage, usize, usize), Error> {
         let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
         let parallel_bytes = image
             .estimated_parallel_lossy_bytes(self.encoder_threads)
@@ -745,11 +754,10 @@ impl JxlSink {
             self.depth,
             self.frame.allocated_bytes(),
         )?;
-        let _codec_frames: ExternalReservation = self.budget.reserve_external(
-            codec_bytes
-                .checked_add(parallel_bytes)
-                .ok_or(Error::GeometryOverflow)?,
-        )?;
+        let total_codec_bytes = codec_bytes
+            .checked_add(parallel_bytes)
+            .ok_or(Error::GeometryOverflow)?;
+        let _codec_frames: ExternalReservation = self.budget.reserve_external(total_codec_bytes)?;
         let mut bytes = Vec::new();
         let threads = self
             .encode_lossy(image, samples, distance, &mut bytes)
@@ -775,6 +783,7 @@ impl JxlSink {
                 true,
             ),
             threads,
+            total_codec_bytes,
         ))
     }
 

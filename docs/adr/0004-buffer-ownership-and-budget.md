@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None
 - **Related:** [0003](0003-demand-driven-regions.md), [0006](0006-cpu-first-gpu-capable-execution.md)
 
@@ -49,7 +49,7 @@ An `Arc`-shared, atomically reserved byte budget tracks the **engine's owned pix
 
 ## Open questions
 
-- Codec-internal memory is only partly counted, and the AVIF and WebP writers reserve their frames only: tracked in #48 (estimate and report codec-internal memory) and #199 (AVIF decode memory).
+- Codec-internal allocations remain outside strict `MemoryBudget` enforcement (AVIF and WebP writers still reserve their frames only; #48 now reports deterministic, unenforced estimates separately from `peak_managed_bytes`, while reducing or bounding AVIF decode memory stays tracked in #199).
 
 ## Amendment log
 
@@ -208,3 +208,69 @@ lowers it.
 - 2026-11-16 — Default budget 2 GiB (owner decision); see the amendment above.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-11-26 — Under #284 (ADR-0021 amendment), `quality::footprint` no longer allocates per-position temporary tap vectors, `TapTable::build` reuses one scratch vector per axis, and 1:1 sRGB identity pass-through allocates no tap tables or scheduling vectors and therefore omits `reserve_resize_plan` (charging only its single `OutputBuffer`, reducing `peak_managed_bytes` by 30–42 MiB on 24 MP 1:1 runs).
+
+## Amendment: codec-internal memory estimation and reporting (2026-12-08, issue #48)
+
+**Change.** `ProcessingReport` gains `decoder_internal_memory` and
+`encoder_internal_memory` of the new `#[non_exhaustive]` enum
+`CodecMemoryEstimate`, and `RecipeReport` gains `decoder_internal_memory`.
+The CLI `report:` line emits four additive keys before `discarded=` (which
+stays last per ADR-0040 and ADR-0042): `decoder_internal_bytes=`,
+`decoder_internal_basis=`, `encoder_internal_bytes=`, and
+`encoder_internal_basis=`.
+
+**Semantics and boundary.** Engine-managed allocations (`peak_managed_bytes`,
+including materialized encoder frames in `encoder_output_frame_bytes`) remain
+strictly budgeted against `max_managed_bytes`. `CodecMemoryEstimate` is
+explicitly separate:
+
+- `CodecMemoryEstimate::Estimated { bytes, basis }` reports a deterministic,
+  documented order-of-magnitude estimate computed in `src/codecs/memory.rs`
+  from full stored/output dimensions, bit depth, channel layout, thread count,
+  and codec mode:
+  - **JPEG decode** (`libjpeg-turbo`): `jpeg-baseline-imcu-strip` (scales with
+    width, O(width)) vs. `jpeg-progressive-coeff-frame` (full-frame quantized
+    DCT coefficient arrays, O(width × height)).
+  - **WebP decode** (`libwebp`): `webp-lossy-vp8-strip` (VP8 macroblock strip,
+    O(width)) and `webp-lossy-vp8-strip-with-alpha` (plus full ALPH plane) vs.
+    `webp-lossless-vp8l-frame` (full-frame ARGB/VP8L reconstruction, unbounded
+    by crop).
+  - **JPEG XL decode** (`libjxl`): `jxl-full-frame-decode` (full-frame internal
+    color/alpha planes plus per-thread 256×256 group working buffers,
+    independent of crop).
+  - **AVIF decode** (`libavif/dav1d`, `libavif/aom`): `avif-dav1d-frame-buffers`
+    (decoded YUV(A) planes plus per-thread scratch) vs.
+    `avif-libaom-frame-and-mi-grid` (decoded YUV(A) planes plus the 4×4
+    mode-info grid at ~12 B/px per AV1 stream), grounded in the
+    [2026-12-02 AVIF input memory measurements](../benchmarks/avif-input-memory-2026-12-02.md).
+  - **AVIF encode** (`libavif/aom`): `avif-libaom-encode-state` (reference
+    frames, mode-info/RD state, restoration scratch, optional alpha AV1
+    instance, and thread scratch beyond `required_frame_bytes`).
+  - **WebP encode** (`libwebp`): `webp-lossy-vp8-encode`,
+    `webp-lossy-vp8-encode-with-alpha` (including VP8L alpha compression,
+    scaling with method 5–6), and `webp-lossless-vp8l-encode` (scaling with
+    lossless preset level 0–9), grounded in the
+    [2026-11-16 encoder memory record](../benchmarks/v1.0-jxl-encoder-memory-2026-11-16.md).
+  - **JPEG XL encode** (`libjxl`): `jxl-lossy-vardct-measured-model` and
+    `jxl-lossless-modular-measured-model`, reporting the same measured
+    codec-internal working-set model (`PeakModel` plus parallel lossy tile
+    scratch) that `JxlSink` also pre-reserves against the managed budget.
+- `CodecMemoryEstimate::Opaque { note }` is reported whenever Ferrisma cannot
+  model a backend's internals (such as caller-supplied external
+  `EncoderBackend` implementations, `note = "external-encoder-backend"`).
+
+An estimate is **never** an enforced hard cap or an exact process RSS
+measurement. `opaque_decoder_memory` and `opaque_encoder_memory` stay `true`
+for all built-in codecs because codec-internal heap allocations remain outside
+direct `MemoryBudget` enforcement.
+
+**Validation.** Unit tests in `codecs::memory::tests`, integration tests across
+all supported formats, modes, external backends, recipes, and CLI output in
+`tests/codec_internal_memory.rs`, and CLI value-name tests in
+`cli::tests::report_line_names_the_decoder_and_encoder_backends` and
+`cli::tests::report_value_names_are_owned_by_the_cli`.
+
+- 2026-12-08 — Added typed, unenforced codec-internal memory estimation and
+  reporting (`CodecMemoryEstimate`, `ProcessingReport::decoder_internal_memory`,
+  `ProcessingReport::encoder_internal_memory`, `RecipeReport::decoder_internal_memory`,
+  and CLI `report:` keys) under issue #48; see the amendment above.

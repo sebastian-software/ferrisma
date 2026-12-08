@@ -8,6 +8,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cancellation::ProcessingControl;
+use crate::codecs::memory::{
+    CodecMemoryEstimate, DecoderMemoryContext, EncoderMemoryContext,
+    estimate_decoder_internal_memory, estimate_encoder_internal_memory,
+};
 use crate::color::ColorEncoding;
 use crate::decoder::{
     CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo, RowConversion,
@@ -186,6 +190,20 @@ fn run_recipe_inner(
     control.check()?;
     let stored_size = raw_source.info().size;
     let orientation = raw_source.orientation();
+    let decode_threads = match recipe.precision {
+        WorkingPrecision::F64Reference => 1,
+        WorkingPrecision::F32 => engine_threads.max(1),
+    };
+    let decoder_internal_memory = estimate_decoder_internal_memory(DecoderMemoryContext {
+        format: input_format,
+        avif_decoder: recipe.avif_decoder,
+        stored_size,
+        layout: raw_source.info().layout,
+        depth: raw_source.info().depth,
+        access: raw_source.info().access,
+        decode_threads,
+        jpeg_progressive: raw_source.is_progressive_jpeg(),
+    });
 
     let mut source = control.wrap_source(raw_source);
     if matches!(
@@ -196,10 +214,6 @@ fn run_recipe_inner(
         return Err(Error::UnsupportedAlphaMode.into());
     }
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
-    let decode_threads = match recipe.precision {
-        WorkingPrecision::F64Reference => 1,
-        WorkingPrecision::F32 => engine_threads.max(1),
-    };
     source.set_decode_threads(decode_threads);
 
     let base_discarded = source.discarded();
@@ -408,6 +422,7 @@ fn run_recipe_inner(
             &control,
             color_signal,
             dec_backend,
+            decoder_internal_memory,
             base_discarded,
             &hidden_color,
             open_duration,
@@ -460,6 +475,7 @@ fn run_recipe_inner(
             &control,
             color_signal,
             dec_backend,
+            decoder_internal_memory,
             base_discarded,
             &hidden_color,
             open_duration,
@@ -526,6 +542,7 @@ fn run_recipe_inner(
         shared_intermediates_materialized: dag_stats.shared_intermediates_materialized,
         shared_intermediate_reuses: dag_stats.shared_intermediate_reuses,
         shared_intermediate_peak_bytes: dag_stats.shared_intermediate_peak_bytes,
+        decoder_internal_memory,
         recipe_hash,
         total_duration: started.elapsed(),
     };
@@ -1153,6 +1170,7 @@ fn encode_from_shared(
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
     dec_backend: &'static str,
+    decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
     open_duration: Duration,
@@ -1274,7 +1292,20 @@ fn encode_from_shared(
     control.check()?;
 
     let encode_started = Instant::now();
-    let (encoded_image, actual_encoder_threads) = output_sink.finish(encoder_threads)?;
+    let finished_encode = output_sink.finish(encoder_threads)?;
+    let encoder_internal_memory = estimate_encoder_internal_memory(EncoderMemoryContext {
+        output: &target.output_settings,
+        encoder_backend: enc_backend,
+        is_builtin: finished_encode.is_builtin,
+        width: target.target_size.width,
+        height: target.target_size.height,
+        has_alpha: finished_encode.actual_has_alpha.unwrap_or(transparent),
+        depth: target.output_depth,
+        encoder_threads: finished_encode.encoder_threads,
+        jxl_codec_internal_bytes: finished_encode.jxl_codec_internal_bytes,
+    });
+    let encoded_image = finished_encode.image;
+    let actual_encoder_threads = finished_encode.encoder_threads;
     control.check()?;
 
     if encoded_image.bytes.len() > recipe.limits.max_output_bytes() {
@@ -1307,6 +1338,8 @@ fn encode_from_shared(
         batch_icc_cache_peak_bytes: 0,
         opaque_decoder_memory: meta.decoder.opaque_codec_memory_unbounded,
         opaque_encoder_memory: encoded_image.opaque_memory,
+        decoder_internal_memory,
+        encoder_internal_memory,
         decoder_work: DecoderWork {
             crop: public_rect(target.crop),
             requested: public_rect(meta.decoder.requested),
@@ -1470,6 +1503,7 @@ fn execute_cached_targets(
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
     dec_backend: &'static str,
+    decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
     open_duration: Duration,
@@ -1513,6 +1547,7 @@ fn execute_cached_targets(
                         control,
                         color_signal,
                         dec_backend,
+                        decoder_internal_memory,
                         base_discarded,
                         hidden_color,
                         open_duration,
@@ -1577,6 +1612,7 @@ fn execute_cached_targets(
                                     control,
                                     color_signal,
                                     dec_backend,
+                                    decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
                                     open_duration,
@@ -1607,6 +1643,7 @@ fn execute_cached_targets(
                                     control,
                                     color_signal,
                                     dec_backend,
+                                    decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
                                     open_duration,
@@ -1726,7 +1763,6 @@ fn execute_cached_targets(
                     let Some(task) = task else {
                         break;
                     };
-
                     let fail = |err: ProcessingError| {
                         if let Ok(mut state) = lock.lock() {
                             if state.first_error.is_none() {
@@ -1833,6 +1869,7 @@ fn execute_cached_targets(
                                     control,
                                     color_signal,
                                     dec_backend,
+                                    decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
                                     open_duration,
@@ -1875,6 +1912,7 @@ fn execute_cached_targets(
                                     control,
                                     color_signal,
                                     dec_backend,
+                                    decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
                                     open_duration,
@@ -1957,6 +1995,7 @@ fn execute_single_target(
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
     dec_backend: &'static str,
+    decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
     open_duration: Duration,
@@ -2098,7 +2137,20 @@ fn execute_single_target(
         };
 
     let encode_started = Instant::now();
-    let (encoded_image, actual_encoder_threads) = output_sink.finish(encoder_threads)?;
+    let finished_encode = output_sink.finish(encoder_threads)?;
+    let encoder_internal_memory = estimate_encoder_internal_memory(EncoderMemoryContext {
+        output: &target.output_settings,
+        encoder_backend: enc_backend,
+        is_builtin: finished_encode.is_builtin,
+        width: target.target_size.width,
+        height: target.target_size.height,
+        has_alpha: finished_encode.actual_has_alpha.unwrap_or(transparent),
+        depth: target.output_depth,
+        encoder_threads: finished_encode.encoder_threads,
+        jxl_codec_internal_bytes: finished_encode.jxl_codec_internal_bytes,
+    });
+    let encoded_image = finished_encode.image;
+    let actual_encoder_threads = finished_encode.encoder_threads;
     control.check()?;
 
     if encoded_image.bytes.len() > recipe.limits.max_output_bytes() {
@@ -2131,6 +2183,8 @@ fn execute_single_target(
         batch_icc_cache_peak_bytes: 0,
         opaque_decoder_memory: processed.decoder.opaque_codec_memory_unbounded,
         opaque_encoder_memory: encoded_image.opaque_memory,
+        decoder_internal_memory,
+        encoder_internal_memory,
         decoder_work: DecoderWork {
             crop: public_rect(target.crop),
             requested: public_rect(processed.decoder.requested),
