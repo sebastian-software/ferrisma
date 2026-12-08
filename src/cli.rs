@@ -13,11 +13,11 @@ use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, Crop, DecodeScaling, EncoderBackend,
     ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
     KernelLevelReason, Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
-    ProcessingErrorKind, RefusalReason, ResizeFilter, Threads, TransformOptions, WebpLossless,
-    WebpOptions, WorkingPrecision, transcode, transcode_with,
+    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads,
+    TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
-mod destination;
+pub(crate) mod destination;
 
 /// A wrong command line: an unknown, repeated or contradictory flag, a
 /// missing or unsupported positional argument, or a value that does not
@@ -171,7 +171,11 @@ fn apply_option(
         "--assume-srgb" => options.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         "--use-rendered-icc" => options.with_profile_policy(InputProfilePolicy::UseRenderedIcc),
         "--jpeg-shrink-on-load" => options.with_decode_scaling(DecodeScaling::JpegHalf),
-        "--area" => options.with_filter(ResizeFilter::Area),
+        "--area" | "--filter=area" => options.with_filter(ResizeFilter::Area),
+        "--filter=lanczos3" => options.with_filter(ResizeFilter::Lanczos3),
+        "--fit=inside" => apply_fit(options, ResizeFit::Inside),
+        "--fit=cover" => apply_fit(options, ResizeFit::Cover),
+        "--fit=fill" => apply_fit(options, ResizeFit::Fill),
         "--reference" => options.with_precision(WorkingPrecision::F64Reference),
         // The format-independent looking encoder flags were removed on
         // 2026-11-15: each output has its encoder's own flags (ADR-0043 D4).
@@ -313,12 +317,28 @@ fn flag_name(option: &str) -> &str {
     option.split_once('=').map_or(option, |(name, _)| name)
 }
 
+/// Apply `--fit=inside|cover|fill` to the positional `WIDTH HEIGHT` geometry
+/// (ADR-0040 problem 15, owner decision 2026-12-08).
+fn apply_fit(options: TransformOptions, fit: ResizeFit) -> TransformOptions {
+    let geometry = match options.geometry() {
+        OutputGeometry::Exact { width, height } => OutputGeometry::Resize(
+            ResizeOptions::default()
+                .with_width(*width)
+                .with_height(*height)
+                .with_fit(fit),
+        ),
+        OutputGeometry::Resize(resize) => OutputGeometry::Resize(resize.clone().with_fit(fit)),
+    };
+    options.with_geometry(geometry)
+}
+
 /// Flags that contradict each other. Giving both of a pair is an error
 /// that names the two flags; neither takes precedence (owner decision of
 /// 2026-11-15, ADR-0042). Lossless WebP has no quality or method of its
 /// own: its level sets both.
 const EXCLUSIVE_FLAGS: &[(&str, &str)] = &[
     ("--assume-srgb", "--use-rendered-icc"),
+    ("--area", "--filter"),
     ("--jxl-lossless", "--jxl-distance"),
     ("--webp-lossless", "--webp-quality"),
     ("--webp-lossless", "--webp-method"),
@@ -365,7 +385,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--area] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3|--area] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --area and --filter; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -444,6 +464,7 @@ fn failure_line(error: &ProcessingError) -> String {
 /// reason=<reason or none>` names its kind and refusal reason in the
 /// lower-case, hyphenated form of the `report:` line. Exit status 2 means
 /// the command line is wrong, 1 any processing error; see [`run`].
+#[doc(hidden)]
 #[must_use]
 pub fn main(args: &[String], backend: Option<&dyn EncoderBackend>) -> ExitCode {
     match run(args, backend) {
@@ -504,6 +525,7 @@ fn version_text(build_id: Option<&str>) -> String {
 /// # Errors
 /// Invalid arguments, unreadable input, unwritable output and every
 /// transcode error (a [`ProcessingError`]).
+#[doc(hidden)]
 #[allow(clippy::too_many_lines)] // Argument handling and two report lines.
 pub fn run(
     args: &[String],
@@ -946,6 +968,51 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "--jxl-lossless and --jxl-distance are mutually exclusive"
+        );
+    }
+
+    #[test]
+    fn filter_and_fit_flags_replace_area_and_refuse_conflicts() {
+        use crate::pipeline::{ResizeFilter, ResizeFit, ResizeOptions};
+
+        let area = apply_option(options(OutputFormat::WebP), "--filter=area").unwrap();
+        assert_eq!(area.filter(), ResizeFilter::Area);
+        let lanczos = apply_option(options(OutputFormat::WebP), "--filter=lanczos3").unwrap();
+        assert_eq!(lanczos.filter(), ResizeFilter::Lanczos3);
+
+        for (flag, expected_fit) in [
+            ("--fit=inside", ResizeFit::Inside),
+            ("--fit=cover", ResizeFit::Cover),
+            ("--fit=fill", ResizeFit::Fill),
+        ] {
+            let fitted = apply_option(options(OutputFormat::WebP), flag).unwrap();
+            assert_eq!(
+                fitted.geometry(),
+                &OutputGeometry::Resize(
+                    ResizeOptions::default()
+                        .with_width(8)
+                        .with_height(8)
+                        .with_fit(expected_fit)
+                ),
+                "{flag}"
+            );
+        }
+
+        let args: Vec<String> = [
+            "ferrisma",
+            "missing.jpg",
+            "out.webp",
+            "8",
+            "8",
+            "--area",
+            "--filter=lanczos3",
+        ]
+        .map(String::from)
+        .to_vec();
+        let error = super::run(&args, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--area and --filter are mutually exclusive"
         );
     }
 

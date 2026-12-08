@@ -6,24 +6,25 @@ accepted the [ADR-0040 compatibility policy](adr/0040-stable-public-contract-and
 on November 26, 2026. Its stable tiers bind from 1.0.0. Cargo allows breaking
 changes between 0.x minor versions.
 
-The 0.2.0 preview uses the current Rust facade and CLI.
-[ADR-0045](adr/0045-recipe-api.md) describes the recipe API planned for 1.0. The
-[1.0 owner review](adr/0040-stable-public-contract-and-compatibility-policy.md#open-questions)
-tracks which current entry points, flags, and outputs will remain public.
+The 0.2.0 preview uses the `pipeline` facade and CLI. On December 8, 2026 the
+owner finalized the [1.0 surface review](adr/0040-stable-public-contract-and-compatibility-policy.md#open-questions)
+(#271) and began implementing the [ADR-0045 recipe API](adr/0045-recipe-api.md)
+(`ferrisma::recipe` and `Engine::run`) as the primary 1.0 processing contract.
 
 ## Compatibility tiers
 
-The working 1.0 policy covers the documented `ferrisma::pipeline` facade, the
-`ferrisma` command line, and the stable Cargo features below. Pending items
-follow the experimental tier.
+The accepted 1.0 policy covers the documented `ferrisma::pipeline` and
+`ferrisma::recipe` surfaces, the `ferrisma` command line, and the stable Cargo
+features below. Stable tiers bind from 1.0.0; minor 0.x releases may still
+reshape the recipe rollout before 1.0.
 
 | Area | Stable | Experimental (may change in a minor release) |
 | --- | --- | --- |
-| Entry points | `transcode`, `inspect`, `Engine::transcode_batch` | `transcode_with`, `Engine::transcode_batch_with`, the `EncoderBackend`/`RowEncoder` extension traits, `cli::run`, `cli::main` |
-| Options | `TransformOptions` (constructor, `with_*` methods and getters) for output, geometry (`OutputGeometry`), crop, filter, color policy, threads, and the four resource limits; `OutputSettings`; `WebpOptions` with `WebpLossy` and `WebpLossless` (libwebp quality and method, lossless level); `ResizeOptions`; `Crop`; `InspectionLimits`; `BatchItem` | `AvifDecoder` and its transform setting, `CancellationToken` and deadline settings, `CoverAnchor` and its `ResizeOptions` methods, batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, `AvifOptions` (`OutputSettings::Avif`), `JpegXlOptions` with `JpegXlLossy` and `JpegXlLossless`, `BitDepth` |
-| Results | `Output`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `ProcessingError::kind()` | `StageTimings` values, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason` (Ferrisma's own enums since 2026-11-16), `ColorSignal`, batch ICC cache peak, `RefusalReason` and `ProcessingError::refusal_reason()`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) |
-| Cargo features | `jpeg-read`, `webp-read`, `webp-write`, `jpeg-xl-read`, `icc` | `jpeg-xl-write`, `avif-read`, `avif-write`, and the `cli` feature's bundled capabilities |
-| CLI | Positional arguments, color policy, `--webp-quality=`, `--webp-method=`, WebP lossless/level, crop, thread, limit flags, and `--area`; exit status; `report:` keys | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; atomic destination replacement (tier undecided) |
+| Entry points | `inspect`, `Engine::new`, `Engine::threads`, `Engine::run` (target Stable for 1.0, ADR-0045); `transcode` and `Engine::transcode_batch` stay public in 0.x | `transcode_with`, `Engine::transcode_batch_with`, the `EncoderBackend`/`RowEncoder` extension traits, `cli::run` and `cli::main` (`#[doc(hidden)]`) |
+| Options | `Recipe`, `Variant`, `Crop`, `Focus`, `Layout`, `Quality`, `Source`, `RecipeLimits` (ADR-0045, target Stable for 1.0); `TransformOptions` (0.x facade), `OutputGeometry`, `ResizeOptions`, `ResizeFilter`, `InputProfilePolicy`, `ImageFormat`, `OutputFormat`, `Threads`, `InspectionLimits`, `BatchItem` | `AvifDecoder` and its transform setting, `CancellationToken` and deadline settings, `CoverAnchor` (subsumed by `Focus` for 1.0), batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, native encoder overrides (`AvifOptions`, `WebpOptions`, `WebpLossy`, `WebpLossless`, `JpegXlOptions`, `JpegXlLossy`, `JpegXlLossless`, `ChromaSubsampling`, `BitDepth`) |
+| Results | `Output`, `RecipeOutput`, `TargetOutput`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `Cicp`, `ProcessingError::kind()`, `RefusalReason` and `ProcessingError::refusal_reason()`, `ColorSignal`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) | `StageTimings` values, `DecoderWork`, `WorkCount`, `input_depth`/`output_depth`, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason`, batch ICC cache peak |
+| Cargo features | `jpeg-read`, `webp-read`, `webp-write`, `jpeg-xl-read`, `avif-read`, `avif-write`, `icc`, `cli` (native macOS ARM64 and GNU Linux x86-64 for AVIF/`cli`, Rust 1.99) | `jpeg-xl-write` |
+| CLI | Positional arguments (migrating to recipe CLI for 1.0), color policy, crop, thread, limit flags, `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill` (`--area` alias), `--help`/`-h`, `--version`/`-V`, exit codes (`0`/`1`/`2`), `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names, atomic destination replacement (#255) | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` (moving to `--config` under ADR-0045), `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; `decoder_work:` |
 
 `jpeg-xl-read` promises the *capability* (JPEG XL input), not a particular
 backend: ADR-0025 may switch the backend behind it in a minor release when its
@@ -44,10 +45,10 @@ until the native options below.
 AVIF input and output build only on native macOS ARM64 and GNU Linux
 x86-64. When the switch was made, they also needed the pinned nightly; since
 the same day they build on stable Rust 1.99 (libavif-rs ADR 0060, the
-toolchain table below). _Working decision 2026-11-15 (delegated, revisable
-by the owner):_ `avif-write` moved to the experimental tier with the switch;
-its tier, and that of `avif-read`, are not decided now that the nightly
-reason is gone. See the [supported matrix](supported-matrix.md).
+toolchain table below). On 2026-12-08 the owner promoted `avif-read`,
+`avif-write`, and `cli` to the Stable tier on those supported native targets
+([ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)).
+See the [supported matrix](supported-matrix.md).
 
 Also since 2026-11-15 encoder settings are native per format (owner
 decision; [ADR-0043](adr/0043-formats-behave-alike.md) D4, pre-1.0 breaking
@@ -143,10 +144,10 @@ with the named fields `color_primaries`, `transfer_characteristics`,
 
 `ProcessingError::refusal_reason()` names the class of a refusal of
 well-formed but unsupported input, so a caller can decide without parsing the
-message (issue #212; experimental, working decisions 2026-11-14 and
-2026-11-15, delegated, revisable by the owner). Every other error, including
-malformed data, limits and invalid options, returns `None`. Where an input
-meets several classes, the reason names the check that refused it first.
+message (issue #212; Stable since the owner decision of 2026-12-08). Every
+other error, including malformed data, limits and invalid options, returns
+`None`. Where an input meets several classes, the reason names the check that
+refused it first.
 
 | `RefusalReason` | Kind | Refused input | What a caller can do |
 | --- | --- | --- | --- |
@@ -171,12 +172,12 @@ documented reason keeps its meaning.
 
 `ProcessingReport::discarded` names each class of input information a
 successful transcode left out of a correct picture ([ADR-0042](adr/0042-no-silent-loss-refuse-or-report.md)
-D2; experimental, working decision 2026-11-15, delegated, revisable by the
-owner). A caller that must not lose anything can reject a result whose set
-is not empty; the classes and when each applies are in the
-[supported matrix](supported-matrix.md#discarded-report). New classes may
-be added in a minor release; a class keeps its meaning. The CLI prints the
-set as the `discarded=` key of its `report:` line (`none` when empty).
+D2; Stable since the owner decision of 2026-12-08). A caller that must not
+lose anything can reject a result whose set is not empty; the classes and when
+each applies are in the [supported matrix](supported-matrix.md#discarded-report).
+New classes may be added in a minor release; a class keeps its meaning. The
+CLI prints the set as the `discarded=` key of its `report:` line (`none` when
+empty).
 
 ## Options without effect
 
@@ -315,8 +316,8 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   2026-11-15). Until then the last value of a repeated flag won silently.
 - `--version` or `-V`, anywhere after the program name, prints four lines
   (package version, target, compiled engine features, build identity) and
-  exits 0 without reading input (since 2026-11-13, #237). ADR-0040 does not
-  yet assign the flag or its output to a stability tier.
+  exits 0 without reading input (since 2026-11-13, #237; Stable since
+  2026-12-08).
 - The `report:` line on standard output has stable keys with integer
   values, except the names (precision, kernel level, backends,
   `color_signal`, `discarded`); new keys may be added. Since 2026-11-16 every
