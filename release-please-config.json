@@ -5,7 +5,6 @@
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
   "prerelease": true,
-  "bootstrap-sha": "2d88b09b776fd3bb2e9e7bfb20babbb05db362ae",
   "packages": {
     ".": {
       "component": "ferrisma",
