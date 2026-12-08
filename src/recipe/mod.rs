@@ -375,22 +375,25 @@ impl Layout {
 
 /// Format-independent perceptual quality tier (ADR-0045 decision 5).
 ///
-/// Maps deterministically to per-encoder settings on every platform. When a
-/// variant uses [`Layout::css`] with densities `>= 2`, the mapping applies
-/// density-aware compression ("quality as displayed", ADR-0045 decision 6).
+/// Maps deterministically to per-encoder settings calibrated against
+/// **SSIMULACRA 2** (`docs/benchmarks/quality-calibration-2026-12-08.md`,
+/// measured via `scripts/calibrate-quality.py` across photo, skin, graphics,
+/// text, and gradient classes). When a variant uses [`Layout::css`] with
+/// densities `>= 2`, the mapping applies density-aware compression ("quality
+/// as displayed", ADR-0045 decision 6).
 ///
 /// Native overrides in [`EncoderOverrides`] supersede this mapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Quality {
-    /// Smallest files, visible artifacts acceptable (~SSIMULACRA 2 score 30–50).
+    /// Compact web delivery (~SSIMULACRA 2 score 60; JPEG XL sits at its `< 3.0` `VarDCT` distance floor).
     Low,
-    /// Balanced web delivery (~SSIMULACRA 2 score 50–70).
+    /// Balanced web delivery (~SSIMULACRA 2 score 75).
     Medium,
-    /// High visual quality, default (~SSIMULACRA 2 score 70–85).
+    /// High visual fidelity, default (~SSIMULACRA 2 score 85; AVIF uses 4:4:4 chroma).
     #[default]
     High,
-    /// Mathematically lossless encoding.
+    /// Mathematically lossless encoding (SSIMULACRA 2 = 100).
     Lossless,
 }
 
@@ -402,9 +405,9 @@ impl Quality {
     /// Any matching override in `overrides` replaces the table entry
     /// (ADR-0045 decision 7).
     ///
-    /// Note: The current numeric table is provisional pending the committed
-    /// corpus SSIMULACRA 2 calibration run of ADR-0045 decision 5; it is
-    /// deterministic and fixed across platforms.
+    /// The numeric table is derived from the committed 2026-12-08 SSIMULACRA 2
+    /// calibration run (`docs/benchmarks/quality-calibration-2026-12-08.md`)
+    /// and is fixed and deterministic across platforms.
     #[must_use]
     pub fn resolve_settings(
         self,
@@ -440,29 +443,28 @@ impl Quality {
         match self {
             Self::Low => AvifOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 40,
-                    2 => 34,
-                    _ => 30,
+                    0 | 1 => 43,
+                    _ => 21,
                 })
-                .with_alpha_quality(50)
+                .with_alpha_quality(55)
                 .with_speed(6)
                 .with_chroma(ChromaSubsampling::Yuv420),
             Self::Medium => AvifOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 52,
-                    2 => 44,
-                    _ => 38,
+                    0 | 1 => 50,
+                    2 => 38,
+                    _ => 21,
                 })
-                .with_alpha_quality(60)
+                .with_alpha_quality(65)
                 .with_speed(6)
                 .with_chroma(ChromaSubsampling::Yuv420),
             Self::High => AvifOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 65,
-                    2 => 56,
-                    _ => 48,
+                    0 | 1 => 70,
+                    2 => 53,
+                    _ => 42,
                 })
-                .with_alpha_quality(75)
+                .with_alpha_quality(80)
                 .with_speed(6)
                 .with_chroma(ChromaSubsampling::Yuv444),
             Self::Lossless => AvifOptions::default()
@@ -478,27 +480,27 @@ impl Quality {
             Self::Low => WebpOptions::Lossy(
                 WebpLossy::default()
                     .with_quality(match density {
-                        0 | 1 => 55.0,
-                        2 => 45.0,
-                        _ => 38.0,
+                        0 | 1 => 47.0,
+                        2 => 31.0,
+                        _ => 23.0,
                     })
                     .with_method(4),
             ),
             Self::Medium => WebpOptions::Lossy(
                 WebpLossy::default()
                     .with_quality(match density {
-                        0 | 1 => 72.0,
-                        2 => 60.0,
-                        _ => 50.0,
+                        0 | 1 => 78.0,
+                        2 => 35.0,
+                        _ => 26.0,
                     })
                     .with_method(4),
             ),
             Self::High => WebpOptions::Lossy(
                 WebpLossy::default()
                     .with_quality(match density {
-                        0 | 1 => 84.0,
+                        0 | 1 => 93.0,
                         2 => 72.0,
-                        _ => 62.0,
+                        _ => 44.0,
                     })
                     .with_method(4),
             ),
@@ -508,25 +510,18 @@ impl Quality {
 
     fn resolve_jxl(self, density: u8) -> JpegXlOptions {
         match self {
-            Self::Low => {
-                JpegXlOptions::Lossy(JpegXlLossy::default().with_distance(match density {
-                    0 | 1 => 2.5,
-                    2 => 2.75,
-                    _ => 2.9,
-                }))
-            }
+            Self::Low => JpegXlOptions::Lossy(JpegXlLossy::default().with_distance(2.90)),
             Self::Medium => {
                 JpegXlOptions::Lossy(JpegXlLossy::default().with_distance(match density {
-                    0 | 1 => 1.5,
-                    2 => 1.9,
-                    _ => 2.2,
+                    0 | 1 => 2.33,
+                    2 => 2.78,
+                    _ => 2.90,
                 }))
             }
             Self::High => {
                 JpegXlOptions::Lossy(JpegXlLossy::default().with_distance(match density {
-                    0 | 1 => 0.8,
-                    2 => 1.1,
-                    _ => 1.4,
+                    0..=2 => 1.70,
+                    _ => 2.29,
                 }))
             }
             Self::Lossless => JpegXlOptions::Lossless(JpegXlLossless::default()),

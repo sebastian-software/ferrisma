@@ -169,6 +169,8 @@ fn load_source(spec: &str) -> Frame {
     };
     let frame = if path.ends_with(".png") {
         load_png(path)
+    } else if path.ends_with(".avif") {
+        decode_avif(path)
     } else if path.ends_with(".ref") {
         read_ref(path)
     } else if path.ends_with(".y4m") {
