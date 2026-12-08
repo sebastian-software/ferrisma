@@ -627,14 +627,115 @@ for both Debug and Release at `84afae60` across all 24 standalone consumers
 777 `_neon` functions and `aom_arm_cpu_caps`, all inside `aom.*.rcgu.o`, zero
 original codec objects loaded, zero non-system dynamic dependencies).
 
+## Amendment: paired main-vs-PR end-to-end benchmark (2026-12-08)
+
+Issue #132. "Tiers" and "Safety target" above ask for an end-to-end golden-corpus
+benchmark comparing pull requests that touch AOM hot paths against `main`, with a
+2 % median threshold for justifying `unsafe`, on the CI runner and on ARM64.
+
+### Paired benchmark tool and CI workflow
+
+`tools/bench_aom_pr.py` (unit tests in `tests/ports/bench_aom_pr_test.py`) runs
+`examples/encode_still` over all 68 cases of the golden corpus defined in
+`tools/check_aom_golden.py` using interleaved paired trials on a single host.
+By default it runs 1 untimed warm-up followed by 5 `ABBA` rounds: inside each
+round, every case runs `base` and `head` back-to-back, and the side run first
+alternates per round (`base->head`, `head->base`, …). Running both binaries
+interleaved on the same runner cancels hosted runner CPU heterogeneity
+(AMD EPYC 7763, 9V74, 9V45) and linear thermal or load drift.
+
+For every case and for the whole-corpus total (`sum` of `encode_us` per round),
+the tool reports base and head medians, paired median delta (%), paired ratio,
+per-case geometric mean, paired IQR, paired MAD, robust 1σ dispersion
+(`max(IQR/2, 1.4826 * MAD)`), unpaired contrast IQR, host CPU and load average
+before and after, and AVIF byte-length and RTCD parity. Deltas are classified
+against ADR 0059's ±2.0 % threshold (`regression`, `improvement`,
+`within_threshold`). A `--self-noise` mode pairs one binary against itself
+(A-vs-A) to measure the host's or runner's paired noise floor directly.
+
+`.github/workflows/avif-aom-bench-pr.yml` runs the paired benchmark on
+`ubuntu-24.04`:
+
+- **Pull requests:** triggers automatically when AOM hot paths or benchmark
+  tooling change (`crates/aom/src/**`, `crates/aom/rtcd/**`, `src/**`,
+  `examples/encode_still.rs`, `tools/optimize_aom_overheads.py`,
+  `tools/enable_aom_dispatch.py`, `tools/x86_c2r/**`, `tools/bench_aom_pr.py`,
+  `tools/check_aom_golden.py`, and the workflow file). It builds the PR head's
+  `encode_still`, builds the PR base commit (`github.event.pull_request.base.sha`)
+  in a detached `git worktree` sharing `target/`, runs `tools/bench_aom_pr.py`
+  with both binaries, publishes the Markdown summary to `$GITHUB_STEP_SUMMARY`,
+  and uploads `report.json` and `report.md` as artifact
+  `aom-bench-pr-ubuntu-24.04`.
+- **Non-blocking reporting:** `--fail-on-regression` stays off in CI, keeping the
+  check informational per engine
+  [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)
+  section 6 ("performance is reported, not gated") while flagging deltas above
+  ±2.0 % in the summary.
+- **Hosted Linux x86-64 noise-floor calibration:** `workflow_dispatch` accepts
+  `self_noise=true` (plus `rounds`, default `5`) to measure the hosted
+  `ubuntu-24.04` paired noise floor on demand:
+
+```sh
+gh workflow run avif-aom-bench-pr.yml --ref main -f self_noise=true -f rounds=5
+```
+
+### ARM64 local procedure and initial noise-floor observation
+
+macOS ARM64 benchmarking stays a reproducible local procedure (matching
+ADR 0055 and engine ADR-0027):
+
+```sh
+# 1. Measure the local ARM64 paired noise floor (A-vs-A, 68/68 golden cases):
+cd codecs/libavif-rs
+python3 tools/bench_aom_pr.py --self-noise --rounds 5 --warmups 1 \
+  --output build/bench-aom-pr/self-noise-arm64.json \
+  --markdown build/bench-aom-pr/self-noise-arm64.md
+
+# 2. Compare the working tree against main (interleaved ABBA on the same host):
+python3 tools/bench_aom_pr.py --base-ref main --rounds 5 --warmups 1 \
+  --output build/bench-aom-pr/compare-arm64.json \
+  --markdown build/bench-aom-pr/compare-arm64.md
+```
+
+**Observed ARM64 `--self-noise` run (2026-12-08, indicative; loaded host).**
+Run at `cd3aa5bef2c1` on Apple M1 Ultra (20 cores, macOS 27.2.1,
+`rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`, RTCD `simd(neon)`), 68/68 cases,
+5 ABBA rounds, 1 warm-up (`python3 codecs/libavif-rs/tools/bench_aom_pr.py
+--self-noise --binary target/release/examples/encode_still --rounds 5
+--warmups 1 --schedule abba`), total wall clock 4 min 20 s (~24.3 s per full
+68-case pass):
+
+| Measure | Observed value |
+| --- | ---: |
+| Host load average (1m/5m/15m) | `37.02 22.71 14.26` → `27.12 29.24 20.17` (loaded) |
+| Whole-corpus median total (`self-A` / `self-B`) | 24,332.9 ms / 25,060.1 ms |
+| Paired median delta / ratio | `+0.09%` / `1.0009x` |
+| Per-case geometric mean delta / ratio | `+0.20%` / `1.0020x` |
+| Per-round paired deltas (`R1..R5`) | `+2.29%`, `-7.06%`, `-6.69%`, `+0.09%`, `+6.54%` |
+| Paired IQR / MAD / 1σ noise floor | `8.98%` / `6.45%` / `±9.56%` |
+| Median per-case 1σ noise | `±3.09%` |
+| Output byte parity / RTCD parity | `68/68` identical / `68/68` `simd(neon)` |
+| Self-noise verdict | `noise_exceeds_threshold` (loaded host) |
+
+Even under heavy concurrent build load (load average 27–37 on 20 cores), the
+5-round ABBA paired median converged to `+0.09%`, while per-round spread
+(`±9.56%`, dominated by `weld-4096x2736` at ~8.5 s / ~35 % of total corpus time)
+exceeded the ±2.0 % threshold and was flagged by the tool's dispersion check.
+An `unsafe` justification under ADR 0059's 2 % rule on ARM64 therefore requires
+running on a quiet host (load average well below core count) and recording
+`noise_floor_pct < 2.0%` alongside the paired median delta. Both the quiet-host
+ARM64 calibration and the first hosted Linux x86-64 `self_noise=true`
+calibration remain to be recorded once run on unloaded hosts.
+
 ## Open questions
 
 No issue tracks these; they are open.
 
-- Whether hosted runners measure stably enough for the 2 % threshold, or the
-  benchmark needs repeated paired runs (`main` and the pull request on the
-  same runner) to stay below that noise (`bench-v1-perf.yml` has no threshold
-  logic yet).
+- Whether hosted `ubuntu-24.04` runners stay below the 2 % threshold under
+  paired ABBA runs (`avif-aom-bench-pr.yml` with `self_noise=true`), and what
+  the quiet-host local ARM64 paired noise floor is (the 2026-12-08 ARM64 run
+  above ran on a heavily loaded host; the hosted Linux `self_noise=true` run
+  awaits dispatch after the workflow lands).
 - Whether the end-to-end corpus needs more images or settings once Ferrisma's
   settings settle. The first corpus is described in the amendment above.
 
@@ -643,6 +744,12 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
 
 ## Amendment log
 
+- 2026-12-08 — Issue #132: added paired interleaved ABBA golden-corpus
+  benchmarking (`tools/bench_aom_pr.py`, `tests/ports/bench_aom_pr_test.py`)
+  and `.github/workflows/avif-aom-bench-pr.yml` (automatic on hot-path PRs plus
+  `workflow_dispatch` `self_noise` mode), documented the local ARM64 and hosted
+  Linux x86-64 noise-floor procedures, and recorded the initial (loaded-host)
+  ARM64 `--self-noise` measurement at `cd3aa5bef2c1`.
 - 2026-12-08 — Issue #130: recorded the live green hosted deep (`47672832382`)
   and nightly (`47970403870`) runs, added `release` and `checked` Neon kernel
   tests to `rust-macos` in `avif-aom-golden-c.yml`, documented why

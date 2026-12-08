@@ -1,0 +1,154 @@
+# Paired end-to-end AOM golden-corpus benchmark (libavif-rs ADR 0059, issue #132).
+# Runs base (main) and PR interleaved on the same runner so runner CPU
+# heterogeneity (for example AMD EPYC 7763 / 9V74 / 9V45) cancels out.
+# Informational only per ADR-0041 section 6: reports against ADR 0059's 2 %
+# threshold for `unsafe` justification without gating merges.
+name: 'AVIF: AOM PR benchmark'
+on:
+  pull_request:
+    paths:
+      - 'codecs/libavif-rs/crates/aom/src/**'
+      - 'codecs/libavif-rs/crates/aom/rtcd/**'
+      - 'codecs/libavif-rs/src/**'
+      - 'codecs/libavif-rs/examples/encode_still.rs'
+      - 'codecs/libavif-rs/tools/optimize_aom_overheads.py'
+      - 'codecs/libavif-rs/tools/enable_aom_dispatch.py'
+      - 'codecs/libavif-rs/tools/x86_c2r/**'
+      - 'codecs/libavif-rs/tools/bench_aom_pr.py'
+      - 'codecs/libavif-rs/tools/check_aom_golden.py'
+      - '.github/workflows/avif-aom-bench-pr.yml'
+  workflow_dispatch:
+    inputs:
+      self_noise:
+        description: Measure hosted runner paired noise floor (A-vs-A on one binary)
+        type: boolean
+        default: false
+      base_ref:
+        description: Base git ref to compare against when self_noise is false
+        type: string
+        default: main
+      rounds:
+        description: Number of interleaved ABBA paired rounds (default 5)
+        type: string
+        default: '5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: avif-aom-bench-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bench-pr:
+    name: 'AVIF: AOM paired benchmark (ubuntu-24.04)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Restore Cargo build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target
+          key: avif-aom-bench-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            avif-aom-bench-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+      - name: Show toolchain and runner CPU
+        run: |
+          rustup show active-toolchain
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 -o -w -E 'sse4_1|avx2|avx512f' /proc/cpuinfo | sort -u
+      - name: Build head encode_still binary
+        working-directory: codecs/libavif-rs
+        run: |
+          cargo build --release --locked --example encode_still
+          cp ../../target/release/examples/encode_still "$RUNNER_TEMP/encode_still_head"
+      - name: Build base encode_still binary
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.self_noise) }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            BASE_SHA="$PR_BASE_SHA"
+            BASE_LABEL="$PR_BASE_REF"
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            BASE_LABEL="${INPUT_BASE_REF:-main}"
+            git fetch --no-tags --depth=1 origin "$BASE_LABEL"
+            BASE_SHA="$(git rev-parse FETCH_HEAD)"
+          fi
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+          echo "BASE_LABEL=$BASE_LABEL" >> "$GITHUB_ENV"
+
+          WT="$RUNNER_TEMP/aom-bench-base"
+          rm -rf "$WT"
+          git worktree add --detach "$WT" "$BASE_SHA"
+          trap 'git worktree remove --force "$WT" || rm -rf "$WT"' EXIT
+          (
+            cd "$WT/codecs/libavif-rs"
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked --example encode_still
+          )
+          cp "$GITHUB_WORKSPACE/target/release/examples/encode_still" "$RUNNER_TEMP/encode_still_base"
+      - name: Run paired golden-corpus self-noise calibration
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.self_noise }}
+        working-directory: codecs/libavif-rs
+        env:
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 tools/bench_aom_pr.py \
+            --self-noise \
+            --binary "$RUNNER_TEMP/encode_still_head" \
+            --head-sha "$HEAD_SHA" \
+            --rounds "$ROUNDS" \
+            --output build/bench-aom-pr/report.json \
+            --markdown build/bench-aom-pr/report.md \
+            --step-summary
+      - name: Run paired main-vs-PR golden-corpus benchmark
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.self_noise) }}
+        working-directory: codecs/libavif-rs
+        env:
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            HEAD_LABEL="PR #${PR_NUMBER}"
+            RESOLVED_HEAD_SHA="$PR_HEAD_SHA"
+          else
+            HEAD_LABEL="$REF_NAME"
+            RESOLVED_HEAD_SHA="$HEAD_SHA"
+          fi
+          python3 tools/bench_aom_pr.py \
+            --base-binary "$RUNNER_TEMP/encode_still_base" \
+            --head-binary "$RUNNER_TEMP/encode_still_head" \
+            --base-label "$BASE_LABEL" \
+            --head-label "$HEAD_LABEL" \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$RESOLVED_HEAD_SHA" \
+            --rounds "$ROUNDS" \
+            --output build/bench-aom-pr/report.json \
+            --markdown build/bench-aom-pr/report.md \
+            --step-summary
+      - name: Upload benchmark report artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aom-bench-pr-ubuntu-24.04
+          path: |
+            codecs/libavif-rs/build/bench-aom-pr/report.json
+            codecs/libavif-rs/build/bench-aom-pr/report.md
+          if-no-files-found: ignore
+          retention-days: 30
