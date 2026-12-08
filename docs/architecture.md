@@ -11,24 +11,14 @@ on 2026-11-13, it answered with a GitHub Pages page that was not ours
 
 ## Core separation
 
-```text
-                       Declarative image graph
-            source ─── transform ─── transform ─── sink
-                                   |
-                                   v
-                      Capability-aware planner
-             format  ·  color  ·  geometry  ·  cost
-                                   |
-                                   v
-                       Executable region plan
-               task DAG  ·  ownership  ·  memory budget
-                          /                 \
-                         v                   v
-                CPU execution           Future GPU execution
-               scalar / SIMD          device tasks / textures
-                          \                 /
-                           v               v
-                            Output consumer
+```mermaid
+flowchart TD
+  Graph["Declarative image graph\nsource — transform — transform — sink"] --> Planner["Capability-aware planner\nformat · color · geometry · cost"]
+  Planner --> Plan["Executable region plan\ntask DAG · ownership · memory budget"]
+  Plan --> CPU["CPU execution\nscalar / SIMD"]
+  Plan --> GPU["Future GPU execution\ndevice tasks / textures"]
+  CPU --> Out(["Output consumer"])
+  GPU --> Out
 ```
 
 The architecture has four conceptual layers:
@@ -46,12 +36,12 @@ encoder as an experimental feature, lossy (distance 1.0) by default or lossless
 ([ADR-0039](adr/0039-jpeg-xl-output-through-the-workspace-encoder.md));
 the example illustrates dependency propagation:
 
-```text
-required output region
-  <- resampling source footprint, plus filter halo
-  <- crop coordinate mapping (respecting orientation semantics)
-  <- decoder region, rounded to decoder's supported granularity
-  <- encoded source
+```mermaid
+flowchart TD
+  Out(["Required output region"]) -->|"demands"| Resample["Resampling source footprint, plus filter halo"]
+  Resample -->|"demands"| Crop["Crop coordinate mapping (respecting orientation semantics)"]
+  Crop -->|"demands"| Decode["Decoder region, rounded to decoder granularity"]
+  Decode -->|"reads"| Source(["Encoded source"])
 ```
 
 The engine must distinguish a decoder that can *avoid reconstructing* irrelevant regions from a decoder that only hides them after full reconstruction. A plan may need full-frame decode for some images. This is an explicit cost, not an invisible violation of the contract.
@@ -92,15 +82,15 @@ These questions are tracked in [the ADRs](adr/README.md), not decided by this sk
 
 The internal Rust implementation in `src/` tests the four layers using a **single-chain Gray8** graph with synthetic random-access source, crop, scalar bilinear resize, and a borrowed scanline sink:
 
-```text
-caller's requested output rectangle
-    → schedule one output row
-    → backward region footprint through resize and crop
-    → synthetic source generates only that footprint
-    → crop rebases the region without copying
-    → resize allocates just its required output row
-    → sink borrows that row; both input/output reservations are released
-    → repeat with the next output row
+```mermaid
+flowchart TD
+  Req(["Caller's requested output rectangle"]) --> Row["Schedule one output row"]
+  Row --> Footprint["Compute backward region footprint through resize and crop"]
+  Footprint --> Source["Synthetic source generates only that footprint"]
+  Source --> Crop["Crop rebases the region without copying"]
+  Crop --> Resize["Resize allocates just its required output row"]
+  Resize --> Sink["Sink borrows that row; input and output reservations are released"]
+  Sink -->|"next output row"| Row
 ```
 
 **Why one row?** With extreme downsampling, two consecutive target rows can sample source rows millions of pixels apart. Taking their union as one source rectangle materializes unnecessary intervening scanlines. Planning each requested row avoids that specific trap; future planners may merge adjacent rows only when doing so is worthwhile.

@@ -11,6 +11,13 @@ export default defineArdoConfig({
   trailingSlash: true,
   siteUrl: "https://ferrisma.dev",
   icons: false,
-  markdown: { headingAttributes: true },
+  markdown: {
+    headingAttributes: true,
+    mermaid: {
+      config: {
+        flowchart: { wrappingWidth: 420 },
+      },
+    },
+  },
   linkCheck: { level: "error" },
 });

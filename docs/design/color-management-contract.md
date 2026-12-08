@@ -32,18 +32,13 @@ The CICP enum retains the actual code points. Unsupported combinations are never
 
 ## Future execution contract (not implemented)
 
-```text
-decoder output (pixel layout + rendered profile)
-        ↓
-color evidence classification
-        ↓
-transform requirement / output intent
-        ↓
-decide working space and linear-light/alpha precision
-        ↓
-future codec-native / CPU / GPU color kernel
-        ↓
-downstream region resampler and output sink
+```mermaid
+flowchart TD
+  Dec(["Decoder output (pixel layout + rendered profile)"]) --> Classify["Color evidence classification"]
+  Classify --> Intent["Transform requirement and output intent"]
+  Intent --> Space["Decide working space and linear-light / alpha precision"]
+  Space --> Kernel["Future codec-native / CPU / GPU color kernel"]
+  Kernel --> Out(["Downstream region resampler and output sink"])
 ```
 
 Future graph stages will need source/destination profile IDs, rendering intent, adaptation and black-point policy, transfer/linear-light domain, HDR reference-white handling, alpha association, clipping/gamut mapping and an explicit backend implementation. Those stages should accept borrowed regions and compose with resize without materializing whole intermediate frames.
