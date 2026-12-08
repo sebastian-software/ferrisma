@@ -36,11 +36,13 @@ libavif derives the tile layout from them.
     python3 tools/check_aom_golden.py --record --replace   # intended change
     python3 tools/check_aom_golden.py --implementation c            # C reference
     python3 tools/check_aom_golden.py --implementation c --record   # record it
+    python3 tools/check_aom_golden.py --patches-dir crates/aom/patches --diff-golden
 
 Golden outputs change only through a reviewed diff: a C reference change or a
 deliberate encoder change (ADR 0059).
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -49,9 +51,11 @@ import platform
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
+import aom_c_patches
 import aom_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -299,19 +303,27 @@ def relative(path):
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
-def build_c_encoder(args, native, triple):
+def build_c_encoder(args, native, triple, applied_patches=None):
     """Link tools/encode_still.c to the original C reference that root parity
     validation builds (`tools/root_pipeline.py --phase references`)."""
     baseline = (args.c_baseline or ROOT / f'build/root-c-{native}-release-default').resolve()
     aom = (args.c_aom or ROOT / 'build/aom-native-release').resolve()
     references = (args.c_references or ROOT / f'build/root-references-{triple}-release').resolve()
     libavif = sorted(path for path in baseline.rglob('libavif.a') if '_deps' not in path.parts)
+    if not libavif:
+        libavif = sorted(path for path in baseline.rglob('libavif_internal.a') if '_deps' not in path.parts)
     if len(libavif) != 1:
         raise SystemExit(f'Expected one C libavif baseline archive under {baseline}, found {len(libavif)}')
     profile = json.loads((aom / 'reference-profile.json').read_text())
     if (profile['profile'] != 'release' or '-DAOM_TARGET_CPU=generic' not in profile['options']
             or '-ffp-contract=off' not in profile['c_flags'].split()):
         raise SystemExit('The C golden reference requires the noncontracting portable Release libaom reference')
+    recorded_patches = profile.get('applied_patches', [])
+    if applied_patches is not None and recorded_patches != applied_patches:
+        raise SystemExit(
+            f'Prebuilt C libaom reference at {aom} has applied_patches={recorded_patches}, '
+            f'expected {applied_patches}; rebuild with --rebuild-c-ref or omit --c-aom.'
+        )
     archives = [libavif[0], aom / 'libaom.a']
     archives += [path for path in (references / 'dav1d/src/libdav1d.a', references / 'sharpyuv/libsharpyuv.a')
                  if path.exists()]
@@ -334,6 +346,7 @@ def build_c_encoder(args, native, triple):
         libavif_options=options,
         libaom=dict(options=profile['options'], c_flags=profile['c_flags'], compiler=profile['compiler'],
                     config_sha256=profile['config_sha256']),
+        applied_patches=recorded_patches if applied_patches is None else list(applied_patches),
         compiler=tool_version([compiler, '--version']).splitlines()[0],
         host=dict(system=platform.platform(), machine=platform.machine()),
         evidence=evidence(),
@@ -344,14 +357,25 @@ def build_c_encoder(args, native, triple):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--implementation', choices=['rust', 'c'], default='rust',
-                        help='Encode with the Rust port (default) or with the C reference')
+    parser.add_argument('--implementation', choices=['rust', 'c'], default=None,
+                        help='Encode with the Rust port (default) or with the C reference '
+                             '(implied when --patches-dir or --rebuild-c-ref is given)')
     parser.add_argument('--binary', type=Path, help='Use an already built encoder')
     parser.add_argument('--c-baseline', type=Path,
                         help='C libavif baseline build (default: build/root-c-<os>-release-default)')
     parser.add_argument('--c-aom', type=Path, help='C libaom reference (default: build/aom-native-release)')
     parser.add_argument('--c-references', type=Path,
                         help='dav1d and SharpYUV references (default: build/root-references-<target>-release)')
+    parser.add_argument('--patches-dir', type=Path,
+                        help='Ordered C patch series for the libaom C reference '
+                             '(default: crates/aom/patches; implies --implementation c if omitted)')
+    parser.add_argument('--rebuild-c-ref', action='store_true',
+                        help='Build an isolated portable C reference (libaom + libavif + encode_still_c) '
+                             'in a temporary directory on top of the pinned libaom 3.15.2 snapshot')
+    parser.add_argument('--jobs', type=int, default=os.cpu_count() or 4,
+                        help='Parallel build jobs when building an isolated C reference')
+    parser.add_argument('--diff-golden', action='store_true',
+                        help='Print a reviewable per-case golden hash diff and patch provenance diff')
     parser.add_argument('--golden', type=Path,
                         help='Golden file (default: crates/aom/golden/<profile>.json if present, '
                              'else crates/aom/golden/release.json)')
@@ -363,165 +387,215 @@ def main():
                         help='With --record: replace outputs that changed on purpose (a reviewed diff)')
     parser.add_argument('--output', type=Path, help='Also write the observed report here')
     args = parser.parse_args()
+    if args.implementation == 'rust' and (args.patches_dir is not None or args.rebuild_c_ref):
+        parser.error('--patches-dir and --rebuild-c-ref apply only to --implementation c')
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    implementation = (
+        args.implementation
+        if args.implementation is not None
+        else ('c' if (args.patches_dir is not None or args.rebuild_c_ref) else 'rust')
+    )
     profile = host_profile('release')
     native = profile.split('-')[0]
     triple = {'macos-aarch64-release': 'aarch64-apple-darwin',
               'linux-x86_64-release': 'x86_64-unknown-linux-gnu'}.get(profile)
     golden_path = golden_file(profile, args.golden)
-    reference = args.implementation == 'c'
+    reference = implementation == 'c'
 
-    binary, provenance = args.binary, None
-    if reference:
-        if binary is None:
-            binary, provenance = build_c_encoder(args, native, triple)
-        else:
-            provenance = dict(harness='tools/encode_still.c', binary=relative(binary),
-                              host=dict(system=platform.platform(), machine=platform.machine()))
-    elif binary is None:
-        subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'encode_still'],
-                       cwd=ROOT, check=True)
-        target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT.parents[1] / 'target'))
-        binary = target / 'release/examples/encode_still'
-    work = ROOT / 'build/aom-golden'
-    work.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    images, corpus = prepare(work)
+    with contextlib.ExitStack() as stack:
+        binary, provenance, applied_patches = args.binary, None, None
+        if reference:
+            patches_dir = args.patches_dir if args.patches_dir is not None else aom_c_patches.DEFAULT_PATCHES_DIR
+            try:
+                patches = aom_c_patches.discover_patches(patches_dir)
+            except aom_c_patches.PatchError as error:
+                raise SystemExit(str(error)) from error
+            applied_patches = aom_c_patches.provenance_entries(patches)
+            if binary is None:
+                need_isolated_build = (
+                    args.rebuild_c_ref
+                    or (args.c_aom is None and (bool(patches) or args.patches_dir is not None))
+                )
+                if need_isolated_build:
+                    tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='aom-c-ref-')))
+                    try:
+                        built = aom_c_patches.build_patched_c_reference(
+                            patches, tmp_dir, jobs=args.jobs
+                        )
+                    except aom_c_patches.PatchError as error:
+                        raise SystemExit(str(error)) from error
+                    binary = built['binary']
+                    provenance = built['provenance']
+                else:
+                    binary, provenance = build_c_encoder(args, native, triple, applied_patches=applied_patches)
+            else:
+                provenance = dict(harness='tools/encode_still.c', binary=relative(binary),
+                                  applied_patches=applied_patches,
+                                  host=dict(system=platform.platform(), machine=platform.machine()))
+        elif binary is None:
+            subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'encode_still'],
+                           cwd=ROOT, check=True)
+            target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT.parents[1] / 'target'))
+            binary = target / 'release/examples/encode_still'
+        work = ROOT / 'build/aom-golden'
+        work.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
+        images, corpus = prepare(work)
 
-    expected = json.loads(golden_path.read_text()) if golden_path.exists() else None
-    if reference and expected is None:
-        raise SystemExit(f'The C reference is compared with an existing golden record: {golden_path}')
-    recorded = {}
-    if expected is not None:
-        recorded_inputs = {item['name']: item['bmp_sha256'] for item in expected['corpus']}
-        changed = [item['name'] for item in corpus if recorded_inputs.get(item['name']) != item['bmp_sha256']]
-        if changed:
-            raise SystemExit(f'Input bitmaps differ from the golden record ({", ".join(changed)}): '
-                             'the corpus derivation changed, not the encoder.')
-        recorded = {label(item['image'], item): item for item in expected['cases']}
+        expected = json.loads(golden_path.read_text()) if golden_path.exists() else None
+        if reference and expected is None:
+            raise SystemExit(f'The C reference is compared with an existing golden record: {golden_path}')
+        recorded = {}
+        if expected is not None:
+            recorded_inputs = {item['name']: item['bmp_sha256'] for item in expected['corpus']}
+            changed = [item['name'] for item in corpus if recorded_inputs.get(item['name']) != item['bmp_sha256']]
+            if changed:
+                raise SystemExit(f'Input bitmaps differ from the golden record ({", ".join(changed)}): '
+                                 'the corpus derivation changed, not the encoder.')
+            recorded = {label(item['image'], item): item for item in expected['cases']}
 
-    cases, selections, failures, unconfirmed, differs_from_rust = [], {}, [], [], []
-    for name, settings in matrix():
-        text = label(name, settings)
-        digest, size, rtcd = encode(binary, images[name], work / 'out.avif', settings)
-        case = dict(image=name, **settings, bytes=size, avif_sha256=digest)
-        selections[rtcd] = selections.get(rtcd, 0) + 1
-        want = recorded.get(text)
-        if want is None:
-            status = 'new ' if expected is None else 'NEW '
-            if expected is not None:
-                failures.append(f'{text}: no golden record')
-        elif reference:
-            # Compare with the recorded C output; before the first C recording,
-            # with the Rust golden output.
-            target = want.get('c_reference_sha256', want['avif_sha256'])
-            if digest != want['avif_sha256']:
-                differs_from_rust.append(f'{text}: C {digest} ({size} bytes), Rust golden '
-                                         f'{want["avif_sha256"]} ({want["bytes"]} bytes)')
-            status = 'ok  ' if digest == target else 'FAIL'
-            if digest != target:
-                failures.append(f'{text}: C {digest} ({size} bytes), recorded C reference {target}')
-        else:
-            status = 'ok  ' if want['avif_sha256'] == digest else 'FAIL'
-            if want['avif_sha256'] != digest:
-                failures.append(f'{text}: {digest} ({size} bytes), golden {want["avif_sha256"]} '
-                                f'({want["bytes"]} bytes)')
-            if 'c_reference_sha256' in want:
-                case['c_reference_sha256'] = want['c_reference_sha256']
-            if want.get('c_reference_sha256') != digest:
-                unconfirmed.append(text)
-        cases.append(case)
-        print(f'{status} {text} bytes={size} rtcd={rtcd}', flush=True)
-    labels = {label(case['image'], case) for case in cases}
-    failures.extend(f'{text}: golden record without a case' for text in recorded if text not in labels)
-    seconds = time.monotonic() - started
+        cases, selections, failures, unconfirmed, differs_from_rust = [], {}, [], [], []
+        for name, settings in matrix():
+            text = label(name, settings)
+            digest, size, rtcd = encode(binary, images[name], work / 'out.avif', settings)
+            case = dict(image=name, **settings, bytes=size, avif_sha256=digest)
+            selections[rtcd] = selections.get(rtcd, 0) + 1
+            want = recorded.get(text)
+            if want is None:
+                status = 'new ' if expected is None else 'NEW '
+                if expected is not None:
+                    failures.append(f'{text}: no golden record')
+            elif reference:
+                # Compare with the recorded C output; before the first C recording,
+                # with the Rust golden output.
+                target = want.get('c_reference_sha256', want['avif_sha256'])
+                if digest != want['avif_sha256']:
+                    differs_from_rust.append(f'{text}: C {digest} ({size} bytes), Rust golden '
+                                             f'{want["avif_sha256"]} ({want["bytes"]} bytes)')
+                status = 'ok  ' if digest == target else 'FAIL'
+                if digest != target:
+                    failures.append(f'{text}: C {digest} ({size} bytes), recorded C reference {target}')
+            else:
+                status = 'ok  ' if want['avif_sha256'] == digest else 'FAIL'
+                if want['avif_sha256'] != digest:
+                    failures.append(f'{text}: {digest} ({size} bytes), golden {want["avif_sha256"]} '
+                                    f'({want["bytes"]} bytes)')
+                if 'c_reference_sha256' in want:
+                    case['c_reference_sha256'] = want['c_reference_sha256']
+                if want.get('c_reference_sha256') != digest:
+                    unconfirmed.append(text)
+            cases.append(case)
+            print(f'{status} {text} bytes={size} rtcd={rtcd}', flush=True)
+        labels = {label(case['image'], case) for case in cases}
+        failures.extend(f'{text}: golden record without a case' for text in recorded if text not in labels)
+        seconds = time.monotonic() - started
 
-    if reference:
-        report = dict(check='SHA-256 of AVIF output from the C reference (tools/encode_still.c)',
-                      profile=profile, reference=provenance, cases=cases, seconds=round(seconds, 1),
-                      failed=failures, differs_from_rust=differs_from_rust)
+        golden_diff = None
+        if args.diff_golden:
+            golden_diff = aom_c_patches.compute_golden_diff(
+                expected,
+                cases,
+                profile=profile,
+                implementation=implementation,
+                observed_patches=applied_patches if reference else None,
+                label_fn=label,
+            )
+            print()
+            print(aom_c_patches.format_golden_diff(golden_diff, golden_path=relative(golden_path)))
+            print()
+
+        if reference:
+            report = dict(check='SHA-256 of AVIF output from the C reference (tools/encode_still.c)',
+                          profile=profile, reference=provenance, cases=cases, seconds=round(seconds, 1),
+                          failed=failures, differs_from_rust=differs_from_rust)
+            if golden_diff is not None:
+                report['golden_diff'] = golden_diff
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(json.dumps(report, indent=2) + '\n')
+            print(f'{len(cases) - len(failures)} of {len(cases)} C reference outputs match {golden_path} '
+                  f'for {profile} in {seconds:.0f} s; {len(cases) - len(differs_from_rust)} of {len(cases)} '
+                  'equal the Rust golden outputs (C-confirmed)')
+            if differs_from_rust:
+                print('C reference outputs that differ from the Rust golden outputs:', *differs_from_rust,
+                      sep='\n  ', file=sys.stderr)
+            if args.record:
+                if differs_from_rust and not args.replace:
+                    raise SystemExit('Not recorded: the C reference differs from the Rust golden outputs. '
+                                     'Find the cause before recording (--replace records it anyway).')
+                by_label = {label(case['image'], case): case for case in cases}
+                for item in expected['cases']:
+                    item['c_reference_sha256'] = by_label[label(item['image'], item)]['avif_sha256']
+                expected.setdefault('c_reference', {})[profile] = provenance
+                expected['recorded_from'] = RECORDED_FROM
+                golden_path.write_text(json.dumps(expected, indent=2) + '\n')
+                print(f'Recorded the C reference for {profile} in {golden_path}')
+                return
+            if not failures and profile not in expected.get('c_reference', {}):
+                print(f'Note: {profile} reproduces every recorded C output but is not listed under '
+                      f'c_reference in {golden_path}; its provenance:')
+                print(json.dumps({profile: provenance}, indent=2))
+            if failures:
+                print('C reference mismatches:', *failures, sep='\n  ', file=sys.stderr)
+                raise SystemExit(1)
+            return
+
+        rust = dict(
+            translation='crates/aom/TRANSLATION.json',
+            translation_sha256=digest_file(aom_manifest.PATH),
+            cargo_profile='release',
+            rustc=tool_version(['rustc', '--version']),
+            host=dict(system=platform.platform(), machine=platform.machine()),
+            rtcd=selections,
+            evidence=evidence(),
+        )
+        unlisted = expected is not None and not failures and profile not in expected['profiles']
+        report = dict(
+            check='SHA-256 of AVIF output from encode_still equals the golden record (ADR 0059)',
+            recorded_from=RECORDED_FROM,
+            floating_point='Rust default code generation, which never contracts (ADR 0021, ADR 0024)',
+            dispatch='RTCD defaults detected at run time; SIMD equals C by tools/check_aom_simd_identity.py',
+            profiles={**(expected or {}).get('profiles', {}), profile: rust},
+            c_reference=(expected or {}).get('c_reference', {}),
+            encoder=('examples/encode_still.rs: BT.709 primaries, sRGB transfer, BT.601 matrix, full range; '
+                     'avifImageRGBToYUV then avifEncoderWrite; autoTiling when threads != 1'),
+            corpus=corpus,
+            cases=cases,
+        )
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json.dumps(report, indent=2) + '\n')
-        print(f'{len(cases) - len(failures)} of {len(cases)} C reference outputs match {golden_path} '
-              f'for {profile} in {seconds:.0f} s; {len(cases) - len(differs_from_rust)} of {len(cases)} '
-              'equal the Rust golden outputs (C-confirmed)')
-        if differs_from_rust:
-            print('C reference outputs that differ from the Rust golden outputs:', *differs_from_rust,
-                  sep='\n  ', file=sys.stderr)
+            out_report = dict(report, profile=profile, seconds=round(seconds, 1), failed=failures)
+            if golden_diff is not None:
+                out_report['golden_diff'] = golden_diff
+            args.output.write_text(json.dumps(out_report, indent=2) + '\n')
         if args.record:
-            if differs_from_rust and not args.replace:
-                raise SystemExit('Not recorded: the C reference differs from the Rust golden outputs. '
-                                 'Find the cause before recording (--replace records it anyway).')
-            by_label = {label(case['image'], case): case for case in cases}
-            for item in expected['cases']:
-                item['c_reference_sha256'] = by_label[label(item['image'], item)]['avif_sha256']
-            expected.setdefault('c_reference', {})[profile] = provenance
-            expected['recorded_from'] = RECORDED_FROM
-            golden_path.write_text(json.dumps(expected, indent=2) + '\n')
-            print(f'Recorded the C reference for {profile} in {golden_path}')
+            if expected is not None and failures and not (args.replace or args.golden):
+                print(*failures, sep='\n', file=sys.stderr)
+                raise SystemExit(f'{profile} does not reproduce {golden_path}. For an intended change, '
+                                 'add --replace; for a profile whose floating-point results differ, '
+                                 f'record it separately with --golden {GOLDEN / profile}.json')
+            if expected is not None and failures:
+                report['profiles'] = {profile: rust}
+            golden_path.parent.mkdir(parents=True, exist_ok=True)
+            golden_path.write_text(json.dumps(report, indent=2) + '\n')
+            print(f'Recorded {len(cases)} cases for {profile} in {seconds:.0f} s: {golden_path}')
             return
-        if not failures and profile not in expected.get('c_reference', {}):
-            print(f'Note: {profile} reproduces every recorded C output but is not listed under '
-                  f'c_reference in {golden_path}; its provenance:')
-            print(json.dumps({profile: provenance}, indent=2))
+        if expected is None:
+            raise SystemExit(f'No golden file for {profile}: {golden_path}. Review the observed outputs '
+                             'and record them with --record.')
+        print(f'{len(cases) - len(failures)} of {len(cases)} cases match {golden_path} '
+              f'for {profile} in {seconds:.0f} s; {len(cases) - len(unconfirmed)} of {len(cases)} are '
+              'C-confirmed')
+        if unconfirmed and len(unconfirmed) < len(cases):
+            print('Not C-confirmed (the golden output differs from the recorded C reference):',
+                  *unconfirmed, sep='\n  ')
+        if unlisted:
+            print(f'Note: {profile} reproduces every output but is not listed in {golden_path}; '
+                  'add it with --record (the observed report from --output already lists it).')
         if failures:
-            print('C reference mismatches:', *failures, sep='\n  ', file=sys.stderr)
+            print('Golden output mismatches:', *failures, sep='\n  ', file=sys.stderr)
             raise SystemExit(1)
-        return
-
-    rust = dict(
-        translation='crates/aom/TRANSLATION.json',
-        translation_sha256=digest_file(aom_manifest.PATH),
-        cargo_profile='release',
-        rustc=tool_version(['rustc', '--version']),
-        host=dict(system=platform.platform(), machine=platform.machine()),
-        rtcd=selections,
-        evidence=evidence(),
-    )
-    unlisted = expected is not None and not failures and profile not in expected['profiles']
-    report = dict(
-        check='SHA-256 of AVIF output from encode_still equals the golden record (ADR 0059)',
-        recorded_from=RECORDED_FROM,
-        floating_point='Rust default code generation, which never contracts (ADR 0021, ADR 0024)',
-        dispatch='RTCD defaults detected at run time; SIMD equals C by tools/check_aom_simd_identity.py',
-        profiles={**(expected or {}).get('profiles', {}), profile: rust},
-        c_reference=(expected or {}).get('c_reference', {}),
-        encoder=('examples/encode_still.rs: BT.709 primaries, sRGB transfer, BT.601 matrix, full range; '
-                 'avifImageRGBToYUV then avifEncoderWrite; autoTiling when threads != 1'),
-        corpus=corpus,
-        cases=cases,
-    )
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(dict(report, profile=profile, seconds=round(seconds, 1),
-                                               failed=failures), indent=2) + '\n')
-    if args.record:
-        if expected is not None and failures and not (args.replace or args.golden):
-            print(*failures, sep='\n', file=sys.stderr)
-            raise SystemExit(f'{profile} does not reproduce {golden_path}. For an intended change, '
-                             'add --replace; for a profile whose floating-point results differ, '
-                             f'record it separately with --golden {GOLDEN / profile}.json')
-        if expected is not None and failures:
-            report['profiles'] = {profile: rust}
-        golden_path.parent.mkdir(parents=True, exist_ok=True)
-        golden_path.write_text(json.dumps(report, indent=2) + '\n')
-        print(f'Recorded {len(cases)} cases for {profile} in {seconds:.0f} s: {golden_path}')
-        return
-    if expected is None:
-        raise SystemExit(f'No golden file for {profile}: {golden_path}. Review the observed outputs '
-                         'and record them with --record.')
-    print(f'{len(cases) - len(failures)} of {len(cases)} cases match {golden_path} '
-          f'for {profile} in {seconds:.0f} s; {len(cases) - len(unconfirmed)} of {len(cases)} are '
-          'C-confirmed')
-    if unconfirmed and len(unconfirmed) < len(cases):
-        print('Not C-confirmed (the golden output differs from the recorded C reference):',
-              *unconfirmed, sep='\n  ')
-    if unlisted:
-        print(f'Note: {profile} reproduces every output but is not listed in {golden_path}; '
-              'add it with --record (the observed report from --output already lists it).')
-    if failures:
-        print('Golden output mismatches:', *failures, sep='\n  ', file=sys.stderr)
-        raise SystemExit(1)
 
 
 if __name__ == '__main__':

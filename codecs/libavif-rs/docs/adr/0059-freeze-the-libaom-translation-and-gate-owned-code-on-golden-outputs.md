@@ -727,6 +727,75 @@ running on a quiet host (load average well below core count) and recording
 ARM64 calibration and the first hosted Linux x86-64 `self_noise=true`
 calibration remain to be recorded once run on unloaded hosts.
 
+## Amendment: patched C reference workflow (2026-12-08)
+
+Issue #127. "Reference and golden outputs" and "Upstream features" above define
+the bit-exact reference as the pinned `libaom 3.15.2` snapshot plus any
+upstream commits ported to Ferrisma, applied in C, with patch hashes recorded
+in golden provenance and golden diffs reviewed alongside the Rust port.
+
+### Patch directory, tooling, and provenance
+
+- **Patch directory (`crates/aom/patches/`):** documented in
+  [`crates/aom/patches/README.md`](../../crates/aom/patches/README.md).
+  Ordered patches use `NNNN-short-description.patch` (four zero-padded digits,
+  unique sequence numbers, lowercase ASCII description). The directory is
+  currently empty (0 patches for unmodified `libaom 3.15.2`), which yields
+  `"applied_patches": []` in golden provenance.
+- **Patch-application and golden-diff tool (`tools/aom_c_patches.py`, unit
+  tests in `tests/ports/aom_c_patches_test.py`):** discovers and hashes ordered
+  `*.patch` files, stages a clean verified copy of `upstream/aom` from
+  `provenance/aom-source.json` into an isolated temporary directory (never
+  mutating `upstream/aom` in place), applies patches strictly with zero fuzz
+  (`git apply --check -p1` then `git apply -p1`, with `patch -p1 -F 0`
+  fallback), builds an isolated portable non-contracting Release C reference
+  (`AOM_TARGET_CPU=generic`, `-ffp-contract=off`, `CONFIG_TUNE_VMAF=0`), and
+  computes/renders reviewable golden diffs.
+- **Golden check integration (`tools/check_aom_golden.py`):** accepts
+  `--patches-dir`, `--rebuild-c-ref`, `--jobs`, and `--diff-golden`. Passing
+  `--patches-dir` (or `--rebuild-c-ref`) implies `--implementation c` if
+  `--implementation` is omitted and builds the C reference in a temporary
+  directory. Golden provenance records
+  `applied_patches: [{"file": "...", "sha256": "..."}, ...]` under
+  `c_reference.<profile>`, while treating missing `applied_patches` in existing
+  `crates/aom/golden/release.json` records as `[]` for backward compatibility
+  without refreshing existing golden hashes.
+
+### Local end-to-end dry-run (2026-12-08)
+
+Executed on macOS ARM64 (`macOS-27.2.1-arm64-arm-64bit`, Apple clang 21.0.0
+`clang-2100.4.1.1`) at base commit `752c0e47` using a temporary, uncommitted
+marker-comment patch (`0001-dry-run-marker-comment.patch` adding a comment line
+above `aom_codec_version_extra_str` in `aom/src/aom_codec.c`, SHA-256
+`6f8ee21854420ba02d4d051ae9c89b131f1e63542e9e9307e85e599b40321fd1`):
+
+```sh
+cd codecs/libavif-rs
+python3 tools/aom_c_patches.py list --patches-dir /tmp/aom-dry-run-127 --json
+python3 tools/check_aom_golden.py --patches-dir /tmp/aom-dry-run-127 \
+  --diff-golden --output /tmp/aom-dry-run-127/report.json
+python3 tools/verify_upstream.py
+```
+
+Observed results:
+
+- Staged 1,520 verified files of `upstream/aom` (`af3dc9aa`) into a fresh
+  isolated temporary directory, cleanly applied `0001-dry-run-marker-comment.patch`
+  with zero fuzz, compiled portable non-contracting Release `libaom.a`
+  (`config_sha256` `c1acff879c872dcbced66f96d4fb2cbcf9be0ffb2c10415d5185765b70409259`,
+  matching `crates/aom/golden/release.json`), compiled `libavif_internal.a`,
+  and linked `tools/encode_still.c`.
+- Ran all 68 golden cases in 75 s: `68 of 68 C reference outputs match
+  crates/aom/golden/release.json for macos-aarch64-release; 68 of 68 equal the
+  Rust golden outputs (C-confirmed)`.
+- `--diff-golden` reported `68 observed / 68 recorded — 68 unchanged, 0 changed,
+  0 added, 0 removed` and surfaced the exact provenance delta
+  (`Recorded patches (0)` → `Observed patches (1): + 0001-dry-run-marker-comment.patch
+  sha256=6f8ee21854420ba02d4d051ae9c89b131f1e63542e9e9307e85e599b40321fd1`), and
+  the JSON report recorded `reference.applied_patches` with the matching entry.
+- `tools/verify_upstream.py` confirmed all pinned upstream snapshots remained
+  unmodified (`429` libavif, `1,520` libaom, `359` dav1d, `343` libwebp files).
+
 ## Open questions
 
 No issue tracks these; they are open.
@@ -744,6 +813,12 @@ Resolved: the macOS and Linux C references and the Rust port produce the same
 
 ## Amendment log
 
+- 2026-12-08 — Issue #127: added the patched C reference contract
+  (`crates/aom/patches/README.md`), zero-fuzz patch-application and golden-diff
+  tooling (`tools/aom_c_patches.py`, `tests/ports/aom_c_patches_test.py`),
+  `--patches-dir` / `--diff-golden` / `applied_patches` provenance integration
+  in `tools/check_aom_golden.py`, and recorded the local macOS ARM64 end-to-end
+  dry-run at `752c0e47` (68/68 C-confirmed in 75 s).
 - 2026-12-08 — Issue #132: added paired interleaved ABBA golden-corpus
   benchmarking (`tools/bench_aom_pr.py`, `tests/ports/bench_aom_pr_test.py`)
   and `.github/workflows/avif-aom-bench-pr.yml` (automatic on hot-path PRs plus
