@@ -174,10 +174,158 @@ SUITES['warp-affine'] = dict(source='test/warp_filter_test_util.cc',
     subject_source='test/warp_filter_test.cc',
     filter='C/AV1WarpFilterTest.CheckOutput/*', cases=80,
     headers=['config/av1_rtcd.h'])
+# Separate the redundant expected_c check in AverageTest_8x8_quad so both
+# expected_c (isolated C) and expected (C++ ReferenceAverage8x8_quad) compare
+# independently against Rust's aom_avg_8x8_quad_c parameter slot.
+SUITES['avg-quad'] = dict(source='test/avg_test.cc',
+    sites={'aom_avg_8x8_quad_c': [256]}, subjects=['aom_avg_8x8_quad_c'],
+    identifier_oracles=True,
+    filter='C/AvgTest8bpp_avg_8x8_quad.*', cases=9,
+    headers=['config/aom_dsp_rtcd.h'])
+SUITES['av1-scale'] = dict(source='test/av1_scale_test.cc',
+    sites={'av1_resize_and_extend_frame_c': [135, 241]},
+    subjects=['av1_resize_and_extend_frame_c'],
+    filter='PortScalar/ResizeAndExtendTest.ResizeFrame_*/*', cases=3,
+    headers=['config/av1_rtcd.h'], supplementary=True,
+    added_registrations=4, added_disabled=1)
+SUITES['comp-mask-pred'] = dict(source='test/comp_mask_pred_test.cc',
+    sites={'aom_comp_mask_pred_c': [134, 152],
+           'aom_upsampled_pred_c': [242, 261],
+           'aom_comp_avg_pred_c': [371, 383],
+           'aom_highbd_comp_mask_pred_c': [526, 557],
+           'aom_highbd_upsampled_pred_c': [655, 686],
+           'aom_highbd_comp_avg_pred_c': [805, 820]},
+    subjects=['aom_comp_mask_pred_c', 'aom_upsampled_pred_c', 'aom_comp_avg_pred_c',
+              'aom_highbd_comp_mask_pred_c', 'aom_highbd_upsampled_pred_c',
+              'aom_highbd_comp_avg_pred_c'],
+    filter='PortScalar/AV1*PredTest.CheckOutput/*', cases=180,
+    headers=['config/aom_dsp_rtcd.h', 'config/av1_rtcd.h'], supplementary=True, identifier_oracles=True,
+    added_registrations=360, added_disabled=180)
+SUITES['frame-resize'] = dict(source='test/frame_resize_test.cc',
+    sites={'av1_resize_vert_dir_c': [88, 105], 'av1_resize_horz_dir_c': [203, 219]},
+    subjects=['av1_resize_vert_dir_c', 'av1_resize_horz_dir_c'],
+    filter='PortScalar/AV1Resize*Test.RunTest/*', cases=28,
+    headers=['config/av1_rtcd.h'], supplementary=True,
+    added_registrations=56, added_disabled=28)
+SUITES['pickrst'] = dict(source='test/pickrst_test.cc',
+    sites={'av1_lowbd_pixel_proj_error_c': [110, 161],
+           'av1_highbd_pixel_proj_error_c': [282, 333],
+           'av1_calc_proj_params_c': [463, 518],
+           'av1_calc_proj_params_high_bd_c': [648, 703]},
+    subjects=['av1_lowbd_pixel_proj_error_c', 'av1_highbd_pixel_proj_error_c',
+              'av1_calc_proj_params_c', 'av1_calc_proj_params_high_bd_c'],
+    filter='PortScalar/PixelProj*ErrorTest.RandomValues/*:'
+           'PortScalar/PixelProj*ErrorTest.ExtremeValues/*:'
+           'PortScalar/GetProjSubspaceTest*.RandomValues/*:'
+           'PortScalar/GetProjSubspaceTest*.ExtremeValues/*',
+    cases=8, headers=['config/av1_rtcd.h'], supplementary=True,
+    added_registrations=12, added_disabled=4)
+SUITES['reconinter'] = dict(source='test/reconinter_test.cc',
+    sites={'av1_build_compound_diffwtd_mask_c': [72],
+           'av1_build_compound_diffwtd_mask_highbd_c': [171],
+           'av1_build_compound_diffwtd_mask_d16_c': [279, 326]},
+    subjects=['av1_build_compound_diffwtd_mask_c',
+              'av1_build_compound_diffwtd_mask_highbd_c',
+              'av1_build_compound_diffwtd_mask_d16_c'],
+    filter='PortScalar/BuildCompDiffwtdMask*Test.match/*:'
+           'PortScalar/BuildCompDiffwtdMaskD16Test.CheckOutput/*',
+    cases=154, headers=['config/av1_rtcd.h'], supplementary=True,
+    added_registrations=308, added_disabled=154)
+SUITES['warp-affine-highbd'] = dict(source='test/warp_filter_test_util.cc',
+    sites={'av1_highbd_warp_affine_c': [469]},
+    subjects=['av1_highbd_warp_affine_c'],
+    filter='PortScalar/AV1HighbdWarpFilterTest.CheckOutput/*', cases=240,
+    headers=['config/av1_rtcd.h'], supplementary=True,
+    added_registrations=480, added_disabled=240)
 
 
 def supplementary_registrations(original, suite, reference_prefix=''):
     """Reuse original parameter matrices and bodies for a separate scalar comparison."""
+    if suite == 'av1-scale':
+        return ('\nnamespace {\nINSTANTIATE_TEST_SUITE_P(PortScalar, ResizeAndExtendTest,\n'
+                '  ::testing::Values(av1_resize_and_extend_frame_c));\n}\n')
+    if suite == 'comp-mask-pred':
+        mask_params = re.search(r'const BLOCK_SIZE kCompMaskPredParams\[\] = \{(.*?)\};', original, re.S)
+        valid_blocks = re.search(r'const BLOCK_SIZE kValidBlockSize\[\] = \{(.*?)\};', original, re.S)
+        if not mask_params or len(re.findall(r'\bBLOCK_\w+', mask_params[1])) != 9:
+            raise SystemExit('Original comp-mask-pred block-size matrix changed')
+        if not valid_blocks or len(re.findall(r'\bBLOCK_\w+', valid_blocks[1])) != 18:
+            raise SystemExit('Original comp-mask-pred valid-block matrix changed')
+        return ('\nnamespace {\n'
+                'const BLOCK_SIZE kPortScalarMaskParams[] = {' + mask_params[1] + '};\n'
+                'const BLOCK_SIZE kPortScalarValidBlocks[] = {' + valid_blocks[1] + '};\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1CompMaskPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_comp_mask_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarMaskParams)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1UpsampledPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_upsampled_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarValidBlocks)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1CompAvgPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_comp_avg_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarValidBlocks)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1HighbdCompMaskPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_highbd_comp_mask_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarMaskParams), ::testing::Range(8, 13, 2)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1HighbdUpsampledPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_highbd_upsampled_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarValidBlocks), ::testing::Range(8, 13, 2)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1HighbdCompAvgPredTest,\n'
+                '  ::testing::Combine(::testing::Values(&aom_highbd_comp_avg_pred_c),\n'
+                '    ::testing::ValuesIn(kPortScalarValidBlocks), ::testing::Range(8, 13, 2)));\n'
+                '}\n')
+    if suite == 'frame-resize':
+        dims = re.search(r'const FrameDimension kFrameDim\[\] = \{(.*?)\};', original, re.S)
+        if not dims or len(re.findall(r'\bmake_tuple\(', dims[1])) != 14:
+            raise SystemExit('Original frame-resize dimension matrix changed')
+        return ('\nnamespace {\n'
+                'const FrameDimension kPortScalarFrameDim[] = {' + dims[1] + '};\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1ResizeYTest,\n'
+                '  ::testing::Combine(::testing::Values(av1_resize_vert_dir_c),\n'
+                '    ::testing::ValuesIn(kPortScalarFrameDim)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1ResizeXTest,\n'
+                '  ::testing::Combine(::testing::Values(av1_resize_horz_dir_c),\n'
+                '    ::testing::ValuesIn(kPortScalarFrameDim)));\n'
+                '}\n')
+    if suite == 'pickrst':
+        return ('\nnamespace pickrst_test_lowbd {\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, PixelProjErrorTest,\n'
+                '  ::testing::Values(av1_lowbd_pixel_proj_error_c));\n'
+                '}\nnamespace pickrst_test_highbd {\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, PixelProjHighbdErrorTest,\n'
+                '  ::testing::Values(av1_highbd_pixel_proj_error_c));\n'
+                '}\nnamespace get_proj_subspace_test_lowbd {\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, GetProjSubspaceTest,\n'
+                '  ::testing::Values(av1_calc_proj_params_c));\n'
+                '}\nnamespace get_proj_subspace_test_hbd {\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, GetProjSubspaceTestHBD,\n'
+                '  ::testing::Values(av1_calc_proj_params_high_bd_c));\n'
+                '}\n')
+    if suite == 'reconinter':
+        return ('\nnamespace {\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, BuildCompDiffwtdMaskTest,\n'
+                '  ::testing::Combine(::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),\n'
+                '    ::testing::Values(av1_build_compound_diffwtd_mask_c)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, BuildCompDiffwtdMaskHighbdTest,\n'
+                '  ::testing::Combine(::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL),\n'
+                '    ::testing::Values(8, 10, 12),\n'
+                '    ::testing::Values(av1_build_compound_diffwtd_mask_highbd_c)));\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, BuildCompDiffwtdMaskD16Test,\n'
+                '  ::testing::Combine(::testing::Range(8, 13, 2),\n'
+                '    ::testing::Values(av1_build_compound_diffwtd_mask_d16_c),\n'
+                '    ::testing::Range(BLOCK_4X4, BLOCK_SIZES_ALL)));\n'
+                '}\n')
+    if suite == 'warp-affine-highbd':
+        return ('\nnamespace {\n'
+                'using libaom_test::AV1HighbdWarpFilter::AV1HighbdWarpFilterTest;\n'
+                'TEST_P(AV1HighbdWarpFilterTest, CheckOutput) {\n'
+                '  RunCheckOutput(std::get<4>(GET_PARAM(0)));\n'
+                '}\n'
+                'TEST_P(AV1HighbdWarpFilterTest, DISABLED_Speed) {\n'
+                '  RunSpeedTest(std::get<4>(GET_PARAM(0)));\n'
+                '}\n'
+                'INSTANTIATE_TEST_SUITE_P(PortScalar, AV1HighbdWarpFilterTest,\n'
+                '  libaom_test::AV1HighbdWarpFilter::BuildParams(av1_highbd_warp_affine_c));\n'
+                '}\n')
     if suite == 'optical-flow':
         return ('\nnamespace {\nINSTANTIATE_TEST_SUITE_P(PortScalar, ComputeFlowTest,\n'
                 '  ::testing::Values(aom_compute_flow_at_point_c));\n}\n')

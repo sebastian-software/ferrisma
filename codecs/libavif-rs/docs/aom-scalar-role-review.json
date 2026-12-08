@@ -236,7 +236,7 @@
       "original_active_registrations": 63,
       "original_disabled_registrations": 17,
       "original_case_names_sha256": "7c0fb114a0634eadb3dfbf6e6d2ffcb18d2eabc64b1db8691e3d82ce92bc5446",
-      "reviewed_assertion_strategy": "Original ReferenceAverage arithmetic supplies independent average expectations. SATD minimum/maximum and random cases retain original constants; all 32 SATD cases additionally keep C in the first parameter slot and Rust in the second through satd. Average timing calls and the redundant expected_c comparison remain Rust-bound and receive no separate independent-reference credit."
+      "reviewed_assertion_strategy": "Original ReferenceAverage arithmetic supplies independent average expectations. SATD minimum/maximum and random cases retain original constants; all 32 SATD cases additionally keep C in the first parameter slot and Rust in the second through satd. The 9 original quad-average cases additionally separate expected_c to the isolated C oracle through avg-quad. Average timing calls remain Rust-bound and receive no separate independent-reference credit."
     },
     {
       "source": "test/blend_a64_mask_1d_test.cc",
@@ -522,7 +522,7 @@
       "original_active_registrations": 0,
       "original_disabled_registrations": 0,
       "original_case_names_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-      "reviewed_assertion_strategy": "This helper defines the original affine-warp comparison body registered by warp_filter_test.cc. The low-bit-depth oracle is isolated C; the high-bit-depth helper has no generic registration."
+      "reviewed_assertion_strategy": "This helper defines the original affine-warp comparison body registered by warp_filter_test.cc. The low-bit-depth oracle is isolated C through warp-affine; the high-bit-depth helper has no generic registration and is separately compared against isolated C through warp-affine-highbd."
     },
     {
       "source": "test/wiener_test.cc",

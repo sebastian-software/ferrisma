@@ -1,0 +1,201 @@
+"""Unit tests for the complete AOM header-role, macro, indirect-call, and scalar audit."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+PORT_ROOT = Path(__file__).resolve().parents[2]
+TOOLS_DIR = PORT_ROOT / 'tools'
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import audit_aom_header_roles  # noqa: E402
+import check_aom_oracles  # noqa: E402
+from dav1d_storage import tokens  # noqa: E402
+
+
+class AomHeaderRoleHelpersTest(unittest.TestCase):
+    def test_strip_c_comments_preserves_lines_and_strings(self):
+        source = (
+            'int a = 1; // half_btf()\n'
+            '/* multiline\n'
+            '   prepare_coeffs_6t()\n'
+            '*/\n'
+            'const char *s = "// not a comment /* nope */";\n'
+            'int b = clamp(a, 0, 1);\n'
+        )
+        stripped = audit_aom_header_roles.strip_c_comments(source)
+        self.assertEqual(len(stripped.splitlines()), len(source.splitlines()))
+        self.assertNotIn('half_btf', stripped)
+        self.assertNotIn('prepare_coeffs_6t', stripped)
+        self.assertIn('"// not a comment /* nope */"', stripped)
+        self.assertIn('clamp(a, 0, 1)', stripped)
+
+    def test_local_function_definitions_finds_test_local_helpers(self):
+        cpp = (
+            'static void mem_put_le16(char *const mem, unsigned int val) {\n'
+            '  mem[0] = val;\n'
+            '}\n'
+            'uint8_t clip_pixel(int x) { return x < 0 ? 0 : x; }\n'
+            'TEST(av1_fwd_txfm1d, round_shift) {\n'
+            '  round_shift(1, 1);\n'
+            '}\n'
+        )
+        found = audit_aom_header_roles.local_function_definitions(cpp)
+        self.assertIn('mem_put_le16', found)
+        self.assertIn('clip_pixel', found)
+        self.assertNotIn('TEST', found)
+        self.assertNotIn('round_shift', found)
+
+    def test_parse_rtcd_perl_manifest_extracts_symbols(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'sample.pl'
+            manifest.write_text('# comment\nmy %ported = map { $_ => 1 } qw/\n  foo_bar\n  baz_qux\n/;\n')
+            self.assertEqual(
+                audit_aom_header_roles.parse_rtcd_perl_manifest(manifest),
+                {'foo_bar', 'baz_qux'},
+            )
+
+    def test_parse_rtcd_perl_manifest_rejects_malformed_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'bad.pl'
+            manifest.write_text('no qw block here\n')
+            with self.assertRaises(SystemExit):
+                audit_aom_header_roles.parse_rtcd_perl_manifest(manifest)
+
+
+class AomHeaderRoleAuditContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = audit_aom_header_roles.build_audit_report(PORT_ROOT)
+
+    def test_review_flags_and_fixture_doc_sync(self):
+        self.assertTrue(self.report['direct_header_role_review_complete'])
+        self.assertTrue(self.report['complete_included_template_and_indirect_role_review'])
+        self.assertFalse(self.report['execution_coverage_claimed_by_this_review'])
+        audit_aom_header_roles.check_fixture_and_doc_sync(PORT_ROOT)
+
+        header_review = json.loads(
+            (PORT_ROOT / 'tests/ports/fixtures/aom-header-role-review.json').read_text()
+        )
+        self.assertTrue(header_review['direct_header_role_review_complete'])
+        self.assertTrue(header_review['complete_included_template_and_indirect_role_review'])
+        self.assertFalse(header_review['execution_coverage_claimed_by_this_review'])
+
+    def test_inline_and_included_template_counts(self):
+        inline = self.report['inline_and_template_roles']
+        self.assertEqual(inline['original_test_cc_inputs'], 149)
+        self.assertEqual(inline['verified_included_test_headers'], 20)
+        self.assertEqual(inline['direct_inline_functions'], 40)
+        self.assertEqual(inline['direct_inline_bindings'], 170)
+        self.assertEqual(inline['included_template_and_header_inline_functions'], 41)
+        self.assertEqual(inline['included_template_and_header_static_sites'], 751)
+        self.assertEqual(inline['rust_inline_bridge_subjects'], 12)
+        self.assertEqual(inline['rust_inline_bridge_exports_verified_in_libaom'], 12)
+        self.assertEqual(inline['indirect_references_to_production_inlines'], 0)
+        self.assertEqual(inline['unreviewed_production_inlines'], 0)
+        self.assertEqual(
+            sorted(inline['target_guarded_harness_inlines']),
+            ['x86_simd_caps', 'x87_set_double_precision'],
+        )
+
+    def test_macro_subjects_classification(self):
+        macros = self.report['macro_subjects']
+        self.assertEqual(macros['invoked_production_macros'], 23)
+        self.assertEqual(macros['unclassified_production_macros'], 0)
+        self.assertEqual(macros['generated_rust_macro_manifests_verified'], 4)
+        self.assertEqual(macros['category_counts']['rust_macro_subject'], 1)
+        self.assertEqual(macros['category_counts']['forwarding_to_rust_inline_bridge'], 1)
+        self.assertEqual(macros['category_counts']['forwarding_to_rust_codec_global'], 4)
+        self.assertEqual(macros['category_counts']['native_oracle_arithmetic_macro'], 2)
+        self.assertEqual(macros['category_counts']['native_fixture_or_abi_macro'], 15)
+
+    def test_indirect_helper_calls_across_libaom(self):
+        indirect = self.report['indirect_helper_calls']
+        self.assertEqual(indirect['translated_libaom_units_audited'], 166)
+        self.assertEqual(indirect['rtcd_function_pointers'], 633)
+        self.assertEqual(indirect['rtcd_scalar_default_targets_verified'], 633)
+        self.assertEqual(indirect['rtcd_aarch64_neon_targets_verified'], 631)
+        self.assertEqual(indirect['rtcd_x86_64_simd_targets_verified'], 542)
+        self.assertEqual(indirect['non_rtcd_function_pointer_targets_verified'], 1829)
+        self.assertEqual(indirect['unresolved_indirect_codec_targets'], 0)
+        self.assertEqual(indirect['rust_indirect_call_sites_total'], 631)
+        self.assertEqual(
+            indirect['rust_indirect_calls_rtcd_dispatch'] + indirect['rust_indirect_calls_table_or_callback'],
+            indirect['rust_indirect_call_sites_total'],
+        )
+
+    def test_scalar_self_comparisons_closed(self):
+        scalar = self.report['scalar_self_comparisons']
+        self.assertEqual(scalar['scalar_reference_sources_total'], 36)
+        self.assertEqual(scalar['registered_scalar_sources'], 20)
+        self.assertEqual(scalar['zero_registration_scalar_sources'], 16)
+        self.assertEqual(scalar['zero_registration_sources_with_oracle_or_golden'], 16)
+        self.assertEqual(scalar['simd_guarded_lexical_scalar_sources'], 10)
+        self.assertEqual(scalar['unreviewed_scalar_self_comparisons'], 0)
+        self.assertEqual(scalar['check_aom_oracles_suites_total'], 24)
+
+    def test_new_oracle_suites_match_upstream_sites_and_augmentations(self):
+        aom_root = PORT_ROOT / 'upstream/aom'
+        new_suites = [
+            'avg-quad',
+            'av1-scale',
+            'comp-mask-pred',
+            'frame-resize',
+            'pickrst',
+            'reconinter',
+            'warp-affine-highbd',
+        ]
+        for suite_name in new_suites:
+            suite = check_aom_oracles.SUITES[suite_name]
+            original = (aom_root / suite['source']).read_text()
+            lexemes = tokens(original)
+            oracle_sites = suite['sites']
+            matched = {name: [] for name in oracle_sites}
+            for idx, token in enumerate(lexemes[:-1]):
+                if token[0] not in oracle_sites:
+                    continue
+                line = original.count('\n', 0, token.start()) + 1
+                if line in oracle_sites[token[0]] and (
+                    lexemes[idx + 1][0] == '(' or suite.get('identifier_oracles')
+                ):
+                    matched[token[0]].append(line)
+            self.assertEqual(matched, oracle_sites, msg=f'Oracle sites drifted for {suite_name}')
+            if suite.get('supplementary'):
+                aug = check_aom_oracles.supplementary_registrations(original, suite_name, 'port_aom_reference_')
+                self.assertIn('PortScalar', aug)
+                for subject in suite['subjects']:
+                    self.assertIn(subject, aug)
+
+    def test_audit_detects_unclassified_macro_drift(self):
+        reduced = dict(audit_aom_header_roles.MACRO_ROLES)
+        reduced.pop('OD_DIVU_SMALL')
+        defined = audit_aom_header_roles.collect_defined_rust_fns(PORT_ROOT / 'crates/aom/src/libaom')
+        with mock.patch.object(audit_aom_header_roles, 'MACRO_ROLES', reduced):
+            with self.assertRaises(SystemExit) as ctx:
+                audit_aom_header_roles.audit_macro_subjects(PORT_ROOT, defined)
+        self.assertIn('OD_DIVU_SMALL', str(ctx.exception))
+
+    def test_audit_detects_missing_rust_rtcd_target(self):
+        defined = audit_aom_header_roles.collect_defined_rust_fns(PORT_ROOT / 'crates/aom/src/libaom')
+        defined.remove('av1_apply_selfguided_restoration_c')
+        with self.assertRaises(SystemExit) as ctx:
+            audit_aom_header_roles.audit_indirect_calls(PORT_ROOT, defined)
+        self.assertIn('av1_apply_selfguided_restoration_c', str(ctx.exception))
+
+    def test_cli_check_modes_pass(self):
+        for script in ('tools/review_aom_header_roles.py', 'tools/audit_aom_header_roles.py'):
+            result = subprocess.run(
+                [sys.executable, str(PORT_ROOT / script), '--check'],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr or result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

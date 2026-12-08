@@ -24,7 +24,7 @@ REVIEW = {
     'av1_fwd_txfm1d_test.cc': 'Accuracy uses the independent C++ floating-point reference transform; cosine data uses native C++ math. The round_shift assertions use the separately generated Rust inline export.',
     'av1_softmax_test.cc': 'Both original cases use the isolated C softmax oracle and retain original tolerances, including the anchor case.',
     'av1_wedge_utils_test.cc': 'Both generic functional cases retain independent C++ residual-blending and sum-of-squares arithmetic. SIMD equivalence classes have no generic registrations.',
-    'avg_test.cc': 'Original ReferenceAverage arithmetic supplies independent average expectations. SATD minimum/maximum and random cases retain original constants; all 32 SATD cases additionally keep C in the first parameter slot and Rust in the second through satd. Average timing calls and the redundant expected_c comparison remain Rust-bound and receive no separate independent-reference credit.',
+    'avg_test.cc': 'Original ReferenceAverage arithmetic supplies independent average expectations. SATD minimum/maximum and random cases retain original constants; all 32 SATD cases additionally keep C in the first parameter slot and Rust in the second through satd. The 9 original quad-average cases additionally separate expected_c to the isolated C oracle through avg-quad. Average timing calls remain Rust-bound and receive no separate independent-reference credit.',
     'blend_a64_mask_1d_test.cc': 'The eight original horizontal/vertical mask comparisons use the isolated two-dimensional C oracle through blend-mask-1d.',
     'blend_a64_mask_test.cc': 'Only the high-bit-depth d16 class is registered generically. Its first parameter binds the isolated C oracle and its second remains Rust through blend-mask-d16.',
     'fft_test.cc': 'Correctness retains original independent C++ Fourier-transform arithmetic. The original active Benchmark cases remain active and are not treated as independent correctness comparisons.',
@@ -35,7 +35,7 @@ REVIEW = {
     'subtract_test.cc': 'Original CheckResult compares the Rust output with direct C++ source-minus-predictor arithmetic. Original speed cases remain disabled.',
     'variance_test.cc': 'Most subjects retain independent C++ variance/subpixel/OBMC arithmetic or known sums. All 40 MSE and quad/dual sum comparisons use the five isolated C oracles in variance-mse-sum. AVX2-only variance-statistic classes are outside the generic registration set.',
     'warp_filter_test.cc': 'The 80 original affine-warp cases retain their separate original helper object and use the isolated C reference through warp-affine.',
-    'warp_filter_test_util.cc': 'This helper defines the original affine-warp comparison body registered by warp_filter_test.cc. The low-bit-depth oracle is isolated C; the high-bit-depth helper has no generic registration.',
+    'warp_filter_test_util.cc': 'This helper defines the original affine-warp comparison body registered by warp_filter_test.cc. The low-bit-depth oracle is isolated C through warp-affine; the high-bit-depth helper has no generic registration and is separately compared against isolated C through warp-affine-highbd.',
     'wiener_test.cc': 'The generic parameter is the original independent optimized C++ statistics helper. The production av1_compute_stats functions resolve to Rust on the other side of the assertions. Original tested window sizes use C++ arithmetic; native expected-value helpers remain native. SearchWienerTest retains its original regression cases.',
 }
 
@@ -95,12 +95,14 @@ def main():
         registration_counts_exclude_helper_cases_registered_by_other_inputs=True,
         native_cpp_reference_fixture_and_timing_helpers_retained=True, sources=records)
     path = ROOT / 'tests/ports/fixtures/aom-scalar-role-review.json'
+    doc_path = ROOT / 'docs/aom-scalar-role-review.json'
     text = json.dumps(report, indent=2) + '\n'
     if args.check:
-        if path.read_text() != text:
+        if path.read_text() != text or doc_path.read_text() != text:
             raise SystemExit('The finite scalar-reference review is stale')
     else:
         path.write_text(text)
+        doc_path.write_text(text)
     print(f'Reviewed {len(records)} scalar-reference inputs against all {len(names)} original registrations; no pass counts inferred')
 
 
