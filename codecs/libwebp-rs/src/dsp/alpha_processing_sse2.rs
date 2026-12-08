@@ -40,24 +40,30 @@
 //!
 //! 1. **Unaligned loads and stores** (the class of `common_sse2.rs`,
 //!    deviation 1): this file has no aligned access.
-//! 2. **Fence after the masked stores.** `DispatchAlpha_SSE2` writes the alpha
-//!    bytes with `_mm_maskmoveu_si128`, a non-temporal store. Rust requires
-//!    an `_mm_sfence` by the storing thread before any other access to the
-//!    stored memory, so the translation issues one `_mm_sfence()` after the
-//!    last row, before it returns. Upstream has no fence; the bytes and the
-//!    result are the same, only the store ordering is made explicit.
-//! 3. **Masked store bounds.** `_mm_maskmoveu_si128` writes only the bytes
-//!    whose mask byte has its high bit set, but Rust requires its whole
-//!    16-byte range to lie in the slice, and the checked helper
-//!    `maskmoveu_si128` asserts so. The loop bound `i + 16 <= width - 1`
-//!    keeps that range within the bytes the scalar function touches, so no
-//!    valid input reaches the assertion.
+//! 2. **Cached load-blend-store in `DispatchAlpha_SSE2`** (issue #77).
+//!    Upstream writes the alpha bytes with `_mm_maskmoveu_si128`, a
+//!    non-temporal store (which also requires an `_mm_sfence` in Rust before
+//!    other accesses). The translation instead performs a cached unaligned
+//!    load-blend-store (`loadu_si128`, `_mm_andnot_si128`, `_mm_or_si128`,
+//!    `storeu_si128`) with the same `alpha_mask` over the same 16-byte spans,
+//!    whose non-alpha bytes in the unpacked alpha vectors are zero. The stored
+//!    bytes and return value are bit-identical, and no fence is needed.
+//! 3. **Vector store bounds.** Because `blend_alpha_si128` loads and stores a
+//!    full 16-byte vector, the slice must hold all 16 bytes (as
+//!    `_mm_maskmoveu_si128` in Rust already required). The loop bound
+//!    `i + 16 <= width - 1` keeps that range within the `4 * width - 3` bytes
+//!    ending at the last alpha byte `dst[4 * width - 4]`, so no valid input
+//!    reaches the assertion.
 //! 4. **Panics on short buffers.** Each vector access slices the exact span it
 //!    reads or writes, so a buffer shorter than the function's rows panics at
 //!    that slice index, with the message of the scalar translation's index
 //!    panic, but possibly before or after other writes than the scalar
 //!    function makes (`common_sse2.rs`, deviation 3). Valid inputs never
 //!    reach it.
+//! 5. **One length check per row** (issue #77). `DispatchAlpha_SSE2` slices
+//!    each row's alpha and destination bytes once and iterates exact chunks,
+//!    so the vector loop has no per-access bounds checks. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -82,11 +88,10 @@ use core::arch::x86_64 as arch;
 
 use arch::{
     __m128i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cmpeq_epi32,
-    _mm_maskmoveu_si128, _mm_movemask_epi8, _mm_mulhi_epu16, _mm_mullo_epi16, _mm_or_si128,
-    _mm_packs_epi32, _mm_packus_epi16, _mm_set_epi16, _mm_set_epi32, _mm_set1_epi8, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_sfence, _mm_shufflehi_epi16, _mm_shufflelo_epi16,
-    _mm_srai_epi32, _mm_srli_epi16, _mm_srli_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_movemask_epi8, _mm_mulhi_epu16, _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_set_epi16, _mm_set_epi32, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_shufflehi_epi16, _mm_shufflelo_epi16, _mm_srai_epi32, _mm_srli_epi16,
+    _mm_srli_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
 use crate::dsp::alpha_processing::{webp_mult_argb_row_c, webp_mult_row_c};
@@ -116,35 +121,21 @@ const fn mm_shuffle(z: i32, y: i32, x: i32, w: i32) -> i32 {
     (z << 6) | (y << 4) | (x << 2) | w
 }
 
-/// Stores the bytes of `value` whose `mask` byte has its high bit set into the
-/// first 16 bytes of `dst` (C: `_mm_maskmoveu_si128` at the start of `dst`).
-/// The store is non-temporal: the caller issues `_mm_sfence()` before any
-/// other access to the stored bytes (deviation 2).
-///
-/// # Panics
-///
-/// Panics when `dst` spans fewer than 16 bytes (deviation 3).
+/// Replaces the bytes of `dst[..16]` selected by `alpha_mask` with the
+/// corresponding bytes of `value`, whose unselected bytes are zero.
+/// Replaces upstream's non-temporal `_mm_maskmoveu_si128` (deviation 2).
 #[target_feature(enable = "sse2")]
 #[inline]
-fn maskmoveu_si128(value: __m128i, mask: __m128i, dst: &mut [u8]) {
-    assert!(
-        dst.len() >= 16,
-        "a 16-byte masked store past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `dst` spans the 16 bytes that
-    // the masked store may write, any byte is a valid `u8`, and the only
-    // caller issues `_mm_sfence()` before the stored bytes are accessed again.
-    unsafe { _mm_maskmoveu_si128(value, mask, dst.as_mut_ptr().cast()) }
+fn blend_alpha_si128(value: __m128i, alpha_mask: __m128i, dst: &mut [u8]) {
+    let cur = loadu_si128(dst);
+    let merged = _mm_or_si128(_mm_andnot_si128(alpha_mask, cur), value);
+    storeu_si128(dst, merged);
 }
 
 //------------------------------------------------------------------------------
 
 // upstream: src/dsp/alpha_processing_sse2.c DispatchAlpha_SSE2
 #[target_feature(enable = "sse2")]
-#[expect(
-    clippy::int_plus_one,
-    reason = "the C loop bounds i + 16 <= width - 1 and i + 8 <= width - 1"
-)]
 fn dispatch_alpha_sse2(
     alpha: &[u8],
     alpha_stride: i32,
@@ -163,54 +154,63 @@ fn dispatch_alpha_sse2(
     let mut all_alphas8 = all_0xff;
     let alpha_stride = stride(alpha_stride);
     let dst_stride = stride(dst_stride);
+    let width = usize::try_from(width).unwrap_or(0);
+    let height = usize::try_from(height).unwrap_or(0);
 
     // We must be able to access 3 extra bytes after the last written byte
     // 'dst[4 * width - 4]', because we don't know if alpha is the first or the
     // last byte of the quadruplet.
-    for j in 0..idx(height.max(0)) {
-        let alpha = &alpha[j * alpha_stride..];
-        let dst = &mut dst[j * dst_stride..];
-        let mut ptr = 0;
-        let mut i = 0;
-        while i + 16 <= width - 1 {
-            // load 16 alpha bytes
-            let a0 = loadu_si128(&alpha[idx(i)..idx(i) + 16]);
-            let a1_lo = _mm_unpacklo_epi8(a0, zero);
-            let a1_hi = _mm_unpackhi_epi8(a0, zero);
-            let a2_lo_lo = _mm_unpacklo_epi16(a1_lo, zero);
-            let a2_lo_hi = _mm_unpackhi_epi16(a1_lo, zero);
-            let a2_hi_lo = _mm_unpacklo_epi16(a1_hi, zero);
-            let a2_hi_hi = _mm_unpackhi_epi16(a1_hi, zero);
-            maskmoveu_si128(a2_lo_lo, alpha_mask, &mut dst[ptr..ptr + 16]);
-            maskmoveu_si128(a2_lo_hi, alpha_mask, &mut dst[ptr + 16..ptr + 32]);
-            maskmoveu_si128(a2_hi_lo, alpha_mask, &mut dst[ptr + 32..ptr + 48]);
-            maskmoveu_si128(a2_hi_hi, alpha_mask, &mut dst[ptr + 48..ptr + 64]);
-            // accumulate 16 alpha 'and' in parallel
-            all_alphas16 = _mm_and_si128(all_alphas16, a0);
-            ptr += 64;
-            i += 16;
-        }
-        if i + 8 <= width - 1 {
-            // load 8 alpha bytes
-            let a0 = loadl_epi64(&alpha[idx(i)..idx(i) + 8]);
-            let a1 = _mm_unpacklo_epi8(a0, zero);
-            let a2_lo = _mm_unpacklo_epi16(a1, zero);
-            let a2_hi = _mm_unpackhi_epi16(a1, zero);
-            maskmoveu_si128(a2_lo, alpha_mask, &mut dst[ptr..ptr + 16]);
-            maskmoveu_si128(a2_hi, alpha_mask, &mut dst[ptr + 16..ptr + 32]);
-            // accumulate 8 alpha 'and' in parallel
-            all_alphas8 = _mm_and_si128(all_alphas8, a0);
-            i += 8;
-        }
-        while i < width {
-            let alpha_value = u32::from(alpha[idx(i)]);
-            dst[4 * idx(i)] = low_byte(alpha_value);
-            alpha_and &= alpha_value;
-            i += 1;
+    if width > 0 {
+        let vec16 = (width - 1) & !15;
+        for j in 0..height {
+            // The row's alpha and destination spans, checked once (deviation 5).
+            let alpha = &alpha[j * alpha_stride..][..width];
+            let dst = &mut dst[j * dst_stride..][..4 * width - 3];
+            let (alpha_16, alpha_rem) = alpha.split_at(vec16);
+            let (dst_16, dst_rem) = dst.split_at_mut(4 * vec16);
+            for (a_chunk, d_chunk) in alpha_16
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(dst_16.as_chunks_mut::<64>().0)
+            {
+                // load 16 alpha bytes
+                let a0 = loadu_si128(a_chunk);
+                let a1_lo = _mm_unpacklo_epi8(a0, zero);
+                let a1_hi = _mm_unpackhi_epi8(a0, zero);
+                let a2_lo_lo = _mm_unpacklo_epi16(a1_lo, zero);
+                let a2_lo_hi = _mm_unpackhi_epi16(a1_lo, zero);
+                let a2_hi_lo = _mm_unpacklo_epi16(a1_hi, zero);
+                let a2_hi_hi = _mm_unpackhi_epi16(a1_hi, zero);
+                blend_alpha_si128(a2_lo_lo, alpha_mask, &mut d_chunk[0..16]);
+                blend_alpha_si128(a2_lo_hi, alpha_mask, &mut d_chunk[16..32]);
+                blend_alpha_si128(a2_hi_lo, alpha_mask, &mut d_chunk[32..48]);
+                blend_alpha_si128(a2_hi_hi, alpha_mask, &mut d_chunk[48..64]);
+                // accumulate 16 alpha 'and' in parallel
+                all_alphas16 = _mm_and_si128(all_alphas16, a0);
+            }
+            let (alpha_tail, dst_tail) = if alpha_rem.len() > 8 {
+                // load 8 alpha bytes
+                let (a_head, a_tail) = alpha_rem.split_at(8);
+                let (d_head, d_tail) = dst_rem.split_at_mut(32);
+                let a0 = loadl_epi64(a_head);
+                let a1 = _mm_unpacklo_epi8(a0, zero);
+                let a2_lo = _mm_unpacklo_epi16(a1, zero);
+                let a2_hi = _mm_unpackhi_epi16(a1, zero);
+                blend_alpha_si128(a2_lo, alpha_mask, &mut d_head[0..16]);
+                blend_alpha_si128(a2_hi, alpha_mask, &mut d_head[16..32]);
+                // accumulate 8 alpha 'and' in parallel
+                all_alphas8 = _mm_and_si128(all_alphas8, a0);
+                (a_tail, d_tail)
+            } else {
+                (alpha_rem, dst_rem)
+            };
+            for (k, &alpha_value) in alpha_tail.iter().enumerate() {
+                dst_tail[4 * k] = alpha_value;
+                alpha_and &= u32::from(alpha_value);
+            }
         }
     }
-    // The masked stores above are non-temporal (deviation 2).
-    _mm_sfence();
     // Combine the eight alpha 'and' into a 8-bit mask.
     alpha_and &= (_mm_movemask_epi8(_mm_cmpeq_epi8(all_alphas8, all_0xff)) & 0xff).cast_unsigned();
     alpha_and != 0xff || _mm_movemask_epi8(_mm_cmpeq_epi8(all_alphas16, all_0xff)) != 0xffff

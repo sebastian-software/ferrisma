@@ -61,11 +61,12 @@
 //! 4. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
-//! 5. **One length check per row** (issue #77). `ConvertARGBToY_SSE2`
-//!    slices the row's pixels and luma bytes once and counts in `usize`, so
-//!    the scalar tail has no checks and the compiler vectorizes it as
-//!    upstream's build does. A short buffer then panics before the row is
-//!    written; the bytes are unchanged.
+//! 5. **One length check per row** (issue #77). `ConvertARGBToY_SSE2` and
+//!    `ConvertARGBToUV_SSE2` slice the row's pixels and output planes once and
+//!    iterate exact chunks, so neither the vector loop nor the scalar tail has
+//!    per-access checks and the compiler vectorizes the tail as upstream's
+//!    build does. A short buffer then panics before the row is written; the
+//!    bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -1051,29 +1052,31 @@ fn convert_argb_to_y_sse2(argb: &[u32], y: &mut [u8], width: i32) {
     // The row's pixels, checked once (deviation 5). A negative width runs
     // neither loop, as in C.
     let width = usize::try_from(width).unwrap_or(0);
-    let (argb, y) = (&argb[..width], &mut y[..width]);
     let max_width = width & !15;
-    let mut i = 0;
-    while i < max_width {
+    let (argb_head, argb_tail) = argb[..width].split_at(max_width);
+    let (y_head, y_tail) = y[..width].split_at_mut(max_width);
+    for (argb_chunk, y_chunk) in argb_head
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<16>().0)
+    {
         let mut y0 = _mm_setzero_si128();
         let mut y1 = _mm_setzero_si128();
         let mut rgb = [_mm_setzero_si128(); 6];
-        rgb32_packed_to_planar_sse2(&argb[i..], &mut rgb);
+        rgb32_packed_to_planar_sse2(argb_chunk, &mut rgb);
         convert_rgb_to_y_sse2(&rgb[0], &rgb[2], &rgb[4], &mut y0);
         convert_rgb_to_y_sse2(&rgb[1], &rgb[3], &rgb[5], &mut y1);
-        store_16(_mm_packus_epi16(y0, y1), &mut y[i..]);
-        i += 16;
+        store_16(_mm_packus_epi16(y0, y1), y_chunk);
     }
-    while i < width {
+    for (&p, out) in argb_tail.iter().zip(y_tail) {
         // left-over
-        let p = argb[i];
-        y[i] = store_u8(vp8rgb_to_y(
+        *out = store_u8(vp8rgb_to_y(
             ((p >> 16) & 0xff) as i32,
             ((p >> 8) & 0xff) as i32,
             (p & 0xff) as i32,
             YUV_HALF,
         ));
-        i += 1;
     }
 }
 
@@ -1116,45 +1119,50 @@ fn convert_argb_to_uv_sse2(
     src_width: i32,
     do_store: i32,
 ) {
-    let max_width = src_width & !31;
-    let mut uv_pos = 0;
-    let mut i = 0;
-    while i < max_width {
+    // The row's pixels and chroma planes, checked once (deviation 5). A
+    // negative width runs neither loop, as in C.
+    let width = usize::try_from(src_width).unwrap_or(0);
+    let uv_width = width.div_ceil(2);
+    let max_width = width & !31;
+    let max_uv = max_width / 2;
+    let (argb_head, argb_tail) = argb[..width].split_at(max_width);
+    let (u_head, u_tail) = u[..uv_width].split_at_mut(max_uv);
+    let (v_head, v_tail) = v[..uv_width].split_at_mut(max_uv);
+    for ((argb_chunk, u_chunk), v_chunk) in argb_head
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(u_head.as_chunks_mut::<16>().0)
+        .zip(v_head.as_chunks_mut::<16>().0)
+    {
         let mut rgb = [_mm_setzero_si128(); 6];
         let mut u0 = _mm_setzero_si128();
         let mut v0 = _mm_setzero_si128();
         let mut u1 = _mm_setzero_si128();
         let mut v1 = _mm_setzero_si128();
-        rgb32_packed_to_planar_sse2(&argb[to_usize(i)..], &mut rgb);
+        rgb32_packed_to_planar_sse2(&argb_chunk[0..16], &mut rgb);
         horizontal_add_pack_planes(&mut rgb);
         convert_rgb_to_uv_sse2(&rgb[0], &rgb[2], &rgb[4], &mut u0, &mut v0);
 
-        rgb32_packed_to_planar_sse2(&argb[to_usize(i + 16)..], &mut rgb);
+        rgb32_packed_to_planar_sse2(&argb_chunk[16..32], &mut rgb);
         horizontal_add_pack_planes(&mut rgb);
         convert_rgb_to_uv_sse2(&rgb[0], &rgb[2], &rgb[4], &mut u1, &mut v1);
 
         u0 = _mm_packus_epi16(u0, u1);
         v0 = _mm_packus_epi16(v0, v1);
         if do_store == 0 {
-            let prev_u = load_16(&u[uv_pos..]);
-            let prev_v = load_16(&v[uv_pos..]);
+            let prev_u = load_16(u_chunk);
+            let prev_v = load_16(v_chunk);
             u0 = _mm_avg_epu8(u0, prev_u);
             v0 = _mm_avg_epu8(v0, prev_v);
         }
-        store_16(u0, &mut u[uv_pos..]);
-        store_16(v0, &mut v[uv_pos..]);
-        i += 32;
-        uv_pos += 16;
+        store_16(u0, u_chunk);
+        store_16(v0, v_chunk);
     }
-    if i < src_width {
+    if !argb_tail.is_empty() {
         // left-over
-        webp_convert_argb_to_uv_c(
-            &argb[to_usize(i)..],
-            &mut u[uv_pos..],
-            &mut v[uv_pos..],
-            src_width - i,
-            do_store,
-        );
+        let rem = i32::try_from(argb_tail.len()).expect("tail is shorter than 32 pixels");
+        webp_convert_argb_to_uv_c(argb_tail, u_tail, v_tail, rem, do_store);
     }
 }
 
