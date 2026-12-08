@@ -43,7 +43,9 @@
 
 use super::ac_strategy::AcStrategyImage;
 use super::base::bits::ceil_log2_nonzero;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
+use super::base::data_parallel::{
+    ThreadPool, run_on_pool_exclusive, run_on_pool_exclusive_no_init,
+};
 use super::base::float::{max_f32, mul_add_f32, mul_add_f64};
 use super::base::override_option::{Override, apply_override};
 use super::base::rect::Rect;
@@ -54,10 +56,11 @@ use super::coeff_order::COEFF_ORDER_MAX_SIZE;
 use super::coeff_order_fwd::CoeffOrder;
 use super::common::SpeedTier;
 use super::dct_util::{AcType, ConstAcPtr};
+use super::dec_external_image::{convert_float_channels_to_buffer, convert_float_to_buffer};
 use super::dec_modular::ModularStreamId;
 use super::enc_ans::EntropyEncodingData;
 use super::enc_ans_params::{HistogramParams, LZ77Method};
-use super::enc_aux_out::LayerType;
+use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_cache::{PassesEncoderState, compute_ac_metadata, initialize_passes_encoder};
 use super::enc_checkpoints::{Checkpoint, observe};
@@ -77,6 +80,7 @@ use super::enc_heuristics_ar::compute_ar_heuristics;
 use super::enc_heuristics_lossy::lossy_frame_heuristics;
 use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE, MIN_BUTTERAUGLI_FOR_DOTS};
+use super::enc_patch_dictionary::PatchDictionaryEncoder;
 use super::enc_quant_weights::{dequant_matrices_encode_dc, dequant_matrices_encode_default};
 use super::enc_toc::{write_toc_permutation, write_toc_sizes};
 use super::enc_xyb::to_xyb_with_cms;
@@ -94,8 +98,10 @@ use super::frame_header::{
     FrameEncoding, FrameHeader, FrameType, ORDER_ENC,
 };
 use super::image::{Image3, Image3F, Plane};
-use super::image_metadata::{CodecMetadata, ExtraChannel, ImageMetadata};
+use super::image_bundle::ImageBundle;
+use super::image_metadata::{CodecMetadata, ExtraChannel, ImageMetadata, Orientation};
 use super::image_ops::{copy_image_to, copy_rect3_to, pad_image_to_block_multiple_in_place};
+use super::modular::options::{Predictor, TreeMode};
 use super::toc::{ac_group_index, num_toc_entries};
 
 /// kNumFixedHistograms from enc_ans.h.
@@ -171,9 +177,8 @@ pub fn admitted_frame_profile(
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
     default_memory_manager: bool,
 ) -> bool {
-    // encoder lossless streaming
     if cparams.modular_mode {
-        return admitted_lossless_profile(
+        return admitted_modular_profile(
             cparams,
             frame_info,
             metadata,
@@ -181,7 +186,6 @@ pub fn admitted_frame_profile(
             default_memory_manager,
         );
     }
-    // end encoder lossless streaming
     let m = &metadata.m;
     default_memory_manager
         && cparams.speed_tier == SpeedTier::Squirrel
@@ -195,9 +199,6 @@ pub fn admitted_frame_profile(
         && cparams.decoding_speed_tier == 0
         && cparams.noise == Override::DEFAULT
         && cparams.dots == Override::DEFAULT
-        // Patches off skips FindBestPatchDictionary in LossyFrameHeuristics
-        // (enc_heuristics.cc), its only use on this path.
-        && (cparams.patches == Override::DEFAULT || cparams.patches == Override::OFF)
         && cparams.gaborish == Override::DEFAULT
         && cparams.epf == -1
         && cparams.progressive_mode == Override::DEFAULT
@@ -257,17 +258,16 @@ fn admitted_extra_channels(m: &ImageMetadata) -> bool {
         && m.extra_channel_info.iter().all(|eci| eci.dim_shift == 0)
 }
 
-// encoder lossless streaming
-/// The admitted lossless Modular profile (issue #223): libjxl's own
-/// lossless setting (JxlEncoderSetFrameLossless, SetLossless) at effort 2
-/// (kThunder), one-shot or streaming as CanDoStreamingEncoding selects, on
-/// integer gray or RGB samples of at most 16 bits with the extra channels of
-/// [`admitted_extra_channels`] (integer, invisible pixels kept), no ICC
-/// profile, default Modular options (predictor, group size, palette, RCT,
-/// tree learning and responsive settings) and the frame conditions of the
-/// lossy profile: a single displayed full-size frame, the default memory
-/// manager, with or without a parallel runner, output modes 0, 1 and 2.
-fn admitted_lossless_profile(
+/// The admitted general Modular profile (encoder step 5, issue #114):
+/// lossless (`d = 0`) and lossy Modular at efforts 2–11 (with effort 1
+/// redirected to Thunder when not handled by fast lossless), every predictor
+/// and tree option, global/local/channel/lossy/delta palettes, RCT search,
+/// Squeeze and `responsive`, `modular_group_size_shift`, `uses_original_profile`
+/// (`ColorTransform::NONE`) and XYB (`ColorTransform::XYB`), custom bit depths,
+/// float lossless, extra channels, patches, Gaborish/EPF overrides, one-shot
+/// and streaming, output modes 0–2 (and internal `-1`), plus internal
+/// `FrameType::REFERENCE_ONLY` patch reference frames.
+fn admitted_modular_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
@@ -275,59 +275,7 @@ fn admitted_lossless_profile(
     default_memory_manager: bool,
 ) -> bool {
     let m = &metadata.m;
-    let defaults = CompressParams::default();
-    default_memory_manager
-        && cparams.speed_tier == SpeedTier::Thunder
-        && cparams.modular_mode
-        && cparams.is_lossless()
-        && cparams.color_transform == ColorTransform::NONE
-        && !m.xyb_encoded
-        && !cparams.max_error_mode
-        && !cparams.disable_perceptual_optimizations
-        && cparams.decoding_speed_tier == 0
-        && cparams.noise == Override::DEFAULT
-        && cparams.dots == Override::DEFAULT
-        && cparams.patches == Override::DEFAULT
-        && cparams.gaborish == Override::DEFAULT
-        && cparams.epf == -1
-        && cparams.progressive_mode == Override::DEFAULT
-        && cparams.qprogressive_mode == Override::DEFAULT
-        && cparams.custom_progressive_mode.is_none()
-        && cparams.progressive_dc == 0
-        && cparams.responsive < 1
-        && !cparams.centerfirst
-        // keep_invisible on (the lossless default): no SimplifyInvisible.
-        && apply_override(cparams.keep_invisible, true)
-        && cparams.photon_noise_iso == 0.0
-        && cparams.manual_noise.is_empty()
-        && cparams.manual_xyb_factors.is_empty()
-        && !cparams.custom_splines.has_any()
-        && cparams.resampling == 1
-        && cparams.ec_resampling == 1
-        && !cparams.already_downsampled
-        && !cparams.lossy_palette
-        && cparams.modular_group_size_shift == defaults.modular_group_size_shift
-        && cparams.colorspace == defaults.colorspace
-        && cparams.move_to_front_from_channel == defaults.move_to_front_from_channel
-        && cparams.channel_colors_pre_transform_percent
-            == defaults.channel_colors_pre_transform_percent
-        && cparams.channel_colors_percent == defaults.channel_colors_percent
-        && cparams.palette_colors == defaults.palette_colors
-        && cparams.options.predictor == defaults.options.predictor
-        && cparams.options.max_properties == defaults.options.max_properties
-        && cparams.options.nb_repeats == defaults.options.nb_repeats
-        && cparams.custom_fixed_tree.is_empty()
-        && (cparams.output_mode == 0 || cparams.output_mode == 1 || cparams.output_mode == 2)
-        && cparams.debug_image.is_none()
-        && !m.bit_depth.floating_point_sample
-        && m.bit_depth.bits_per_sample <= 16
-        && admitted_extra_channels(m)
-        && m.extra_channel_info
-            .iter()
-            .all(|eci| !eci.bit_depth.floating_point_sample)
-        && !m.have_animation
-        && !m.have_preview
-        && frame_info.is_last
+    let is_regular_frame = frame_info.is_last
         && !frame_info.is_preview
         && frame_info.frame_type == FrameType::REGULAR
         && frame_info.dc_level == 0
@@ -341,10 +289,41 @@ fn admitted_lossless_profile(
         && frame_info.timecode == 0
         && frame_info.name.is_empty()
         && frame_data.xsize() == metadata.xsize()
-        && frame_data.ysize() == metadata.ysize()
+        && frame_data.ysize() == metadata.ysize();
+    let is_patch_reference_frame = frame_info.frame_type == FrameType::REFERENCE_ONLY
+        && frame_info.save_before_color_transform
+        && !frame_info.ib_needs_color_transform
+        && frame_info.dc_level == 0
+        && !frame_info.is_preview
+        && !frame_info.blend
+        && frame_info.origin.x0 == 0
+        && frame_info.origin.y0 == 0;
+    default_memory_manager
+        && cparams.modular_mode
+        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
+            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
+        && !cparams.max_error_mode
+        && (cparams.noise == Override::DEFAULT || cparams.noise == Override::OFF)
+        && (cparams.dots == Override::DEFAULT || cparams.dots == Override::OFF)
+        && cparams.progressive_mode != Override::ON
+        && cparams.qprogressive_mode != Override::ON
+        && cparams.custom_progressive_mode.is_none()
+        && cparams.progressive_dc == 0
+        && !cparams.centerfirst
+        && cparams.photon_noise_iso == 0.0
+        && cparams.manual_noise.is_empty()
+        && !cparams.custom_splines.has_any()
+        && cparams.resampling == 1
+        && cparams.ec_resampling == 1
+        && !cparams.already_downsampled
+        && (-1..=2).contains(&cparams.output_mode)
+        && cparams.debug_image.is_none()
+        && admitted_extra_channels(m)
+        && !m.have_animation
+        && !m.have_preview
+        && (is_regular_frame || is_patch_reference_frame)
         && frame_data.channels().len() > m.num_extra_channels as usize
 }
-// end encoder lossless streaming
 
 /// GetBitDepth.
 pub fn get_bit_depth(bit_depth: JxlBitDepth, metadata_bits: u32, format: JxlPixelFormat) -> u32 {
@@ -775,15 +754,24 @@ pub fn compute_ar_heuristics_entry(
 }
 
 /// ComputeVarDCTEncodingData.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
 #[expect(
     clippy::manual_is_multiple_of,
     reason = "Mirror the source modulo test."
 )]
-fn compute_var_dct_encoding_data(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's ComputeVarDCTEncodingData parameters"
+)]
+unsafe fn compute_var_dct_encoding_data(
     frame_header: &FrameHeader<'_>,
     linear: Option<&Image3F>,
     opsin: &mut Image3F,
     rect: Rect,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     enc_modular: &mut ModularFrameEncoder<'_>,
     enc_state: &mut PassesEncoderState<'_>,
@@ -801,7 +789,8 @@ fn compute_var_dct_encoding_data(
         enc_state.shared.frame_dim.ysize,
     )?;
 
-    lossy_frame_heuristics(frame_header, enc_state, linear, opsin, rect, pool)?;
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe { lossy_frame_heuristics(frame_header, enc_state, linear, opsin, rect, cms, pool) }?;
     observe(
         Checkpoint::LossyFrameHeuristics,
         frame_header,
@@ -1078,11 +1067,15 @@ fn encode_groups(
     let output_index = |index: usize| if is_small_image { 0 } else { index };
 
     if enc_state.initialize_global_state {
-        if frame_header.flags & (FLAG_PATCHES | FLAG_SPLINES | FLAG_NOISE) != 0 {
-            // PatchDictionaryEncoder::Encode, EncodeSplines and EncodeNoise.
+        let out = &mut group_codes[output_index(0)];
+        if frame_header.flags & FLAG_PATCHES != 0 {
+            let patches = enc_state.shared.image_features.patches.borrow();
+            PatchDictionaryEncoder::encode(&patches, out, LayerType::Dictionary, None)?;
+        }
+        if frame_header.flags & (FLAG_SPLINES | FLAG_NOISE) != 0 {
+            // EncodeSplines and EncodeNoise (step 7).
             return admission(FrameAdmission::FrameProfile);
         }
-        let out = &mut group_codes[output_index(0)];
         dequant_matrices_encode_dc(&enc_state.shared.matrices, out, LayerType::Quant, None)?;
         if frame_header.encoding == FrameEncoding::VAR_DCT {
             encode_global_dc_info(enc_state, out)?;
@@ -1286,7 +1279,7 @@ fn encode_groups(
     reason = "Preserve the source's ComputeEncodingData parameters"
 )]
 unsafe fn compute_encoding_data<'m>(
-    cparams: &CompressParams<'static>,
+    cparams: &CompressParams<'m>,
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
@@ -1493,15 +1486,19 @@ unsafe fn compute_encoding_data<'m>(
         for pass in &mut enc_state.passes {
             pass.ac_tokens.resize_with(frame_dim.num_groups, Vec::new);
         }
-        compute_var_dct_encoding_data(
-            frame_header,
-            linear,
-            &mut color,
-            group_rect,
-            pool,
-            enc_modular,
-            enc_state,
-        )?;
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe {
+            compute_var_dct_encoding_data(
+                frame_header,
+                linear,
+                &mut color,
+                group_rect,
+                cms,
+                pool,
+                enc_modular,
+                enc_state,
+            )
+        }?;
         compute_all_coeff_orders(enc_state, &frame_dim)?;
         if !enc_state.streaming_mode {
             enc_state.shared.num_histograms = 1;
@@ -1510,33 +1507,24 @@ unsafe fn compute_encoding_data<'m>(
         tokenize_all_coefficients(frame_header, pool, enc_state)?;
     }
 
-    // encoder lossless streaming: ComputeEncodingData with do_color =
-    // modular_mode, for the admitted lossless Modular frame.
-    if cparams.modular_mode {
-        enc_modular.compute_encoding_data_lossless(
-            frame_header,
-            &metadata.m,
-            &color,
-            &extra_channels,
-            group_rect,
-            &frame_dim,
-            frame_area_rect,
-            num_passes,
-            enc_state.streaming_mode,
-            pool,
-        )?;
-    } else if !extra_channels.is_empty() {
-        enc_modular.compute_encoding_data_extra_channels(
-            frame_header,
-            &metadata.m,
-            &extra_channels,
-            group_rect,
-            &frame_dim,
-            frame_area_rect,
-            num_passes,
-            enc_state.streaming_mode,
-            pool,
-        )?;
+    if cparams.modular_mode || !extra_channels.is_empty() {
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe {
+            enc_modular.compute_encoding_data(
+                frame_header,
+                &metadata.m,
+                &mut color,
+                &extra_channels,
+                group_rect,
+                &frame_dim,
+                frame_area_rect,
+                enc_state,
+                cms,
+                pool,
+                None,
+                /*do_color=*/ cparams.modular_mode,
+            )
+        }?;
     }
 
     if !enc_state.streaming_mode {
@@ -1592,10 +1580,10 @@ fn permute_groups(
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
 /// duration of this call.
-unsafe fn encode_frame_one_shot(
-    cparams: &CompressParams<'static>,
+unsafe fn encode_frame_one_shot<'m>(
+    cparams: &CompressParams<'m>,
     frame_info: &FrameInfo,
-    metadata: &CodecMetadata,
+    metadata: &'m CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
@@ -1969,10 +1957,10 @@ fn write_group_section(
     clippy::too_many_arguments,
     reason = "Preserve the source's EncodeFrameStreaming parameters"
 )]
-unsafe fn encode_frame_streaming(
-    cparams: &CompressParams<'static>,
+unsafe fn encode_frame_streaming<'m>(
+    cparams: &CompressParams<'m>,
     frame_info: &FrameInfo,
-    metadata: &CodecMetadata,
+    metadata: &'m CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
@@ -2358,6 +2346,205 @@ pub fn can_do_streaming_encoding(
     true
 }
 
+/// TectonicPlateSettingsLessPalette from lib/jxl/enc_frame.cc.
+fn tectonic_plate_settings_less_palette<'c>(
+    cparams_orig: &CompressParams<'c>,
+) -> Vec<CompressParams<'c>> {
+    let mut all_params = Vec::with_capacity(24);
+    let mut cparams_attempt = cparams_orig.clone();
+    cparams_attempt.speed_tier = SpeedTier::Glacier;
+
+    cparams_attempt.options.max_properties = 4;
+    cparams_attempt.options.nb_repeats = 1.0;
+    cparams_attempt.modular_group_size_shift = 0;
+    cparams_attempt.channel_colors_percent = 0.0;
+    cparams_attempt.options.predictor = Predictor::VARIABLE;
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.patches = Override::DEFAULT;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.modular_group_size_shift = 1;
+    cparams_attempt.palette_colors = 0;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.modular_group_size_shift = 2;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 3;
+    cparams_attempt.patches = Override::OFF;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.options.nb_repeats = 0.9;
+    cparams_attempt.modular_group_size_shift = 2;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 3;
+    cparams_attempt.palette_colors = 0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.options.nb_repeats = 0.95;
+    cparams_attempt.modular_group_size_shift = 1;
+    cparams_attempt.channel_colors_percent = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 2;
+    cparams_attempt.palette_colors = 0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.modular_group_size_shift = 3;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 0;
+    cparams_attempt.patches = Override::OFF;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.patches = Override::OFF;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.5;
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.predictor = Predictor::ZERO;
+    cparams_attempt.options.nb_repeats = 0.0;
+    cparams_attempt.channel_colors_percent = 0.0;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    cparams_attempt.patches = Override::OFF;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.options.nb_repeats = 1.0;
+    cparams_attempt.palette_colors = 0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.predictor = Predictor::BEST;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.9;
+    cparams_attempt.patches = Override::OFF;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.palette_colors = 1024;
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.predictor = Predictor::WEIGHTED;
+    cparams_attempt.options.nb_repeats = 1.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.95;
+    cparams_attempt.modular_group_size_shift = 2;
+    cparams_attempt.palette_colors = 0;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    all_params.push(cparams_attempt);
+    all_params
+}
+
+/// TectonicPlateSettingsMorePalette from lib/jxl/enc_frame.cc.
+fn tectonic_plate_settings_more_palette<'c>(
+    cparams_orig: &CompressParams<'c>,
+) -> Vec<CompressParams<'c>> {
+    let mut all_params = Vec::with_capacity(20);
+    let mut cparams_attempt = cparams_orig.clone();
+    cparams_attempt.speed_tier = SpeedTier::Glacier;
+
+    cparams_attempt.options.max_properties = 4;
+    cparams_attempt.options.nb_repeats = 1.0;
+    cparams_attempt.modular_group_size_shift = 0;
+    cparams_attempt.palette_colors = 70000;
+    cparams_attempt.options.predictor = Predictor::VARIABLE;
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.patches = Override::DEFAULT;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 2;
+    cparams_attempt.channel_colors_percent = 0.0;
+    cparams_attempt.patches = Override::OFF;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.modular_group_size_shift = 3;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.9;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.options.nb_repeats = 0.95;
+    cparams_attempt.modular_group_size_shift = 0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 3;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::OFF;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.5;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.options.predictor = Predictor::ZERO;
+    cparams_attempt.options.nb_repeats = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.patches = Override::DEFAULT;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.01;
+    cparams_attempt.palette_colors = 0;
+    cparams_attempt.patches = Override::OFF;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.palette_colors = 70000;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 1.0;
+    cparams_attempt.modular_group_size_shift = 0;
+    cparams_attempt.channel_colors_percent = 0.0;
+    cparams_attempt.channel_colors_pre_transform_percent = 0.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+    cparams_attempt.modular_group_size_shift = 1;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.modular_group_size_shift = 2;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.modular_group_size_shift = 3;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.nb_repeats = 0.5;
+    cparams_attempt.modular_group_size_shift = 1;
+    cparams_attempt.channel_colors_percent = 0.0;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.modular_group_size_shift = 2;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.channel_colors_percent = 80.0;
+    cparams_attempt.modular_group_size_shift = 3;
+    cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+    all_params.push(cparams_attempt.clone());
+    cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+    cparams_attempt.options.predictor = Predictor::SELECT;
+    cparams_attempt.options.nb_repeats = 1.0;
+    all_params.push(cparams_attempt);
+    all_params
+}
+
 /// EncodeFrame for the buffer-backed input adapter: the setting resolution,
 /// then the streaming or one-shot path. `default_memory_manager` states
 /// whether the encoder uses the default manager, which the admitted profile
@@ -2371,10 +2558,10 @@ pub fn can_do_streaming_encoding(
     clippy::too_many_arguments,
     reason = "Preserve the source's EncodeFrame parameters"
 )]
-pub unsafe fn encode_frame(
-    cparams_orig: &CompressParams<'static>,
+pub unsafe fn encode_frame<'m>(
+    cparams_orig: &CompressParams<'m>,
     frame_info: &FrameInfo,
-    metadata: &CodecMetadata,
+    metadata: &'m CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
@@ -2392,8 +2579,104 @@ pub unsafe fn encode_frame(
         cparams.speed_tier = SpeedTier::Thunder;
     }
     if cparams.speed_tier == SpeedTier::TectonicPlate {
-        // The trial encodes of the lossless kTectonicPlate search are step 5.
-        return admission(FrameAdmission::FrameProfile);
+        // Test palette performance to inform later trials.
+        let mut all_params = Vec::with_capacity(2);
+        let mut cparams_attempt = cparams.clone();
+        cparams_attempt.speed_tier = SpeedTier::Glacier;
+
+        cparams_attempt.options.max_properties = 4;
+        cparams_attempt.options.nb_repeats = 1.0;
+        cparams_attempt.modular_group_size_shift = 3;
+        cparams_attempt.palette_colors = 0;
+        cparams_attempt.options.predictor = Predictor::VARIABLE;
+        cparams_attempt.channel_colors_percent = 80.0;
+        cparams_attempt.channel_colors_pre_transform_percent = 95.0;
+        cparams_attempt.options.wp_tree_mode = TreeMode::Default;
+        cparams_attempt.patches = Override::DEFAULT;
+        all_params.push(cparams_attempt.clone());
+        cparams_attempt.options.predictor = Predictor::ZERO;
+        cparams_attempt.options.nb_repeats = 0.01;
+        cparams_attempt.palette_colors = 70000;
+        cparams_attempt.patches = Override::OFF;
+        cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
+        all_params.push(cparams_attempt);
+
+        let run_trials = |trials: &[CompressParams<'m>]| -> FrameResult<Vec<usize>> {
+            let mut sizes = vec![0usize; trials.len()];
+            let mut trial_err: Option<EncodeFrameError> = None;
+            let mut state = (&mut sizes, &mut trial_err);
+            let process_variant = |state: &mut (&mut Vec<usize>, &mut Option<EncodeFrameError>),
+                                   task: u32,
+                                   _thread: usize|
+             -> Status {
+                let mut local_output = JxlEncoderOutputProcessorWrapper::new_native();
+                // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+                match unsafe {
+                    encode_frame(
+                        &trials[task as usize],
+                        frame_info,
+                        metadata,
+                        frame_data,
+                        cms,
+                        None,
+                        &mut local_output,
+                        default_memory_manager,
+                        None,
+                    )
+                } {
+                    Ok(()) => {
+                        state.0[task as usize] = local_output.current_position();
+                        Ok(())
+                    }
+                    Err(err) => {
+                        *state.1 = Some(err);
+                        Err(StatusCode::GenericError)
+                    }
+                }
+            };
+            // SAFETY: Tasks run exclusively via `run_on_pool_exclusive_no_init`,
+            // reading shared borrows of `trials`, `frame_info`, `metadata`,
+            // `frame_data`, and `cms` until this call returns.
+            let status = unsafe {
+                run_on_pool_exclusive_no_init(
+                    pool,
+                    0,
+                    trials.len() as u32,
+                    &mut state,
+                    process_variant,
+                )
+            };
+            if let Some(err) = trial_err {
+                return Err(err);
+            }
+            status?;
+            Ok(sizes)
+        };
+
+        let size_test = run_trials(&all_params)?;
+        let all_params_test = all_params;
+        let mut best_idx_test = 0usize;
+
+        let all_params = if size_test[0] <= size_test[1] {
+            tectonic_plate_settings_less_palette(&cparams)
+        } else {
+            best_idx_test = 1;
+            tectonic_plate_settings_more_palette(&cparams)
+        };
+
+        let size = run_trials(&all_params)?;
+
+        let mut best_idx = 0usize;
+        for i in 1..all_params.len() {
+            if size[best_idx] > size[i] {
+                best_idx = i;
+            }
+        }
+        if size[best_idx] < size_test[best_idx_test] {
+            cparams = all_params[best_idx].clone();
+        } else {
+            cparams = all_params_test[best_idx_test].clone();
+        }
     }
 
     params_post_init(&mut cparams)?;
@@ -2482,6 +2765,118 @@ pub unsafe fn encode_frame(
             output_processor,
         )
     }
+}
+
+/// EncodeFrame (ImageBundle overload) from lib/jxl/enc_frame.cc, used by
+/// `RoundtripPatchFrame` to encode patch reference frames.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's EncodeFrame(ImageBundle) parameters"
+)]
+pub unsafe fn encode_frame_image_bundle<'m>(
+    cparams_orig: &CompressParams<'m>,
+    frame_info: &FrameInfo,
+    metadata: &'m CodecMetadata,
+    ib: &mut ImageBundle<'_>,
+    cms: &JxlCmsInterface,
+    pool: Option<&ThreadPool>,
+    writer: &mut BitWriter,
+    _aux_out: Option<&mut AuxOut>,
+) -> FrameResult {
+    let xsize = ib.xsize();
+    let ysize = ib.ysize();
+    let num_ec = ib.extra_channels().len();
+    let num_channels: u32 = if ib.c_current().is_gray() && frame_info.ib_needs_color_transform {
+        1
+    } else {
+        3
+    };
+    let stride = xsize * num_channels as usize * 4;
+    let color_len = ysize * stride;
+    let mut color = vec![0u8; color_len];
+    convert_float_to_buffer(
+        ib,
+        32,
+        num_channels as usize,
+        JxlEndianness::NATIVE,
+        stride,
+        &mut color,
+        color_len,
+        Orientation::IDENTITY,
+        false,
+    )?;
+    let mut ec_buffers: Vec<Vec<u8>> = Vec::with_capacity(num_ec);
+    let ec_stride = xsize * 4;
+    let ec_len = ysize * ec_stride;
+    for ec in 0..num_ec {
+        let mut ec_data = vec![0u8; ec_len];
+        let channel = &ib.extra_channels()[ec];
+        convert_float_channels_to_buffer(
+            &[Some(channel)],
+            32,
+            JxlEndianness::NATIVE,
+            ec_stride,
+            &mut ec_data,
+            ec_len,
+            Orientation::IDENTITY,
+        )?;
+        ec_buffers.push(ec_data);
+    }
+
+    let mut frame_data = JxlEncoderChunkedFrameAdapter::new(xsize, ysize, num_ec);
+    let color_format = JxlPixelFormat {
+        num_channels,
+        data_type: JxlDataType::FLOAT,
+        endianness: JxlEndianness::NATIVE,
+        align: 0,
+    };
+    if !frame_data.set_from_buffer(0, Some(&color), color.len(), color_format) {
+        return Err(StatusCode::GenericError.into());
+    }
+    let ec_format = JxlPixelFormat {
+        num_channels: 1,
+        data_type: JxlDataType::FLOAT,
+        endianness: JxlEndianness::NATIVE,
+        align: 0,
+    };
+    for (ec, ec_data) in ec_buffers.iter().enumerate() {
+        if !frame_data.set_from_buffer(1 + ec, Some(ec_data), ec_data.len(), ec_format) {
+            return Err(StatusCode::GenericError.into());
+        }
+    }
+
+    let mut fi = frame_info.clone();
+    fi.origin = ib.origin;
+    fi.blend = ib.blend;
+    fi.blendmode = ib.blendmode;
+    fi.duration = ib.duration;
+    fi.timecode = ib.timecode;
+    fi.name = ib.name.clone();
+
+    let mut output_processor = JxlEncoderOutputProcessorWrapper::new_native();
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        encode_frame(
+            cparams_orig,
+            &fi,
+            metadata,
+            &frame_data,
+            cms,
+            pool,
+            &mut output_processor,
+            true,
+            None,
+        )
+    }?;
+    output_processor.set_finalized_position()?;
+    let mut output = Vec::new();
+    output_processor.copy_output(&mut output)?;
+    writer.append_byte_aligned(&output)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2967,6 +2967,15 @@ impl<'m> SequenceDecoder<'m> {
         // (port ADR 0004, "Scope of the selection").
         super::hwy::decoding(|| self.decode_frame_in_scope(bytes, preview))
     }
+    /// Decode one frame without overriding the caller's dispatch scope, used by
+    /// encoder-internal roundtrips (e.g. RoundtripPatchFrame).
+    pub(crate) fn decode_frame_in_current_scope(
+        &mut self,
+        bytes: &[u8],
+        preview: bool,
+    ) -> SequenceFrameDecode<'m> {
+        self.decode_frame_in_scope(bytes, preview)
+    }
     fn decode_frame_in_scope(&mut self, bytes: &[u8], preview: bool) -> SequenceFrameDecode<'m> {
         let mut header = None;
         let mut trace = FrameDecodeTrace::default();
@@ -2992,6 +3001,12 @@ impl<'m> SequenceDecoder<'m> {
     }
     pub fn state(&self) -> &PassesDecoderState<'m, 'm> {
         &self.state
+    }
+    pub(crate) fn take_reference_frame(
+        &mut self,
+        idx: usize,
+    ) -> super::dec_patch_dictionary::ReferenceFrame<'m> {
+        std::mem::take(&mut self.state.shared_storage.reference_frames.borrow_mut()[idx])
     }
 }
 

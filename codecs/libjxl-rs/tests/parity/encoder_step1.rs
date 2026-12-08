@@ -737,8 +737,8 @@ fn upstream_jxl_test_roundtrips_match_original() {
 }
 
 /// speed_tier_test.cc, the kSquirrel instances (effort 10 - 3 = 7) with
-/// shrink8 true and false. The shrink8 instance's second, lossless roundtrip
-/// is not admitted.
+/// shrink8 true and false, including the shrink8 lossless roundtrip
+/// (encoder step 5, issue #114).
 #[test]
 fn upstream_speed_tier_test_squirrel_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -750,12 +750,12 @@ fn upstream_speed_tier_test_squirrel_matches_original() {
         case.options = vec![(0, 7)];
         case
     };
-    let cases = vec![squirrel(500 / 8, 500 / 8, 1.0), squirrel(500, 500, 1.0)];
-    let not_admitted = [NotAdmitted {
-        case: squirrel(500 / 8, 500 / 8, 0.0),
-        reason: "lossless (distance 0, uses_original_profile), outside the step 1 profile",
-    }];
-    assert_eq!(compare_ejxl("es1-speed-tier", &cases, &not_admitted), 2);
+    let cases = vec![
+        squirrel(500 / 8, 500 / 8, 1.0),
+        squirrel(500, 500, 1.0),
+        squirrel(500 / 8, 500 / 8, 0.0),
+    ];
+    assert_eq!(compare_ejxl("es1-speed-tier", &cases, &[]), 3);
 }
 
 /// jxl_test.cc RoundtripLossless8LightningGradient (encoder step 8, issue #111;
@@ -816,4 +816,84 @@ fn upstream_speed_tier_test_lightning_matches_original() {
         compare_ejxl("es1-speed-tier-lightning", &cases, &not_admitted),
         3
     );
+}
+
+/// modular_test.cc real-image cases (encoder step 5, issue #114):
+/// RoundtripLosslessGroups128/512/1024, RoundtripLosslessCustomWpPermuteRCT
+/// (bliznaca 100x100, effort 9, RCT 9 permute GBR, Weighted predictor),
+/// RoundtripLossyDeltaPalette & RoundtripLossyDeltaPaletteWP (bliznaca
+/// 300x100), and RoundtripLossy (bliznaca 500x500, modular d = 2.0).
+#[test]
+fn upstream_modular_test_real_images_match_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let bliznaca = Source::Png("bliznaca", 500);
+    let ria = Source::Png("riaphotographs", 500);
+    let mut cases = Vec::new();
+    for gss in [0i64, 2, 3] {
+        let mut c = EjxlCase::new(ria, 256, 256, 0.0);
+        c.options = vec![(26, gss)];
+        cases.push(c);
+    }
+    // RoundtripLosslessCustomWpPermuteRCT: bliznaca 100x100, RCT 9, Weighted (6), effort 9.
+    let mut wp_rct = EjxlCase::new(bliznaca, 100, 100, 0.0);
+    wp_rct.options = vec![(25, 9), (27, 6), (0, 9)];
+    cases.push(wp_rct);
+    // RoundtripLossyDeltaPalette: bliznaca 300x100, modular=1, lossy_palette=1, palette_colors=0.
+    let mut dp = EjxlCase::new(bliznaca, 300, 100, 1.0);
+    dp.options = vec![(11, 1), (23, 1), (22, 0)];
+    cases.push(dp);
+    // RoundtripLossyDeltaPaletteWP: bliznaca 300x100, lossless + lossy_palette=1, palette_colors=0, Weighted.
+    let mut dp_wp = EjxlCase::new(bliznaca, 300, 100, 0.0);
+    dp_wp.options = vec![(23, 1), (22, 0), (27, 6)];
+    cases.push(dp_wp);
+    // RoundtripLossy: bliznaca 500x500, modular=1, d = 2.0.
+    let mut lossy = EjxlCase::new(bliznaca, 500, 500, 2.0);
+    lossy.options = vec![(11, 1)];
+    cases.push(lossy);
+
+    assert_eq!(compare_ejxl("es5-modular-test", &cases, &[]), cases.len());
+}
+
+/// jxl_test.cc lossless variants (encoder step 5, issue #114):
+/// RoundtripLossless8 (effort 7), RoundtripLossless8ThunderGradient (effort 2,
+/// predictor 5 Gradient), and RoundtripLossless8Falcon (effort 3) on
+/// tmshre_riaphotographs_srgb8.png (500x500 RGB 8-bit).
+#[test]
+fn upstream_jxl_test_lossless_variants_match_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let ria = Source::Png("riaphotographs", 500);
+    let e7 = EjxlCase::new(ria, 500, 500, 0.0);
+    let mut thunder_grad = EjxlCase::new(ria, 500, 500, 0.0);
+    thunder_grad.options = vec![(0, 2), (27, 5)];
+    let mut falcon = EjxlCase::new(ria, 500, 500, 0.0);
+    falcon.options = vec![(0, 3)];
+    assert_eq!(
+        compare_ejxl("es5-jxl-test-lossless", &[e7, thunder_grad, falcon], &[]),
+        3
+    );
+}
+
+/// speed_tier_test.cc Modular lossless instances across all speed tiers
+/// (efforts 2–9 on bliznaca 62x62 shrink8, plus effort 10 kGlacier and
+/// effort 11 kTectonicPlate on bliznaca 8x8, issue #114).
+#[test]
+fn upstream_speed_tier_test_modular_all_tiers_match_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let bliznaca = Source::Png("bliznaca", 500);
+    let mut cases = Vec::new();
+    for effort in 2..=11i64 {
+        let (w, h) = if effort >= 10 {
+            (8, 8)
+        } else {
+            (500 / 8, 500 / 8)
+        };
+        let mut c = EjxlCase::new(bliznaca, w, h, 0.0);
+        c.allow_expert_options = true;
+        c.options = vec![(0, effort)];
+        cases.push(c);
+    }
+    assert_eq!(compare_ejxl("es5-speed-tier-modular", &cases, &[]), 10);
 }

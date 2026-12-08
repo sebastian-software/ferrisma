@@ -109,6 +109,20 @@ impl PatchDictionary {
         self.blendings.clear();
         self.compute_patch_tree();
     }
+    /// PatchDictionaryEncoder::SetPositions.
+    pub fn set_positions(
+        &mut self,
+        positions: Vec<PatchPosition>,
+        ref_positions: Vec<PatchReferencePosition>,
+        blendings: Vec<PatchBlending>,
+        blendings_stride: usize,
+    ) {
+        self.positions = positions;
+        self.ref_positions = ref_positions;
+        self.blendings = blendings;
+        self.blendings_stride = Some(blendings_stride);
+        self.compute_patch_tree();
+    }
     pub fn have_memory_manager(&self) -> bool {
         self.memory_manager.is_some()
     }

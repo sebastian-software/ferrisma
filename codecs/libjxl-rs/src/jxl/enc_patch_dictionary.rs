@@ -1,36 +1,225 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! FindTextLikePatches from lib/jxl/enc_patch_dictionary.cc (its row schedule
-//! runs through RunOnPool, serialized under a runner), without
-//! the debug-image dumps (WantDebugOutput is false without a debug callback).
+//! Patch dictionary encoder from lib/jxl/enc_patch_dictionary.{h,cc}:
+//! PatchDictionaryEncoder (Encode, SetPositions, SubtractFrom),
+//! FindTextLikePatches (row schedule through RunOnPool, serialized under a
+//! runner, without WantDebugOutput dumps), FindBestPatchDictionary (area sort
+//! with the reference libc++ specialization, bin packing, and
+//! RoundtripPatchFrame).
 //!
-//! The admitted encoder profile uses only whether detection returns patches:
-//! a non-empty result enters the reference-frame encode, which is not
-//! translated (step 5). The duplicate removal sorts PatchInfo pairs; equal
-//! patches are adjacent under any strict weak ordering consistent with the
-//! source's operator==, so the surviving groups and therefore the result's
-//! emptiness and its patch shapes do not depend on the sort algorithm. The
-//! returned shapes are in sorted order of (xsize, ysize, pixels).
+//! Dot detection (`FindDotDictionary`, step 7) remains unported and returns
+//! `FrameAdmission::FrameProfile` at its branch when enabled.
 //!
 //! Contraction map: `is_similar_v`'s `distance += std::abs(v1[c] - v2[c]) *
-//! kChannelWeights[c]` is one front-end fmuladd site, fused on AArch64 and
-//! separate on x86-64.
+//! kChannelWeights[c]` and `FindBestPatchDictionary`'s
+//! `ref_xsize * kBinPackingSlackness + 1` / `ref_ysize * kBinPackingSlackness + 1`
+//! are front-end fmuladd sites, fused on AArch64 and separate on x86-64.
 
 use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::mul_add_f32;
+use super::base::libcpp_sort;
 use super::base::override_option::{Override, apply_override};
-use super::base::status::{Status, StatusOr};
-use super::enc_params::CompressParams;
+use super::base::status::{Status, StatusCode, StatusOr};
+use super::cms_interface::JxlCmsInterface;
+use super::common::SpeedTier;
+use super::dec_frame::SequenceDecoder;
+use super::dec_patch_dictionary::{
+    PatchBlendMode, PatchBlending, PatchDictionary, PatchPosition, PatchReferencePosition,
+    ReferenceFrame, uses_alpha, uses_clamp,
+};
+use super::enc_ans::{
+    EntropyEncodingData, Token, build_and_encode_histograms, write_tokens_with_allotment,
+};
+use super::enc_ans_params::HistogramParams;
+use super::enc_aux_out::{AuxOut, LayerType};
+use super::enc_bit_writer::BitWriter;
+use super::enc_cache::PassesEncoderState;
+use super::enc_frame::FrameInfo;
+use super::enc_frame_vardct::{
+    EncodeFrameError, FrameAdmission, FrameResult, encode_frame_image_bundle,
+};
+use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_FOR_DOTS};
 use super::frame_dimensions::FrameDimensions;
-use super::image::{Image3, Plane};
+use super::frame_header::FrameType;
+use super::image::{Image3, Image3F, Plane};
+use super::image_bundle::ImageBundle;
 use super::image_ops::{zero_fill_image, zero_fill_image3};
+use super::modular::options::Predictor;
+use super::pack_signed::pack_signed;
+use super::patch_dictionary_internal::{
+    NUM_PATCH_DICTIONARY_CONTEXTS, NUM_REF_PATCH_CONTEXT, PATCH_ALPHA_CHANNEL_CONTEXT,
+    PATCH_BLEND_MODE_CONTEXT, PATCH_CLAMP_CONTEXT, PATCH_COUNT_CONTEXT, PATCH_OFFSET_CONTEXT,
+    PATCH_POSITION_CONTEXT, PATCH_REFERENCE_POSITION_CONTEXT, PATCH_SIZE_CONTEXT,
+    REFERENCE_FRAME_CONTEXT,
+};
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 /// kMaxPatchSize from enc_patch_dictionary.h.
 pub const MAX_PATCH_SIZE: usize = 32;
 const PATCH_SIDE: usize = 4;
+const PATCH_FRAME_REFERENCE_ID: usize = 3;
+
+/// PatchDictionaryEncoder from lib/jxl/enc_patch_dictionary.{h,cc}.
+pub struct PatchDictionaryEncoder;
+
+impl PatchDictionaryEncoder {
+    /// PatchDictionaryEncoder::SetPositions.
+    pub fn set_positions(
+        pdic: &mut PatchDictionary,
+        positions: Vec<PatchPosition>,
+        ref_positions: Vec<PatchReferencePosition>,
+        blendings: Vec<PatchBlending>,
+        blendings_stride: usize,
+    ) {
+        pdic.set_positions(positions, ref_positions, blendings, blendings_stride);
+    }
+
+    /// PatchDictionaryEncoder::Encode. Only call if `pdic.has_any()`.
+    pub fn encode(
+        pdic: &PatchDictionary,
+        writer: &mut BitWriter,
+        layer: LayerType,
+        mut aux_out: Option<&mut AuxOut>,
+    ) -> Status {
+        if !pdic.has_any() {
+            return Err(StatusCode::GenericError);
+        }
+        let mut tokens: Vec<Vec<Token>> = vec![Vec::new()];
+        let add_num = |tokens: &mut Vec<Token>, context: usize, num: usize| {
+            tokens.push(Token::new(context as u32, num as u32));
+        };
+        let positions = pdic.positions();
+        let ref_positions = pdic.ref_positions();
+        let blendings = pdic.blendings();
+        let mut num_ref_patch = 0usize;
+        let mut i = 0usize;
+        while i < positions.len() {
+            let ref_pos_idx = positions[i].ref_pos_idx;
+            while i < positions.len() && positions[i].ref_pos_idx == ref_pos_idx {
+                i += 1;
+            }
+            num_ref_patch += 1;
+        }
+        add_num(&mut tokens[0], NUM_REF_PATCH_CONTEXT, num_ref_patch);
+        let mut blend_pos = 0usize;
+        let blending_stride = pdic.blendings_stride().unwrap_or(0);
+        // blending_stride == num_ec + 1; num_ec > 1 =>
+        let choose_alpha = blending_stride > 1 + 1;
+        let mut i = 0usize;
+        while i < positions.len() {
+            let i_start = i;
+            let ref_pos_idx = positions[i].ref_pos_idx;
+            let ref_pos = ref_positions[ref_pos_idx];
+            while i < positions.len() && positions[i].ref_pos_idx == ref_pos_idx {
+                i += 1;
+            }
+            let num = i - i_start;
+            if num == 0 {
+                return Err(StatusCode::GenericError);
+            }
+            add_num(&mut tokens[0], REFERENCE_FRAME_CONTEXT, ref_pos.reference);
+            add_num(&mut tokens[0], PATCH_REFERENCE_POSITION_CONTEXT, ref_pos.x0);
+            add_num(&mut tokens[0], PATCH_REFERENCE_POSITION_CONTEXT, ref_pos.y0);
+            add_num(&mut tokens[0], PATCH_SIZE_CONTEXT, ref_pos.xsize - 1);
+            add_num(&mut tokens[0], PATCH_SIZE_CONTEXT, ref_pos.ysize - 1);
+            add_num(&mut tokens[0], PATCH_COUNT_CONTEXT, num - 1);
+            for j in i_start..i {
+                let pos = positions[j];
+                if j == i_start {
+                    add_num(&mut tokens[0], PATCH_POSITION_CONTEXT, pos.x);
+                    add_num(&mut tokens[0], PATCH_POSITION_CONTEXT, pos.y);
+                } else {
+                    add_num(
+                        &mut tokens[0],
+                        PATCH_OFFSET_CONTEXT,
+                        pack_signed(pos.x.wrapping_sub(positions[j - 1].x) as i32) as usize,
+                    );
+                    add_num(
+                        &mut tokens[0],
+                        PATCH_OFFSET_CONTEXT,
+                        pack_signed(pos.y.wrapping_sub(positions[j - 1].y) as i32) as usize,
+                    );
+                }
+                for _k in 0..blending_stride {
+                    let info = blendings[blend_pos];
+                    blend_pos += 1;
+                    add_num(
+                        &mut tokens[0],
+                        PATCH_BLEND_MODE_CONTEXT,
+                        usize::from(info.mode.0),
+                    );
+                    if uses_alpha(info.mode) && choose_alpha {
+                        add_num(
+                            &mut tokens[0],
+                            PATCH_ALPHA_CHANNEL_CONTEXT,
+                            info.alpha_channel as usize,
+                        );
+                    }
+                    if uses_clamp(info.mode) {
+                        add_num(&mut tokens[0], PATCH_CLAMP_CONTEXT, usize::from(info.clamp));
+                    }
+                }
+            }
+        }
+        let mut codes = EntropyEncodingData::default();
+        let _cost = build_and_encode_histograms(
+            &HistogramParams::default(),
+            NUM_PATCH_DICTIONARY_CONTEXTS,
+            &mut tokens,
+            &mut codes,
+            Some(writer),
+            layer,
+            aux_out.as_deref_mut(),
+        )?;
+        write_tokens_with_allotment(&tokens[0], &codes, 0, writer, layer, aux_out)
+    }
+
+    /// PatchDictionaryEncoder::SubtractFrom.
+    pub fn subtract_from(
+        pdic: &PatchDictionary,
+        references: &[ReferenceFrame<'_>; 4],
+        opsin: &mut Image3F,
+    ) -> Status {
+        let blending_stride = pdic.blendings_stride().unwrap_or(0);
+        for y in 0..opsin.ysize() {
+            for pos_idx in pdic.get_patches_for_row(y) {
+                let blending_idx = pos_idx * blending_stride;
+                let pos = pdic.positions()[pos_idx];
+                let ref_pos = pdic.ref_positions()[pos.ref_pos_idx];
+                let mode = pdic.blendings()[blending_idx].mode;
+                let by = pos.y;
+                let bx = pos.x;
+                let xsize = ref_pos.xsize;
+                if y < by || y >= by + ref_pos.ysize {
+                    return Err(StatusCode::GenericError);
+                }
+                let iy = y - by;
+                let ref_ib = references[ref_pos.reference]
+                    .frame
+                    .as_ref()
+                    .ok_or(StatusCode::GenericError)?;
+                let ref_color = ref_ib.color();
+                for ix in 0..xsize {
+                    for c in 0..3 {
+                        let ref_val = ref_color.plane_row(c, ref_pos.y0 + iy)[ref_pos.x0 + ix];
+                        if mode == PatchBlendMode::ADD {
+                            opsin.plane_row_mut(c, y)[bx + ix] -= ref_val;
+                        } else if mode == PatchBlendMode::REPLACE {
+                            opsin.plane_row_mut(c, y)[bx + ix] = 0.0;
+                        } else if mode == PatchBlendMode::NONE {
+                            // Nothing to do.
+                        } else {
+                            return Err(StatusCode::GenericError);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 struct PatchColorspaceInfo {
     channel_dequant: [f32; 3],
@@ -72,11 +261,12 @@ impl PatchColorspaceInfo {
 }
 
 /// A quantized patch, compared by shape and pixels as QuantizedPatch is.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct QuantizedPatch {
     pub xsize: usize,
     pub ysize: usize,
     pub pixels: [Vec<i8>; 3],
+    pub fpixels: [Vec<f32>; 3],
 }
 impl QuantizedPatch {
     fn same(&self, other: &Self) -> bool {
@@ -105,6 +295,7 @@ impl QuantizedPatch {
 
 /// Patches with their occurrences, after the source's duplicate removal and
 /// minimum-size check.
+#[derive(Default)]
 pub struct PatchInfo {
     pub patch: QuantizedPatch,
     pub positions: Vec<(u32, u32)>,
@@ -401,6 +592,7 @@ pub fn find_text_like_patches(
                 xsize,
                 ysize,
                 pixels: std::array::from_fn(|_| vec![0i8; MAX_PATCH_SIZE * MAX_PATCH_SIZE]),
+                fpixels: std::array::from_fn(|_| vec![0.0f32; MAX_PATCH_SIZE * MAX_PATCH_SIZE]),
             };
             let mut too_big = false;
             let mut too_small = true;
@@ -409,6 +601,7 @@ pub fn find_text_like_patches(
                     for ix in min_x..=max_x {
                         let offset = (iy - min_y) * xsize + ix - min_x;
                         let fval = opsin_rows[c][iy * opsin_stride + ix] - reference_color[c];
+                        patch.fpixels[c][offset] = fval;
                         let val = pci.quantize(fval, c);
                         let qval = val as i8;
                         patch.pixels[c][offset] = qval;
@@ -470,4 +663,317 @@ pub fn find_text_like_patches(
     }
 
     Ok(info)
+}
+
+/// FindBestPatchDictionary from lib/jxl/enc_patch_dictionary.cc.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
+#[expect(
+    clippy::needless_range_loop,
+    reason = "Preserve the source index loops."
+)]
+pub unsafe fn find_best_patch_dictionary<'m>(
+    opsin: &Image3F,
+    state: &mut PassesEncoderState<'m>,
+    cms: &JxlCmsInterface,
+    pool: Option<&ThreadPool>,
+    aux_out: Option<&mut AuxOut>,
+    is_xyb: bool,
+) -> FrameResult {
+    let mut info =
+        find_text_like_patches(&state.cparams, opsin, &state.shared.frame_dim, pool, is_xyb)?;
+    let memory_manager = opsin.memory_manager();
+
+    if info.is_empty()
+        && apply_override(
+            state.cparams.dots,
+            state.cparams.speed_tier <= SpeedTier::Squirrel
+                && state.cparams.butteraugli_distance >= MIN_BUTTERAUGLI_FOR_DOTS
+                && !state.cparams.disable_perceptual_optimizations,
+        )
+    {
+        // FindDotDictionary (enc_detect_dots.cc) is step 7.
+        return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+    }
+
+    if info.is_empty() {
+        return Ok(());
+    }
+
+    libcpp_sort::sort_by(&mut info, |a, b| {
+        a.patch.xsize * a.patch.ysize > b.patch.xsize * b.patch.ysize
+    });
+
+    let mut max_x_size = 0usize;
+    let mut max_y_size = 0usize;
+    let mut total_pixels = 0usize;
+    for patch in &info {
+        let pixels = patch.patch.xsize * patch.patch.ysize;
+        if max_x_size < patch.patch.xsize {
+            max_x_size = patch.patch.xsize;
+        }
+        if max_y_size < patch.patch.ysize {
+            max_y_size = patch.patch.ysize;
+        }
+        total_pixels += pixels;
+    }
+
+    // Bin-packing & conversion of patches.
+    const BIN_PACKING_SLACKNESS: f32 = 1.05;
+    let sqrt_total = (total_pixels as f64).sqrt() as f32;
+    let mut ref_xsize = (max_x_size as f32).max(sqrt_total) as usize;
+    let mut ref_ysize = (max_y_size as f32).max(sqrt_total) as usize;
+    let mut ref_positions: Vec<(usize, usize)> = vec![(0, 0); info.len()];
+    let mut max_y: usize;
+    loop {
+        max_y = 0;
+        // Increase packed image size.
+        ref_xsize = mul_add_f32(ref_xsize as f32, BIN_PACKING_SLACKNESS, 1.0) as usize;
+        ref_ysize = mul_add_f32(ref_ysize as f32, BIN_PACKING_SLACKNESS, 1.0) as usize;
+
+        let mut occupied = Plane::<u8>::create_in(ref_xsize, ref_ysize, 0, memory_manager)?;
+        zero_fill_image(&mut occupied);
+        let occupied_stride = occupied.pixels_per_row() as usize;
+        let occupied_rows = occupied.pixels_mut().expect("allocated occupied plane");
+
+        let mut success = true;
+        // For every patch...
+        for patch in 0..info.len() {
+            let mut x0 = 0usize;
+            let mut y0 = 0usize;
+            let xsize = info[patch].patch.xsize;
+            let ysize = info[patch].patch.ysize;
+            let mut found = false;
+            // For every possible start position ...
+            while y0 + ysize <= ref_ysize {
+                x0 = 0;
+                while x0 + xsize <= ref_xsize {
+                    let mut has_occupied_pixel = false;
+                    let mut x = x0;
+                    // Check if it is possible to place the patch in this position in the
+                    // reference frame. Note: preserves the source's lack of early outer break.
+                    for y in y0..y0 + ysize {
+                        x = x0;
+                        while x < x0 + xsize {
+                            if occupied_rows[y * occupied_stride + x] != 0 {
+                                has_occupied_pixel = true;
+                                break;
+                            }
+                            x += 1;
+                        }
+                    }
+                    if !has_occupied_pixel {
+                        found = true;
+                        break;
+                    }
+                    x0 = x; // Jump to next pixel after the occupied one.
+                    x0 += 1;
+                }
+                if found {
+                    break;
+                }
+                y0 += 1;
+            }
+
+            if !found {
+                success = false;
+                break;
+            }
+
+            ref_positions[patch] = (x0, y0);
+            for y in y0..y0 + ysize {
+                for x in x0..x0 + xsize {
+                    occupied_rows[y * occupied_stride + x] = 1;
+                }
+            }
+            max_y = max_y.max(y0 + ysize);
+        }
+
+        if success {
+            break;
+        }
+    }
+
+    if ref_ysize < max_y {
+        return Err(StatusCode::GenericError.into());
+    }
+    ref_ysize = max_y;
+
+    let mut reference_frame = Image3F::create_in(ref_xsize, ref_ysize, memory_manager)?;
+    zero_fill_image3(&mut reference_frame);
+    let mut positions: Vec<PatchPosition> = Vec::new();
+    let mut pref_positions: Vec<PatchReferencePosition> = Vec::new();
+    let mut blendings: Vec<PatchBlending> = Vec::new();
+    let metadata = state.shared.metadata.ok_or(StatusCode::GenericError)?;
+    let num_ec = metadata.m.num_extra_channels as usize;
+
+    for i in 0..info.len() {
+        let ref_pos = PatchReferencePosition {
+            xsize: info[i].patch.xsize,
+            ysize: info[i].patch.ysize,
+            x0: ref_positions[i].0,
+            y0: ref_positions[i].1,
+            reference: PATCH_FRAME_REFERENCE_ID,
+        };
+        for y in 0..ref_pos.ysize {
+            for x in 0..ref_pos.xsize {
+                for c in 0..3 {
+                    reference_frame.plane_row_mut(c, y + ref_pos.y0)[x + ref_pos.x0] =
+                        info[i].patch.fpixels[c][y * ref_pos.xsize + x];
+                }
+            }
+        }
+        for &(px, py) in &info[i].positions {
+            positions.push(PatchPosition {
+                x: px as usize,
+                y: py as usize,
+                ref_pos_idx: pref_positions.len(),
+            });
+            // Add blending for color channels, ignore other channels.
+            blendings.push(PatchBlending {
+                mode: PatchBlendMode::ADD,
+                alpha_channel: 0,
+                clamp: false,
+            });
+            for _j in 0..num_ec {
+                blendings.push(PatchBlending {
+                    mode: PatchBlendMode::NONE,
+                    alpha_channel: 0,
+                    clamp: false,
+                });
+            }
+        }
+        pref_positions.push(ref_pos);
+    }
+
+    let mut cparams = state.cparams.clone();
+    // Recursive application of patches could create very weird issues.
+    cparams.patches = Override::OFF;
+
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        roundtrip_patch_frame(
+            &mut reference_frame,
+            state,
+            PATCH_FRAME_REFERENCE_ID,
+            &mut cparams,
+            cms,
+            pool,
+            aux_out,
+            /*subtract=*/ true,
+        )
+    }?;
+
+    PatchDictionaryEncoder::set_positions(
+        &mut state.shared.image_features.patches.borrow_mut(),
+        positions,
+        pref_positions,
+        blendings,
+        num_ec + 1,
+    );
+    Ok(())
+}
+
+/// RoundtripPatchFrame from lib/jxl/enc_patch_dictionary.cc.
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the source's RoundtripPatchFrame parameters"
+)]
+pub unsafe fn roundtrip_patch_frame<'m>(
+    reference_frame: &mut Image3F,
+    state: &mut PassesEncoderState<'m>,
+    idx: usize,
+    cparams: &mut CompressParams<'m>,
+    cms: &JxlCmsInterface,
+    pool: Option<&ThreadPool>,
+    aux_out: Option<&mut AuxOut>,
+    subtract: bool,
+) -> FrameResult {
+    let memory_manager = state.shared.memory_manager();
+    let metadata = state.shared.metadata.ok_or(StatusCode::GenericError)?;
+    let mut patch_frame_info = FrameInfo::default();
+    cparams.resampling = 1;
+    cparams.ec_resampling = 1;
+    cparams.dots = Override::OFF;
+    cparams.noise = Override::OFF;
+    cparams.modular_mode = true;
+    cparams.responsive = 0;
+    cparams.progressive_dc = 0;
+    cparams.progressive_mode = Override::OFF;
+    cparams.qprogressive_mode = Override::OFF;
+    // Use gradient predictor and not Predictor::Best.
+    cparams.options.predictor = Predictor::GRADIENT;
+    patch_frame_info.save_as_reference = idx; // always saved.
+    patch_frame_info.frame_type = FrameType::REFERENCE_ONLY;
+    patch_frame_info.save_before_color_transform = true;
+    patch_frame_info.ib_needs_color_transform = false;
+
+    let mut ib = ImageBundle::new_in(memory_manager, Some(&metadata.m));
+    let mut ref_image = Some(std::mem::take(reference_frame));
+    ib.set_from_image(&mut ref_image, &metadata.m.color_encoding)?;
+    if !metadata.m.extra_channel_info.is_empty() {
+        let mut extra_channels = Vec::with_capacity(metadata.m.extra_channel_info.len());
+        for _ in 0..metadata.m.extra_channel_info.len() {
+            let mut ch = Plane::<f32>::create_in(ib.xsize(), ib.ysize(), 0, memory_manager)?;
+            zero_fill_image(&mut ch);
+            extra_channels.push(ch);
+        }
+        ib.set_extra_channels(extra_channels)?;
+    }
+
+    let mut special_frame = Box::new(BitWriter::new());
+    let mut patch_aux_out = AuxOut::default();
+    let has_aux = aux_out.is_some();
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        encode_frame_image_bundle(
+            cparams,
+            &patch_frame_info,
+            metadata,
+            &mut ib,
+            cms,
+            pool,
+            &mut special_frame,
+            has_aux.then_some(&mut patch_aux_out),
+        )
+    }?;
+    if let Some(aux_out) = aux_out {
+        for layer in &patch_aux_out.layers {
+            aux_out.layer_mut(LayerType::Dictionary).assimilate(layer);
+        }
+    }
+    let encoded = special_frame.get_span().to_vec();
+    state.special_frames.push(Some(special_frame));
+    if subtract {
+        let mut decoder = SequenceDecoder::with_rendering_pipeline(metadata, false)?;
+        let mut offset = 0usize;
+        let mut encoded_size = encoded.len();
+        let res = decoder.decode_frame_in_current_scope(&encoded[offset..], false);
+        res.status?;
+        let consumed = decoder.output().decoded_bytes();
+        offset += consumed;
+        encoded_size -= consumed;
+        let ref_xsize = decoder.state().shared_storage.reference_frames.borrow()[idx]
+            .frame
+            .as_ref()
+            .map_or(0, |f| f.color().xsize());
+        // if the frame itself uses patches, we need to decode another frame
+        if ref_xsize == 0 {
+            let res2 = decoder.decode_frame_in_current_scope(&encoded[offset..], false);
+            res2.status?;
+        }
+        if encoded_size != 0 {
+            return Err(StatusCode::GenericError.into());
+        }
+        state.shared.reference_frames.borrow_mut()[idx] = decoder.take_reference_frame(idx);
+    } else {
+        state.shared.reference_frames.borrow_mut()[idx].frame = Some(Box::new(ib));
+    }
+    Ok(())
 }

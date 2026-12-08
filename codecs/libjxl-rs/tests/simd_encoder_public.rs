@@ -1528,6 +1528,135 @@ fn enc_public_fast_lossless_matches_the_original_target() {
 }
 
 #[test]
+fn enc_public_general_modular_and_patches_match_the_original_target() {
+    let mut requests = Vec::new();
+    // General Modular lossless across efforts 2–11 (gray, RGB, RGBA, 8/16-bit,
+    // float, responsive, RCT, streaming).
+    for (idx, effort) in [2, 3, 5, 7, 9, 10, 11].iter().copied().enumerate() {
+        let prefix = if effort >= 10 { "A " } else { "" };
+        let (w, h) = if effort >= 10 { (16, 16) } else { (49, 37) };
+        let gray = idx % 3 == 1;
+        let alpha = idx % 2 == 1;
+        let channels = if gray { 1 } else { 3 } + usize::from(alpha);
+        let size = w * h * channels;
+        let mut info = format!("Bw:{w},h:{h},orig:1");
+        if gray {
+            info.push_str(",c:1");
+        }
+        if alpha {
+            info.push_str(",ec:1,ab:8");
+        }
+        let content = 4 + if alpha { 32 } else { 0 };
+        let responsive = i32::from(idx % 2 == 1);
+        let schedule = output_schedule(size + size / 2 + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "{prefix}{info} G{} s- o0,0,{effort} y0,1 o0,16,{responsive} a0,{channels},2,0,0,{size},{content},{w},{h} Z {schedule}",
+                u8::from(gray)
+            ),
+        ));
+    }
+    // 16-bit & f32 lossless Modular (effort 7).
+    {
+        let size16 = 32 * 24 * 3 * 2;
+        let sched16 = output_schedule(size16 + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!("L10 Bw:32,h:24,bits:16,orig:1 G0 s- o0,0,7 y0,1 a0,3,3,0,0,{size16},4,32,24 Z {sched16}"),
+        ));
+        let size32 = 24 * 20 * 3 * 4;
+        let sched32 = output_schedule(size32 + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!("L10 Bw:24,h:20,bits:32,exp:8,orig:1 g0 s- o0,0,7 y0,1 a0,3,0,0,0,{size32},4,24,20 Z {sched32}"),
+        ));
+    }
+    // General Modular lossy across efforts 2, 3, 7, 9, 10 (d0.5, d1.0, d3.0,
+    // XYB & original-profile, responsive, lossy/delta palette).
+    for (idx, (effort, distance, orig, responsive)) in [
+        (2, 0.5f32, 0, 0),
+        (3, 1.0, 1, 1),
+        (7, 1.0, 0, 1),
+        (7, 3.0, 0, 0),
+        (9, 0.5, 0, 1),
+        (10, 1.0, 0, 0),
+    ]
+    .iter()
+    .copied()
+    .enumerate()
+    {
+        let prefix = if effort >= 10 { "A " } else { "" };
+        let (w, h) = if effort >= 10 { (16, 16) } else { (48, 36) };
+        let size = w * h * 3;
+        let schedule = output_schedule(size + 4096);
+        let dots = if effort >= 7 && distance >= 3.0 {
+            " o0,7,0"
+        } else {
+            ""
+        };
+        let extra = if idx == 1 { " o0,23,1 o0,22,0" } else { "" };
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "{prefix}Bw:{w},h:{h},orig:{orig} G0 s- o0,0,{effort} o0,11,1 d0,{} o0,16,{responsive}{dots}{extra} a0,3,2,0,0,{size},4,{w},{h} Z {schedule}",
+                bits(distance)
+            ),
+        ));
+    }
+    // Streaming Modular (>8 groups at effort 3 and 7).
+    for effort in [3, 7] {
+        let size = 513 * 513 * 3;
+        let schedule = output_schedule(size + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:513,h:513,orig:1 G0 s- o0,0,{effort} y0,1 o0,26,0 o0,34,3 a0,3,2,0,0,{size},4,513,513 Z {schedule}"
+            ),
+        ));
+    }
+    // VarDCT e7 screen/text-like content with default patches (gray & RGB,
+    // d0.5, d1.0, d2.9).
+    for (idx, &(w, h)) in [(64, 64), (96, 64), (128, 128)].iter().enumerate() {
+        for distance in [0.5f32, 1.0, 2.9] {
+            requests.push(run(
+                0,
+                0,
+                &lossy_history(w, h, idx % 2 == 1, 0, 5, distance, idx, "", ""),
+            ));
+        }
+    }
+    // Modular lossless with patches enabled on text-like content.
+    {
+        let size = 96 * 96 * 3;
+        let schedule = output_schedule(size + 4096);
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:96,h:96,orig:1 G0 s- o0,0,7 y0,1 o0,8,1 a0,3,2,0,0,{size},5,96,96 Z {schedule}"
+            ),
+        ));
+    }
+    let expected: Vec<&str> = LOSSY_SITES
+        .iter()
+        .chain(ALPHA_SITES)
+        .chain(LOSSLESS_SITES)
+        .copied()
+        .collect();
+    let _guard = lock();
+    let result = compare_family("general-modular-and-patches", &requests);
+    assert_eq!(result.admissions, 0, "all histories must be admitted");
+    assert_reached("general-modular-and-patches", &result, &expected);
+    assert_family("general-modular-and-patches", &result);
+}
+
+#[test]
 fn enc_public_output_processor_and_chunked_input_match_the_original_target() {
     let mut requests = processor_and_chunked();
     requests.extend(streaming_suite());
