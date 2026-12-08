@@ -1205,6 +1205,25 @@ pub struct RecipeReport {
     /// Peak engine-managed memory observed across the single decode and target
     /// executions.
     pub peak_managed_bytes: usize,
+    /// Engine-managed bytes materialized to buffer the decoded [`Self::union_crop`]
+    /// for multi-target reuse (`0` for single-target recipes that stream directly).
+    pub source_buffer_bytes: usize,
+    /// Number of resize/transform executions performed across the recipe.
+    ///
+    /// When multiple targets share identical `(crop, width, height, filter)`
+    /// geometry, the engine executes the resize once and reuses the shared
+    /// intermediate across the remaining targets, so
+    /// `resize_executions + shared_intermediate_reuses == targets.len() as u32`.
+    pub resize_executions: u32,
+    /// Number of resized intermediate frames materialized for reuse across
+    /// targets sharing identical `(crop, width, height, filter)` geometry.
+    pub shared_intermediates_materialized: u32,
+    /// Number of target encodes that reused an already-materialized shared
+    /// intermediate instead of recomputing the resize.
+    pub shared_intermediate_reuses: u32,
+    /// Peak engine-managed bytes simultaneously held in materialized resized
+    /// intermediate frames (`0` when no shared intermediate was materialized).
+    pub shared_intermediate_peak_bytes: usize,
     /// Stable SHA-256 hash of the executed recipe.
     pub recipe_hash: RecipeHash,
     /// Total wall-clock duration of the recipe run.
