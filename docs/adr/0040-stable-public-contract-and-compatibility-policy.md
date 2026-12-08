@@ -1,8 +1,8 @@
 # ADR-0040: Stable 1.0 public contract, compatibility, versioning, and upgrade policy
 
-- **Status:** Accepted (the tiers bind from 1.0.0; items marked "Tier not decided" are experimental)
+- **Status:** Accepted (the tiers bind from 1.0.0; owner decisions for #271 recorded on 2026-12-08)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-12-04
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when version 1.0 may be used and release tooling); [0045](0045-recipe-api.md) (the planned recipe call shape and configuration)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
@@ -56,7 +56,8 @@ public fields. The owner review below covers the transition to ADR-0045.
 
 | Item | Kind | Tier (binds from 1.0.0) | Notes |
 | --- | --- | --- | --- |
-| `transcode`, `inspect` | fn | Stable | Borrow their options (`&TransformOptions`, `&InspectionLimits`) since 2026-11-16; `transcode_resized` is `transcode` with `OutputGeometry::Resize` since then (ADR-0034) |
+| `transcode`, `inspect` | fn | `inspect` Stable; `transcode` Stable in 0.x, migrating to `Engine::run` (ADR-0045) for 1.0 | `transcode` stays as a single-target wrapper during 0.x (candidate for deprecation before 1.0 once `Recipe` reaches parity); `inspect` stays stable. Both borrow their options (`&TransformOptions`, `&InspectionLimits`) since 2026-11-16. |
+| `recipe::*`, `Engine::run` | module, method | Target Stable for 1.0 (Experimental during 0.x rollout; ADR-0045) | Primary 1.0 processing contract: one source, one or more variants/crops, one or more targets, single-decode planner, canonical hash, and upfront validation. |
 | `InspectionLimits`, `ImageMetadata` | struct, struct | Stable | JPEG and WebP only; `InspectionLimits` in the construction style, `ImageMetadata` non-exhaustive |
 | `Cicp` (`ImageMetadata::rendered_cicp`) | struct | Stable with `ImageMetadata` | Non-exhaustive output struct with named fields since 2026-11-16 (problem 8) |
 | `TransformOptions` | struct, private fields, `Clone`, `new(geometry)`, `with_*`/getters | Stable | Problems 1–3 and 10 closed 2026-11-16; field docs state each setting's scale and limit; `max_output_bytes` describes when the limit is checked as this release's behavior (problem 16) |
@@ -65,34 +66,34 @@ public fields. The owner review below covers the transition to ADR-0045.
 | `OutputSettings` (`Avif`, `WebP`, `JpegXl`), `OutputSettings::format`, `default_for` | enum, methods | Stable; the `Avif` and `JpegXl` payloads keep their own tiers | Non-exhaustive; replaces `output_format` and the per-format fields in `TransformOptions` and `EncodeRequest` (problem 2) |
 | `Crop` | struct, `Copy`, `new`, getters | Stable | Non-exhaustive since 2026-11-16 (was a deliberately exhaustive plain rectangle) |
 | `ResizeOptions`, `ResizeFit` | struct, enum | Stable | Construction style; `ResizeFit` non-exhaustive |
-| `CoverAnchor`, `ResizeOptions::cover_anchor`, `with_cover_anchor` | enum, methods | Experimental | Non-exhaustive named positions for cover. Default `Center` preserves prior rounding. |
+| `CoverAnchor`, `ResizeOptions::cover_anchor`, `with_cover_anchor` | enum, methods | Experimental | Non-exhaustive named positions for cover. Default `Center` preserves prior rounding; subsumed by `Focus` in ADR-0045 for 1.0. |
 | `ResizeFilter` (`Area`, `Lanczos3`) | enum | Stable | Non-exhaustive |
 | `InputProfilePolicy` | enum | Stable | Non-exhaustive; `Strict` default |
 | `ImageFormat`, `OutputFormat` | enum | Stable | Non-exhaustive |
 | `Threads` (`Automatic`, `Count(NonZeroUsize)`, `ONE`, `MAX`) | enum, consts | Stable | Non-exhaustive (problem 9, 2026-11-16) |
-| `WebpOptions` (`Lossy(WebpLossy)`, `Lossless(WebpLossless)`), `WebpLossy`, `WebpLossless` | enum, structs | Stable | Non-exhaustive; per-profile settings structs since 2026-11-16; libwebp's own scales |
-| `WebpOptions::DEFAULT_METHOD`, `WebpOptions::MAX_METHOD` | consts | Tier not decided | libwebp's default and largest method (4, 6) |
-| `JpegXlOptions` (`Lossy(JpegXlLossy)`, `Lossless(JpegXlLossless)`), `JpegXlLossy`, `JpegXlLossless` | enum, structs | Experimental (ADR-0039); default lossy d1.0, patches off (owner decision 2026-11-15) | Non-exhaustive; per-profile settings structs since 2026-11-16 |
-| `JpegXlOptions::MIN_LOSSY_DISTANCE`, `MAX_LOSSY_DISTANCE`, `depth()`, `with_depth()` | consts, methods | Tier not decided | The admitted distance range (0.05, exclusive 3.0) and the depth of either profile |
-| `BitDepth` (`FollowInput`, `Exact(u8)`) | enum | Tier not decided (with the depth settings) | Non-exhaustive; replaces `Option<u8>` (room for float and "at most N") |
-| `ChromaSubsampling` | enum | Stable | Non-exhaustive |
-| `AvifOptions` | struct, construction style | Experimental (owner decision 2026-11-15, ADR-0037) | libavif's scales; `avifenc` defaults 60, 60, 6, depth follows the input, 4:4:4 |
-| `AvifDecoder`, `TransformOptions::avif_decoder`, `with_avif_decoder` | enum, methods | Tier not decided | `Dav1d` is the default and `Libaom` is the reference selector. A nondefault selector for non-AVIF input is refused. |
+| `WebpOptions` (`Lossy(WebpLossy)`, `Lossless(WebpLossless)`), `WebpLossy`, `WebpLossless` | enum, structs | Experimental (native encoder override under ADR-0045) | Non-exhaustive; per-profile settings structs since 2026-11-16; libwebp's own scales. Stable in the 0.x facade, moves into recipe configuration (`[encoder.webp]`, Experimental) for 1.0. |
+| `WebpOptions::DEFAULT_METHOD`, `WebpOptions::MAX_METHOD` | consts | Experimental | libwebp's default and largest method (4, 6) |
+| `JpegXlOptions` (`Lossy(JpegXlLossy)`, `Lossless(JpegXlLossless)`), `JpegXlLossy`, `JpegXlLossless` | enum, structs | Experimental (ADR-0039); default lossy d1.0, patches off (owner decision 2026-11-15) | Non-exhaustive; per-profile settings structs since 2026-11-16; native override under ADR-0045 |
+| `JpegXlOptions::MIN_LOSSY_DISTANCE`, `MAX_LOSSY_DISTANCE`, `depth()`, `with_depth()` | consts, methods | Experimental | The admitted distance range (0.05, exclusive 3.0) and the depth of either profile |
+| `BitDepth` (`FollowInput`, `Exact(u8)`) | enum | Experimental | Non-exhaustive; replaces `Option<u8>` (room for float and "at most N"); tied to native encoder overrides |
+| `ChromaSubsampling` | enum | Experimental (with `AvifOptions`) | Non-exhaustive |
+| `AvifOptions` | struct, construction style | Experimental (owner decision 2026-11-15, ADR-0037) | libavif's scales; `avifenc` defaults 60, 60, 6, depth follows the input, 4:4:4; native override under ADR-0045 |
+| `AvifDecoder`, `TransformOptions::avif_decoder`, `with_avif_decoder` | enum, methods | Experimental | `Dav1d` is the default and `Libaom` is the reference selector. A nondefault selector for non-AVIF input is refused. |
 | `LibavifBackend`, `LibavifBackend::new` | unit struct | Experimental (`avif-write`) | Non-exhaustive since 2026-11-16, built with `new()` or `Default`; ADR-0037 |
 | `WorkingPrecision` | enum | `F32` stable; `F64Reference` experimental (verification only) | Non-exhaustive |
 | `Output` | struct | Stable | Non-exhaustive; `format`, `bytes`, `width`, `height`, `report` |
 | `ProcessingReport`, `SourceAccess` | struct, enum | Stable field names for the covered items; values are observations | Non-exhaustive, `Clone` not `Copy` since 2026-11-16; new fields are additive. `decoder_backend` and `encoder_backend` name the ported originals since 2026-11-16 (experimental values) |
-| `StageTimings` | struct | Experimental values | Wall-clock observations, never a contract; not `Copy` since 2026-11-16; "`total` is at least the sum of the stages" is this release's behavior (problem 16) |
-| `ProcessingReport::decoder_work`, `DecoderWork` | field, struct | Tier not decided | Non-exhaustive, not `Copy` since 2026-11-16; ADR-0012; "`requested` equals `crop`" is this release's behavior (problem 16) |
-| `WorkCount` (`Exact`, `AtLeast`), `WorkCount::at_least` | enum, method | Tier not decided | Non-exhaustive; only `Exact` bounds the work from above |
-| `ProcessingReport::input_depth`, `output_depth` | fields | Tier not decided | Bits per sample read and written |
-| `ColorSignal`, `ProcessingReport::color_signal` | enum, field | Experimental (working decision 2026-11-14, #212) | Non-exhaustive; reports the signal used, never a precedence |
+| `StageTimings` | struct | Experimental | Wall-clock observations, never a contract; not `Copy` since 2026-11-16; "`total` is at least the sum of the stages" is this release's behavior (problem 16) |
+| `ProcessingReport::decoder_work`, `DecoderWork` | field, struct | Experimental | Non-exhaustive, not `Copy` since 2026-11-16; ADR-0012; "`requested` equals `crop`" is this release's behavior (problem 16) |
+| `WorkCount` (`Exact`, `AtLeast`), `WorkCount::at_least` | enum, method | Experimental | Non-exhaustive; only `Exact` bounds the work from above |
+| `ProcessingReport::input_depth`, `output_depth` | fields | Experimental | Bits per sample read and written |
+| `ColorSignal`, `ProcessingReport::color_signal` | enum, field | Stable (owner decision 2026-12-08) | Non-exhaustive; reports the signal used, never a precedence |
 | `KernelLevel`, `KernelLevelReason`, `TransformOptions::kernel_level_ceiling` | enums, setting | Experimental (diagnostics) | Ferrisma's own enums since 2026-11-16 (problem 7); no `Sve2` |
 | `ProcessingError`, `ProcessingErrorKind` | struct, enum | Stable | Kind is non-exhaustive (`OutputLimitExceeded` since 2026-11-16, problem 5); message text is not stable |
-| `RefusalReason`, `ProcessingError::refusal_reason` | enum, method | Experimental (working decisions 2026-11-14 and 2026-11-15, #212) | Non-exhaustive closed vocabulary by refusal class (thirteen variants); `None` outside it |
-| `ProcessingReport::discarded`, `Discarded`, `DiscardedSet` | field, enum, set | Experimental (working decision 2026-11-15, ADR-0042 D2) | Non-exhaustive classes of information left out of a correct picture; CLI `discarded=` |
-| `Engine` (`new`, `threads`, `transcode_batch`), `BatchItem` | structs, methods | Stable | ADR-0022; `Engine` implements `Clone`; `BatchItem` uses `new` and getters |
-| `Engine::with_icc_cache_bytes`, `Engine::icc_cache_bytes`, `ProcessingReport::batch_icc_cache_peak_bytes` | methods, field | Tier not decided | Batch-scoped cache control and observation (ADR-0022); the cache has a separate allowance. |
+| `RefusalReason`, `ProcessingError::refusal_reason` | enum, method | Stable (owner decision 2026-12-08) | Non-exhaustive closed vocabulary by refusal class (thirteen variants); `None` outside it |
+| `ProcessingReport::discarded`, `Discarded`, `DiscardedSet` | field, enum, set | Stable (owner decision 2026-12-08, ADR-0042 D2) | Non-exhaustive classes of information left out of a correct picture; CLI `discarded=` |
+| `Engine` (`new`, `threads`, `transcode_batch`, `run`), `BatchItem` | structs, methods | Stable (`Engine`, `Engine::run` target Stable for 1.0); `transcode_batch`/`BatchItem` 0.x | ADR-0022 and ADR-0045; `Engine` implements `Clone`; `BatchItem` uses `new` and getters |
+| `Engine::with_icc_cache_bytes`, `Engine::icc_cache_bytes`, `ProcessingReport::batch_icc_cache_peak_bytes` | methods, field | Experimental | Batch-scoped cache control and observation (ADR-0022); the cache has a separate allowance. |
 | `transcode_with`, `Engine::transcode_batch_with` | fn | Experimental | ADR-0024 backend extension point (`transcode_resized_with` removed 2026-11-16) |
 | `EncoderBackend`, `RowEncoder: Send`, `EncodeRequest` (`output`, `width`, `height`, `has_alpha`, `depth`, `threads`, `max_output_bytes`; `new`, `format()`), `EncodedImage`, `EncodeError`, `EncodeErrorKind` | traits, structs, enum | Experimental | `RowEncoder: Send` and `EncodeRequest::new` since 2026-11-16; output-limit request and error since 2026-11-30 (#201). Every new row axis is an opt-in with a conservative default (ADR-0024). |
 
@@ -102,12 +103,11 @@ foreign path).
 
 ### Rust API (`ferrisma::cli`)
 
-`cli::run(args, backend)` is public so adapter crates can ship the same
-command, and since 2026-11-16 `cli::main(args, backend) -> ExitCode` runs it
-and prints the error and chooses the exit status as the binary does (the
-binary and the internal `ferrisma-avif-adapter` package call it). Tier for both:
-experimental and `#[doc(hidden)]` candidates (problem 12); the binary's
-command line, not these functions, is the stable CLI contract.
+`cli::run(args, backend)` and `cli::main(args, backend) -> ExitCode` remain
+public so the binary and the internal `ferrisma-avif-adapter` package share
+the same command, and are marked `#[doc(hidden)]` (owner decision 2026-12-08,
+problem 12). Tier for both: **Experimental (internal)**; the binary's command
+line, not these functions, is the stable CLI contract.
 
 ### Cargo features
 
@@ -116,33 +116,33 @@ command line, not these functions, is the stable CLI contract.
 | `jpeg-read`, `webp-read`, `webp-write`, `icc` | Stable | Stable 1.99 (1.98 before 2026-11-15) |
 | `jpeg-xl-read` | Stable as "JPEG XL input"; since 2026-11-15 the workspace libjxl-rs reader, the only one (ADR-0032) | Stable 1.99 (1.98 before 2026-11-15) |
 | `jpeg-xl-write` (in `cli` since 2026-11-12, ADR-0039) | Experimental | Stable 1.99 (1.98 before 2026-11-15) |
-| `avif-read`, `avif-write` | Experimental; tier not decided (`avif-write` was the stable rav1e capability until 2026-11-15; the "until they build on stable" condition is met since 2026-11-15, so only the owner's choice remains) | Stable 1.99 (pinned nightly before 2026-11-15), native targets only |
-| `cli` | The command line has the tiers below. The bundled capability guarantee for the Cargo feature is open. | Stable 1.99, supported AVIF targets |
+| `avif-read`, `avif-write` | Stable on supported native targets (owner decision 2026-12-08) | Stable 1.99 (pinned nightly before 2026-11-15), native macOS ARM64 and GNU Linux x86-64 |
+| `cli` | Stable as the command-line capability on supported native targets (owner decision 2026-12-08); its compiled JPEG XL writer stays Experimental | Stable 1.99, supported AVIF targets |
 
 ### Command line (`ferrisma` binary, `cli` feature)
 
 | Element | Tier (binds from 1.0.0) |
 | --- | --- |
-| Positional `INPUT OUTPUT WIDTH HEIGHT`; input format from the extension (`jpg`, `jpeg`, `webp`, `jxl`, `avif`); output from `.avif` or `.webp` | Stable |
+| Positional `INPUT OUTPUT WIDTH HEIGHT`; input format from the extension (`jpg`, `jpeg`, `webp`, `jxl`, `avif`); output from `.avif` or `.webp` | Stable in 0.x; migrating to recipe CLI (ADR-0045) for 1.0 |
 | `--assume-srgb`, `--use-rendered-icc` | Stable |
-| `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` | Stable (`--quality=`, `--speed=`, `--chroma=` removed on 2026-11-15) |
+| `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` | Stable in 0.x; moving into `--config` (`[encoder.webp]`, Experimental) under ADR-0045 |
 | `--crop=x,y,w,h` | Stable |
 | `--max-input-mb=`, `--max-input-mpx=`, `--budget-mb=`, `--max-output-mb=` | Stable (`--budget-mb` default 2048 since 2026-11-16, 1024 before) |
 | `--transform-threads=`, `--encoder-threads=` | Stable |
-| `--area` | Stable, see problem 15 |
+| `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill` (`--area` kept as compatibility alias for `--filter=area`) | Stable (owner decision 2026-12-08, problem 15) |
 | `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=8\|10\|12` (12 and "omitted follows the input" since 2026-11-15), `--avif-chroma=444\|420` | Experimental, as `AvifOptions` |
 | `--reference`, `--kernel-level=scalar\|neon\|avx2\|avx512` | Experimental (verification and diagnostics) |
 | `.jxl` output, `--jxl-distance=`, `--jxl-lossless` (ADR-0039) | Experimental |
-| `--avif-decoder=dav1d\|libaom` | Tier not decided with `AvifDecoder` |
-| `--jxl-depth=8..16` (since 2026-11-15; omitted follows the input) | Tier not decided |
+| `--avif-decoder=dav1d\|libaom` | Experimental (with `AvifDecoder`) |
+| `--jxl-depth=8..16` (since 2026-11-15; omitted follows the input) | Experimental |
 | Exit status 0 success, 2 usage error (missing positionals, unknown, repeated or contradictory flag, unsupported extension, a value that does not parse, `InvalidOptions`), 1 processing error (since 2026-11-16; before: 2 only for fewer than four positionals, 1 for everything else) | Stable |
-| Standard error: one line `error: <message>` (message text not stable); for an error the engine returned, a second line `failure: kind=<kind> reason=<reason or none>` with lower-case hyphenated names owned by the CLI (since 2026-11-16; before, Rust's `Error: ` and the derived `Debug`) | Tier not decided |
-| `--help`, `-h`: usage on stdout, exit 0 (since 2026-11-16) | Tier not decided |
-| `--version`, `-V`: four lines on stdout (version, target, features, build), exit 0, precedence over every other argument | Tier not decided |
+| Standard error: one line `error: <message>` (message text not stable); for an error the engine returned, a second line `failure: kind=<kind> reason=<reason or none>` with lower-case hyphenated names owned by the CLI (since 2026-11-16) | Stable (`failure:` format and enum names; owner decision 2026-12-08) |
+| `--help`, `-h`: usage on stdout, exit 0 (since 2026-11-16) | Stable (owner decision 2026-12-08) |
+| `--version`, `-V`: four lines on stdout (version, target, features, build), exit 0, precedence over every other argument | Stable (owner decision 2026-12-08) |
 | Each flag at most once; mutually exclusive pairs refused with both names (owner decision 2026-11-15) | Stable |
-| Publish the encoded destination by atomic rename after staging and synchronizing it (since 2026-11-30, #255) | Tier not decided |
-| `report:` key=value line on stdout | Stable keys; new keys are additive; integer values except `precision`, `kernel_level`, `encoder`, `decoder` (appended 2026-11-14, #217), `color_signal` and `discarded`; the names taken from enums are the CLI's own lower-case hyphenated values since 2026-11-16 (tier of the values not decided); `encoder=`/`decoder=` name the ported originals (`libjpeg-turbo`, `libwebp`, `libjxl`, `libavif/aom`) since 2026-11-16; the AVIF reader's `decoder=` is `libavif/dav1d` by default since 2026-11-22 (`libavif/aom` with `--avif-decoder=libaom`) |
-| `decoder_work:` line on stdout (rectangles `WxH+X+Y`, counts with `>=` for a lower bound) | Tier not decided |
+| Publish the encoded destination by atomic rename after staging and synchronizing it (since 2026-11-30, #255) | Stable (owner decision 2026-12-08) |
+| `report:` key=value line on stdout | Stable keys and CLI-owned enum value names (`precision`, `color_signal`, `discarded`; owner decision 2026-12-08); new keys are additive before `discarded=`; `encoder=`/`decoder=` and `kernel_level=` remain Experimental values |
+| `decoder_work:` line on stdout (rectangles `WxH+X+Y`, counts with `>=` for a lower bound) | Experimental |
 | Human-readable `Encoded …`, `Timings: …` lines and the stderr memory note | Not stable |
 
 ## Decision
@@ -293,24 +293,28 @@ including the streaming compatibility check in item 16.
     2026-11-15:_ the depth is `AvifOptions::depth` only; `LibavifBackend`
     reads it from the request.
 12. **The shared command is available to library callers.** `cli::run` and
-    `cli::main` are public and experimental. The owner still needs to decide
-    whether to keep them documented, hide them, or relocate the shared code.
+    `cli::main` are public and experimental. _Done on 2026-12-08 (owner
+    decision, #271):_ `ferrisma::cli`, `cli::run`, and `cli::main` are marked
+    `#[doc(hidden)]`; they stay callable by the binary and internal adapter
+    crates without being part of the documented library API.
 13. **CLI help.** _Since 2026-11-16 (amendment of that date):_ `--help`
     and `-h` print the usage on standard output and exit 0, and an unknown
     flag exits 2. Before, there was no `--help`; usage was printed only for
     too few arguments, and an unknown flag exited 1. `--version` (and `-V`) exists
-    since 2026-11-13 (#237, [compatibility guide](../compatibility.md)) but
-    is not yet assigned to a tier. Recommendation: add `--help` and assign
-    both flags a tier before 1.0.
+    since 2026-11-13 (#237, [compatibility guide](../compatibility.md)).
+    _Done on 2026-12-08 (owner decision, #271):_ `--help`/`-h` and
+    `--version`/`-V` are assigned to the Stable tier.
 14. **CLI units differ.** `--max-input-mb`, `--budget-mb`, and
     `--max-output-mb` use MiB, while `--max-input-mpx` uses 10^6 pixels.
     Recommendation: document the units (now in the compatibility guide) or
     rename with explicit units.
-15. **CLI filter and fit flags (not implemented: `--area` remains; `--kernel-level=avx512` exists).** `--area` is a lone switch, the CLI cannot
-    express `ResizeFit`, and `--kernel-level` lacks `avx512` (added 2026-11-13
-    as the AVX-512 opt-in, ADR-0020 decision D6).
-    Recommendation: `--filter=area|lanczos3` and `--fit=inside|cover|fill`
-    before 1.0, keeping `--area` as a deprecated alias.
+15. **CLI filter and fit flags.** `--area` was a lone switch, the CLI could
+    not express `ResizeFit`, and `--kernel-level` lacked `avx512` (added
+    2026-11-13 as the AVX-512 opt-in, ADR-0020 decision D6).
+    _Done on 2026-12-08 (owner decision, #271):_ `--filter=area|lanczos3` and
+    `--fit=inside|cover|fill` are implemented in the Stable tier, keeping
+    `--area` as a compatibility alias for `--filter=area` (mutually exclusive
+    with `--filter=`).
 16. **Compatibility with later streaming** (owner constraint of
     2026-11-15). Row-wise or streaming reading and writing at both ends
     (#197, #198) and ROI decode (#60) stay after 1.0; the scope is not
@@ -393,24 +397,22 @@ that a stable item cannot express its use case.
 
 ## Open questions
 
-The owner can record one decision per row in
-[#271](https://github.com/sebastian-software/ferrisma/issues/271). The rows
-cover the current `pipeline` and `cli` surfaces, including changes made
-after the 0.1.0 preview, and the 1.0 handoff to [ADR-0045](0045-recipe-api.md).
-Undecided items remain experimental.
+All six 1.0 surface review rows tracked in
+[#271](https://github.com/sebastian-software/ferrisma/issues/271) were decided
+by the owner on 2026-12-08:
 
-| Decision for 1.0 | Current surface and evidence to review |
+| Decision for 1.0 | Owner decision (2026-12-08) |
 | --- | --- |
-| Rust entry points and migration | Confirm which of `transcode`, `inspect`, `Engine::transcode_batch`, `BatchItem`, and their option types remain public alongside the recipe. Decide the migration and deprecation treatment for each signature the recipe replaces. Keep future reader, writer, and multi-target execution possible. |
-| Backend and diagnostic API | Choose the scope of `transcode_with`, `Engine::transcode_batch_with`, `EncoderBackend`, `RowEncoder`, and `LibavifBackend`, and the visibility of `cli::run` and `cli::main`. Decide whether the AVIF reference decoder selector, kernel override, or batch ICC cache controls and report field gain a stable contract. |
-| Cargo features and codec controls | Decide tiers for `avif-read`, `avif-write`, and the `cli` feature's bundled capabilities. `jpeg-xl-write` remains experimental under the current policy. Decide which WebP method constants, JPEG XL distance/depth controls, `BitDepth`, and format-specific options stay supported as the recipe moves native encoder settings into configuration. |
-| Error categories, resource limits, and reports | Confirm `ProcessingErrorKind`, which structured details and refusal reasons callers may rely on, and whether `DecoderWork`, `WorkCount`, input/output depths, discarded information, and backend strings gain a stable meaning. [#201](https://github.com/sebastian-software/ferrisma/issues/201) implemented cooperative cancellation and deadlines and moved output cap checks earlier: WebP and JPEG XL check while draining output, and AVIF checks its codec buffer before copying. Cancellation controls are experimental. Decide which observation points and output-limit behavior the stable API guarantees. |
-| CLI invocation and machine-readable output | Review positional arguments and existing flag spellings against the recipe CLI. Decide the treatment of `--area`, the proposed filter and fit flags, `--avif-decoder`, and JPEG XL depth. Decide which consumers may rely on exit codes, the `failure:`, `report:` and `decoder_work:` formats and values, and the behavior and output of `--help` and `--version`. MiB and megapixel units are already documented. |
-| CLI destination and geometry behavior | [#255](https://github.com/sebastian-software/ferrisma/issues/255) implemented staged CLI replacement and preserves the existing destination on write, sync, or rename failure. Its stability tier is open. [#256](https://github.com/sebastian-software/ferrisma/issues/256) implemented experimental `CoverAnchor` with a centered default. Review its migration alongside the recipe focus rules. |
+| Rust entry points and migration | `Recipe` + `Engine::run(Source, &Recipe)` ([ADR-0045](0045-recipe-api.md)) is the primary 1.0 processing API. `inspect` stays **Stable**. `transcode`, `Engine::transcode_batch`, and `BatchItem` stay public during 0.x and are thin wrappers or deprecation candidates before 1.0 once `Recipe` reaches parity. |
+| Backend and diagnostic API | `transcode_with`, `Engine::transcode_batch_with`, `EncoderBackend`, `RowEncoder`, `LibavifBackend`, `AvifDecoder`, `KernelLevel`/`KernelLevelReason`/`kernel_level_ceiling`, and batch ICC cache controls stay **Experimental**. `ferrisma::cli`, `cli::run`, and `cli::main` are marked `#[doc(hidden)]`. |
+| Cargo features and codec controls | `avif-read`, `avif-write`, and `cli` are promoted to **Stable** on supported native targets (Rust 1.99). `jpeg-xl-write` stays **Experimental**. Native encoder structs (`AvifOptions`, `WebpOptions`, `JpegXlOptions`), `BitDepth`, and codec constants stay **Experimental** overrides in recipe configuration (`[encoder.*]`). |
+| Error categories, resource limits, and reports | `ProcessingErrorKind`, `RefusalReason`, `Discarded`/`DiscardedSet`, and `ColorSignal` are promoted to **Stable** (`#[non_exhaustive]`). `DecoderWork`, `WorkCount`, `StageTimings`, `CancellationToken`/deadlines, `input_depth`/`output_depth`, backend strings, and exact output-cap check timing stay **Experimental** so streaming (#197, #198) and ROI decode (#60) remain additive. |
+| CLI invocation and machine-readable output | Exit codes (`0`/`1`/`2`), `--help`/`-h`, `--version`/`-V`, `failure: kind=… reason=…`, and `report:` keys plus CLI-owned enum value names (`precision`, `color_signal`, `discarded`) are promoted to **Stable**. `--filter=area\|lanczos3` and `--fit=inside\|cover\|fill` replace `--area` (kept as a compatibility alias until the recipe CLI takes over). `decoder_work:` stays **Experimental**. |
+| CLI destination and geometry behavior | Atomic staged destination replacement (#255) is promoted to **Stable**. `CoverAnchor` (#256) stays **Experimental** and is subsumed by `Focus` in [ADR-0045](0045-recipe-api.md). |
 
-Record the final tiers and compatibility guarantees here, carry approved changes
-into the compatibility guide, and verify them from an external Rust consumer and
-the CLI before declaring the 1.0 surface complete.
+Remaining pre-1.0 verification: exercise the full `Recipe` + `Engine::run`
+contract and the recipe CLI (`--config`) from an external Rust consumer before
+cutting 1.0.0.
 
 ## Amendment log
 
@@ -959,3 +961,29 @@ the CLI before declaring the 1.0 surface complete.
 - 2026-12-04 — Owner decision: release 0.2.0 as a preview of the current
   Rust and CLI API. ADR-0045 remains the 1.0 API target. The migration and
   final stability tiers remain in #271.
+- 2026-12-08 — **Owner decisions closing the six #271 review rows:**
+  1. `ferrisma::recipe` + `Engine::run(Source, &Recipe)` (ADR-0045) becomes the
+     primary 1.0 processing API; `inspect` stays Stable; `transcode`,
+     `Engine::transcode_batch`, and `BatchItem` stay public during 0.x while
+     migrating callers to `Recipe`.
+  2. Backend extension points (`transcode_with`, `transcode_batch_with`,
+     `EncoderBackend`, `RowEncoder`, `LibavifBackend`), `AvifDecoder`, kernel
+     diagnostics, and batch ICC cache controls stay Experimental.
+     `ferrisma::cli`, `cli::run`, and `cli::main` are marked `#[doc(hidden)]`.
+  3. `avif-read`, `avif-write`, and `cli` are promoted to Stable on supported
+     native targets (Rust 1.99); `jpeg-xl-write` stays Experimental; native
+     encoder option structs (`AvifOptions`, `WebpOptions`, `JpegXlOptions`),
+     `BitDepth`, and codec constants move to Experimental native overrides
+     under ADR-0045.
+  4. `ProcessingErrorKind`, `RefusalReason`, `Discarded`/`DiscardedSet`, and
+     `ColorSignal` are promoted to Stable (`#[non_exhaustive]`); `DecoderWork`,
+     `WorkCount`, `StageTimings`, `CancellationToken`/deadlines, `input_depth`/
+     `output_depth`, backend strings, and exact output-cap check timing stay
+     Experimental.
+  5. CLI exit codes (`0`/`1`/`2`), `--help`/`-h`, `--version`/`-V`,
+     `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names,
+     `--filter=area|lanczos3`, `--fit=inside|cover|fill` (`--area` kept as
+     compatibility alias), and atomic destination replacement (#255) are
+     promoted to Stable; `decoder_work:` stays Experimental.
+  6. `CoverAnchor` (#256) stays Experimental and is subsumed by `Focus` in
+     ADR-0045.
