@@ -73,6 +73,31 @@ unsafe extern "C" fn release(opaque: *mut c_void, p: *mut c_void) {
     }
 }
 
+struct Buffer {
+    ptr: *mut [u8],
+}
+impl Buffer {
+    fn new(mut bytes: Vec<u8>) -> Self {
+        bytes.push(0);
+        Self {
+            ptr: Box::into_raw(bytes.into_boxed_slice()),
+        }
+    }
+    fn as_mut_ptr(&self) -> *mut u8 {
+        self.ptr.cast()
+    }
+    fn len(&self) -> usize {
+        self.ptr.len()
+    }
+}
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` came from `Box::into_raw` and all raw input
+        // pointers into this buffer end before `buffers` is dropped.
+        unsafe { drop(Box::from_raw(self.ptr)) };
+    }
+}
+
 pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> String {
     let mut a = Allocator {
         calls: 0,
@@ -83,16 +108,17 @@ pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> String {
         mutation: std::ptr::null_mut(),
         mutation_value: 0,
     };
+    let alloc_ptr = std::ptr::addr_of_mut!(a);
     let mm = MemoryManager {
-        opaque: (&mut a as *mut Allocator).cast(),
+        opaque: alloc_ptr.cast(),
         alloc: Some(allocate),
         free: Some(release),
     };
+    let mut buffers: Vec<Buffer> = Vec::new();
     // SAFETY: Stable manager/driver outlive decoder; all operations below use
     // retained disjoint input buffers and source-defined histories.
     let mut dec = unsafe { DecoderInput::new(&mm) };
     dec.box_contents_unbounded = true;
-    let mut buffers: Vec<Vec<u8>> = Vec::new();
     let mut span = CodestreamSpan {
         data: std::ptr::null(),
         size: 0,
@@ -104,14 +130,13 @@ pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> String {
         match op {
             "set" => {
                 let null = number::<u8>(args) != 0;
-                let mut b = unhex(args.next().unwrap());
+                let b = unhex(args.next().unwrap());
                 let n = b.len();
-                b.resize(n + 1, 0);
-                buffers.push(b);
+                buffers.push(Buffer::new(b));
                 let p = if null {
                     std::ptr::null()
                 } else {
-                    buffers.last().unwrap().as_ptr()
+                    buffers.last().unwrap().as_mut_ptr().cast_const()
                 };
                 status = unsafe { dec.set_input(p, n) }.0 as i32;
             }
@@ -119,8 +144,12 @@ pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> String {
                 let index: usize = number(args);
                 let offset: usize = number(args);
                 let value: u8 = number(args);
-                a.mutation = unsafe { buffers[index].as_mut_ptr().add(offset) };
-                a.mutation_value = value;
+                // SAFETY: No allocator callback is active; `alloc_ptr` is the
+                // single root pointer shared with `mm.opaque`.
+                unsafe {
+                    (*alloc_ptr).mutation = buffers[index].as_mut_ptr().add(offset);
+                    (*alloc_ptr).mutation_value = value;
+                }
                 status = 0;
             }
             "release" => status = dec.release_input() as i32,
@@ -211,7 +240,7 @@ pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> String {
         let mut offset = 0;
         if !unsafe { dec.input.next_in.assume_init() }.is_null() {
             for (i, b) in buffers.iter().enumerate() {
-                let lo = b.as_ptr() as usize;
+                let lo = b.as_mut_ptr() as usize;
                 let p = unsafe { dec.input.next_in.assume_init() } as usize;
                 if p >= lo && p < lo + b.len() {
                     owner = i as i64;

@@ -52,10 +52,10 @@ fn automatic_state<'a>() -> Option<DecoderInstance<'a>> {
         allocation,
         default_memory::allocator(),
         default_memory::allocator(),
-        allocate as usize,
-        free as usize,
-        0,
-        0,
+        Some(allocate),
+        Some(free),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
     )?;
     Some(DecoderInstance { state })
 }

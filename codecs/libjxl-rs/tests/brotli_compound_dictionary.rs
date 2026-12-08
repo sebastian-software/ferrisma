@@ -41,10 +41,10 @@ fn original_state<'a>() -> state::StateOwner<'a> {
             .unwrap(),
         allocator,
         allocator,
-        allocate as *const () as usize,
-        free as *const () as usize,
-        0,
-        0,
+        Some(allocate),
+        Some(free),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
     )
     .unwrap()
 }
@@ -214,7 +214,7 @@ fn failed_addon_allocation_retains_shared_prefix_but_next_addon_starts_with_new_
         calls: 0,
         blocks: Vec::new(),
     };
-    let opaque = (&mut trace as *mut AllocationTrace).cast::<std::ffi::c_void>();
+    let opaque = std::ptr::addr_of_mut!(trace).cast::<std::ffi::c_void>();
     // SAFETY: Complete actual producing pair/context retained until final free.
     let allocator = unsafe {
         memory::Allocator::from_callbacks(Some(failing_allocate), Some(traced_free), opaque)
@@ -227,10 +227,10 @@ fn failed_addon_allocation_retains_shared_prefix_but_next_addon_starts_with_new_
         allocation,
         allocator,
         allocator,
-        failing_allocate as *const () as usize,
-        traced_free as *const () as usize,
-        opaque as usize,
-        opaque as usize,
+        Some(failing_allocate),
+        Some(traced_free),
+        opaque,
+        opaque,
     )
     .unwrap();
     let mut bindings = CompoundDictionaryBindings::default();

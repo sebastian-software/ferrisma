@@ -137,15 +137,15 @@ unsafe extern "C" fn free(opaque: *mut c_void, p: *mut c_void) {
         )
     };
 }
-fn allocator(c: &mut Context) -> Allocator {
+fn allocator(c: *mut Context) -> Allocator {
     // SAFETY: context remains stable until every actual owner is dropped.
-    unsafe { Allocator::from_callbacks(Some(allocate), Some(free), std::ptr::from_mut(c).cast()) }
-        .unwrap()
+    unsafe { Allocator::from_callbacks(Some(allocate), Some(free), c.cast()) }.unwrap()
 }
 struct Owner<'a> {
     state: Allocation,
     map: Option<Allocation>,
-    context: &'a mut Context,
+    context: *mut Context,
+    _marker: std::marker::PhantomData<&'a mut Context>,
     input: Vec<u8>,
     chunk_start: usize,
     chunk_end: usize,
@@ -158,17 +158,16 @@ impl Drop for Owner<'_> {
 }
 impl<'a> Owner<'a> {
     fn new(c: &'a mut Context, input: Vec<u8>) -> Self {
-        let mut state = allocator(c)
+        let c_ptr = std::ptr::from_mut(c);
+        let state = allocator(c_ptr)
             .allocate(size_of::<DecoderStateStorage>())
             .unwrap();
-        let p = state
-            .storage_mut()
-            .as_mut_ptr()
-            .cast::<DecoderStateStorage>();
-        c.state = p;
+        let p = state.as_ptr().cast_mut().cast::<DecoderStateStorage>();
         // SAFETY: native state storage has only MaybeUninit fields. The reader
         // Init fields and native old-map NULL are source initialization only.
+        // No allocator callback is active while writing the single root context pointer.
         unsafe {
+            (*c_ptr).state = p;
             let s = &mut *p;
             let br = &mut *s.br.as_mut_ptr();
             br.val.write(0);
@@ -177,11 +176,14 @@ impl<'a> Owner<'a> {
             s.dist_context_map.write(0);
         }
         let size = input.len();
-        c.input_base = input.as_ptr() as usize;
+        unsafe {
+            (*c_ptr).input_base = input.as_ptr() as usize;
+        }
         let mut out = Self {
             state,
             map: None,
-            context: c,
+            context: c_ptr,
+            _marker: std::marker::PhantomData,
             input,
             chunk_start: 0,
             chunk_end: size,
@@ -189,6 +191,14 @@ impl<'a> Owner<'a> {
         };
         out.set_chunk(0, size);
         out
+    }
+    fn context(&self) -> &Context {
+        // SAFETY: No allocator callback is active during direct harness queries.
+        unsafe { &*self.context }
+    }
+    fn context_mut(&mut self) -> &mut Context {
+        // SAFETY: No allocator callback is active during direct harness queries.
+        unsafe { &mut *self.context }
     }
     fn state(&mut self) -> &mut DecoderStateStorage {
         // SAFETY: exact native aligned actual callback allocation, exclusively
@@ -249,9 +259,9 @@ impl ContextMapOwner for Owner<'_> {
             Option<&mut [MaybeUninit<u8>]>,
         ) -> R,
     ) -> R {
-        assert!(!self.context.active_region);
-        assert_eq!(self.context.input_base, self.input.as_ptr() as usize);
-        self.context.active_region = true;
+        assert!(!self.context().active_region);
+        assert_eq!(self.context().input_base, self.input.as_ptr() as usize);
+        self.context_mut().active_region = true;
         let mut br = BitReader::new();
         br.set_input(&self.input[self.chunk_start..self.chunk_end]);
         // Reconstruct the ephemeral source view using only position metadata;
@@ -268,6 +278,7 @@ impl ContextMapOwner for Owner<'_> {
             br.val = (*(*raw).br.as_ptr()).val.assume_init_read();
             br.bit_pos = (*(*raw).br.as_ptr()).bit_pos.assume_init_read();
         }
+        let which = self.context().which;
         let result = {
             // SAFETY: all projections are distinct actual fields; no complete
             // state value is read. Eighteen header loans remain separately split.
@@ -276,12 +287,12 @@ impl ContextMapOwner for Owner<'_> {
                     header: split_context_map(
                         &mut *(*raw).arena.as_mut_ptr().cast::<HeaderArenaStorage>(),
                     ),
-                    num_htrees: if self.context.which {
+                    num_htrees: if which {
                         &mut (*raw).num_dist_htrees
                     } else {
                         &mut (*raw).num_literal_htrees
                     },
-                    map_slot: if self.context.which {
+                    map_slot: if which {
                         &mut (*raw).dist_context_map
                     } else {
                         &mut (*raw).context_map
@@ -310,18 +321,18 @@ impl ContextMapOwner for Owner<'_> {
             b.guard_in.write(base + br.guard_position());
             b.last_in.write(base + br.position() + br.available_in());
         }
-        self.context.active_region = false;
+        self.context_mut().active_region = false;
         result
     }
     fn allocate_map(&mut self, size: usize) -> bool {
-        assert!(!self.context.active_region);
+        assert!(!self.context().active_region);
         assert!(self.map.is_none());
-        self.context.recording = true;
+        self.context_mut().recording = true;
         let result = allocator(self.context).allocate(size);
-        self.context.recording = false;
+        self.context_mut().recording = false;
         let token = result.as_ref().map_or(0, |m| m.as_ptr() as usize);
         self.map = result;
-        if self.context.which {
+        if self.context().which {
             self.state().dist_context_map.write(token);
         } else {
             self.state().context_map.write(token);
@@ -341,7 +352,7 @@ fn unknown_default_state_reads_no_other_owner_fields() {
     let mut o = Owner::new(&mut c, vec![]);
     o.header().substate_context_map.write(u32::MAX);
     assert_eq!(call(&mut o, 8), BROTLI_DECODER_ERROR_UNREACHABLE);
-    assert!(o.context.callbacks.is_empty());
+    assert!(o.context().callbacks.is_empty());
 }
 #[test]
 fn none_empty_input_keeps_unknown_count_and_output() {
@@ -354,7 +365,7 @@ fn none_empty_input_keeps_unknown_count_and_output() {
         .substate_decode_uint8
         .write(BROTLI_STATE_DECODE_UINT8_NONE);
     assert_eq!(call(&mut o, 8), BROTLI_DECODER_NEEDS_MORE_INPUT);
-    assert!(o.map.is_none() && o.context.callbacks.is_empty());
+    assert!(o.map.is_none() && o.context().callbacks.is_empty());
 }
 #[test]
 fn failed_allocation_observes_flushed_actual_fields_and_old_slot() {
@@ -365,7 +376,7 @@ fn failed_allocation_observes_flushed_actual_fields_and_old_slot() {
     let mut o = Owner::new(&mut c, vec![0]);
     o.checkpoint();
     assert_eq!(call(&mut o, 4), BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MAP);
-    assert_eq!(o.context.callbacks.len(), 1);
+    assert_eq!(o.context().callbacks.len(), 1);
     let expected = [
         4u64,
         1,
@@ -377,7 +388,7 @@ fn failed_allocation_observes_flushed_actual_fields_and_old_slot() {
         7,
     ];
     assert_eq!(
-        o.context.callbacks[0],
+        o.context().callbacks[0],
         expected
             .into_iter()
             .flat_map(u64::to_le_bytes)
@@ -400,7 +411,7 @@ fn trivial_map_initializes_raw_actual_output_without_table_or_mtf_reads() {
             [0, 0, 0, 0]
         );
     }
-    assert_eq!(o.context.callbacks.len(), 1);
+    assert_eq!(o.context().callbacks.len(), 1);
 }
 #[test]
 fn symbol_shortage_reads_only_reached_bits_field_and_retains_absent_map() {
@@ -810,8 +821,8 @@ mod parity {
                     result as i64 as u64,
                     b.val.assume_init_read(),
                     b.bit_pos.assume_init_read(),
-                    (b.next_in.assume_init_read() - o.context.input_base) as u64,
-                    (b.guard_in.assume_init_read() - o.context.input_base) as u64,
+                    (b.next_in.assume_init_read() - o.context().input_base) as u64,
+                    (b.guard_in.assume_init_read() - o.context().input_base) as u64,
                     (b.last_in.assume_init_read() - b.next_in.assume_init_read()) as u64,
                 ] {
                     record.extend_from_slice(&value.to_le_bytes());
@@ -829,12 +840,12 @@ mod parity {
                 };
                 let token = slot.assume_init_read();
                 assert_eq!(token, o.map.as_ref().map_or(0, |m| m.as_ptr() as usize));
-                let trace = o.context.callbacks.first().map_or(&[][..], Vec::as_slice);
+                let trace = o.context().callbacks.first().map_or(&[][..], Vec::as_slice);
                 for value in [
                     u64::from(token != 0),
                     o.map.as_ref().map_or(0, Allocation::len) as u64,
                     known as u64,
-                    o.context.callbacks.len() as u64,
+                    o.context().callbacks.len() as u64,
                     trace.len() as u64,
                 ] {
                     record.extend_from_slice(&value.to_le_bytes());

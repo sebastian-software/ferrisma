@@ -678,54 +678,76 @@ reached 387,144 bytes, the largest seed. Source: engine at `8e88105c` plus
 this target. The corpus stayed on the local host. This is a ten-minute local
 run, not a campaign, and source coverage was not measured.
 
-### Miri, 2026-12-03
+### Miri, 2026-12-03 (updated 2026-12-08)
 
 The port's `unsafe` is concentrated in the decoder C ABI, the memory-manager
 owners, the thread runners, the brotli state machine and skcms. Miri (pinned
 nightly, Stacked Borrows, isolation on, `JXL_DECODER_TARGET=scalar`) runs the
-following subset cleanly in about four minutes on macOS ARM64, 48 tests; the
-nightly tier of `JXL: Checks` runs it on Linux x86-64 (job `miri`):
+following subset cleanly on macOS ARM64, 110 tests (expanded from 48 tests on
+2026-12-08); the nightly tier of `JXL: Checks` runs it on Linux x86-64 (job
+`miri`):
 
 ```sh
 JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl --lib
 JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
-  --test brotli_bit_reader --test brotli_memory --test decoder_state --test decoder_api \
+  --test brotli_bit_reader --test brotli_memory --test brotli_instance \
+  --test brotli_compound_dictionary --test brotli_context_map --test brotli_tree_group \
+  --test brotli_ringbuffer --test brotli_stream_blocks --test brotli_stream_api \
+  --test decoder_input --test decoder_state --test decoder_api \
   --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
   --test external_image --test cms
+JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
+  --test brotli_stream original_metadata_callback_replacement_and_reload
 JXL_DECODER_TARGET=scalar cargo miri test --locked -p ferrisma-libjxl \
   --test brotli_registered registered_one_shot_small_reference_cases_match_original
 ```
 
-The unit tests of the thread runner first failed under Stacked Borrows: the
-tests took `storage.as_mut_ptr()`, a fresh `&mut` reborrow of the runner's
-whole storage, to destroy it while its workers still held `&self` inside
-`Condvar::wait`. The library's own destroy path goes through the raw pointer
-it was given and does not do this; the tests now keep one raw pointer for the
-runner's life.
+Findings resolved under Miri:
 
-The Brotli one-shot test replays small retained reference cases through the
-safe slice API. The context-map and tree-group splitters now borrow disjoint
-fields directly from the shared header arena, fixing their Stacked Borrows
-failures without changing the layout or the decoded bytes.
+- **Thread runner tests (2026-12-03):** the unit tests first failed under
+  Stacked Borrows because they took `storage.as_mut_ptr()`, a fresh `&mut`
+  reborrow of the runner's whole storage, to destroy it while its workers still
+  held `&self` inside `Condvar::wait`. The library's own destroy path goes
+  through the raw pointer it was given and does not do this; the tests now keep
+  one raw pointer for the runner's life.
+- **Brotli header splitters (2026-12-04, #331):** `split_context_map` and
+  `split_tree_group` now borrow disjoint fields directly from the shared header
+  arena, fixing their Stacked Borrows failures without changing the layout or
+  the decoded bytes.
+- **Integer-to-function-pointer and opaque provenance (2026-12-08):**
+  `DecoderStateStorage` and `SharedDictionaryStorage` (`src/brotli/layout.rs`)
+  now store `metadata_start_func`, `metadata_chunk_func`,
+  `metadata_callback_opaque`, `alloc_func`, `free_func`, and
+  `memory_manager_opaque` as typed `Option<unsafe extern "C" fn(...)>` function
+  pointers and `*mut c_void` instead of `usize`, removing all `transmute` casts
+  in `src/brotli/stream.rs`, `src/brotli/stream_blocks.rs`, and the Brotli
+  probes while keeping the exact C layout, null representation, and decoded
+  bytes.
+- **Ring-buffer wrap copy aliasing (2026-12-08):** `StateOwner::wrap_ringbuffer`
+  in `src/brotli/ringbuffer.rs` now derives both source and destination pointers
+  from a single `storage.as_mut_ptr()` instead of calling `storage.as_ptr()`
+  before `storage.as_mut_ptr()`, resolving a Stacked Borrows invalidation caught
+  by `brotli_ringbuffer`.
+- **Test support and probe aliasing (2026-12-08):** `tests/support/decoder_input.rs`,
+  `tests/brotli_context_map.rs`, `tests/brotli_tree_group.rs`, and the Brotli
+  stream/instance/state/ringbuffer probes now keep a single root raw pointer for
+  allocator and callback contexts (and owned raw buffers in `decoder_input`)
+  while the decoder retains opaque or input pointers, and compare stored
+  function pointers with `std::ptr::fn_addr_eq`.
 
-Open findings outside the subset:
+All three findings reported in PR #336 are now fixed with zero Miri errors or
+provenance warnings. In addition to the 110-test nightly CI subset above, the
+full `brotli_stream` (10 tests, ~39 min on macOS ARM64) and
+`brotli_stream_api_retention` (51 whole-stream captures, ~39 min) suites and
+`brotli_state::actual_callable_defaults_retain_initialized_payloads_and_native_alignment`
+also passed cleanly locally under Miri.
 
-- **Integer to function pointer** (`src/brotli/stream.rs`, metadata start
-  callback; `src/brotli/stream_blocks.rs`, metadata chunk callback): the
-  callbacks are stored as `usize` and rebuilt with `transmute`, which gives a
-  pointer without provenance; calling it is undefined behavior under both
-  Stacked and Tree Borrows. Found by `brotli_stream_api`
-  (`original_callback_getters_observe_same_live_native_storage`),
-  `brotli_stream` and `brotli_stream_api_retention`. The JPEG XL decoder sets
-  no metadata callbacks, so only direct users of the brotli API reach it.
-- **Test support** (`tests/support/decoder_input.rs`): the allocator callback
-  forms `&mut Allocator` from its opaque pointer while the test still writes
-  the allocator directly; rejected under both models
-  (`allocation_callback_mutates_input_before_original_copy`).
-
-Not run: `thread_runners` did not finish within 600 s under Miri, and the
-suites that read files (`skcms_parser`, among others) need
-`-Zmiri-disable-isolation`; the other integration suites were not tried.
+Not run in nightly CI: `thread_runners` did not finish within 600 s under Miri,
+the full `brotli_stream` / `brotli_stream_api_retention` suites take ~39 min
+each under Miri (the nightly job runs `brotli_stream`'s metadata callback test
+and `brotli_stream_api` directly instead), and suites that read files
+(`skcms_parser`, among others) need `-Zmiri-disable-isolation`; the other
+integration suites were not tried.
 
 ### Sanitizers and what has not run
 

@@ -217,12 +217,22 @@ unsafe fn change(c: &mut Control, start: bool, chunk: bool) {
     }
     c.changed = true;
     let p = c.native;
+    let same_start = match (unsafe { (*p).metadata_start_func.assume_init() }, sf) {
+        (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let same_chunk = match (unsafe { (*p).metadata_chunk_func.assume_init() }, cf) {
+        (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
     write!(
         c.trace,
         " S{}{}{}",
-        (unsafe { (*p).metadata_start_func.assume_init() } == sf.map_or(0, |f| f as usize)) as u8,
-        (unsafe { (*p).metadata_chunk_func.assume_init() } == cf.map_or(0, |f| f as usize)) as u8,
-        (unsafe { (*p).metadata_callback_opaque.assume_init() } == c.b as usize) as u8
+        same_start as u8,
+        same_chunk as u8,
+        (unsafe { (*p).metadata_callback_opaque.assume_init() } == c.b.cast()) as u8
     )
     .unwrap();
 }
@@ -322,16 +332,17 @@ fn callbacks(words: &mut std::str::SplitWhitespace<'_>) -> String {
         b: std::ptr::null_mut(),
         trace: String::new(),
     };
+    let c_ptr = std::ptr::addr_of_mut!(c);
     let mut a = Context {
-        control: &mut c,
+        control: c_ptr,
         id: 0,
     };
     let mut b = Context {
-        control: &mut c,
+        control: c_ptr,
         id: 1,
     };
-    c.b = &mut b;
     unsafe {
+        (*c_ptr).b = std::ptr::addr_of_mut!(b);
         s.set_metadata_callbacks(
             Some(start_a),
             Some(chunk_a),
@@ -354,9 +365,10 @@ fn callbacks(words: &mut std::str::SplitWhitespace<'_>) -> String {
             s.decompress_stream_raw(&bindings, &mut ai, &mut ni, &mut ao, &mut no, &mut total)
         };
         let consumed = extent - ai;
-        let bit_pos = unsafe { (*(*c.native).br.as_ptr()).bit_pos.assume_init() };
+        let bit_pos = unsafe { (*(*(*c_ptr).native).br.as_ptr()).bit_pos.assume_init() };
+        let trace = unsafe { &mut (*c_ptr).trace };
         write!(
-            c.trace,
+            trace,
             " R{}:{}:{}:{}:{}:{}:{}",
             result,
             consumed,
@@ -370,7 +382,7 @@ fn callbacks(words: &mut std::str::SplitWhitespace<'_>) -> String {
         offset += consumed;
         if result != 2 || offset == data.len() {
             write!(
-                c.trace,
+                trace,
                 " Z{}:{}:{}:{}",
                 (result == 1) as u8,
                 offset,
@@ -378,6 +390,7 @@ fn callbacks(words: &mut std::str::SplitWhitespace<'_>) -> String {
                 total
             )
             .unwrap();
+            drop(s);
             return c.trace;
         }
         assert_eq!(ai, 0);

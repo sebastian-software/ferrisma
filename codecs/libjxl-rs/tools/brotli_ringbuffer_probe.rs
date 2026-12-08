@@ -168,16 +168,12 @@ pub fn observe(line: &str) -> String {
         state: std::ptr::null(),
         trace: String::new(),
     };
+    let ctx_ptr = std::ptr::addr_of_mut!(context);
+    let opaque = ctx_ptr.cast();
     // SAFETY: The fixture callback pair and context remain live through every
     // allocation/free. Quarantined allocations are exclusive actual backing.
-    let allocator = unsafe {
-        memory::Allocator::from_callbacks(
-            Some(allocate),
-            Some(free),
-            (&mut context as *mut Context).cast(),
-        )
-    }
-    .unwrap();
+    let allocator =
+        unsafe { memory::Allocator::from_callbacks(Some(allocate), Some(free), opaque) }.unwrap();
     let Some(allocation) = allocator.allocate(size_of::<DecoderStateStorage>()) else {
         return std::mem::take(&mut context.trace) + " X\n";
     };
@@ -185,14 +181,16 @@ pub fn observe(line: &str) -> String {
         allocation,
         allocator,
         allocator,
-        allocate as *const () as usize,
-        free as *const () as usize,
-        (&mut context as *mut Context) as usize,
-        (&mut context as *mut Context) as usize,
+        Some(allocate),
+        Some(free),
+        opaque,
+        opaque,
     ) else {
         return std::mem::take(&mut context.trace) + " X\n";
     };
-    context.state = owner.as_ptr().cast();
+    unsafe {
+        (*ctx_ptr).state = owner.as_ptr().cast();
+    }
     if old_size != 0 {
         owner
             .storage_mut()
@@ -201,8 +199,10 @@ pub fn observe(line: &str) -> String {
         // SAFETY: This fixture requests source-valid sizes>=2 on an empty
         // original state. No payload read occurs during its first allocation.
         if !unsafe { owner.ensure_ringbuffer() } {
-            context.trace.push_str(" X");
-            context.state = std::ptr::null();
+            unsafe {
+                (*ctx_ptr).trace.push_str(" X");
+                (*ctx_ptr).state = std::ptr::null();
+            }
             drop(owner);
             return std::mem::take(&mut context.trace) + "\n";
         }
@@ -296,39 +296,43 @@ pub fn observe(line: &str) -> String {
             s.flags.assume_init(),
         )
     };
-    write!(context.trace, " R{result}:{available}:{total}:{output_size}:{next}:{size}:{new_size}:{pos}:{rounds}:{partial}:{}:{error}:{used}:{buffer_length} P{}:", (flags >> 3) & 1, context.token(base)).unwrap();
-    if base != 0 {
-        write!(context.trace, "{}", end - base).unwrap();
-    } else {
-        context.trace.push('-');
-    }
-    context.trace.push_str(" N");
-    if let Some(range) = reference {
-        write!(context.trace, "{}", range.start).unwrap();
-    } else {
-        context.trace.push('-');
-    }
-    context.trace.push_str(" T");
-    if let Some((offset, data)) = taken {
-        write!(context.trace, "{offset}:").unwrap();
-        bytes(&mut context.trace, &data);
-    } else {
-        context.trace.push('-');
-    }
-    context.trace.push_str(" O");
-    // SAFETY: Fixture output was seeded; copying never uninitializes it.
-    bytes(&mut context.trace, unsafe {
-        std::slice::from_raw_parts(output.as_ptr().cast::<u8>(), output.len())
-    });
-    context.trace.push_str(" B");
-    if let Some(ring) = owner.ringbuffer.as_ref() {
-        // SAFETY: All ring bytes were seeded by this fixture's actual custom
-        // allocator and representation copies preserve that initialization.
-        bytes(&mut context.trace, unsafe {
-            ring.initialized_bytes(0..size as usize + 542)
+    {
+        let ctx = unsafe { &mut *ctx_ptr };
+        let token = ctx.token(base);
+        write!(ctx.trace, " R{result}:{available}:{total}:{output_size}:{next}:{size}:{new_size}:{pos}:{rounds}:{partial}:{}:{error}:{used}:{buffer_length} P{token}:", (flags >> 3) & 1).unwrap();
+        if base != 0 {
+            write!(ctx.trace, "{}", end - base).unwrap();
+        } else {
+            ctx.trace.push('-');
+        }
+        ctx.trace.push_str(" N");
+        if let Some(range) = reference {
+            write!(ctx.trace, "{}", range.start).unwrap();
+        } else {
+            ctx.trace.push('-');
+        }
+        ctx.trace.push_str(" T");
+        if let Some((offset, data)) = taken {
+            write!(ctx.trace, "{offset}:").unwrap();
+            bytes(&mut ctx.trace, &data);
+        } else {
+            ctx.trace.push('-');
+        }
+        ctx.trace.push_str(" O");
+        // SAFETY: Fixture output was seeded; copying never uninitializes it.
+        bytes(&mut ctx.trace, unsafe {
+            std::slice::from_raw_parts(output.as_ptr().cast::<u8>(), output.len())
         });
+        ctx.trace.push_str(" B");
+        if let Some(ring) = owner.ringbuffer.as_ref() {
+            // SAFETY: All ring bytes were seeded by this fixture's actual custom
+            // allocator and representation copies preserve that initialization.
+            bytes(&mut ctx.trace, unsafe {
+                ring.initialized_bytes(0..size as usize + 542)
+            });
+        }
+        ctx.state = std::ptr::null();
     }
-    context.state = std::ptr::null();
     drop(owner);
     context.trace.push('\n');
     std::mem::take(&mut context.trace)
@@ -351,10 +355,10 @@ mod native {
                 .unwrap(),
             allocator,
             allocator,
-            allocate as *const () as usize,
-            free as *const () as usize,
-            0,
-            0,
+            Some(allocate),
+            Some(free),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
         )
         .unwrap()
     }

@@ -254,15 +254,12 @@ impl StateOwner<'_> {
             let offset = end.checked_sub(base).expect("source interior ring end");
             assert!(count <= offset && offset <= owner.len() && count <= owner.len() - offset);
             let storage = owner.storage_mut();
+            let ptr = storage.as_mut_ptr();
             // SAFETY: Checked same-owner extents are disjoint. MaybeUninit
             // preserves the source memcpy representation without scalar reads.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    storage.as_ptr().add(offset),
-                    storage.as_mut_ptr(),
-                    count,
-                )
-            };
+            // Both pointers derive from one mutable slice pointer to avoid
+            // invalidating a shared borrow when forming the destination.
+            unsafe { std::ptr::copy_nonoverlapping(ptr.add(offset), ptr, count) };
             self.write_flag(3, 1, 0);
         }
     }

@@ -8,6 +8,7 @@
 //! owner, never reconstruct an owner or dereference an integer address.
 
 use super::bit_reader::Reg;
+use std::ffi::c_void;
 use std::mem::{ManuallyDrop, MaybeUninit, align_of, offset_of, size_of};
 
 macro_rules! storage {
@@ -94,18 +95,18 @@ storage!(SharedDictionaryStorage {
     num_transform_lists: u8,
     transforms_instances: usize,
     prefix_suffix_maps: usize,
-    alloc_func: usize,
-    free_func: usize,
-    memory_manager_opaque: usize,
+    alloc_func: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void>,
+    free_func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    memory_manager_opaque: *mut c_void,
 });
 
 storage!(DecoderStateStorage {
     state: u32,
     loop_counter: i32,
     br: BitReaderStorage,
-    alloc_func: usize,
-    free_func: usize,
-    memory_manager_opaque: usize,
+    alloc_func: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void>,
+    free_func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    memory_manager_opaque: *mut c_void,
     // The original u64/u8[8] union has uint64_t size and alignment.
     buffer: u64,
     buffer_length: Reg,
@@ -147,9 +148,9 @@ storage!(DecoderStateStorage {
     copy_length: i32,
     distance_code: i32,
     dist_htree_index: u8,
-    metadata_start_func: usize,
-    metadata_chunk_func: usize,
-    metadata_callback_opaque: usize,
+    metadata_start_func: Option<unsafe extern "C" fn(*mut c_void, usize)>,
+    metadata_chunk_func: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize)>,
+    metadata_callback_opaque: *mut c_void,
     used_input: u64,
     substate_metablock_header: u32,
     substate_uncompressed: u32,

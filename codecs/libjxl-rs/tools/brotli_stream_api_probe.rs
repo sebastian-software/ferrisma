@@ -306,12 +306,9 @@ pub fn observe(line: &str) -> String {
                 changed: false,
                 trace: String::new(),
             };
+            let watch_ptr = std::ptr::addr_of_mut!(watch);
             unsafe {
-                s.set_metadata_callbacks(
-                    Some(watch_start),
-                    Some(watch_chunk),
-                    std::ptr::addr_of_mut!(watch).cast(),
-                );
+                s.set_metadata_callbacks(Some(watch_start), Some(watch_chunk), watch_ptr.cast());
             }
             let mut offset = 0;
             let mut total = 999;
@@ -330,13 +327,20 @@ pub fn observe(line: &str) -> String {
                     )
                 };
                 offset += extent - ai;
-                write!(watch.trace, " R{}:{}:{}", r, ai, total).unwrap();
+                write!(
+                    unsafe { &mut (*watch_ptr).trace },
+                    " R{}:{}:{}",
+                    r,
+                    ai,
+                    total
+                )
+                .unwrap();
                 if r != 2 || offset == data.len() {
                     break;
                 }
                 assert_ne!(call, 999999);
             }
-            out.push_str(&watch.trace);
+            out.push_str(unsafe { &(*watch_ptr).trace });
             state(&s, &mut out);
         }
         _ => panic!("unknown API fixture"),
