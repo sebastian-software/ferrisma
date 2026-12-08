@@ -92,9 +92,11 @@ jobs:
         test "$(uname -m)" = x86_64
         sudo apt-get -o Acquire::Retries=5 update
         sudo apt-get -o Acquire::Retries=5 install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev nasm libssl-dev
-        echo LLVM_CONFIG_PATH=/usr/bin/llvm-config-16 >> "$GITHUB_ENV"
-        echo LIBCLANG_PATH=/usr/lib/llvm-16/lib >> "$GITHUB_ENV"
-        echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include >> "$GITHUB_ENV"
+        {
+          echo LLVM_CONFIG_PATH=/usr/bin/llvm-config-16
+          echo LIBCLANG_PATH=/usr/lib/llvm-16/lib
+          echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include
+        } >> "$GITHUB_ENV"
     - name: Prepare native macOS ARM64 translation tools
       if: inputs.runner == 'macos-26'
       run: |
@@ -104,11 +106,14 @@ jobs:
         done
         root_llvm_prefix="$(brew --prefix llvm@16)"
         "$root_llvm_prefix/bin/llvm-config" --version | grep -x 16.0.6
-        echo "LLVM_CONFIG_PATH=$root_llvm_prefix/bin/llvm-config" >> "$GITHUB_ENV"
-        echo "LIBCLANG_PATH=$root_llvm_prefix/lib" >> "$GITHUB_ENV"
-        echo "C2RUST_LIBRARY_PATH=$root_llvm_prefix/lib:$(brew --prefix)/lib" >> "$GITHUB_ENV"
-        echo "CLANG_INCLUDE=$root_llvm_prefix/lib/clang/16/include" >> "$GITHUB_ENV"
-        echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig" >> "$GITHUB_ENV"
+        {
+          echo "LIBAVIF_RS_LLVM_PREFIX=$root_llvm_prefix"
+          echo "LLVM_CONFIG_PATH=$root_llvm_prefix/bin/llvm-config"
+          echo "LIBCLANG_PATH=$root_llvm_prefix/lib"
+          echo "C2RUST_LIBRARY_PATH=$root_llvm_prefix/lib:$(brew --prefix)/lib"
+          echo "CLANG_INCLUDE=$root_llvm_prefix/lib/clang/16/include"
+          echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig"
+        } >> "$GITHUB_ENV"
     - name: Install pinned translation and reference prerequisites
       run: |
         rustup show active-toolchain

@@ -19,8 +19,9 @@ Facts that shape the checks:
   libavif compile commands exactly, apart from the two appended
   instrumentation flags, and links the complete instrumented original AOM
   closure. The Rust profile uses separate work and Cargo target directories,
-  and both consumer sets link the selected nightly's static ASan runtime once
-  per executable. Exact bytes, ABI probes, and the shared-library smoke are not
+  and both consumer sets link the selected nightly's ASan runtime (statically
+  once per executable on ELF, or dynamically via `LC_LOAD_DYLIB` and `LC_RPATH`
+  on Mach-O). Exact bytes, ABI probes, and the shared-library smoke are not
   repeated under instrumentation.
 """
 import argparse
@@ -32,6 +33,7 @@ import subprocess
 import shutil
 import tempfile
 
+from check_aom_root_linkage import dynamic_info
 from check_root_profile import ROOT, digest, profile_work, validate_profile
 from compare_results import results
 import root_variants
@@ -101,8 +103,39 @@ def instrumented(path, members=None):
     return bool(selected) and selected <= covered
 
 
-def runtime_linked(path):
-    """Require the selected runtime itself in an original consumer executable."""
+def runtime_linked(path, runtime=None):
+    """Require the selected ASan runtime in an original consumer executable.
+
+    ELF consumers link the selected nightly's static archive once, defining
+    `__asan_init` in the executable. Mach-O consumers link the nightly's dylib
+    (ADR 0009), so `___asan_init` is an undefined import and every Mach-O ASan
+    dylib load command must resolve via `LC_RPATH` (or direct path) to the
+    exact selected runtime file.
+    """
+    if runtime is not None and Path(runtime).suffix == '.dylib':
+        if re.search(r'\s[Uu] _{2,3}asan_init$', symbols(path), re.M) is None:
+            return False
+        expected = Path(runtime).resolve()
+        executable = Path(path).resolve()
+        own_paths, imports = dynamic_info(executable)
+
+        def expand(value):
+            directory = str(executable.parent)
+            return value.replace('@loader_path', directory).replace('@executable_path', directory)
+
+        search = [expand(value) for value in own_paths]
+        asan_imports = [name for name in imports if 'asan' in Path(name).name.lower()]
+        if not asan_imports:
+            return False
+        for name in asan_imports:
+            if name.startswith('@rpath/'):
+                candidates = [Path(prefix) / name.removeprefix('@rpath/') for prefix in search]
+            else:
+                candidates = [Path(expand(name))]
+            resolved = next((candidate.resolve() for candidate in candidates if candidate.is_file()), None)
+            if resolved != expected:
+                return False
+        return True
     return re.search(r'\s[Tt] _{2,3}asan_init$', symbols(path), re.M) is not None
 
 
@@ -214,8 +247,8 @@ def main():
         if [path.relative_to(baseline) for path in executables['c']] != [path.relative_to(port) for path in executables['rust']]:
             raise SystemExit('The sanitized original C/Rust consumer targets differ')
         for path in executables['c'] + executables['rust']:
-            if not runtime_linked(path):
-                raise SystemExit(f'An original consumer does not contain the selected ASan runtime: {path}')
+            if not runtime_linked(path, runtime):
+                raise SystemExit(f'An original consumer does not link the selected ASan runtime: {path}')
         sanitizer_record['instrumented_consumers_each'] = len(executables['c'])
     run(['python3', 'tools/check_aom_root_linkage.py', '--archive', archive, '--consumer-build', port,
          '--reference-build', args.aom_reference_build or ROOT / f'build/aom-native-{record["preprocessing_profile"]}',
