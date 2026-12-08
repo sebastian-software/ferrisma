@@ -118,6 +118,7 @@ function Opening() {
       </ul>
       <nav className="fx-contents" aria-label="On this page">
         <a href="#use">In use</a>
+        <a href="#quality">Quality scale</a>
         <a href="#rust">One build</a>
         <a href="#safety">Memory safety</a>
         <a href="#originals">The originals' pictures</a>
@@ -171,6 +172,29 @@ function InUse() {
       <p className="fx-section-link">
         <a href={path("guide/getting-started")}>Getting started</a>
         <a href={path("guide/supported-matrix")}>Every supported input and output</a>
+      </p>
+    </MonoSection>
+  );
+}
+
+function QualityScale() {
+  return (
+    <MonoSection
+      id="quality"
+      title="One perceptual quality scale across every format."
+      standfirst="AVIF 60, WebP 75, and JPEG XL distance 1.0 are unrelated scales. Ferrisma calibrates all three against SSIMULACRA 2—and adapts quality to screen density."
+    >
+      <p>
+        With the Recipe API, you ask for <code>Quality::Low</code>, <code>Medium</code>,{" "}
+        <code>High</code>, or <code>Lossless</code> instead of hand-tuning per-encoder numbers. A
+        committed calibration sweep measures Ferrisma's AVIF, WebP, and JPEG XL encoders across
+        photos, skin tones, UI graphics, typography, and gradients so one tier produces consistent
+        visual fidelity across formats and cuts 2×/3× Retina file sizes by more than half compared
+        to reusing 1× settings.
+      </p>
+      <p className="fx-section-link">
+        <a href={path("quality-calibration")}>Interactive quality calibration &amp; visual examples</a>
+        <a href={path("guide/formats")}>Image formats: lineage, mechanisms, and trade-offs</a>
       </p>
     </MonoSection>
   );
@@ -368,6 +392,8 @@ export default function Home() {
       <Opening />
       <MonoEngraving seed={10} />
       <InUse />
+      <MonoEngraving seed={11} />
+      <QualityScale />
       <MonoEngraving seed={1} />
       <OneBuild />
       <MonoEngraving seed={2} />
