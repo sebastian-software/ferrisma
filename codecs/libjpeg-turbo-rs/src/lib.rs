@@ -119,10 +119,11 @@ pub mod jutils;
 pub mod jversion;
 #[cfg(all(with_simd, target_arch = "aarch64"))]
 pub mod neon;
+pub mod parallel;
 #[cfg(all(with_simd, target_arch = "x86_64"))]
 pub mod x86;
 
 pub use decode::{
     ColorSpace, DctMethod, Decoder, DecoderOptions, Error, Header, MAX_KEPT_WARNINGS, Message,
-    OutputInfo, OutputOptions, PixelFormat, Report, Scale, Scanlines, StartError,
+    OutputInfo, OutputOptions, PixelFormat, Report, Scale, Scanlines, StartError, StreamError,
 };

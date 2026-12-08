@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-08
-- Updated: 2026-11-30
+- Updated: 2026-12-08
 
 ## Context
 
@@ -78,6 +78,28 @@ needs libjpeg's scaled IDCT
    header APIs keep their existing signatures and behavior. `JpegSource`
    uses a budget of 100 during pixel decoding and maps a refusal to
    `InputLimitExceeded`. `inspect` reads JPEG headers without decoding scans.
+7. **Parallel strip and restart-interval decoding (#221).** `src/parallel.rs`
+   (listed under `own_modules` in [tools/units.json](../../tools/units.json),
+   safe Rust with no `unsafe` and no dependencies beyond `std::thread::scope`)
+   accelerates [`Scanlines::read_rows`] and [`Scanlines::for_each_row`] when
+   [`Scanlines::set_threads`] is greater than 1:
+   - Single-scan sequential Huffman JPEGs with restart intervals (`DRI` /
+     `RST0..RST7`) scan restart marker offsets once and decode restart
+     intervals (Huffman + IDCT + upsampling + color conversion) in parallel
+     across worker threads in memory-bounded horizontal bands.
+   - Single-scan sequential Huffman JPEGs without restart intervals pipeline
+     entropy decoding on the calling thread with parallel IDCT, upsampling
+     and color conversion on worker threads over reusable bounded strip slots.
+   - Progressive and multi-scan JPEGs execute block smoothing (when active),
+     IDCT, upsampling and color conversion in parallel directly from the
+     preloaded virtual coefficient arrays (`virt_barray_list`).
+   - All three paths invoke the exact same scalar and SIMD IDCT, upsampling
+     and color-conversion kernels as single-threaded decoding and preserve
+     vertical fancy-upsampling context rows across strip boundaries,
+     guaranteeing bit-identical pixels across thread counts.
+   - Small images, unsupported modes (such as arithmetic coding), tight
+     memory ceilings (`Scanlines::set_parallel_memory_limit`) and any
+     malformed restart stream fall back cleanly to single-threaded decoding.
 
 ## Consequences
 
