@@ -1,11 +1,12 @@
 /*
  * Interactive SSIMULACRA 2 quality calibration explorer & methodology page
  * (ADR-0045 Decisions 5 & 6). All numbers and sample images come from
- * `../calibration-data.generated`, produced by `scripts/calibrate-quality.py`.
+ * `../calibration-data.generated`, produced by `scripts/calibrate-quality.py`
+ * and `homepage/scripts/build-specimens.py`.
  */
-import { useState } from "ardo/react";
+import { type MouseEvent, useState } from "ardo/react";
 import type { ArdoMetaFunction } from "ardo/runtime";
-import { ArdoCodeBlock } from "ardo/ui";
+import { ArdoCodeBlock, ArdoCompareSlider } from "ardo/ui";
 import {
   MonoAction,
   MonoCaption,
@@ -26,12 +27,32 @@ export const meta: ArdoMetaFunction = () => [
   {
     name: "description",
     content:
-      "How Ferrisma calibrates one perceptual quality scale (SSIMULACRA 2) across AVIF, WebP, and JPEG XL and across 1×, 2×, and 3× display densities, with real encoded examples.",
+      "Compare Ferrisma's calibrated AVIF, WebP, and JPEG XL quality modes alongside classical JPEG across five 1200×800 specimens with a zoomable split slider and SSIMULACRA 2 measurements.",
   },
 ];
 
 type LevelKey = "low" | "medium" | "high" | "lossless";
-type FormatKey = "avif" | "webp" | "jxl";
+type FormatKey = "jpeg" | "webp" | "avif" | "jxl";
+type PickFormat = "original" | FormatKey;
+type CompareMode = "slider" | "tiers" | "formats";
+type ZoomLevel = 1 | 2 | 4;
+
+type SideSpec = {
+  format: PickFormat;
+  level: LevelKey;
+};
+
+type Preset = {
+  id: string;
+  label: string;
+  left: SideSpec;
+  right: SideSpec;
+  zoom: ZoomLevel;
+  note: string;
+};
+
+const LEVEL_ORDER: LevelKey[] = ["low", "medium", "high", "lossless"];
+const FORMAT_ORDER: FormatKey[] = ["jpeg", "webp", "avif", "jxl"];
 
 const LEVEL_META: Record<LevelKey, { label: string; target: string; desc: string }> = {
   low: {
@@ -52,15 +73,67 @@ const LEVEL_META: Record<LevelKey, { label: string; target: string; desc: string
   lossless: {
     label: "Lossless",
     target: "SSIMULACRA 2 = 100",
-    desc: "Mathematically exact reconstruction of every pixel.",
+    desc: "Mathematically exact reconstruction (JPEG has no standard web lossless mode; shown at q=98 4:4:4).",
   },
 };
 
-const FORMAT_LABELS: Record<FormatKey, string> = {
-  avif: "AVIF",
+const FORMAT_LABELS: Record<PickFormat, string> = {
+  original: "Original",
+  jpeg: "JPEG",
   webp: "WebP",
+  avif: "AVIF",
   jxl: "JPEG XL",
 };
+
+const FORMAT_BADGES: Record<FormatKey, string> = {
+  jpeg: "Baseline · libjpeg-turbo",
+  webp: "Ferrisma · libwebp",
+  avif: "Ferrisma · libavif / AOM",
+  jxl: "Ferrisma · libjxl",
+};
+
+const COMPARE_PRESETS: Preset[] = [
+  {
+    id: "avif-low-high",
+    label: "AVIF Low vs High",
+    left: { format: "avif", level: "low" },
+    right: { format: "avif", level: "high" },
+    zoom: 2,
+    note: "Compare Ferrisma's Quality::Low (4:2:0) directly against Quality::High (4:4:4) on the same detail crop.",
+  },
+  {
+    id: "jpeg-vs-avif",
+    label: "JPEG vs AVIF (Medium)",
+    left: { format: "jpeg", level: "medium" },
+    right: { format: "avif", level: "medium" },
+    zoom: 2,
+    note: "Classical 1992 JPEG baseline versus Ferrisma AVIF at matched Medium perceptual quality (~75 SSIMULACRA 2).",
+  },
+  {
+    id: "webp-vs-avif-high",
+    label: "WebP 4:2:0 vs AVIF 4:4:4",
+    left: { format: "webp", level: "high" },
+    right: { format: "avif", level: "high" },
+    zoom: 4,
+    note: "Exposes WebP's fixed 4:2:0 chroma subsampling against AVIF's 4:4:4 High tier — especially vivid on UI & red feathers.",
+  },
+  {
+    id: "orig-vs-jpeg-low",
+    label: "Original vs JPEG Low",
+    left: { format: "original", level: "lossless" },
+    right: { format: "jpeg", level: "low" },
+    zoom: 2,
+    note: "Lossless reference versus classical JPEG Low (q=45): 8×8 DCT blocking, edge ringing, and sky banding.",
+  },
+  {
+    id: "avif-vs-jxl",
+    label: "AVIF vs JPEG XL (Medium)",
+    left: { format: "avif", level: "medium" },
+    right: { format: "jxl", level: "medium" },
+    zoom: 2,
+    note: "Modern codecs head to head: AV1 intra-frame coding versus JPEG XL's XYB VarDCT.",
+  },
+];
 
 function fmtKb(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -69,15 +142,46 @@ function fmtKb(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+function pctDiff(target: number, base: number): string {
+  if (base <= 0) return "—";
+  const pct = Math.round(((target - base) / base) * 100);
+  if (pct === 0) return "0%";
+  return pct < 0 ? `−${Math.abs(pct)}%` : `+${pct}%`;
+}
+
 function pctSaved(bytes: number, original: number): string {
-  if (original <= 0) return "—";
-  const pct = Math.round((1 - bytes / original) * 100);
-  return pct >= 0 ? `−${pct}%` : `+${Math.abs(pct)}%`;
+  return pctDiff(bytes, original);
+}
+
+type SceneItem = (typeof CALIBRATION_DATA.scenes)[number];
+
+function resolveSide(scene: SceneItem, side: SideSpec) {
+  if (side.format === "original") {
+    return {
+      label: "Original (lossless)",
+      shortLabel: "Original",
+      src: scene.originalSrc,
+      bytes: scene.originalBytes,
+      ssimulacra2: 100.0,
+      setting: `Lossless sRGB reference (${scene.width}×${scene.height})`,
+      isBaseline: false,
+    };
+  }
+  const entry = scene.levels[side.level][side.format];
+  return {
+    label: `${FORMAT_LABELS[side.format]} · ${LEVEL_META[side.level].label}`,
+    shortLabel: `${FORMAT_LABELS[side.format]} ${LEVEL_META[side.level].label}`,
+    src: entry.src,
+    bytes: entry.bytes,
+    ssimulacra2: entry.ssimulacra2,
+    setting: entry.setting,
+    isBaseline: side.format === "jpeg",
+  };
 }
 
 function RateDistortionChart() {
-  const w = 720;
-  const h = 340;
+  const w = 740;
+  const h = 360;
   const padL = 56;
   const padR = 24;
   const padT = 22;
@@ -86,8 +190,8 @@ function RateDistortionChart() {
   const plotH = h - padT - padB;
 
   const minScore = 40;
-  const maxScore = 98;
-  const maxKb = 120;
+  const maxScore = 96;
+  const maxKb = 280;
 
   const xOf = (bytes: number) => {
     const kb = Math.min(maxKb, bytes / 1024);
@@ -104,10 +208,11 @@ function RateDistortionChart() {
     color: string;
     dash?: string;
   }[] = [
-    { key: "avif_420", label: "AVIF 4:2:0 (speed 6)", color: "#1d5fa7" },
-    { key: "avif_444", label: "AVIF 4:4:4 (speed 6)", color: "#2d8a6c", dash: "6 3" },
-    { key: "jxl", label: "JPEG XL (VarDCT)", color: "#9c4221" },
-    { key: "webp", label: "WebP (method 4)", color: "#6b7280", dash: "2 3" },
+    { key: "avif_420", label: "AVIF 4:2:0 (Ferrisma, speed 6)", color: "#1d5fa7" },
+    { key: "avif_444", label: "AVIF 4:4:4 (Ferrisma, speed 6)", color: "#2d8a6c", dash: "6 3" },
+    { key: "jxl", label: "JPEG XL (Ferrisma, VarDCT)", color: "#9c4221" },
+    { key: "webp", label: "WebP (Ferrisma, method 4)", color: "#6b7280", dash: "3 3" },
+    { key: "jpeg", label: "JPEG (libjpeg-turbo 4:2:0 baseline)", color: "#b45309", dash: "8 4 2 4" },
   ];
 
   const targets = [
@@ -122,10 +227,10 @@ function RateDistortionChart() {
         viewBox={`0 0 ${w} ${h}`}
         className="fx-cal-chart"
         role="img"
-        aria-label="Median SSIMULACRA 2 score versus encoded file size in kilobytes for AVIF 4:2:0, AVIF 4:4:4, JPEG XL, and WebP across the nine-image calibration corpus."
+        aria-label="Median SSIMULACRA 2 score versus encoded file size in kilobytes for AVIF 4:2:0, AVIF 4:4:4, JPEG XL, WebP, and classical JPEG across the five 1200×800 specimens."
       >
         {/* Horizontal grid + target bands */}
-        {[50, 60, 70, 75, 80, 85, 90, 95].map((score) => {
+        {[45, 50, 60, 70, 75, 80, 85, 90, 95].map((score) => {
           const y = yOf(score);
           const target = targets.find((t) => t.score === score);
           return (
@@ -165,7 +270,7 @@ function RateDistortionChart() {
         })}
 
         {/* Vertical KB ticks */}
-        {[0, 20, 40, 60, 80, 100, 120].map((kb) => {
+        {[0, 40, 80, 120, 160, 200, 240, 280].map((kb) => {
           const x = xOf(kb * 1024);
           return (
             <g key={kb}>
@@ -198,7 +303,7 @@ function RateDistortionChart() {
           fontSize="11.5"
           fill="var(--mono-ink-2, #38404d)"
         >
-          Median file size at 768×512 (kilobytes, capped at 120 KB)
+          Median file size across 5 crisp 1200×800 specimens (kilobytes)
         </text>
         <text
           x={14}
@@ -216,7 +321,10 @@ function RateDistortionChart() {
           const pts = CALIBRATION_DATA.curves[key].filter((p) => p.medianBytes <= maxKb * 1024);
           if (pts.length === 0) return null;
           const d = pts
-            .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.medianBytes).toFixed(1)},${yOf(p.medianScore).toFixed(1)}`)
+            .map(
+              (p, i) =>
+                `${i === 0 ? "M" : "L"}${xOf(p.medianBytes).toFixed(1)},${yOf(p.medianScore).toFixed(1)}`,
+            )
             .join(" ");
           return (
             <g key={key}>
@@ -251,190 +359,534 @@ function RateDistortionChart() {
         ))}
       </div>
       <MonoCaption>
-        Median rate–distortion curves across all {CALIBRATION_DATA.corpusCount} corpus images
-        (768×512, 5 classes), encoded by Ferrisma and scored with <code>ssimulacra2 0.5.1</code>.
-        Higher and further left is better.
+        Median rate–distortion curves across all {CALIBRATION_DATA.specimenCount} crisp{" "}
+        {CALIBRATION_DATA.specimenDimensions.width}×{CALIBRATION_DATA.specimenDimensions.height}{" "}
+        specimens above, encoded with Ferrisma's release AVIF/WebP/JPEG XL encoders plus{" "}
+        <code>libjpeg-turbo</code> (progressive 4:2:0 JPEG) and scored with{" "}
+        <code>ssimulacra2 0.5.1</code>. Higher and further left is better.
       </MonoCaption>
     </figure>
   );
 }
 
+function ZoomableImage({
+  src,
+  alt,
+  width,
+  height,
+  zoom,
+  focusX,
+  focusY,
+}: {
+  src: string;
+  alt: string;
+  width: number;
+  height: number;
+  zoom: ZoomLevel;
+  focusX: number;
+  focusY: number;
+}) {
+  return (
+    <div className="fx-cal-frame">
+      <img
+        src={src}
+        width={width}
+        height={height}
+        alt={alt}
+        className={zoom >= 4 ? "fx-cal-img is-pixelated" : "fx-cal-img"}
+        style={
+          zoom > 1
+            ? {
+                transform: `scale(${zoom})`,
+                transformOrigin: `${focusX}% ${focusY}%`,
+              }
+            : undefined
+        }
+      />
+    </div>
+  );
+}
+
 function InteractiveExplorer() {
   const [sceneIdx, setSceneIdx] = useState(0);
-  const [level, setLevel] = useState<LevelKey>("medium");
-  const [format, setFormat] = useState<FormatKey | "all">("all");
-  const [showOriginal, setShowOriginal] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
+  const [mode, setMode] = useState<CompareMode>("slider");
+  const [leftSide, setLeftSide] = useState<SideSpec>({ format: "jpeg", level: "medium" });
+  const [rightSide, setRightSide] = useState<SideSpec>({ format: "avif", level: "medium" });
+  const [activePreset, setActivePreset] = useState<string>("jpeg-vs-avif");
+  const [tierFormat, setTierFormat] = useState<FormatKey>("avif");
+  const [gridLevel, setGridLevel] = useState<LevelKey>("medium");
+  const [zoom, setZoom] = useState<ZoomLevel>(2);
+  const [focusPos, setFocusPos] = useState<{ x: number; y: number }>({
+    x: CALIBRATION_DATA.scenes[0].focus.x,
+    y: CALIBRATION_DATA.scenes[0].focus.y,
+  });
 
   const scene = CALIBRATION_DATA.scenes[sceneIdx];
-  const levelFormats = scene.levels[level];
   const assetPath = (src: string) => path(src.replace(/^\//, ""));
+
+  const selectScene = (idx: number) => {
+    setSceneIdx(idx);
+    const next = CALIBRATION_DATA.scenes[idx];
+    setFocusPos({ x: next.focus.x, y: next.focus.y });
+  };
+
+  const applyPreset = (preset: Preset) => {
+    setMode("slider");
+    setLeftSide(preset.left);
+    setRightSide(preset.right);
+    setZoom(preset.zoom);
+    setActivePreset(preset.id);
+    setFocusPos({ x: scene.focus.x, y: scene.focus.y });
+  };
+
+  const updateLeft = (patch: Partial<SideSpec>) => {
+    setLeftSide((prev) => ({ ...prev, ...patch }));
+    setActivePreset("");
+  };
+
+  const updateRight = (patch: Partial<SideSpec>) => {
+    setRightSide((prev) => ({ ...prev, ...patch }));
+    setActivePreset("");
+  };
+
+  const onMinimapClick = (event: MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.round(Math.max(5, Math.min(95, ((event.clientX - rect.left) / rect.width) * 100)));
+    const y = Math.round(Math.max(5, Math.min(95, ((event.clientY - rect.top) / rect.height) * 100)));
+    setFocusPos({ x, y });
+  };
+
+  const leftData = resolveSide(scene, leftSide);
+  const rightData = resolveSide(scene, rightSide);
+  const sizeDeltaPct = pctDiff(rightData.bytes, leftData.bytes);
+  const scoreDelta = rightData.ssimulacra2 - leftData.ssimulacra2;
+  const scoreDeltaText =
+    Math.abs(scoreDelta) < 0.05
+      ? "0.0 S2"
+      : `${scoreDelta > 0 ? "+" : "−"}${Math.abs(scoreDelta).toFixed(1)} S2`;
 
   return (
     <div className="fx-cal-explorer">
+      {/* 1. Five distinct specimen cards */}
+      <div className="fx-cal-scenes" role="group" aria-label="Choose specimen image">
+        {CALIBRATION_DATA.scenes.map((s, idx) => (
+          <button
+            key={s.id}
+            type="button"
+            className={idx === sceneIdx ? "fx-cal-scene-btn is-active" : "fx-cal-scene-btn"}
+            onClick={() => selectScene(idx)}
+          >
+            <img
+              src={assetPath(s.levels.low.jpeg.src)}
+              width={120}
+              height={80}
+              alt=""
+              className="fx-cal-scene-thumb"
+            />
+            <span className="fx-cal-scene-text">
+              <strong>{s.title}</strong>
+              <small>{s.style}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* 2. Mode tabs + zoom & focal controls */}
       <div className="fx-cal-controls">
-        <div className="fx-cal-control-group">
-          <span className="fx-cal-label">Specimen</span>
-          <div className="fx-cal-pills" role="group" aria-label="Specimen image">
-            {CALIBRATION_DATA.scenes.map((s, idx) => (
+        <div className="fx-cal-control-row">
+          <div className="fx-cal-control-group">
+            <span className="fx-cal-label">Compare</span>
+            <div className="fx-cal-pills" role="tablist" aria-label="Comparison mode">
               <button
-                key={s.id}
                 type="button"
-                className={idx === sceneIdx ? "fx-cal-pill is-active" : "fx-cal-pill"}
-                onClick={() => setSceneIdx(idx)}
+                role="tab"
+                aria-selected={mode === "slider"}
+                className={mode === "slider" ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                onClick={() => setMode("slider")}
               >
-                {s.title}
+                Split slider (A / B)
               </button>
-            ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "tiers"}
+                className={mode === "tiers" ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                onClick={() => setMode("tiers")}
+              >
+                Quality tiers (Low → Lossless)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "formats"}
+                className={mode === "formats" ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                onClick={() => setMode("formats")}
+              >
+                All formats side by side
+              </button>
+            </div>
+          </div>
+
+          <div className="fx-cal-control-group">
+            <span className="fx-cal-label">Magnifier</span>
+            <div className="fx-cal-pills" role="group" aria-label="Zoom magnification">
+              {([1, 2, 4] as ZoomLevel[]).map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  className={zoom === z ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                  onClick={() => setZoom(z)}
+                >
+                  {z === 1 ? "Fit 1×" : z === 2 ? "Detail 2×" : "Macro 4×"}
+                </button>
+              ))}
+              {zoom > 1 && (
+                <button
+                  type="button"
+                  className="fx-cal-pill"
+                  onClick={() => setFocusPos({ x: scene.focus.x, y: scene.focus.y })}
+                  title={`Reset focal point to ${scene.focus.label}`}
+                >
+                  Focus: {scene.focus.label}
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="fx-cal-control-group">
-          <span className="fx-cal-label">Quality tier</span>
-          <div className="fx-cal-pills" role="group" aria-label="Quality level">
-            {(["low", "medium", "high", "lossless"] as LevelKey[]).map((lv) => (
-              <button
-                key={lv}
-                type="button"
-                className={lv === level ? "fx-cal-pill is-active" : "fx-cal-pill"}
-                onClick={() => setLevel(lv)}
-              >
-                {LEVEL_META[lv].label}
-              </button>
-            ))}
-          </div>
-        </div>
+        {/* Mode-specific secondary controls */}
+        {mode === "slider" && (
+          <>
+            <div className="fx-cal-control-group">
+              <span className="fx-cal-label">Presets</span>
+              <div className="fx-cal-pills" role="group" aria-label="Quick comparison presets">
+                {COMPARE_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={activePreset === p.id ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                    onClick={() => applyPreset(p)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        <div className="fx-cal-control-group">
-          <span className="fx-cal-label">View</span>
-          <div className="fx-cal-pills" role="group" aria-label="Format view">
-            <button
-              type="button"
-              className={format === "all" ? "fx-cal-pill is-active" : "fx-cal-pill"}
-              onClick={() => setFormat("all")}
-            >
-              All formats
-            </button>
-            {(["avif", "webp", "jxl"] as FormatKey[]).map((fmt) => (
-              <button
-                key={fmt}
-                type="button"
-                className={format === fmt ? "fx-cal-pill is-active" : "fx-cal-pill"}
-                onClick={() => setFormat(fmt)}
-              >
-                {FORMAT_LABELS[fmt]}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={zoomed ? "fx-cal-pill is-active" : "fx-cal-pill"}
-              onClick={() => setZoomed((z) => !z)}
-            >
-              {zoomed ? "Zoom 2× (on)" : "Zoom 2×"}
-            </button>
+            <div className="fx-cal-ab-pickers">
+              <div className="fx-cal-side-picker">
+                <span className="fx-cal-side-tag">← Left (A)</span>
+                <div className="fx-cal-pills" role="group" aria-label="Left format">
+                  {(["original", ...FORMAT_ORDER] as PickFormat[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className={leftSide.format === fmt ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                      onClick={() => updateLeft({ format: fmt })}
+                    >
+                      {FORMAT_LABELS[fmt]}
+                    </button>
+                  ))}
+                </div>
+                {leftSide.format !== "original" && (
+                  <div className="fx-cal-pills" role="group" aria-label="Left quality tier">
+                    {LEVEL_ORDER.map((lv) => (
+                      <button
+                        key={lv}
+                        type="button"
+                        className={
+                          leftSide.level === lv ? "fx-cal-pill is-subtle is-active" : "fx-cal-pill is-subtle"
+                        }
+                        onClick={() => updateLeft({ level: lv })}
+                      >
+                        {LEVEL_META[lv].label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="fx-cal-side-picker">
+                <span className="fx-cal-side-tag">Right (B) →</span>
+                <div className="fx-cal-pills" role="group" aria-label="Right format">
+                  {(["original", ...FORMAT_ORDER] as PickFormat[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className={rightSide.format === fmt ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                      onClick={() => updateRight({ format: fmt })}
+                    >
+                      {FORMAT_LABELS[fmt]}
+                    </button>
+                  ))}
+                </div>
+                {rightSide.format !== "original" && (
+                  <div className="fx-cal-pills" role="group" aria-label="Right quality tier">
+                    {LEVEL_ORDER.map((lv) => (
+                      <button
+                        key={lv}
+                        type="button"
+                        className={
+                          rightSide.level === lv ? "fx-cal-pill is-subtle is-active" : "fx-cal-pill is-subtle"
+                        }
+                        onClick={() => updateRight({ level: lv })}
+                      >
+                        {LEVEL_META[lv].label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {mode === "tiers" && (
+          <div className="fx-cal-control-group">
+            <span className="fx-cal-label">Format</span>
+            <div className="fx-cal-pills" role="group" aria-label="Format to compare across tiers">
+              {FORMAT_ORDER.map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  className={tierFormat === fmt ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                  onClick={() => setTierFormat(fmt)}
+                >
+                  {FORMAT_LABELS[fmt]}
+                  {fmt === "jpeg" ? " (baseline)" : ""}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
+
+        {mode === "formats" && (
+          <div className="fx-cal-control-group">
+            <span className="fx-cal-label">Quality tier</span>
+            <div className="fx-cal-pills" role="group" aria-label="Quality level across all formats">
+              {LEVEL_ORDER.map((lv) => (
+                <button
+                  key={lv}
+                  type="button"
+                  className={gridLevel === lv ? "fx-cal-pill is-active" : "fx-cal-pill"}
+                  onClick={() => setGridLevel(lv)}
+                >
+                  {LEVEL_META[lv].label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Clickable pan minimap whenever zoomed in */}
+        {zoom > 1 && (
+          <div className="fx-cal-pan-bar">
+            <button
+              type="button"
+              className="fx-cal-minimap"
+              onClick={onMinimapClick}
+              aria-label={`Pan ${zoom}× detail viewport on ${scene.title}`}
+              title="Click anywhere on the thumbnail to move the zoomed region"
+            >
+              <img
+                src={assetPath(scene.levels.low.jpeg.src)}
+                width={108}
+                height={72}
+                alt=""
+              />
+              <span
+                className="fx-cal-minimap-box"
+                style={{
+                  width: `${100 / zoom}%`,
+                  height: `${100 / zoom}%`,
+                  left: `${focusPos.x * (1 - 1 / zoom)}%`,
+                  top: `${focusPos.y * (1 - 1 / zoom)}%`,
+                }}
+              />
+            </button>
+            <p className="fx-cal-pan-hint">
+              <strong>{zoom}× inspection crop</strong> centered at ({focusPos.x}%, {focusPos.y}%).
+              Click anywhere on the preview thumbnail to inspect another region — or switch to{" "}
+              <em>Macro 4×</em> to inspect pixel-level chroma bleed, blocking, and ringing.
+            </p>
+          </div>
+        )}
       </div>
 
       <p className="fx-cal-tier-note">
-        <strong>
-          {LEVEL_META[level].label} ({LEVEL_META[level].target}):
-        </strong>{" "}
-        {LEVEL_META[level].desc} Specimen: {scene.note}
+        <strong>{scene.title}:</strong> {scene.note}
       </p>
 
-      {format === "all" ? (
-        <div className="fx-cal-grid">
-          <figure className="fx-cal-card">
-            <div className={zoomed ? "fx-cal-frame is-zoomed" : "fx-cal-frame"}>
-              <img
-                src={assetPath(scene.originalSrc)}
+      {/* 3. Active comparison surface */}
+      {mode === "slider" && (
+        <div className="fx-cal-slider-wrap">
+          <ArdoCompareSlider
+            className="fx-cal-slider"
+            label={`${scene.title}: ${leftData.label} versus ${rightData.label}`}
+            firstLabel={`${leftData.shortLabel} · ${fmtKb(leftData.bytes)} · S2 ${leftData.ssimulacra2.toFixed(1)}`}
+            secondLabel={`${rightData.shortLabel} · ${fmtKb(rightData.bytes)} · S2 ${rightData.ssimulacra2.toFixed(1)}`}
+            first={
+              <ZoomableImage
+                src={assetPath(leftData.src)}
+                alt={`${scene.title} — ${leftData.label}`}
                 width={scene.width}
                 height={scene.height}
-                alt={`${scene.title} lossless original`}
+                zoom={zoom}
+                focusX={focusPos.x}
+                focusY={focusPos.y}
               />
-            </div>
-            <figcaption className="fx-cal-meta">
-              <strong>Original (PNG)</strong>
-              <span>{fmtKb(scene.originalBytes)}</span>
-              <span>Reference · 100.0</span>
-              <small>Uncompressed sRGB reference</small>
-            </figcaption>
-          </figure>
+            }
+            second={
+              <ZoomableImage
+                src={assetPath(rightData.src)}
+                alt={`${scene.title} — ${rightData.label}`}
+                width={scene.width}
+                height={scene.height}
+                zoom={zoom}
+                focusX={focusPos.x}
+                focusY={focusPos.y}
+              />
+            }
+          />
 
-          {(["avif", "webp", "jxl"] as FormatKey[]).map((fmt) => {
-            const item = levelFormats[fmt];
-            return (
-              <figure key={fmt} className="fx-cal-card">
-                <div className={zoomed ? "fx-cal-frame is-zoomed" : "fx-cal-frame"}>
-                  <img
-                    src={assetPath(item.src)}
-                    width={scene.width}
-                    height={scene.height}
-                    alt={`${scene.title} encoded as ${FORMAT_LABELS[fmt]} at ${LEVEL_META[level].label}`}
-                  />
-                </div>
-                <figcaption className="fx-cal-meta">
-                  <strong>{FORMAT_LABELS[fmt]}</strong>
-                  <span>
-                    {fmtKb(item.bytes)} ({pctSaved(item.bytes, scene.originalBytes)})
-                  </span>
-                  <span>SSIMULACRA 2: {item.ssimulacra2.toFixed(1)}</span>
-                  <small>{item.setting}</small>
-                </figcaption>
-              </figure>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="fx-cal-single">
-          <div className="fx-cal-single-bar">
-            <span>
-              Showing:{" "}
-              <strong>
-                {showOriginal
-                  ? "Original PNG reference"
-                  : `${FORMAT_LABELS[format]} · ${LEVEL_META[level].label} (${levelFormats[format].setting})`}
-              </strong>
-            </span>
-            <button
-              type="button"
-              className={showOriginal ? "fx-cal-pill is-active" : "fx-cal-pill"}
-              onMouseDown={() => setShowOriginal(true)}
-              onMouseUp={() => setShowOriginal(false)}
-              onMouseLeave={() => setShowOriginal(false)}
-              onClick={() => setShowOriginal((v) => !v)}
-            >
-              {showOriginal ? "Showing Original (click to toggle)" : "Compare with Original"}
-            </button>
-          </div>
-          <div className={zoomed ? "fx-cal-frame is-zoomed" : "fx-cal-frame"}>
-            <img
-              src={assetPath(showOriginal ? scene.originalSrc : levelFormats[format].src)}
-              width={scene.width}
-              height={scene.height}
-              alt={`${scene.title} ${showOriginal ? "original" : FORMAT_LABELS[format]}`}
-            />
-          </div>
-          <div className="fx-cal-single-stats">
-            <span>
-              <strong>Encoded size:</strong> {fmtKb(levelFormats[format].bytes)} (
-              {pctSaved(levelFormats[format].bytes, scene.originalBytes)} vs PNG)
-            </span>
-            <span>
-              <strong>SSIMULACRA 2:</strong> {levelFormats[format].ssimulacra2.toFixed(1)}
-            </span>
-            <span>
-              <strong>Settings:</strong> <code>{levelFormats[format].setting}</code>
-            </span>
+          <div className="fx-cal-delta-bar">
+            <div className="fx-cal-delta-side">
+              <strong>← {leftData.label}</strong>
+              <span>
+                {fmtKb(leftData.bytes)} ({pctSaved(leftData.bytes, scene.originalBytes)} vs PNG) ·
+                SSIMULACRA 2: <strong>{leftData.ssimulacra2.toFixed(1)}</strong>
+              </span>
+              <small>{leftData.setting}</small>
+            </div>
+            <div className="fx-cal-delta-center">
+              <span className="fx-cal-delta-pill">Right vs Left: {sizeDeltaPct} size</span>
+              <span className="fx-cal-delta-score">{scoreDeltaText}</span>
+            </div>
+            <div className="fx-cal-delta-side is-right">
+              <strong>{rightData.label} →</strong>
+              <span>
+                {fmtKb(rightData.bytes)} ({pctSaved(rightData.bytes, scene.originalBytes)} vs PNG) ·
+                SSIMULACRA 2: <strong>{rightData.ssimulacra2.toFixed(1)}</strong>
+              </span>
+              <small>{rightData.setting}</small>
+            </div>
           </div>
         </div>
       )}
 
+      {mode === "tiers" && (
+        <>
+          <p className="fx-cal-mode-banner">
+            Comparing all four quality modes for{" "}
+            <strong>
+              {FORMAT_LABELS[tierFormat]} ({FORMAT_BADGES[tierFormat]})
+            </strong>{" "}
+            at {zoom === 1 ? "full frame" : `${zoom}× zoom`}:
+          </p>
+          <div className="fx-cal-grid">
+            {LEVEL_ORDER.map((lv) => {
+              const item = scene.levels[lv][tierFormat];
+              return (
+                <figure key={lv} className="fx-cal-card">
+                  <ZoomableImage
+                    src={assetPath(item.src)}
+                    alt={`${scene.title} encoded as ${FORMAT_LABELS[tierFormat]} at ${LEVEL_META[lv].label}`}
+                    width={scene.width}
+                    height={scene.height}
+                    zoom={zoom}
+                    focusX={focusPos.x}
+                    focusY={focusPos.y}
+                  />
+                  <figcaption className="fx-cal-meta">
+                    <strong>
+                      {FORMAT_LABELS[tierFormat]} · {LEVEL_META[lv].label}
+                    </strong>
+                    <span>
+                      {fmtKb(item.bytes)} ({pctSaved(item.bytes, scene.originalBytes)} vs PNG)
+                    </span>
+                    <span>SSIMULACRA 2: {item.ssimulacra2.toFixed(1)}</span>
+                    <small>{item.setting}</small>
+                  </figcaption>
+                </figure>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {mode === "formats" && (
+        <>
+          <p className="fx-cal-mode-banner">
+            <strong>
+              {LEVEL_META[gridLevel].label} ({LEVEL_META[gridLevel].target}):
+            </strong>{" "}
+            {LEVEL_META[gridLevel].desc}
+          </p>
+          <div className="fx-cal-grid is-formats">
+            <figure className="fx-cal-card">
+              <ZoomableImage
+                src={assetPath(scene.originalSrc)}
+                alt={`${scene.title} lossless original`}
+                width={scene.width}
+                height={scene.height}
+                zoom={zoom}
+                focusX={focusPos.x}
+                focusY={focusPos.y}
+              />
+              <figcaption className="fx-cal-meta">
+                <strong>Original (lossless)</strong>
+                <span>{fmtKb(scene.originalBytes)} PNG</span>
+                <span>Reference · 100.0</span>
+                <small>
+                  {scene.width}×{scene.height} sRGB lossless reference
+                </small>
+              </figcaption>
+            </figure>
+
+            {FORMAT_ORDER.map((fmt) => {
+              const item = scene.levels[gridLevel][fmt];
+              const jpegBytes = scene.levels[gridLevel].jpeg.bytes;
+              return (
+                <figure
+                  key={fmt}
+                  className={fmt === "jpeg" ? "fx-cal-card is-baseline" : "fx-cal-card"}
+                >
+                  <ZoomableImage
+                    src={assetPath(item.src)}
+                    alt={`${scene.title} encoded as ${FORMAT_LABELS[fmt]} at ${LEVEL_META[gridLevel].label}`}
+                    width={scene.width}
+                    height={scene.height}
+                    zoom={zoom}
+                    focusX={focusPos.x}
+                    focusY={focusPos.y}
+                  />
+                  <figcaption className="fx-cal-meta">
+                    <strong>
+                      {FORMAT_LABELS[fmt]}
+                      {fmt === "jpeg" ? " (baseline)" : ""}
+                    </strong>
+                    <span>
+                      {fmtKb(item.bytes)}
+                      {fmt === "jpeg"
+                        ? ` (${pctSaved(item.bytes, scene.originalBytes)} vs PNG)`
+                        : ` (${pctDiff(item.bytes, jpegBytes)} vs JPEG)`}
+                    </span>
+                    <span>SSIMULACRA 2: {item.ssimulacra2.toFixed(1)}</span>
+                    <small>{item.setting}</small>
+                  </figcaption>
+                </figure>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       <MonoCaption>
-        AVIF and WebP samples are served directly as encoded by Ferrisma. JPEG XL previews are
-        decoded from Ferrisma's <code>.jxl</code> output to lossless PNG so every browser renders
-        the exact JPEG XL pixels while displaying the measured <code>.jxl</code> file size.
+        AVIF and WebP outputs are served directly as encoded by Ferrisma ({scene.width}×
+        {scene.height}). Classical JPEG is encoded with <code>libjpeg-turbo</code> as a baseline
+        (Ferrisma reads JPEG and writes AVIF, WebP, and JPEG XL). JPEG XL previews are decoded from
+        Ferrisma's <code>.jxl</code> output to bit-identical lossless WebP so every browser renders
+        exact JPEG XL pixels while displaying the measured <code>.jxl</code> byte size.
       </MonoCaption>
     </div>
   );
@@ -472,8 +924,8 @@ export default function QualityCalibrationPage() {
 
       <MonoSection
         id="compare"
-        title="See what each quality level produces."
-        standfirst="Real outputs from Ferrisma's built-in AVIF, WebP, and JPEG XL encoders across four image classes, with exact file sizes and measured SSIMULACRA 2 scores."
+        title="Compare modes, formats, and classical JPEG side by side."
+        standfirst="Five crisp 1200×800 specimens across distinct visual styles: drag the split slider, zoom to 2× or 4× on any detail, compare all four Ferrisma quality modes, or measure AVIF, WebP, and JPEG XL against classical JPEG."
       >
         <MonoWide>
           <InteractiveExplorer />
@@ -546,8 +998,8 @@ export default function QualityCalibrationPage() {
 
       <MonoSection
         id="curves"
-        title="Rate–distortion across all five image classes."
-        standfirst="Measured median SSIMULACRA 2 versus file size across the nine-image 768×512 corpus."
+        title="Rate–distortion against classical JPEG."
+        standfirst="Measured median SSIMULACRA 2 versus file size across all five 1200×800 specimens — from 1992 JPEG to WebP, AVIF, and JPEG XL."
       >
         <MonoWide>
           <RateDistortionChart />
