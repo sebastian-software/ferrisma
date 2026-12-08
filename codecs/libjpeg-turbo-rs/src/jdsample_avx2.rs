@@ -23,28 +23,17 @@
 //! upsampler when the CPU has AVX2 and, for the fancy upsamplers, when
 //! [`jconst_fancy_upsample_avx2`] is aligned to 32 bytes. Each kernel is AVX2
 //! code, `#[target_feature(enable = "avx2")]`, which `jsimd` selects only
-//! when `jpeg_simd_cpu_support` reports AVX2 (ADR 0008, decision 5).
+//! when `jpeg_simd_cpu_support` reports it (ADR 0008, decision 5).
 //!
-//! The translation follows ADR 0008, decision 3, as `jdsample_sse2.rs` does:
-//! one intrinsic per vector instruction in the asm's order, a local variable
-//! per register, `wk(i)` as the local array `wk`, the labels as loops and
-//! blocks, and the asm's aligned moves as unaligned loads and stores. The
-//! calling convention and its `%ifdef WIN64` branches of `jsimdext.inc`
-//! (`PUSH_XMM` and `POP_XMM` save `xmm8` to `xmm10` only on Windows) are
-//! dropped, and so is `vzeroupper`, which the compiler emits where an AVX
-//! function returns. A VEX-encoded instruction on an `xmm` register zeroes
-//! the upper half of its `ymm` register: where the asm then uses the `ymm`
-//! register, `_mm256_zextsi128_si256`, which compiles to no instruction,
-//! gives that value. The 128-bit instructions of the plain upsamplers
-//! (`vmovdqu xmm0`, `vpunpcklbw xmm0`) are the SSE2 intrinsics, which the
-//! compiler encodes with VEX in an AVX2 function.
-//!
-//! The rows are as in `jdsample_sse2.rs`: the output rows are the
-//! upsampler's own padded rows, the fancy h2v2 kernel reads the context
-//! rows through `JSAMPROWS_AT` and uses its output rows as scratch space, and
-//! the fancy upsamplers insert their dummy sample into a copy of the 32-byte
-//! vector that holds it ([`DummyRow`]), because the input rows are
-//! read-only.
+//! Each kernel pre-slices its input and output rows to exact vector counts
+//! once per row so the column loops carry zero per-access bounds checks.
+//! The fancy upsamplers handle non-multiple-of-32 widths by patching only a
+//! copy of the final 32-byte input block rather than checking a dummy column
+//! on every iteration, and widen unsigned bytes with `_mm256_cvtepu8_epi16`
+//! (`vpmovzxbw`) with bit-identical results. The fancy h2v2 kernel computes
+//! each 32-sample vertical block on the fly and derives the right-edge
+//! neighbor sample directly from byte 0 of the next block, avoiding scratch
+//! round-trips through the output rows and stack spills.
 
 #![forbid(unsafe_code)]
 
@@ -57,7 +46,6 @@
 )]
 use core::arch::x86_64::*;
 
-use crate::jdsample_sse2::DummyRow;
 use crate::jmorecfg::{JDIMENSION, JSAMPLE};
 use crate::jpeglib::{JSAMPROWS_AT, JSAMPROWS_MUT};
 use crate::x86::{_mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_si256, _mm256_storeu_si256};
@@ -101,56 +89,74 @@ pub static jconst_fancy_upsample_avx2: JconstFancyUpsampleAvx2 = JconstFancyUpsa
     PW_EIGHT: [8; 16],
 };
 
-/// The `XMMWORD` of `row` at `offset`: the 16 samples that a 128-bit load
-/// or store at that column moves. Not an upstream item.
-///
-/// # Panics
-///
-/// When the row is shorter.
+/// Zero-extends the low 16 bytes and high 16 bytes of a 32-byte vector into
+/// two 16-lane `u16` vectors `(lo, hi)`.
 #[inline]
-fn xmmword(row: &[JSAMPLE], offset: usize) -> &[JSAMPLE; SIZEOF_XMMWORD] {
-    row[offset..]
-        .first_chunk()
-        .expect("row shorter than the vector")
+#[target_feature(enable = "avx2")]
+fn zero_extend_u8_to_u16(v: __m256i) -> (__m256i, __m256i) {
+    let lo = _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v));
+    let hi = _mm256_cvtepu8_epi16(_mm256_extracti128_si256::<1>(v));
+    (lo, hi)
 }
 
-/// The `XMMWORD` of `row` at `offset`, mutably; see [`xmmword`]. Not an
-/// upstream item.
-///
-/// # Panics
-///
-/// When the row is shorter.
+/// Core 32->64 sample fancy h2v1 upsampling step for one input vector `ymm1`,
+/// with right-edge byte in `ymm6` (MSB) and left-edge byte in `ymm7` (LSB).
+/// Returns the next left-edge vector `(byte 31, 0, ..., 0)`.
 #[inline]
-fn xmmword_mut(row: &mut [JSAMPLE], offset: usize) -> &mut [JSAMPLE; SIZEOF_XMMWORD] {
-    row[offset..]
-        .first_chunk_mut()
-        .expect("row shorter than the vector")
-}
+#[expect(
+    clippy::used_underscore_items,
+    reason = "the loads and stores of x86.rs have the intrinsics' names"
+)]
+#[target_feature(enable = "avx2")]
+fn h2v1_fancy_block(
+    ymm1: __m256i,
+    ymm6: __m256i,
+    ymm7: __m256i,
+    ymm0: __m256i,
+    consts: &JconstFancyUpsampleAvx2,
+    dst: &mut [JSAMPLE; 2 * SIZEOF_YMMWORD],
+) -> __m256i {
+    // ymm1 = ( 0  1  2 ... 29 30 31)
+    let mut ymm2 = _mm256_permute2x128_si256::<0x20>(ymm0, ymm1);
+    ymm2 = _mm256_alignr_epi8::<15>(ymm1, ymm2); // (--  0  1 ... 28 29 30)
+    let ymm4 = _mm256_permute2x128_si256::<0x03>(ymm0, ymm1);
+    let mut ymm3 = _mm256_alignr_epi8::<1>(ymm4, ymm1); // ( 1  2  3 ... 30 31 --)
 
-/// The `YMMWORD` of `row` at `offset`: the 32 samples that a 256-bit load
-/// or store at that column moves. Not an upstream item.
-///
-/// # Panics
-///
-/// When the row is shorter.
-#[inline]
-fn ymmword(row: &[JSAMPLE], offset: usize) -> &[JSAMPLE; SIZEOF_YMMWORD] {
-    row[offset..]
-        .first_chunk()
-        .expect("row shorter than the vector")
-}
+    ymm2 = _mm256_or_si256(ymm2, ymm7); // (-1  0  1 ... 28 29 30)
+    ymm3 = _mm256_or_si256(ymm3, ymm6); // ( 1  2  3 ... 30 31 32)
 
-/// The `YMMWORD` of `row` at `offset`, mutably; see [`ymmword`]. Not an
-/// upstream item.
-///
-/// # Panics
-///
-/// When the row is shorter.
-#[inline]
-fn ymmword_mut(row: &mut [JSAMPLE], offset: usize) -> &mut [JSAMPLE; SIZEOF_YMMWORD] {
-    row[offset..]
-        .first_chunk_mut()
-        .expect("row shorter than the vector")
+    let next_left = _mm256_srli_si256::<15>(ymm4); // (31 -- -- ... -- -- --)
+
+    let (mut cur_lo, mut cur_hi) = zero_extend_u8_to_u16(ymm1);
+    let (mut left_lo, mut left_hi) = zero_extend_u8_to_u16(ymm2);
+    let (mut right_lo, mut right_hi) = zero_extend_u8_to_u16(ymm3);
+
+    let pw_three = _mm256_loadu_si256(&consts.PW_THREE);
+    let pw_one = _mm256_loadu_si256(&consts.PW_ONE);
+    let pw_two = _mm256_loadu_si256(&consts.PW_TWO);
+
+    cur_lo = _mm256_mullo_epi16(cur_lo, pw_three);
+    cur_hi = _mm256_mullo_epi16(cur_hi, pw_three);
+    left_lo = _mm256_add_epi16(left_lo, pw_one);
+    left_hi = _mm256_add_epi16(left_hi, pw_one);
+    right_lo = _mm256_add_epi16(right_lo, pw_two);
+    right_hi = _mm256_add_epi16(right_hi, pw_two);
+
+    left_lo = _mm256_srli_epi16::<2>(_mm256_add_epi16(left_lo, cur_lo));
+    left_hi = _mm256_srli_epi16::<2>(_mm256_add_epi16(left_hi, cur_hi));
+    right_lo = _mm256_srli_epi16::<2>(_mm256_add_epi16(right_lo, cur_lo));
+    right_hi = _mm256_srli_epi16::<2>(_mm256_add_epi16(right_hi, cur_hi));
+
+    right_lo = _mm256_slli_epi16::<BYTE_BIT>(right_lo);
+    right_hi = _mm256_slli_epi16::<BYTE_BIT>(right_hi);
+    let out_lo = _mm256_or_si256(left_lo, right_lo);
+    let out_hi = _mm256_or_si256(left_hi, right_hi);
+
+    let (dst_vecs, _) = dst.as_chunks_mut::<SIZEOF_YMMWORD>();
+    _mm256_storeu_si256(&mut dst_vecs[0], out_lo);
+    _mm256_storeu_si256(&mut dst_vecs[1], out_hi);
+
+    next_left
 }
 
 // Fancy processing for the common case of 2:1 horizontal and 1:1 vertical.
@@ -176,12 +182,6 @@ fn ymmword_mut(row: &mut [JSAMPLE], offset: usize) -> &mut [JSAMPLE; SIZEOF_YMMW
     clippy::used_underscore_items,
     reason = "the loads and stores of x86.rs have the intrinsics' names"
 )]
-#[expect(
-    clippy::erasing_op,
-    clippy::identity_op,
-    reason = "the asm's `0 * SIZEOF_YMMWORD` and `1 * SIZEOF_YMMWORD` offsets"
-)]
-#[expect(clippy::too_many_lines, reason = "the asm function")]
 #[target_feature(enable = "avx2")]
 pub fn jsimd_h2v1_fancy_upsample_avx2(
     max_v_samp_factor: i32,
@@ -191,18 +191,9 @@ pub fn jsimd_h2v1_fancy_upsample_avx2(
 ) {
     let mut output_data = output_data_ptr;
     let consts = &jconst_fancy_upsample_avx2;
-    let mut ymm1: __m256i;
-    let mut ymm2: __m256i;
-    let mut ymm3: __m256i;
-    let mut ymm4: __m256i;
-    let mut ymm5: __m256i;
-    let mut ymm6: __m256i;
-    let mut ymm7: __m256i;
-    let mut ymm8: __m256i;
-    let mut xmm9: __m128i;
 
-    let eax = downsampled_width as usize; // colctr
-    if eax == 0 {
+    let width = downsampled_width as usize; // colctr
+    if width == 0 {
         return;
     }
 
@@ -211,11 +202,15 @@ pub fn jsimd_h2v1_fancy_upsample_avx2(
         return;
     }
 
+    let num_vecs = width.div_ceil(SIZEOF_YMMWORD);
+    let rem = width & (SIZEOF_YMMWORD - 1);
+    let in_bytes = num_vecs * SIZEOF_YMMWORD;
+    let out_bytes = num_vecs * 2 * SIZEOF_YMMWORD;
+
     let ymm0: __m256i = _mm256_setzero_si256(); // ymm0 = (all 0's)
-    xmm9 = _mm_set1_epi8(-1);
+    let mut xmm9 = _mm_set1_epi8(-1);
     let xmm10: __m128i = _mm_srli_si128::<15>(xmm9);
     // (ff -- -- -- ... -- --) LSB is ff
-
     xmm9 = _mm_slli_si128::<15>(xmm9);
     let ymm9: __m256i =
         _mm256_permute2x128_si256::<1>(_mm256_zextsi128_si256(xmm9), _mm256_zextsi128_si256(xmm9));
@@ -224,121 +219,42 @@ pub fn jsimd_h2v1_fancy_upsample_avx2(
     let mut row: usize = 0; // input_data, output_data
     // .rowloop:
     loop {
-        let mut rax = eax; // colctr
+        let (in_chunks, _) =
+            input_data.row(row.cast_signed())[..in_bytes].as_chunks::<SIZEOF_YMMWORD>();
+        let (out_chunks, _) =
+            output_data.row_mut(row)[..out_bytes].as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
 
-        let mut inptr = DummyRow::<SIZEOF_YMMWORD>::new(input_data.row(row.cast_signed())); // inptr
-        let outptr = output_data.row_mut(row); // outptr
-        let mut incol: usize = 0;
-        let mut outcol: usize = 0;
-
-        if rax & (SIZEOF_YMMWORD - 1) != 0 {
-            inptr.insert_dummy(rax);
-            // insert a dummy sample
-        }
-        // .skip:
-        ymm7 = _mm256_and_si256(
+        // Byte 0 of block 0 is never modified by the dummy sample (rem >= 1).
+        let mut ymm7 = _mm256_and_si256(
             _mm256_zextsi128_si256(xmm10),
-            _mm256_loadu_si256(inptr.vector(incol + 0 * SIZEOF_YMMWORD)),
+            _mm256_loadu_si256(&in_chunks[0]),
         );
 
-        rax = (rax + (SIZEOF_YMMWORD - 1)) & !(SIZEOF_YMMWORD - 1);
-        let mut columnloop_last = rax <= SIZEOF_YMMWORD;
+        let (out_init, out_last) = out_chunks.split_at_mut(num_vecs - 1);
 
-        loop {
-            if columnloop_last {
-                // .columnloop_last:
-                ymm6 = _mm256_and_si256(
-                    ymm9,
-                    _mm256_loadu_si256(inptr.vector(incol + 0 * SIZEOF_YMMWORD)),
-                );
-            } else {
-                // .columnloop:
-                ymm6 = _mm256_loadu_si256(inptr.vector(incol + 1 * SIZEOF_YMMWORD));
-                ymm6 = _mm256_permute2x128_si256::<0x20>(ymm0, ymm6);
-                ymm6 = _mm256_slli_si256::<15>(ymm6);
-            }
-
-            // .upsample:
-            ymm1 = _mm256_loadu_si256(inptr.vector(incol + 0 * SIZEOF_YMMWORD));
-            // ymm1 = ( 0  1  2 ... 29 30 31)
-
-            ymm2 = _mm256_permute2x128_si256::<0x20>(ymm0, ymm1);
-            ymm2 = _mm256_alignr_epi8::<15>(ymm1, ymm2); // ymm2 = (--  0  1 ... 28 29 30)
-            ymm4 = _mm256_permute2x128_si256::<0x03>(ymm0, ymm1);
-            ymm3 = _mm256_alignr_epi8::<1>(ymm4, ymm1); // ymm3 = ( 1  2  3 ... 30 31 --)
-
-            ymm2 = _mm256_or_si256(ymm2, ymm7); // ymm2 = (-1  0  1 ... 28 29 30)
-            ymm3 = _mm256_or_si256(ymm3, ymm6); // ymm3 = ( 1  2  3 ... 30 31 32)
-
-            ymm7 = _mm256_srli_si256::<15>(ymm4);
-            // ymm7 = (31 -- -- ... -- -- --)
-
-            ymm4 = _mm256_unpackhi_epi8(ymm1, ymm0);
-            // ymm4 = ( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-            ymm5 = _mm256_unpacklo_epi8(ymm1, ymm0);
-            // ymm5 = ( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-            ymm1 = _mm256_permute2x128_si256::<0x20>(ymm5, ymm4);
-            // ymm1 = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-            ymm4 = _mm256_permute2x128_si256::<0x31>(ymm5, ymm4);
-            // ymm4 = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-            ymm5 = _mm256_unpackhi_epi8(ymm2, ymm0);
-            // ymm5 = ( 7  8  9 10 11 12 13 14 23 24 25 26 27 28 29 30)
-            ymm6 = _mm256_unpacklo_epi8(ymm2, ymm0);
-            // ymm6 = (-1  0  1  2  3  4  5  6 15 16 17 18 19 20 21 22)
-            ymm2 = _mm256_permute2x128_si256::<0x20>(ymm6, ymm5);
-            // ymm2 = (-1  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14)
-            ymm5 = _mm256_permute2x128_si256::<0x31>(ymm6, ymm5);
-            // ymm5 = (15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
-
-            ymm6 = _mm256_unpackhi_epi8(ymm3, ymm0);
-            // ymm6 = ( 1  2  3  4  5  6  7  8 17 18 19 20 21 22 23 24)
-            ymm8 = _mm256_unpacklo_epi8(ymm3, ymm0);
-            // ymm8 = ( 9 10 11 12 13 14 15 16 25 26 27 28 29 30 31 32)
-            ymm3 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm6);
-            // ymm3 = ( 1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16)
-            ymm6 = _mm256_permute2x128_si256::<0x31>(ymm8, ymm6);
-            // ymm6 = (17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
-
-            ymm1 = _mm256_mullo_epi16(ymm1, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm4 = _mm256_mullo_epi16(ymm4, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm2 = _mm256_add_epi16(ymm2, _mm256_loadu_si256(&consts.PW_ONE));
-            ymm5 = _mm256_add_epi16(ymm5, _mm256_loadu_si256(&consts.PW_ONE));
-            ymm3 = _mm256_add_epi16(ymm3, _mm256_loadu_si256(&consts.PW_TWO));
-            ymm6 = _mm256_add_epi16(ymm6, _mm256_loadu_si256(&consts.PW_TWO));
-
-            ymm2 = _mm256_add_epi16(ymm2, ymm1);
-            ymm5 = _mm256_add_epi16(ymm5, ymm4);
-            ymm2 = _mm256_srli_epi16::<2>(ymm2);
-            // ymm2 = OutLE = ( 0  2  4  6  8 10 12 14 16 18 20 22 24 26 28 30)
-            ymm5 = _mm256_srli_epi16::<2>(ymm5);
-            // ymm5 = OutHE = (32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62)
-            ymm3 = _mm256_add_epi16(ymm3, ymm1);
-            ymm6 = _mm256_add_epi16(ymm6, ymm4);
-            ymm3 = _mm256_srli_epi16::<2>(ymm3);
-            // ymm3 = OutLO = ( 1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31)
-            ymm6 = _mm256_srli_epi16::<2>(ymm6);
-            // ymm6 = OutHO = (33 35 37 39 41 43 45 47 49 51 53 55 57 59 61 63)
-
-            ymm3 = _mm256_slli_epi16::<BYTE_BIT>(ymm3);
-            ymm6 = _mm256_slli_epi16::<BYTE_BIT>(ymm6);
-            ymm2 = _mm256_or_si256(ymm2, ymm3); // ymm2 = OutL = ( 0  1  2 ... 29 30 31)
-            ymm5 = _mm256_or_si256(ymm5, ymm6); // ymm5 = OutH = (32 33 34 ... 61 62 63)
-
-            _mm256_storeu_si256(ymmword_mut(outptr, outcol + 0 * SIZEOF_YMMWORD), ymm2);
-            _mm256_storeu_si256(ymmword_mut(outptr, outcol + 1 * SIZEOF_YMMWORD), ymm5);
-
-            rax -= SIZEOF_YMMWORD;
-            incol += 1 * SIZEOF_YMMWORD; // inptr
-            outcol += 2 * SIZEOF_YMMWORD; // outptr
-            if rax > SIZEOF_YMMWORD {
-                columnloop_last = false;
-            } else if rax != 0 {
-                columnloop_last = true;
-            } else {
-                break;
-            }
+        // .columnloop: all interior blocks; byte 0 of the next block is never
+        // the dummy sample, so no DummyRow check is needed here.
+        for (pair, dst) in in_chunks.windows(2).zip(out_init) {
+            let ymm1 = _mm256_loadu_si256(&pair[0]);
+            let mut ymm6 = _mm256_loadu_si256(&pair[1]);
+            ymm6 = _mm256_permute2x128_si256::<0x20>(ymm0, ymm6);
+            ymm6 = _mm256_slli_si256::<15>(ymm6);
+            ymm7 = h2v1_fancy_block(ymm1, ymm6, ymm7, ymm0, consts, dst);
         }
+
+        // .columnloop_last: final 32-byte block, with dummy sample patched into
+        // a stack copy when width is not a multiple of 32.
+        let mut last_buf;
+        let last_src = if rem != 0 {
+            last_buf = in_chunks[num_vecs - 1];
+            last_buf[rem] = last_buf[rem - 1];
+            &last_buf
+        } else {
+            &in_chunks[num_vecs - 1]
+        };
+        let ymm1 = _mm256_loadu_si256(last_src);
+        let ymm6 = _mm256_and_si256(ymm9, ymm1);
+        let _ = h2v1_fancy_block(ymm1, ymm6, ymm7, ymm0, consts, &mut out_last[0]);
 
         row += 1; // input_data, output_data
         rcx -= 1; // rowctr
@@ -347,6 +263,97 @@ pub fn jsimd_h2v1_fancy_upsample_avx2(
         }
     }
     // .return:
+}
+
+/// Core 32->64 sample fancy h2v2 horizontal pass for one output row.
+/// Takes the 32 vertical-filtered 16-bit column sums `(int_lo, int_hi)`,
+/// left neighbor in lane 0 of `wk_left`, right neighbor in lane 15 of
+/// `wk_right`, writes 64 output bytes to `dst`, and returns the next
+/// `wk_left` (lane 0 = `int_hi[15]`).
+#[inline]
+#[expect(
+    clippy::used_underscore_items,
+    reason = "the loads and stores of x86.rs have the intrinsics' names"
+)]
+#[target_feature(enable = "avx2")]
+fn h2v2_horizontal_row(
+    mut int_lo: __m256i,
+    mut int_hi: __m256i,
+    wk_left: __m256i,
+    wk_right: __m256i,
+    ymm8: __m256i,
+    consts: &JconstFancyUpsampleAvx2,
+    dst: &mut [JSAMPLE; 2 * SIZEOF_YMMWORD],
+) -> __m256i {
+    let lo_hi_lane = _mm256_permute2x128_si256::<0x03>(ymm8, int_lo);
+    let mut odd_lo = _mm256_alignr_epi8::<2>(lo_hi_lane, int_lo); // ( 1..15, --)
+    let hi_lo_lane = _mm256_permute2x128_si256::<0x20>(ymm8, int_hi);
+    let carry_16 = _mm256_slli_si256::<14>(hi_lo_lane); // (--..--, 16)
+
+    let carry_15 = _mm256_srli_si256::<14>(lo_hi_lane); // (15, --..--)
+    let even_hi_shifted = _mm256_alignr_epi8::<14>(int_hi, hi_lo_lane); // (--, 16..30)
+
+    odd_lo = _mm256_or_si256(odd_lo, carry_16); // ( 1..16)
+    let mut even_hi = _mm256_or_si256(carry_15, even_hi_shifted); // (15..30)
+
+    let hi_hi_lane = _mm256_permute2x128_si256::<0x03>(ymm8, int_hi);
+    let mut odd_hi = _mm256_alignr_epi8::<2>(hi_hi_lane, int_hi); // (17..31, --)
+    let next_left = _mm256_srli_si256::<14>(hi_hi_lane); // (31, --..--)
+    let lo_lo_lane = _mm256_permute2x128_si256::<0x20>(ymm8, int_lo);
+    let mut even_lo = _mm256_alignr_epi8::<14>(int_lo, lo_lo_lane); // (--,  0..14)
+
+    even_lo = _mm256_or_si256(even_lo, wk_left); // (-1,  0..14)
+    odd_hi = _mm256_or_si256(odd_hi, wk_right); // (17..31, 32)
+
+    let pw_three = _mm256_loadu_si256(&consts.PW_THREE);
+    let pw_eight = _mm256_loadu_si256(&consts.PW_EIGHT);
+    let pw_seven = _mm256_loadu_si256(&consts.PW_SEVEN);
+
+    int_lo = _mm256_mullo_epi16(int_lo, pw_three);
+    int_hi = _mm256_mullo_epi16(int_hi, pw_three);
+    even_lo = _mm256_add_epi16(even_lo, pw_eight);
+    even_hi = _mm256_add_epi16(even_hi, pw_eight);
+    odd_lo = _mm256_add_epi16(odd_lo, pw_seven);
+    odd_hi = _mm256_add_epi16(odd_hi, pw_seven);
+
+    even_lo = _mm256_srli_epi16::<4>(_mm256_add_epi16(even_lo, int_lo));
+    even_hi = _mm256_srli_epi16::<4>(_mm256_add_epi16(even_hi, int_hi));
+    odd_lo = _mm256_srli_epi16::<4>(_mm256_add_epi16(odd_lo, int_lo));
+    odd_hi = _mm256_srli_epi16::<4>(_mm256_add_epi16(odd_hi, int_hi));
+
+    odd_lo = _mm256_slli_epi16::<BYTE_BIT>(odd_lo);
+    odd_hi = _mm256_slli_epi16::<BYTE_BIT>(odd_hi);
+    let out_lo = _mm256_or_si256(even_lo, odd_lo);
+    let out_hi = _mm256_or_si256(even_hi, odd_hi);
+
+    let (dst_vecs, _) = dst.as_chunks_mut::<SIZEOF_YMMWORD>();
+    _mm256_storeu_si256(&mut dst_vecs[0], out_lo);
+    _mm256_storeu_si256(&mut dst_vecs[1], out_hi);
+
+    next_left
+}
+
+/// Loads 32 bytes as two 16-lane `u16` vectors using folded 128-bit
+/// `vpmovzxbw` loads.
+#[inline]
+#[expect(
+    clippy::used_underscore_items,
+    reason = "the loads and stores of x86.rs have the intrinsics' names"
+)]
+#[target_feature(enable = "avx2")]
+fn load_u8x32_as_u16(src: &[JSAMPLE; SIZEOF_YMMWORD]) -> (__m256i, __m256i) {
+    let (halves, _) = src.as_chunks::<SIZEOF_XMMWORD>();
+    let lo = _mm256_cvtepu8_epi16(_mm_loadu_si128(&halves[0]));
+    let hi = _mm256_cvtepu8_epi16(_mm_loadu_si128(&halves[1]));
+    (lo, hi)
+}
+
+/// Places a 16-bit column sum in lane 15 of a zeroed `ymm` vector (`wk[2]`/`wk[3]`).
+#[inline]
+#[target_feature(enable = "avx2")]
+fn right_neighbor_sum(val: i32, zero: __m256i) -> __m256i {
+    let xmm = _mm_slli_si128::<14>(_mm_cvtsi32_si128(val));
+    _mm256_inserti128_si256::<1>(zero, xmm)
 }
 
 // Fancy processing for the common case of 2:1 horizontal and 2:1 vertical.
@@ -369,12 +376,6 @@ pub fn jsimd_h2v1_fancy_upsample_avx2(
     clippy::used_underscore_items,
     reason = "the loads and stores of x86.rs have the intrinsics' names"
 )]
-#[expect(
-    clippy::erasing_op,
-    clippy::identity_op,
-    reason = "the asm's `0 * SIZEOF_YMMWORD` and `1 * SIZEOF_YMMWORD` offsets"
-)]
-#[expect(clippy::too_many_lines, reason = "the asm function")]
 #[target_feature(enable = "avx2")]
 pub fn jsimd_h2v2_fancy_upsample_avx2(
     max_v_samp_factor: i32,
@@ -382,25 +383,11 @@ pub fn jsimd_h2v2_fancy_upsample_avx2(
     input_data: JSAMPROWS_AT<'_>,
     output_data_ptr: JSAMPROWS_MUT<'_, '_>,
 ) {
-    const WK_NUM: usize = 4;
     let mut output_data = output_data_ptr;
     let consts = &jconst_fancy_upsample_avx2;
-    let mut wk: [__m256i; WK_NUM] = [_mm256_setzero_si256(); WK_NUM];
-    let mut ymm0: __m256i;
-    let mut ymm1: __m256i;
-    let mut ymm2: __m256i;
-    let mut ymm3: __m256i;
-    let mut ymm4: __m256i;
-    let mut ymm5: __m256i;
-    let mut ymm6: __m256i;
-    let mut ymm7: __m256i;
-    let mut ymm8: __m256i;
-    let mut xmm9: __m128i;
-    let mut ymm9: __m256i;
-    let mut xmm10: __m128i;
 
-    let eax = downsampled_width as usize; // colctr
-    if eax == 0 {
+    let width = downsampled_width as usize; // colctr
+    if width == 0 {
         return;
     }
 
@@ -409,335 +396,103 @@ pub fn jsimd_h2v2_fancy_upsample_avx2(
         return;
     }
 
+    let num_vecs = width.div_ceil(SIZEOF_YMMWORD);
+    let rem = width & (SIZEOF_YMMWORD - 1);
+    let in_bytes = num_vecs * SIZEOF_YMMWORD;
+    let out_bytes = num_vecs * 2 * SIZEOF_YMMWORD;
+
+    let ymm8 = _mm256_setzero_si256(); // ymm8 = (all 0's)
+    let mut xmm9 = _mm_set1_epi8(-1);
+    xmm9 = _mm_slli_si128::<14>(xmm9);
+    let ymm9 =
+        _mm256_permute2x128_si256::<1>(_mm256_zextsi128_si256(xmm9), _mm256_zextsi128_si256(xmm9));
+    // (---- ---- ... ---- ---- ffff) MSB word is ffff
+
     let mut inrow: isize = 0; // input_data
     let mut outrow: usize = 0; // output_data
     // .rowloop:
     loop {
-        let mut rax = eax; // colctr
+        let (above_chunks, _) = input_data.row(inrow - 1)[..in_bytes].as_chunks::<SIZEOF_YMMWORD>();
+        let (cur_chunks, _) = input_data.row(inrow)[..in_bytes].as_chunks::<SIZEOF_YMMWORD>();
+        let (below_chunks, _) = input_data.row(inrow + 1)[..in_bytes].as_chunks::<SIZEOF_YMMWORD>();
+        let (out0_row, out1_row) = output_data.two_rows_mut(outrow);
+        let (out0_chunks, _) = out0_row[..out_bytes].as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
+        let (out1_chunks, _) = out1_row[..out_bytes].as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
 
-        let mut inptr1_above = DummyRow::<SIZEOF_YMMWORD>::new(input_data.row(inrow - 1)); // inptr1(above)
-        let mut inptr0 = DummyRow::<SIZEOF_YMMWORD>::new(input_data.row(inrow)); // inptr0
-        let mut inptr1_below = DummyRow::<SIZEOF_YMMWORD>::new(input_data.row(inrow + 1)); // inptr1(below)
-        let (outptr0, outptr1) = output_data.two_rows_mut(outrow); // outptr0, outptr1
-        let mut incol: usize = 0;
-        let mut outcol: usize = 0;
+        // Left-edge boundary for column 0: byte 0 of block 0 is never the dummy
+        // sample (rem >= 1).
+        let c0 = i32::from(cur_chunks[0][0]) * 3;
+        let mut wk0 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(c0 + i32::from(above_chunks[0][0])));
+        let mut wk1 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(c0 + i32::from(below_chunks[0][0])));
 
-        ymm8 = _mm256_setzero_si256(); // ymm8 = (all 0's)
-        xmm9 = _mm_set1_epi8(-1);
-        xmm10 = _mm_srli_si128::<14>(xmm9);
-        // (ffff ---- ---- ... ---- ----) LSB is ffff
-        xmm9 = _mm_slli_si128::<14>(xmm9);
-        ymm9 = _mm256_permute2x128_si256::<1>(
-            _mm256_zextsi128_si256(xmm9),
-            _mm256_zextsi128_si256(xmm9),
-        );
-        // (---- ---- ... ---- ---- ffff) MSB is ffff
+        let last_idx = num_vecs - 1;
+        let (out0_init, out0_last) = out0_chunks.split_at_mut(last_idx);
+        let (out1_init, out1_last) = out1_chunks.split_at_mut(last_idx);
 
-        if rax & (SIZEOF_YMMWORD - 1) != 0 {
-            inptr1_above.insert_dummy(rax);
-            inptr0.insert_dummy(rax);
-            inptr1_below.insert_dummy(rax);
-            // insert a dummy sample
+        // .columnloop: all interior blocks; byte 0 of block k+1 is never the
+        // dummy sample, so no DummyRow branch is needed in the hot loop.
+        for ((((a_pair, c_pair), b_pair), dst0), dst1) in above_chunks
+            .windows(2)
+            .zip(cur_chunks.windows(2))
+            .zip(below_chunks.windows(2))
+            .zip(out0_init)
+            .zip(out1_init)
+        {
+            let pw_three = _mm256_loadu_si256(&consts.PW_THREE);
+            let (mut cur_lo, mut cur_hi) = load_u8x32_as_u16(&c_pair[0]);
+            cur_lo = _mm256_mullo_epi16(cur_lo, pw_three);
+            cur_hi = _mm256_mullo_epi16(cur_hi, pw_three);
+
+            let nc = i32::from(c_pair[1][0]) * 3;
+            let wk2 = right_neighbor_sum(nc + i32::from(a_pair[1][0]), ymm8);
+            let wk3 = right_neighbor_sum(nc + i32::from(b_pair[1][0]), ymm8);
+
+            let (above_lo, above_hi) = load_u8x32_as_u16(&a_pair[0]);
+            let int0_lo = _mm256_add_epi16(above_lo, cur_lo);
+            let int0_hi = _mm256_add_epi16(above_hi, cur_hi);
+            wk0 = h2v2_horizontal_row(int0_lo, int0_hi, wk0, wk2, ymm8, consts, dst0);
+
+            let (below_lo, below_hi) = load_u8x32_as_u16(&b_pair[0]);
+            let int1_lo = _mm256_add_epi16(below_lo, cur_lo);
+            let int1_hi = _mm256_add_epi16(below_hi, cur_hi);
+            wk1 = h2v2_horizontal_row(int1_lo, int1_hi, wk1, wk3, ymm8, consts, dst1);
         }
-        // .skip:
-        // -- process the first column block
 
-        ymm0 = _mm256_loadu_si256(inptr0.vector(incol + 0 * SIZEOF_YMMWORD)); // ymm0 = row[ 0][0]
-        ymm1 = _mm256_loadu_si256(inptr1_above.vector(incol + 0 * SIZEOF_YMMWORD)); // ymm1 = row[-1][0]
-        ymm2 = _mm256_loadu_si256(inptr1_below.vector(incol + 0 * SIZEOF_YMMWORD)); // ymm2 = row[+1][0]
+        // .columnloop_last: final 32-byte block, patching a stack copy when
+        // width is not a multiple of 32.
+        let (mut last_above_buf, mut last_cur_buf, mut last_below_buf);
+        let (last_above, last_cur, last_below) = if rem != 0 {
+            last_above_buf = above_chunks[last_idx];
+            last_above_buf[rem] = last_above_buf[rem - 1];
+            last_cur_buf = cur_chunks[last_idx];
+            last_cur_buf[rem] = last_cur_buf[rem - 1];
+            last_below_buf = below_chunks[last_idx];
+            last_below_buf[rem] = last_below_buf[rem - 1];
+            (&last_above_buf, &last_cur_buf, &last_below_buf)
+        } else {
+            (
+                &above_chunks[last_idx],
+                &cur_chunks[last_idx],
+                &below_chunks[last_idx],
+            )
+        };
 
-        ymm4 = _mm256_unpackhi_epi8(ymm0, ymm8);
-        // ymm4 = row[ 0]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-        ymm5 = _mm256_unpacklo_epi8(ymm0, ymm8);
-        // ymm5 = row[ 0]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-        ymm0 = _mm256_permute2x128_si256::<0x20>(ymm5, ymm4);
-        // ymm0 = row[ 0]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-        ymm4 = _mm256_permute2x128_si256::<0x31>(ymm5, ymm4);
-        // ymm4 = row[ 0](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
+        let pw_three = _mm256_loadu_si256(&consts.PW_THREE);
+        let (mut cur_lo, mut cur_hi) = load_u8x32_as_u16(last_cur);
+        cur_lo = _mm256_mullo_epi16(cur_lo, pw_three);
+        cur_hi = _mm256_mullo_epi16(cur_hi, pw_three);
 
-        ymm5 = _mm256_unpackhi_epi8(ymm1, ymm8);
-        // ymm5 = row[-1]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-        ymm6 = _mm256_unpacklo_epi8(ymm1, ymm8);
-        // ymm6 = row[-1]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-        ymm1 = _mm256_permute2x128_si256::<0x20>(ymm6, ymm5);
-        // ymm1 = row[-1]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-        ymm5 = _mm256_permute2x128_si256::<0x31>(ymm6, ymm5);
-        // ymm5 = row[-1](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
+        let (above_lo, above_hi) = load_u8x32_as_u16(last_above);
+        let int0_lo = _mm256_add_epi16(above_lo, cur_lo);
+        let int0_hi = _mm256_add_epi16(above_hi, cur_hi);
+        let wk2 = _mm256_and_si256(ymm9, int0_hi);
+        let _ = h2v2_horizontal_row(int0_lo, int0_hi, wk0, wk2, ymm8, consts, &mut out0_last[0]);
 
-        ymm6 = _mm256_unpackhi_epi8(ymm2, ymm8);
-        // ymm6 = row[+1]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-        ymm3 = _mm256_unpacklo_epi8(ymm2, ymm8);
-        // ymm3 = row[+1]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-        ymm2 = _mm256_permute2x128_si256::<0x20>(ymm3, ymm6);
-        // ymm2 = row[+1]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-        ymm6 = _mm256_permute2x128_si256::<0x31>(ymm3, ymm6);
-        // ymm6 = row[+1](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-        ymm0 = _mm256_mullo_epi16(ymm0, _mm256_loadu_si256(&consts.PW_THREE));
-        ymm4 = _mm256_mullo_epi16(ymm4, _mm256_loadu_si256(&consts.PW_THREE));
-
-        ymm1 = _mm256_add_epi16(ymm1, ymm0);
-        // ymm1 = Int0L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-        ymm5 = _mm256_add_epi16(ymm5, ymm4);
-        // ymm5 = Int0H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-        ymm2 = _mm256_add_epi16(ymm2, ymm0);
-        // ymm2 = Int1L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-        ymm6 = _mm256_add_epi16(ymm6, ymm4);
-        // ymm6 = Int1H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-        // temporarily save the intermediate data
-        _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 0 * SIZEOF_YMMWORD), ymm1);
-        _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 1 * SIZEOF_YMMWORD), ymm5);
-        _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 0 * SIZEOF_YMMWORD), ymm2);
-        _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 1 * SIZEOF_YMMWORD), ymm6);
-
-        ymm1 = _mm256_and_si256(ymm1, _mm256_zextsi128_si256(xmm10));
-        // ymm1 = ( 0 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-        ymm2 = _mm256_and_si256(ymm2, _mm256_zextsi128_si256(xmm10));
-        // ymm2 = ( 0 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-
-        wk[0] = ymm1;
-        wk[1] = ymm2;
-
-        rax = (rax + (SIZEOF_YMMWORD - 1)) & !(SIZEOF_YMMWORD - 1);
-        let mut columnloop_last = rax <= SIZEOF_YMMWORD;
-
-        loop {
-            if columnloop_last {
-                // .columnloop_last:
-                // -- process the last column block
-
-                ymm1 = _mm256_and_si256(
-                    ymm9,
-                    _mm256_loadu_si256(ymmword(outptr0, outcol + 1 * SIZEOF_YMMWORD)),
-                );
-                ymm2 = _mm256_and_si256(
-                    ymm9,
-                    _mm256_loadu_si256(ymmword(outptr1, outcol + 1 * SIZEOF_YMMWORD)),
-                );
-
-                wk[2] = ymm1;
-                // ymm1 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 31)
-                wk[3] = ymm2;
-                // ymm2 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 31)
-            } else {
-                // .columnloop:
-                // -- process the next column block
-
-                ymm0 = _mm256_loadu_si256(inptr0.vector(incol + 1 * SIZEOF_YMMWORD)); // ymm0 = row[ 0][1]
-                ymm1 = _mm256_loadu_si256(inptr1_above.vector(incol + 1 * SIZEOF_YMMWORD)); // ymm1 = row[-1][1]
-                ymm2 = _mm256_loadu_si256(inptr1_below.vector(incol + 1 * SIZEOF_YMMWORD)); // ymm2 = row[+1][1]
-
-                ymm4 = _mm256_unpackhi_epi8(ymm0, ymm8);
-                // ymm4 = row[ 0]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-                ymm5 = _mm256_unpacklo_epi8(ymm0, ymm8);
-                // ymm5 = row[ 0]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-                ymm0 = _mm256_permute2x128_si256::<0x20>(ymm5, ymm4);
-                // ymm0 = row[ 0]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-                ymm4 = _mm256_permute2x128_si256::<0x31>(ymm5, ymm4);
-                // ymm4 = row[ 0](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-                ymm5 = _mm256_unpackhi_epi8(ymm1, ymm8);
-                // ymm5 = row[-1]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-                ymm6 = _mm256_unpacklo_epi8(ymm1, ymm8);
-                // ymm6 = row[-1]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-                ymm1 = _mm256_permute2x128_si256::<0x20>(ymm6, ymm5);
-                // ymm1 = row[-1]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-                ymm5 = _mm256_permute2x128_si256::<0x31>(ymm6, ymm5);
-                // ymm5 = row[-1](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-                ymm6 = _mm256_unpackhi_epi8(ymm2, ymm8);
-                // ymm6 = row[+1]( 8  9 10 11 12 13 14 15 24 25 26 27 28 29 30 31)
-                ymm7 = _mm256_unpacklo_epi8(ymm2, ymm8);
-                // ymm7 = row[+1]( 0  1  2  3  4  5  6  7 16 17 18 19 20 21 22 23)
-                ymm2 = _mm256_permute2x128_si256::<0x20>(ymm7, ymm6);
-                // ymm2 = row[+1]( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-                ymm6 = _mm256_permute2x128_si256::<0x31>(ymm7, ymm6);
-                // ymm6 = row[+1](16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-                ymm0 = _mm256_mullo_epi16(ymm0, _mm256_loadu_si256(&consts.PW_THREE));
-                ymm4 = _mm256_mullo_epi16(ymm4, _mm256_loadu_si256(&consts.PW_THREE));
-
-                ymm1 = _mm256_add_epi16(ymm1, ymm0);
-                // ymm1 = Int0L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-                ymm5 = _mm256_add_epi16(ymm5, ymm4);
-                // ymm5 = Int0H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-                ymm2 = _mm256_add_epi16(ymm2, ymm0);
-                // ymm2 = Int1L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-                ymm6 = _mm256_add_epi16(ymm6, ymm4);
-                // ymm6 = Int1H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-                // temporarily save the intermediate data
-                _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 2 * SIZEOF_YMMWORD), ymm1);
-                _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 3 * SIZEOF_YMMWORD), ymm5);
-                _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 2 * SIZEOF_YMMWORD), ymm2);
-                _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 3 * SIZEOF_YMMWORD), ymm6);
-
-                ymm1 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm1);
-                ymm1 = _mm256_slli_si256::<14>(ymm1);
-                // ymm1 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- --  0)
-                ymm2 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm2);
-                ymm2 = _mm256_slli_si256::<14>(ymm2);
-                // ymm2 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- --  0)
-
-                wk[2] = ymm1;
-                wk[3] = ymm2;
-            }
-
-            // .upsample:
-            // -- process the upper row
-
-            ymm7 = _mm256_loadu_si256(ymmword(outptr0, outcol + 0 * SIZEOF_YMMWORD));
-            // ymm7 = Int0L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-            ymm3 = _mm256_loadu_si256(ymmword(outptr0, outcol + 1 * SIZEOF_YMMWORD));
-            // ymm3 = Int0H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-            ymm0 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm7);
-            ymm0 = _mm256_alignr_epi8::<2>(ymm0, ymm7);
-            // ymm0 = ( 1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 --)
-            ymm4 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm3);
-            ymm4 = _mm256_slli_si256::<14>(ymm4);
-            // ymm4 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 16)
-
-            ymm5 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm7);
-            ymm5 = _mm256_srli_si256::<14>(ymm5);
-            // ymm5 = (15 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-            ymm6 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm3);
-            ymm6 = _mm256_alignr_epi8::<14>(ymm3, ymm6);
-            // ymm6 = (-- 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
-
-            ymm0 = _mm256_or_si256(ymm0, ymm4);
-            // ymm0 = ( 1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16)
-            ymm5 = _mm256_or_si256(ymm5, ymm6);
-            // ymm5 = (15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
-
-            ymm2 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm3);
-            ymm2 = _mm256_alignr_epi8::<2>(ymm2, ymm3);
-            // ymm2 = (17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 --)
-            ymm4 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm3);
-            ymm4 = _mm256_srli_si256::<14>(ymm4);
-            // ymm4 = (31 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-            ymm1 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm7);
-            ymm1 = _mm256_alignr_epi8::<14>(ymm7, ymm1);
-            // ymm1 = (--  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14)
-
-            ymm1 = _mm256_or_si256(ymm1, wk[0]);
-            // ymm1 = (-1  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14)
-            ymm2 = _mm256_or_si256(ymm2, wk[2]);
-            // ymm2 = (17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
-
-            wk[0] = ymm4;
-
-            ymm7 = _mm256_mullo_epi16(ymm7, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm3 = _mm256_mullo_epi16(ymm3, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm1 = _mm256_add_epi16(ymm1, _mm256_loadu_si256(&consts.PW_EIGHT));
-            ymm5 = _mm256_add_epi16(ymm5, _mm256_loadu_si256(&consts.PW_EIGHT));
-            ymm0 = _mm256_add_epi16(ymm0, _mm256_loadu_si256(&consts.PW_SEVEN));
-            ymm2 = _mm256_add_epi16(ymm2, _mm256_loadu_si256(&consts.PW_SEVEN));
-
-            ymm1 = _mm256_add_epi16(ymm1, ymm7);
-            ymm5 = _mm256_add_epi16(ymm5, ymm3);
-            ymm1 = _mm256_srli_epi16::<4>(ymm1);
-            // ymm1 = Out0LE = ( 0  2  4  6  8 10 12 14 16 18 20 22 24 26 28 30)
-            ymm5 = _mm256_srli_epi16::<4>(ymm5);
-            // ymm5 = Out0HE = (32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62)
-            ymm0 = _mm256_add_epi16(ymm0, ymm7);
-            ymm2 = _mm256_add_epi16(ymm2, ymm3);
-            ymm0 = _mm256_srli_epi16::<4>(ymm0);
-            // ymm0 = Out0LO = ( 1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31)
-            ymm2 = _mm256_srli_epi16::<4>(ymm2);
-            // ymm2 = Out0HO = (33 35 37 39 41 43 45 47 49 51 53 55 57 59 61 63)
-
-            ymm0 = _mm256_slli_epi16::<BYTE_BIT>(ymm0);
-            ymm2 = _mm256_slli_epi16::<BYTE_BIT>(ymm2);
-            ymm1 = _mm256_or_si256(ymm1, ymm0); // ymm1 = Out0L = ( 0  1  2 ... 29 30 31)
-            ymm5 = _mm256_or_si256(ymm5, ymm2); // ymm5 = Out0H = (32 33 34 ... 61 62 63)
-
-            _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 0 * SIZEOF_YMMWORD), ymm1);
-            _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 1 * SIZEOF_YMMWORD), ymm5);
-
-            // -- process the lower row
-
-            ymm6 = _mm256_loadu_si256(ymmword(outptr1, outcol + 0 * SIZEOF_YMMWORD));
-            // ymm6 = Int1L = ( 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15)
-            ymm4 = _mm256_loadu_si256(ymmword(outptr1, outcol + 1 * SIZEOF_YMMWORD));
-            // ymm4 = Int1H = (16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)
-
-            ymm7 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm6);
-            ymm7 = _mm256_alignr_epi8::<2>(ymm7, ymm6);
-            // ymm7 = ( 1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 --)
-            ymm3 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm4);
-            ymm3 = _mm256_slli_si256::<14>(ymm3);
-            // ymm3 = (-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 16)
-
-            ymm0 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm6);
-            ymm0 = _mm256_srli_si256::<14>(ymm0);
-            // ymm0 = (15 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-            ymm2 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm4);
-            ymm2 = _mm256_alignr_epi8::<14>(ymm4, ymm2);
-            // ymm2 = (-- 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
-
-            ymm7 = _mm256_or_si256(ymm7, ymm3);
-            // ymm7 = ( 1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16)
-            ymm0 = _mm256_or_si256(ymm0, ymm2);
-            // ymm0 = (15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
-
-            ymm5 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm4);
-            ymm5 = _mm256_alignr_epi8::<2>(ymm5, ymm4);
-            // ymm5 = (17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 --)
-            ymm3 = _mm256_permute2x128_si256::<0x03>(ymm8, ymm4);
-            ymm3 = _mm256_srli_si256::<14>(ymm3);
-            // ymm3 = (31 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --)
-            ymm1 = _mm256_permute2x128_si256::<0x20>(ymm8, ymm6);
-            ymm1 = _mm256_alignr_epi8::<14>(ymm6, ymm1);
-            // ymm1 = (--  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14)
-
-            ymm1 = _mm256_or_si256(ymm1, wk[1]);
-            // ymm1 = (-1  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14)
-            ymm5 = _mm256_or_si256(ymm5, wk[3]);
-            // ymm5 = (17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
-
-            wk[1] = ymm3;
-
-            ymm6 = _mm256_mullo_epi16(ymm6, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm4 = _mm256_mullo_epi16(ymm4, _mm256_loadu_si256(&consts.PW_THREE));
-            ymm1 = _mm256_add_epi16(ymm1, _mm256_loadu_si256(&consts.PW_EIGHT));
-            ymm0 = _mm256_add_epi16(ymm0, _mm256_loadu_si256(&consts.PW_EIGHT));
-            ymm7 = _mm256_add_epi16(ymm7, _mm256_loadu_si256(&consts.PW_SEVEN));
-            ymm5 = _mm256_add_epi16(ymm5, _mm256_loadu_si256(&consts.PW_SEVEN));
-
-            ymm1 = _mm256_add_epi16(ymm1, ymm6);
-            ymm0 = _mm256_add_epi16(ymm0, ymm4);
-            ymm1 = _mm256_srli_epi16::<4>(ymm1);
-            // ymm1 = Out1LE = ( 0  2  4  6  8 10 12 14 16 18 20 22 24 26 28 30)
-            ymm0 = _mm256_srli_epi16::<4>(ymm0);
-            // ymm0 = Out1HE = (32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62)
-            ymm7 = _mm256_add_epi16(ymm7, ymm6);
-            ymm5 = _mm256_add_epi16(ymm5, ymm4);
-            ymm7 = _mm256_srli_epi16::<4>(ymm7);
-            // ymm7 = Out1LO = ( 1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31)
-            ymm5 = _mm256_srli_epi16::<4>(ymm5);
-            // ymm5 = Out1HO = (33 35 37 39 41 43 45 47 49 51 53 55 57 59 61 63)
-
-            ymm7 = _mm256_slli_epi16::<BYTE_BIT>(ymm7);
-            ymm5 = _mm256_slli_epi16::<BYTE_BIT>(ymm5);
-            ymm1 = _mm256_or_si256(ymm1, ymm7); // ymm1 = Out1L = ( 0  1  2 ... 29 30 31)
-            ymm0 = _mm256_or_si256(ymm0, ymm5); // ymm0 = Out1H = (32 33 34 ... 61 62 63)
-
-            _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 0 * SIZEOF_YMMWORD), ymm1);
-            _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 1 * SIZEOF_YMMWORD), ymm0);
-
-            rax -= SIZEOF_YMMWORD;
-            incol += 1 * SIZEOF_YMMWORD; // inptr1(above), inptr0, inptr1(below)
-            outcol += 2 * SIZEOF_YMMWORD; // outptr0, outptr1
-            if rax > SIZEOF_YMMWORD {
-                columnloop_last = false;
-            } else if rax != 0 {
-                columnloop_last = true;
-            } else {
-                break;
-            }
-        }
+        let (below_lo, below_hi) = load_u8x32_as_u16(last_below);
+        let int1_lo = _mm256_add_epi16(below_lo, cur_lo);
+        let int1_hi = _mm256_add_epi16(below_hi, cur_hi);
+        let wk3 = _mm256_and_si256(ymm9, int1_hi);
+        let _ = h2v2_horizontal_row(int1_lo, int1_hi, wk1, wk3, ymm8, consts, &mut out1_last[0]);
 
         inrow += 1; // input_data
         outrow += 2; // output_data
@@ -768,11 +523,6 @@ pub fn jsimd_h2v2_fancy_upsample_avx2(
     clippy::used_underscore_items,
     reason = "the loads and stores of x86.rs have the intrinsics' names"
 )]
-#[expect(
-    clippy::erasing_op,
-    clippy::identity_op,
-    reason = "the asm's `0 * SIZEOF_YMMWORD` and `1 * SIZEOF_XMMWORD` offsets"
-)]
 #[target_feature(enable = "avx2")]
 pub fn jsimd_h2v1_upsample_avx2(
     max_v_samp_factor: i32,
@@ -781,10 +531,6 @@ pub fn jsimd_h2v1_upsample_avx2(
     output_data_ptr: JSAMPROWS_MUT<'_, '_>,
 ) {
     let mut output_data = output_data_ptr;
-    let mut xmm0: __m128i;
-    let mut xmm1: __m128i;
-    let mut ymm0: __m256i;
-    let mut ymm1: __m256i;
 
     let mut rdx = output_width as usize;
     rdx = (rdx + (SIZEOF_YMMWORD - 1)) & !(SIZEOF_YMMWORD - 1);
@@ -797,44 +543,39 @@ pub fn jsimd_h2v1_upsample_avx2(
         return;
     }
 
+    let in_bytes = rdx / 2;
     let mut row: usize = 0; // input_data, output_data
     // .rowloop:
     loop {
-        let inptr = input_data.row(row.cast_signed()); // inptr
-        let outptr = output_data.row_mut(row); // outptr
-        let mut incol: usize = 0;
-        let mut outcol: usize = 0;
-        let mut rax = rdx; // colctr
-        // .columnloop:
-        loop {
-            if rax <= SIZEOF_YMMWORD {
-                xmm0 = _mm_loadu_si128(xmmword(inptr, incol + 0 * SIZEOF_YMMWORD));
-                xmm1 = _mm_unpackhi_epi8(xmm0, xmm0);
-                xmm0 = _mm_unpacklo_epi8(xmm0, xmm0);
+        let inptr = &input_data.row(row.cast_signed())[..in_bytes];
+        let outptr = &mut output_data.row_mut(row)[..rdx];
+        let (in_chunks, in_tail) = inptr.as_chunks::<SIZEOF_YMMWORD>();
+        let (out_chunks, out_tail) = outptr.as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
 
-                _mm_storeu_si128(xmmword_mut(outptr, outcol + 0 * SIZEOF_XMMWORD), xmm0);
-                _mm_storeu_si128(xmmword_mut(outptr, outcol + 1 * SIZEOF_XMMWORD), xmm1);
-
-                break;
-            }
-
-            // .above_16:
-            ymm0 = _mm256_loadu_si256(ymmword(inptr, incol + 0 * SIZEOF_YMMWORD));
-
+        // .columnloop (.above_16):
+        for (src, dst) in in_chunks.iter().zip(out_chunks) {
+            let mut ymm0 = _mm256_loadu_si256(src);
             ymm0 = _mm256_permute4x64_epi64::<0xd8>(ymm0);
-            ymm1 = _mm256_unpackhi_epi8(ymm0, ymm0);
+            let ymm1 = _mm256_unpackhi_epi8(ymm0, ymm0);
             ymm0 = _mm256_unpacklo_epi8(ymm0, ymm0);
 
-            _mm256_storeu_si256(ymmword_mut(outptr, outcol + 0 * SIZEOF_YMMWORD), ymm0);
-            _mm256_storeu_si256(ymmword_mut(outptr, outcol + 1 * SIZEOF_YMMWORD), ymm1);
+            let (dst_vecs, _) = dst.as_chunks_mut::<SIZEOF_YMMWORD>();
+            _mm256_storeu_si256(&mut dst_vecs[0], ymm0);
+            _mm256_storeu_si256(&mut dst_vecs[1], ymm1);
+        }
 
-            rax -= 2 * SIZEOF_YMMWORD;
-            if rax == 0 {
-                break;
-            }
+        // Trailing 16 -> 32 samples when rdx is an odd multiple of 32.
+        if let (Some(src), Some(dst)) = (
+            in_tail.first_chunk::<SIZEOF_XMMWORD>(),
+            out_tail.first_chunk_mut::<SIZEOF_YMMWORD>(),
+        ) {
+            let mut xmm0 = _mm_loadu_si128(src);
+            let xmm1 = _mm_unpackhi_epi8(xmm0, xmm0);
+            xmm0 = _mm_unpacklo_epi8(xmm0, xmm0);
 
-            incol += SIZEOF_YMMWORD; // inptr
-            outcol += 2 * SIZEOF_YMMWORD; // outptr
+            let (dst_vecs, _) = dst.as_chunks_mut::<SIZEOF_XMMWORD>();
+            _mm_storeu_si128(&mut dst_vecs[0], xmm0);
+            _mm_storeu_si128(&mut dst_vecs[1], xmm1);
         }
 
         // .nextrow:
@@ -866,11 +607,6 @@ pub fn jsimd_h2v1_upsample_avx2(
     clippy::used_underscore_items,
     reason = "the loads and stores of x86.rs have the intrinsics' names"
 )]
-#[expect(
-    clippy::erasing_op,
-    clippy::identity_op,
-    reason = "the asm's `0 * SIZEOF_XMMWORD` and `1 * SIZEOF_XMMWORD` offsets"
-)]
 #[target_feature(enable = "avx2")]
 pub fn jsimd_h2v2_upsample_avx2(
     max_v_samp_factor: i32,
@@ -879,10 +615,6 @@ pub fn jsimd_h2v2_upsample_avx2(
     output_data_ptr: JSAMPROWS_MUT<'_, '_>,
 ) {
     let mut output_data = output_data_ptr;
-    let mut xmm0: __m128i;
-    let mut xmm1: __m128i;
-    let mut ymm0: __m256i;
-    let mut ymm1: __m256i;
 
     let mut rdx = output_width as usize;
     rdx = (rdx + (SIZEOF_YMMWORD - 1)) & !(SIZEOF_YMMWORD - 1);
@@ -895,49 +627,50 @@ pub fn jsimd_h2v2_upsample_avx2(
         return;
     }
 
+    let in_bytes = rdx / 2;
     let mut inrow: isize = 0; // input_data
     let mut outrow: usize = 0; // output_data
     // .rowloop:
     loop {
-        let inptr = input_data.row(inrow); // inptr
-        let (outptr0, outptr1) = output_data.two_rows_mut(outrow); // outptr0, outptr1
-        let mut incol: usize = 0;
-        let mut outcol: usize = 0;
-        let mut rax = rdx; // colctr
-        // .columnloop:
-        loop {
-            if rax <= SIZEOF_YMMWORD {
-                xmm0 = _mm_loadu_si128(xmmword(inptr, incol + 0 * SIZEOF_XMMWORD));
-                xmm1 = _mm_unpackhi_epi8(xmm0, xmm0);
-                xmm0 = _mm_unpacklo_epi8(xmm0, xmm0);
+        let inptr = &input_data.row(inrow)[..in_bytes];
+        let (out0_row, out1_row) = output_data.two_rows_mut(outrow);
+        let outptr0 = &mut out0_row[..rdx];
+        let outptr1 = &mut out1_row[..rdx];
+        let (in_chunks, in_tail) = inptr.as_chunks::<SIZEOF_YMMWORD>();
+        let (out0_chunks, out0_tail) = outptr0.as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
+        let (out1_chunks, out1_tail) = outptr1.as_chunks_mut::<{ 2 * SIZEOF_YMMWORD }>();
 
-                _mm_storeu_si128(xmmword_mut(outptr0, outcol + 0 * SIZEOF_XMMWORD), xmm0);
-                _mm_storeu_si128(xmmword_mut(outptr0, outcol + 1 * SIZEOF_XMMWORD), xmm1);
-                _mm_storeu_si128(xmmword_mut(outptr1, outcol + 0 * SIZEOF_XMMWORD), xmm0);
-                _mm_storeu_si128(xmmword_mut(outptr1, outcol + 1 * SIZEOF_XMMWORD), xmm1);
-
-                break;
-            }
-
-            // .above_16:
-            ymm0 = _mm256_loadu_si256(ymmword(inptr, incol + 0 * SIZEOF_YMMWORD));
-
+        // .columnloop (.above_16):
+        for ((src, dst0), dst1) in in_chunks.iter().zip(out0_chunks).zip(out1_chunks) {
+            let mut ymm0 = _mm256_loadu_si256(src);
             ymm0 = _mm256_permute4x64_epi64::<0xd8>(ymm0);
-            ymm1 = _mm256_unpackhi_epi8(ymm0, ymm0);
+            let ymm1 = _mm256_unpackhi_epi8(ymm0, ymm0);
             ymm0 = _mm256_unpacklo_epi8(ymm0, ymm0);
 
-            _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 0 * SIZEOF_YMMWORD), ymm0);
-            _mm256_storeu_si256(ymmword_mut(outptr0, outcol + 1 * SIZEOF_YMMWORD), ymm1);
-            _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 0 * SIZEOF_YMMWORD), ymm0);
-            _mm256_storeu_si256(ymmword_mut(outptr1, outcol + 1 * SIZEOF_YMMWORD), ymm1);
+            let (dst0_vecs, _) = dst0.as_chunks_mut::<SIZEOF_YMMWORD>();
+            let (dst1_vecs, _) = dst1.as_chunks_mut::<SIZEOF_YMMWORD>();
+            _mm256_storeu_si256(&mut dst0_vecs[0], ymm0);
+            _mm256_storeu_si256(&mut dst0_vecs[1], ymm1);
+            _mm256_storeu_si256(&mut dst1_vecs[0], ymm0);
+            _mm256_storeu_si256(&mut dst1_vecs[1], ymm1);
+        }
 
-            rax -= 2 * SIZEOF_YMMWORD;
-            if rax == 0 {
-                break;
-            }
+        // Trailing 16 -> 32 samples when rdx is an odd multiple of 32.
+        if let (Some(src), Some(dst0), Some(dst1)) = (
+            in_tail.first_chunk::<SIZEOF_XMMWORD>(),
+            out0_tail.first_chunk_mut::<SIZEOF_YMMWORD>(),
+            out1_tail.first_chunk_mut::<SIZEOF_YMMWORD>(),
+        ) {
+            let mut xmm0 = _mm_loadu_si128(src);
+            let xmm1 = _mm_unpackhi_epi8(xmm0, xmm0);
+            xmm0 = _mm_unpacklo_epi8(xmm0, xmm0);
 
-            incol += SIZEOF_YMMWORD; // inptr
-            outcol += 2 * SIZEOF_YMMWORD; // outptr0, outptr1
+            let (dst0_vecs, _) = dst0.as_chunks_mut::<SIZEOF_XMMWORD>();
+            let (dst1_vecs, _) = dst1.as_chunks_mut::<SIZEOF_XMMWORD>();
+            _mm_storeu_si128(&mut dst0_vecs[0], xmm0);
+            _mm_storeu_si128(&mut dst0_vecs[1], xmm1);
+            _mm_storeu_si128(&mut dst1_vecs[0], xmm0);
+            _mm_storeu_si128(&mut dst1_vecs[1], xmm1);
         }
 
         // .nextrow:

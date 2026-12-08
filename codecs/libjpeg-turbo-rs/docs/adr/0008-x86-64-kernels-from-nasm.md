@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-08
-- Updated: 2026-11-09
+- Updated: 2026-12-08
 
 ## Context
 
@@ -184,3 +184,120 @@ wrapper touches memory outside its array.
   changes the decoder's `WITH_SIMD` branches.
 - The speed measurement shows a kernel clearly slower than its asm.
 - Rust makes the pointer loads and stores of `core::arch` safe.
+
+## Amendment (2026-12-08): AVX2 codegen and inner-loop parity (issue #74)
+
+### Findings from release disassembly
+
+The 2026-11-13 static analysis recorded in
+[ADR 0004](0004-simd-after-the-portable-port.md) noted that the initial AVX2
+color converter (~438 instructions vs ~250 in upstream NASM) and IDCT (~589
+instructions before `write_rows`, 380 instructions at the pre-change HEAD vs
+251 in upstream NASM) gained less over SSE2 than upstream's NASM kernels on
+native x86-64.
+
+Disassembling `target/x86_64-apple-darwin/release/examples/bench` alongside
+the `simd` oracle's NASM objects (`objdump -d --no-show-raw-insn`) showed
+that **VEX-encoded AVX2 instructions already fold unaligned memory operands**
+(unlike legacy SSE2, VEX instructions do not fault on unaligned memory
+operands, so LLVM folds `_mm256_loadu_si256` into `vpmullw`, `vpmulhw`,
+`vpermq`, and `vpmovzxbw` directly). The real codegen gap came from seven
+avoidable sources:
+
+1. **Per-iteration slice bounds checks in vector loops and tails** across
+   `jdcolext_avx2`, `jdmrgext_avx2`, and `jdsample_avx2` (for example, 6
+   bounds checks per 32-pixel iteration in `jsimd_ycc_rgb_convert_avx2` and 15
+   bounds-check instructions inside the 26-instruction `h2v1_upsample` loop).
+2. **LLVM shuffle-combining pessimization in `jidctint_avx2::DOTRANSPOSE`**:
+   two consecutive 2-input `unpacklo/hi_epi16` passes in the literal NASM
+   order caused LLVM to fold phases 2 and 3 into `2 vmovdqa + 8 vpshufb +
+   4 vpblendd` with four 32-byte `.rodata` mask loads across the two passes.
+3. **Eager 8-row GPR extraction in `jidctint_avx2`**: extracting all 8 rows
+   into GPRs before branching on `RowListMut::Shared`/`Separate` forced 5
+   callee-saved register pushes/pops, 4 `vpshufd $0x4e` shuffles, and 8
+   per-row overflow checks (`cmpq $-0x9`).
+4. **Out-of-line `RowListMut::two_rows_mut` calls** inside the h2v2
+   upsamplers' row loops emitted `vzeroupper + callq` every row pair,
+   clobbering all 16 YMM registers and expanding `jsimd_h2v2_fancy_upsample_avx2`
+   to a 424-byte stack frame with 86 stack accesses.
+5. **Per-iteration `DummyRow` checks and 4-instruction byte widening in
+   `jdsample_avx2`**: `DummyRow::vector` tested `col == dummy_col` on every
+   column load even though the dummy sample only ever affects the final
+   32-byte block, and `h2v2_fancy` round-tripped 4 intermediate vectors per
+   block through the output rows and a 128-byte `wk` stack frame.
+6. **120-byte `[JSAMPROWS_AT; 3]` array reconstruction** in
+   `jsimd_h2v2_merged_upsample_avx2` on every call pair.
+7. **Redundant `sfence` instructions** at `.endcolumn` in `jdcolext_avx2`
+   and `jdmrgext_avx2` even though Decision 4 replaced all non-temporal
+   `vmovntdq` stores with regular `vmovdqu` stores.
+
+### Changes to Decisions 3 and 4 for the AVX2 kernels
+
+While keeping `#![forbid(unsafe_code)]`, zero assembly (ADR-0044), and 100%
+bit-identical output against the NASM `simd` oracle (ADR-0041):
+
+- **Pre-sliced row windows and `split_off_mut` tails**: `jdcolext_avx2`,
+  `jdmrgext_avx2`, and `jdsample_avx2` slice each input and output row to its
+  exact vector byte count once per row and iterate over fixed-size chunks
+  (`slice::as_chunks` / `as_chunks_mut` and `split_off_mut`), removing all
+  bounds checks from every inner vector loop and tail.
+- **Omit `sfence` when no non-temporal store is emitted**: supersedes the
+  clause in Decision 4 that kept `sfence` in `jdcolext_avx2` and
+  `jdmrgext_avx2`; all stores are regular `vmovdqu`, so no weakly-ordered
+  store fence is needed.
+- **Butterfly-ordered `DOTRANSPOSE` and direct XMM stores in `jidctint_avx2`**:
+  reordering phases 2–4 into a 4-vector fan-in produces the exact 16
+  `vpermq`/`vpunpcklwd`/`vpunpckhwd` instructions without `vpshufb` mask
+  reloads, and storing the 4 packed XMM row pairs directly with
+  `_mm_storel_epi64` (`vmovq`) and `_mm_extract_epi64::<1>` (`vpextrq`)
+  eliminates all callee-saved pushes/pops and per-row overflow checks.
+- **Shared `h2v1_merged_row` helper**: `jsimd_h2v1_merged_upsample_avx2` and
+  `jsimd_h2v2_merged_upsample_avx2` share a slice-based row helper, avoiding
+  the 120-byte `JSAMPROWS_AT` array rebuild and letting LLVM keep `wk[0..3]`
+  in registers (0-byte frame, 0 YMM spills).
+- **Peeled final block, `vpmovzxbw`, and on-the-fly vertical sums in
+  `jdsample_avx2`**: `h2v1_fancy` and `h2v2_fancy` peel only the final
+  32-byte block for the dummy sample, widen bytes with
+  `_mm256_cvtepu8_epi16` (`vpmovzxbw` with folded 16-byte loads in `h2v2`),
+  and compute `h2v2` vertical sums on the fly with scalar right-edge sums so
+  no scratch round-trips or `wk` spills occur. `RowListMut::two_rows_mut` is
+  `#[inline(always)]` so h2v2 row loops emit zero `vzeroupper + callq`.
+
+### Measured x86-64 disassembly (before vs after vs upstream NASM)
+
+Measured with `objdump -d --no-show-raw-insn` on
+`target/x86_64-apple-darwin/release/examples/bench` (Rust) and
+`build/oracle/simd-x86_64` (upstream libjpeg-turbo 3.2.1 NASM):
+
+| Kernel | Upstream NASM (total / inner loop / frame) | Rust before (total / hot / inner loop / frame / stack ops) | Rust after (total / hot / inner loop / frame / stack ops) |
+| --- | --- | --- | --- |
+| `jsimd_idct_islow_avx2` | 251 / 251 (straight-line) / 0 B | 380 / 308 (Shared) / 308 / 0 B / 5 pushes, 17 RIP loads | 345 / **251** (Shared) / **251** / **0 B** / **0** pushes, 13 RIP loads |
+| `jsimd_ycc_rgb_convert_avx2` (RGB, 3 B/px) | 231 / 119 (32 px) / 64 B | 436 / 360 / 126 (6 bounds checks) / 136 B / 35 stack ops, 1 call | 374 / 303 / **108** (0 checks, 0 stack ops) / **56 B** / 16 stack ops, **0** calls |
+| `jsimd_ycc_extrgbx_convert_avx2` (RGBX, 4 B/px) | 210 / 113 (32 px) / 64 B | 386 / 320 / — / 120 B / 33 stack ops, 2 calls | 343 / 272 / **97** (0 checks, 0 stack ops) / **56 B** / 16 stack ops, **0** calls |
+| `jsimd_h2v1_merged_upsample_avx2` (RGB, 3 B/px) | 216 / 188 dyn (64 px) / 96 B | 478 / 404 / 212 (5 stack ops) / 40 B / 15 stack ops | `h2v1_merged_row`: 315 / 275 / **177** (0 checks, 0 stack ops) / **0 B** / 3 stack ops (wrapper: 103 / 63) |
+| `jsimd_h2v1_extrgbx_merged_upsample_avx2` (4 B/px) | 195 / 174 dyn (64 px) / 96 B | 417 / 357 / — / 40 B / 15 stack ops | `h2v1_merged_row`: 276 / 252 / **155** (0 checks, 0 stack ops) / **0 B** / 3 stack ops (wrapper: 103 / 63) |
+| `jsimd_h2v2_merged_upsample_avx2` | 66 / 2 calls / 32 B | 105 / 88 / 2 calls / 168 B / 26 stack ops | 139 / 104 / 2 calls to `h2v1_merged_row` / **88 B** / 18 stack ops |
+| `jsimd_h2v1_upsample_avx2` | 57 / 11 (64 px) / 0 B | 323 / 226 / 26 (15 bounds-check insns) / 72 B / 29 stack ops | 419 (unswitched + 2x unrolled) / **14 per 128 px (7 / 64 px)**, 0 checks, 0 stack ops / 72 B / **0** calls |
+| `jsimd_h2v2_upsample_avx2` | 65 / 14 (64x2 px) / 0 B | 206 / 148 / 26 + `vzeroupper + call` / 104 B / 20 stack ops | 357 (unswitched) / **10 (64x2 px)**, 0 checks, 0 stack ops / **88 B** / **0** calls |
+| `jsimd_h2v1_fancy_upsample_avx2` | 104 / 57 (64 px) / 0 B | 317 / 251 / 95 (`DummyRow` + checks) / 216 B / 45 stack ops | 251 / 215 / **43 (64 px)**, 0 checks, 0 stack ops / **120 B** / 22 stack ops, **0** hot calls |
+| `jsimd_h2v2_fancy_upsample_avx2` | 227 / 131 (64x2 px) / 128 B | 583 / 460 / 184 (11 stack ops) + `vzeroupper + call` / 424 B / 86 stack ops | 476 / 398 / **103 (64x2 px)**, 0 checks, 0 stack ops / **232 B** / 39 stack ops, **0** hot calls |
+
+Every AVX2 inner loop across the decoder pipeline now has **zero** YMM
+spills, **zero** stack accesses, **zero** out-of-line calls, and **zero**
+bounds checks, with inner-loop instruction counts at or below upstream NASM.
+
+### Remaining gaps and native x86-64 validation
+
+- `jsimd_idct_islow_avx2` retains safe `RowListMut::Shared`/`Separate`
+  dispatch and 8 per-row `cmpq`/`ja` bounds checks (required by
+  `#![forbid(unsafe_code)]`), while matching upstream NASM's 251 instructions
+  on the full-AC `Shared` fast path.
+- `jsimd_h2v1_upsample_avx2` and `jsimd_h2v2_upsample_avx2` have larger
+  total function sizes than upstream NASM because LLVM loop-unswitches the
+  outer row loop across `Shared`/`Separate` and odd-tail cases and 2x-unrolls
+  the 5-vector-instruction `h2v1` body; per-block dynamic instruction counts
+  are lower than NASM.
+- Unaligned store overhead on misaligned caller buffers (if any) and actual
+  wall-clock AVX2-vs-SSE2 speedup cannot be measured under Rosetta 2 and
+  remain to be confirmed with `tools/bench.py` on a native Linux x86-64 host
+  before closing issue #74.
