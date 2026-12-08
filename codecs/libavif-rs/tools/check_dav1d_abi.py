@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Compare named public and internal dav1d record layouts with original Clang."""
+"""Compare named, anonymous, and bitfield dav1d record layouts with original Clang."""
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
-from check_abi import compiler_flags, walk
+from abi_probe import (
+    build_unit_probes,
+    compiler_flags,
+    dump_record_layouts,
+    emit_rust_unit_checks,
+    evaluate_c_probes,
+    index_ast,
+    parse_rust_records,
+    parse_rust_statics,
+    resolve_records,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,70 +27,53 @@ def main():
     work = ROOT / 'build/dav1d-abi'
     work.mkdir(exist_ok=True)
     expected, rust, excluded = [], [], []
-    record_count = 0
+    record_count = anonymous_records = bitfield_records = bitfield_checks = 0
+    bf_counter = [0]
     for index, entry in enumerate(entries):
         rust.append(f'fn probe_{index}() {{')
         group = 'b8' if 'bitdepth_8.' in entry['output'] else 'b16' if 'bitdepth_16.' in entry['output'] else 'common'
         source = (Path(entry['directory']) / entry['file']).resolve()
         module = 'dav1d::' + group + '::r#' + ('decoder' if source.stem == 'lib' else source.stem)
         translated = (ROOT / 'crates/dav1d/src' / ('linux' if sys.platform == 'linux' else '') / group / source.with_suffix('.rs').name).read_text()
-        records = re.findall(r'pub (struct|union) (\w+) \{(.*?)\n\}', translated, re.S)
+        rust_records = parse_rust_records(translated, ignore_field_prefixes=('__dav1d_align_',))
+        rust_statics = parse_rust_statics(translated)
         flags = compiler_flags(entry)
         ast = json.loads(subprocess.check_output(flags + ['-Xclang', '-ast-dump=json', '-fsyntax-only', source],
                                                  cwd=entry['directory'], stderr=subprocess.PIPE))
-        nodes = list(walk(ast))
-        tags = {n['name']: n for n in nodes if n.get('kind') == 'RecordDecl' and n.get('completeDefinition') and n.get('name')}
-        aliases = {n['name']: n for n in nodes if n.get('kind') == 'TypedefDecl' and n.get('name')}
-        by_id = {n['id']: n for n in nodes if 'id' in n and n.get('completeDefinition')}
-        c_values = []
-        for kind, name, body in records:
-            if name.startswith('C2RustUnnamed'):
-                excluded.append(f'{module}::{name}: anonymous record')
-                continue
-            record, c_type = tags.get(name), f'{kind} {name}'
-            alias = aliases.get(name)
-            if alias and alias.get('type', {}).get('qualType', '').startswith(('struct ', 'union ')):
-                c_type = name
-                if record is None:
-                    for node in walk(alias):
-                        reference = node.get('decl', {}).get('id') or node.get('ownedTagDecl', {}).get('id')
-                        if reference in by_id:
-                            record = by_id[reference]
-                            break
-            if record is None and name == '__va_list_tag':
-                # Clang's builtin record has no ordinary source declaration.
-                # Ask Clang about the actual builtin array element type.
-                c_type = '__typeof__(((__builtin_va_list){0})[0])'
-                record = {'inner': [{'kind': 'FieldDecl', 'name': field} for field in
-                                    re.findall(r'^\s*pub (\w+):', body, re.M)]}
-            if record is None:
-                raise SystemExit(f'Cannot resolve C record: {module}::{name}')
-            pairs = [(f'sizeof({c_type})', f'core::mem::size_of::<{module}::{name}>()', 'size'),
-                     (f'_Alignof({c_type})', f'core::mem::align_of::<{module}::{name}>()', 'alignment')]
-            fields = [n for n in record.get('inner', []) if n.get('kind') == 'FieldDecl']
-            rust_fields = [name for name in re.findall(r'^\s*pub (\w+):', body, re.M)
-                           if not name.startswith('__dav1d_align_')]
-            if len(fields) == len(rust_fields) and all(n.get('name') and not n.get('isBitfield') for n in fields):
-                pairs += [(f'__builtin_offsetof({c_type}, {field["name"]})',
-                           f'core::mem::offset_of!({module}::{name}, {rust_field})', field['name'])
-                          for field, rust_field in zip(fields, rust_fields)]
-            else:
-                excluded.append(f'{module}::{name}: field offsets only; anonymous fields or bitfields')
-            for c_expression, rust_expression, label in pairs:
-                c_values.append(c_expression)
-                rust.append(f'println!("{{}}", {rust_expression});')
-                expected.append((f'{module}::{name}.{label}', None))
-            record_count += 1
-        if c_values:
-            probe, ir = work / f'probe-{index}.c', work / f'probe-{index}.ll'
-            probe.write_text(f'#include "{source}"\nconst unsigned long long dav1d_abi_values[] = {{\n' + ',\n'.join(c_values) + '\n};\n')
-            subprocess.run(flags + ['-S', '-emit-llvm', '-o', ir, probe], cwd=entry['directory'], check=True, stderr=subprocess.PIPE)
-            line = next(line for line in ir.read_text().splitlines() if line.startswith('@dav1d_abi_values ='))
-            values = [int(value) for value in re.findall(r'i64 (\d+)', line)]
-            if len(values) != len(c_values):
-                raise SystemExit(f'Unexpected Clang ABI values: {source}')
-            for offset, value in enumerate(values, len(expected) - len(values)):
-                expected[offset] = (expected[offset][0], value)
+        ast_index = index_ast(ast)
+        resolved = resolve_records(rust_records, ast_index, rust_statics=rust_statics)
+        plan = build_unit_probes(
+            module=module,
+            unit_label=module,
+            rust_records=rust_records,
+            resolved_map=resolved,
+            ast_index=ast_index,
+            layout_dump_loader=lambda force_types, f=flags, s=source, d=entry['directory']: dump_record_layouts(f, s, d, force_types),
+            complete_layout_dump_loader=lambda f=flags, s=source, d=entry['directory']: dump_record_layouts(f, s, d, complete=True),
+            bf_counter=bf_counter,
+        )
+        excluded.extend(plan['skipped'])
+        record_count += plan['checked_records']
+        anonymous_records += plan['anonymous_records']
+        bitfield_records += plan['bitfield_records']
+        scalar_values, bitfield_results = [], []
+        if plan['c_values'] or plan['bitfield_cases']:
+            scalar_values, bitfield_results = evaluate_c_probes(
+                flags=flags,
+                source=source,
+                cwd=entry['directory'],
+                probe_c_path=work / f'probe-{index}.c',
+                probe_ir_path=work / f'probe-{index}.ll',
+                symbol_name='dav1d_abi_values',
+                c_values=plan['c_values'],
+                bitfield_cases=plan['bitfield_cases'],
+            )
+        unit_expected, unit_rust, unit_bf_checks = emit_rust_unit_checks(
+            plan['c_scalar_checks'], scalar_values, plan['direct_checks'], bitfield_results
+        )
+        expected.extend(unit_expected)
+        bitfield_checks += unit_bf_checks
+        rust.extend(unit_rust)
         rust.append('}')
     rust.append('fn main() {' + ''.join(f'probe_{index}();' for index in range(len(entries))) + '}')
     (work / 'probe.rs').write_text('\n'.join(rust) + '\n')
@@ -95,9 +87,18 @@ def main():
     if len(actual) != len(expected):
         raise SystemExit('Different ABI check inventories')
     differences = [f'{name}: C={value}, Rust={other}' for (name, value), other in zip(expected, actual) if value != other]
-    report = {'record_instances': record_count, 'checks': len(expected), 'differences': differences, 'excluded': excluded}
+    report = {
+        'record_instances': record_count,
+        'anonymous_records': anonymous_records,
+        'bitfield_records': bitfield_records,
+        'bitfield_checks': bitfield_checks,
+        'checks': len(expected),
+        'differences': differences,
+        'excluded': excluded,
+    }
     (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'{record_count} records, {len(expected)} layout checks, {len(differences)} differences')
+    print(f'{record_count} records ({anonymous_records} anonymous, {bitfield_records} bitfield), '
+          f'{len(expected)} layout checks, {len(differences)} differences, {len(excluded)} excluded')
     if differences:
         raise SystemExit('\n'.join(differences[:100]))
 

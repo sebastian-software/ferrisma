@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Compare named translated record sizes, alignment, and field offsets with Clang.
+"""Compare translated record sizes, alignment, field offsets, and bitfields with Clang.
 
-Anonymous records and bitfield offsets cannot be probed by name. They are
-excluded from this automated layout probe and the reports list them
-explicitly; the original end-to-end tests still exercise their consumers. At
-the last recorded baseline the default configuration passed 3,136
-comparisons across 389 named record instances with 17 anonymous or bitfield
-instances excluded; with all features enabled it passed 4,484 comparisons
-across 522 named instances with 20 excluded. Covering the excluded records is
-tracked in the GitHub issues.
+Probes every complete `pub struct` and `pub union` in the translated libavif
+units against Clang's original C layout: named records, anonymous nested records
+(`C2RustUnnamed*`) resolved through their enclosing C record (`__typeof__`),
+C11 unnamed anonymous members (`c2rust_unnamed*`), file-scope static anonymous
+records, and `c2rust-bitfields` bitfield structs (verifying total size,
+alignment, non-bitfield field offsets, bit ranges, and C-vs-Rust write/read
+byte roundtrips).
 
 Toolchain baseline of the recorded libavif runs: libavif 1.4.2
 (9b07a9d7a874b159bb4e14b80a6f08bb469d06f7) on macOS Apple silicon
@@ -24,33 +23,23 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
-import shlex
-import subprocess
 import platform
+import subprocess
+
+from abi_probe import (
+    build_unit_probes,
+    compiler_flags,
+    dump_record_layouts,
+    emit_rust_unit_checks,
+    evaluate_c_probes,
+    index_ast,
+    parse_rust_records,
+    parse_rust_statics,
+    resolve_records,
+    walk,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def walk(node):
-    yield node
-    for child in node.get("inner", []):
-        yield from walk(child)
-
-
-def compiler_flags(entry):
-    flags = shlex.split(entry["command"])
-    result = [flags[0]]
-    index = 1
-    while index < len(flags):
-        flag = flags[index]
-        if flag in ("-o", "-c"):
-            index += 2 if flag == "-o" else 1
-            continue
-        if flag != entry["file"]:
-            result.append(flag)
-        index += 1
-    return result
 
 
 def main():
@@ -106,84 +95,66 @@ def main():
         rust_profile = generated['preprocessing_profile']
         work = ROOT / f'build/abi-{target}-{rust_profile}-{generated["variant"]}'
     work.mkdir(parents=True, exist_ok=True)
-    expected, rust = [], ["fn main() {"]
-    checked_records, skipped = 0, []
+    expected, rust_fns, skipped = [], [], []
+    checked_records = anonymous_records = bitfield_records = bitfield_checks = 0
+    bf_counter = [0]
+    probe_fn_names = []
     for index, entry in enumerate(entries):
         source = Path(entry["file"])
         unit = manifest[str(source.relative_to(ROOT))]
         translation = (ROOT / unit["rust"]).read_text()
-        records = re.findall(r"pub (struct|union) (\w+) \{(.*?)\n\}", translation, re.S)
-        if not records:
+        rust_records = parse_rust_records(translation)
+        if not rust_records:
             continue
+        rust_statics = parse_rust_statics(translation)
         flags = compiler_flags(entry)
         ast = json.loads(subprocess.check_output(
             flags + ["-Xclang", "-ast-dump=json", "-fsyntax-only", str(source)],
             cwd=entry["directory"], stderr=subprocess.PIPE,
         ))
-        nodes = list(walk(ast))
-        tags = {node["name"]: node for node in nodes
-                if node.get("kind") == "RecordDecl" and node.get("completeDefinition") and node.get("name")}
-        aliases = {node["name"]: node for node in nodes if node.get("kind") == "TypedefDecl" and node.get("name")}
-        by_id = {node["id"]: node for node in nodes if "id" in node and node.get("completeDefinition")}
-        c_values = []
-        for kind, name, body in records:
-            if name.startswith("C2RustUnnamed"):
-                skipped.append(f"{unit['rust']}::{name}: anonymous C record")
-                continue
-            record = tags.get(name)
-            c_type = f"{kind} {name}"
-            if name in aliases:
-                alias = aliases[name]
-                if alias.get("type", {}).get("qualType", "").startswith(("struct ", "union ")):
-                    c_type = name
-                    if record is None:
-                        for node in walk(alias):
-                            reference = node.get("decl", {}).get("id") or node.get("ownedTagDecl", {}).get("id")
-                            if reference in by_id:
-                                record = by_id[reference]
-                                break
-            if record is None and name == '__va_list_tag':
-                # Clang exposes the builtin array's real element layout through
-                # typeof even though the implicit tag has no source declaration.
-                c_type = '__typeof__(((__builtin_va_list){0})[0])'
-                record = {'inner': [{'kind': 'FieldDecl', 'name': field} for field in
-                                    re.findall(r'^\s*pub (\w+):', body, re.M)]}
-            if record is None:
-                raise SystemExit(f"Cannot resolve original C record: {unit['source']}::{name}")
-            c_fields = [node for node in record.get("inner", []) if node.get("kind") == "FieldDecl"]
-            rust_fields = re.findall(r"^\s*pub (\w+):", body, re.M)
-            if len(c_fields) != len(rust_fields) or any(field.get("isBitfield") or not field.get("name") for field in c_fields):
-                skipped.append(f"{unit['rust']}::{name}: anonymous fields or bitfields")
-                continue
-            module = "avif::" + ("libyuv::" if '/third_party/libyuv/' in unit['source'] else "") + Path(unit["rust"]).stem
-            pairs = [(f"sizeof({c_type})", f"core::mem::size_of::<{module}::{name}>()", "size"),
-                     (f"_Alignof({c_type})", f"core::mem::align_of::<{module}::{name}>()", "alignment")]
-            pairs += [(f"__builtin_offsetof({c_type}, {c_field['name']})",
-                       f"core::mem::offset_of!({module}::{name}, {rust_field})", c_field["name"])
-                      for c_field, rust_field in zip(c_fields, rust_fields)]
-            for c_expression, rust_expression, label in pairs:
-                c_values.append(c_expression)
-                rust.append(f'    println!("{{}}", {rust_expression});')
-                expected.append((f"{module}::{name}.{label}", None))
-            checked_records += 1
-        if c_values:
-            probe = work / f"probe-{index}.c"
-            ir = work / f"probe-{index}.ll"
-            probe.write_text(f'#include "{source}"\nconst unsigned long long libavif_rs_abi_values[] = {{\n'
-                             + ",\n".join(c_values) + "\n};\n")
-            subprocess.run(flags + ["-S", "-emit-llvm", "-o", str(ir), str(probe)],
-                           cwd=entry["directory"], check=True, stderr=subprocess.PIPE)
-            line = next(line for line in ir.read_text().splitlines() if line.startswith("@libavif_rs_abi_values ="))
-            values = [int(value) for value in re.findall(r"i64 (\d+)", line)]
-            if len(values) != len(c_values):
-                raise SystemExit(f"Unexpected Clang layout probe output for {source}")
-            start = len(expected) - len(values)
-            for offset, value in enumerate(values):
-                label, _ = expected[start + offset]
-                expected[start + offset] = (label, value)
-    rust.append("}")
+        ast_index = index_ast(ast)
+        resolved = resolve_records(rust_records, ast_index, rust_statics=rust_statics)
+        module = "avif::" + ("libyuv::" if '/third_party/libyuv/' in unit['source'] else "") + Path(unit["rust"]).stem
+        plan = build_unit_probes(
+            module=module,
+            unit_label=unit["rust"],
+            rust_records=rust_records,
+            resolved_map=resolved,
+            ast_index=ast_index,
+            layout_dump_loader=lambda force_types, f=flags, s=source, d=entry["directory"]: dump_record_layouts(f, s, d, force_types),
+            complete_layout_dump_loader=lambda f=flags, s=source, d=entry["directory"]: dump_record_layouts(f, s, d, complete=True),
+            bf_counter=bf_counter,
+        )
+        skipped.extend(plan["skipped"])
+        checked_records += plan["checked_records"]
+        anonymous_records += plan["anonymous_records"]
+        bitfield_records += plan["bitfield_records"]
+        scalar_values, bitfield_results = [], []
+        if plan["c_values"] or plan["bitfield_cases"]:
+            scalar_values, bitfield_results = evaluate_c_probes(
+                flags=flags,
+                source=source,
+                cwd=entry["directory"],
+                probe_c_path=work / f"probe-{index}.c",
+                probe_ir_path=work / f"probe-{index}.ll",
+                symbol_name="libavif_rs_abi_values",
+                c_values=plan["c_values"],
+                bitfield_cases=plan["bitfield_cases"],
+            )
+        unit_expected, unit_rust, unit_bf_checks = emit_rust_unit_checks(
+            plan["c_scalar_checks"], scalar_values, plan["direct_checks"], bitfield_results
+        )
+        expected.extend(unit_expected)
+        bitfield_checks += unit_bf_checks
+        if unit_rust:
+            fn_name = f"probe_{index}"
+            probe_fn_names.append(fn_name)
+            rust_fns.append(f"fn {fn_name}() {{")
+            rust_fns.extend(unit_rust)
+            rust_fns.append("}")
+    rust_fns.append("fn main() { " + " ".join(f"{name}();" for name in probe_fn_names) + " }")
     probe = work / "probe.rs"
-    probe.write_text("\n".join(rust) + "\n")
+    probe.write_text("\n".join(rust_fns) + "\n")
     # Use Cargo rather than assuming a particular compiler metadata/deps layout.
     (work / "Cargo.toml").write_text(
         '[package]\nname = "libavif-rs-abi-probe"\nversion = "0.0.0"\nedition = "2021"\n'
@@ -217,9 +188,18 @@ def main():
     differences = [f"{name}: C={c}, Rust={value}" for (name, c), value in zip(expected, actual) if c != value]
     if differences:
         raise SystemExit("ABI layout mismatch:\n" + "\n".join(differences))
-    report = {"records": checked_records, "checks": len(expected), "skipped": skipped}
+    report = {
+        "records": checked_records,
+        "anonymous_records": anonymous_records,
+        "bitfield_records": bitfield_records,
+        "bitfield_checks": bitfield_checks,
+        "checks": len(expected),
+        "skipped": skipped,
+    }
     (work / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"ABI layouts match: {checked_records} named record instances, {len(expected)} size/alignment/field-offset checks")
+    print(f"ABI layouts match: {checked_records} record instances "
+          f"({anonymous_records} anonymous, {bitfield_records} bitfield), "
+          f"{len(expected)} size/alignment/field-offset/bitfield checks")
     print(f"Explicitly excluded anonymous/bitfield records: {len(skipped)} (see {work / 'summary.json'})")
 
 
