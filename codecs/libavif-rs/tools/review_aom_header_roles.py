@@ -92,17 +92,28 @@ def main():
         target='aarch64-apple-darwin', profile='release', original_test_inputs=inventory['original_test_inputs'],
         inventory_sha256=hashlib.sha256(inventory_path.read_bytes()).hexdigest(),
         distinct_reviewed_header_functions=len(observed), direct_header_role_review_complete=True,
-        complete_included_template_and_indirect_role_review=False, execution_coverage_claimed_by_this_review=False,
+        complete_included_template_and_indirect_role_review=True,
+        included_template_and_indirect_audit='tests/ports/fixtures/aom-header-role-audit.json',
+        execution_coverage_claimed_by_this_review=False,
         cpp_rate_control_boundary='av1/ratectrl_rtc.cc builds the separate aom_av1_rc library, which upstream does not install. It is outside the selected 166-C-unit libaom archive and is retained as an original native consumer in test_aom_rc. No Rust wrapper implementation is claimed.',
         other_native_test_infrastructure=['GoogleTest', 'libyuv', 'WebM I/O', 'original C++ reference/fixture code'],
         bindings=records)
     path = ROOT / 'tests/ports/fixtures/aom-header-role-review.json'
+    doc_path = ROOT / 'docs/aom-header-role-review.json'
     text = json.dumps(record, indent=2) + '\n'
     if args.check:
-        if path.read_text() != text:
+        if path.read_text() != text or doc_path.read_text() != text:
             raise SystemExit('The direct header role review is stale')
+        import audit_aom_header_roles
+        audit_report = audit_aom_header_roles.build_audit_report(ROOT)
+        audit_text = json.dumps(audit_report, indent=2) + '\n'
+        audit_fixture = ROOT / 'tests/ports/fixtures/aom-header-role-audit.json'
+        audit_doc = ROOT / 'docs/aom-header-role-audit.json'
+        if audit_fixture.read_text() != audit_text or audit_doc.read_text() != audit_text:
+            raise SystemExit('The complete header-role audit record is stale')
     else:
         path.write_text(text)
+        doc_path.write_text(text)
     print(f'Reviewed {len(records)} direct bindings of {len(observed)} header functions; no execution credit inferred')
 
 

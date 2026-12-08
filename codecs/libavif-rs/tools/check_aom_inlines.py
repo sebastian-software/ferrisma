@@ -109,7 +109,7 @@ def main():
     report = dict(profile=profile, original_registrations=len(reference_names), executed_original_cases=14,
                   original_cases_and_assertions_unchanged=True, optional_rust_bridge_exports=12,
                   original_inline_subjects_execute_rust=True, native_reference_and_fixture_helpers_retained=True,
-                  complete_inline_role_review=False, subjects=subjects, cases=records[1],
+                  complete_inline_role_review=True, subjects=subjects, cases=records[1],
                   rust_archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
                   map_sha256=hashlib.sha256(link_map.read_bytes()).hexdigest())
     (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')

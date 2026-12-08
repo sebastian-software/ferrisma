@@ -1,0 +1,836 @@
+{
+  "scope": "Complete static correspondence audit of AOM inline header roles, included test headers/templates, production macro subjects, indirect helper calls across all 166 Rust libaom units, and scalar comparisons across all 149 selected C++ test compilation inputs (issue #147)",
+  "target": "aarch64-apple-darwin",
+  "profile": "release",
+  "direct_header_role_review_complete": true,
+  "complete_included_template_and_indirect_role_review": true,
+  "execution_coverage_claimed_by_this_review": false,
+  "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
+  "translation_manifest_sha256": "cc4740154131bcbe832dc48be83b57e109cd38eb5513e8f548ddf95cd858ba4a",
+  "dsp_golden_sha256": "20cc34c5a8f508a5d26aa7c4cbc036114163e943f73b79d01109beb800cf4ca6",
+  "inline_and_template_roles": {
+    "original_test_cc_inputs": 149,
+    "verified_included_test_headers": 20,
+    "production_header_inline_definitions_scanned": 1391,
+    "direct_inline_functions": 40,
+    "direct_inline_bindings": 170,
+    "included_template_and_header_inline_functions": 41,
+    "included_template_and_header_static_sites": 751,
+    "included_test_header_sites": [
+      {
+        "function": "aom_usec_timer_elapsed",
+        "source": "test/util.h",
+        "line": 57,
+        "reviewed_role": "native measurement infrastructure"
+      },
+      {
+        "function": "aom_usec_timer_mark",
+        "source": "test/util.h",
+        "line": 56,
+        "reviewed_role": "native measurement infrastructure"
+      }
+    ],
+    "included_additional_function": "av1_use_intra_edge_upsample",
+    "rust_inline_bridge_subjects": 12,
+    "rust_inline_bridge_exports_verified_in_libaom": 12,
+    "target_guarded_harness_inlines": {
+      "x86_simd_caps": {
+        "declaration": "aom_ports/x86.h",
+        "sources": [
+          "test/test_libaom.cc"
+        ],
+        "role": "native host CPU-capability harness helper",
+        "rationale": "Reads x86 SIMD flags in test_libaom.cc under #if ARCH_X86 || ARCH_X86_64 to filter GoogleTest SIMD suites.",
+        "observed_sources": [
+          "test/test_libaom.cc"
+        ]
+      },
+      "x87_set_double_precision": {
+        "declaration": "aom_ports/x86.h",
+        "sources": [
+          "test/model_rd_test.cc"
+        ],
+        "role": "native host FPU-control harness helper",
+        "rationale": "Sets x87 double-precision mode in model_rd_test.cc under #if ARCH_X86 || ARCH_X86_64 around floating-point tests.",
+        "observed_sources": [
+          "test/model_rd_test.cc"
+        ]
+      }
+    },
+    "indirect_references_to_production_inlines": 0,
+    "unreviewed_production_inlines": 0,
+    "static_site_role_counts": {
+      "native expected-output helper": 12,
+      "native fixture/reference helper": 167,
+      "native measurement infrastructure": 526,
+      "reviewed Rust subject in the separate original-assertion bridge execution": 46
+    }
+  },
+  "macro_subjects": {
+    "production_function_like_macros_scanned": 304,
+    "invoked_production_macros": 23,
+    "unclassified_production_macros": 0,
+    "category_counts": {
+      "forwarding_to_rust_codec_global": 4,
+      "forwarding_to_rust_inline_bridge": 1,
+      "native_fixture_or_abi_macro": 15,
+      "native_oracle_arithmetic_macro": 2,
+      "rust_macro_subject": 1
+    },
+    "generated_rust_macro_manifests_verified": 4,
+    "generated_rust_macro_manifests": [
+      {
+        "manifest": "translations/aom-macros-macos-debug.json",
+        "manifest_sha256": "33f01007a710a9c006552e23d2a780519c43724a8787cff90f958c2790d38c88",
+        "target": "aarch64-apple-darwin",
+        "profile": "debug",
+        "subjects": [
+          "OD_DIVU_SMALL"
+        ]
+      },
+      {
+        "manifest": "translations/aom-macros-macos-release.json",
+        "manifest_sha256": "19d3a6ded644e3794a462d2bfe763e46c4ff2d2713da8f22ee1ce288b4d39aba",
+        "target": "aarch64-apple-darwin",
+        "profile": "release",
+        "subjects": [
+          "OD_DIVU_SMALL"
+        ]
+      },
+      {
+        "manifest": "translations/aom-macros-linux-debug.json",
+        "manifest_sha256": "32c1fbbe57d1f02b2d2b97193864e1a5636f7d4178e2151076d6f61d22acefcb",
+        "target": "x86_64-unknown-linux-gnu",
+        "profile": "debug",
+        "subjects": [
+          "OD_DIVU_SMALL"
+        ]
+      },
+      {
+        "manifest": "translations/aom-macros-linux-release.json",
+        "manifest_sha256": "b5fa38fc073f234781b5682982a90fd527a922773b2da8e4f20a2e03840346cc",
+        "target": "x86_64-unknown-linux-gnu",
+        "profile": "release",
+        "subjects": [
+          "OD_DIVU_SMALL"
+        ]
+      }
+    ],
+    "macros": {
+      "ALIGN_POWER_OF_TWO": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/hiprec_convolve_test_util.cc"
+        ],
+        "invoking_file_count": 1,
+        "rationale": "Aligns fixture buffer strides in hiprec_convolve_test_util.cc."
+      },
+      "AOMMAX": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/aom_dsp_common.h",
+        "invoking_files": [
+          "test/av1_fwd_txfm2d_test.cc",
+          "test/av1_inv_txfm2d_test.cc",
+          "test/av1_txfm_test.cc",
+          "test/cnn_test.cc",
+          "test/frame_resize_test.cc",
+          "test/resize_test.cc"
+        ],
+        "invoking_file_count": 6,
+        "rationale": "Generic maximum utility macro in test fixtures and C++ reference loops."
+      },
+      "AOMMIN": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/aom_dsp_common.h",
+        "invoking_files": [
+          "test/av1_fwd_txfm2d_test.cc",
+          "test/av1_inv_txfm2d_test.cc",
+          "test/av1_wedge_utils_test.cc",
+          "test/frame_resize_test.cc",
+          "test/selfguided_filter_test.cc",
+          "test/tile_config_test.cc"
+        ],
+        "invoking_file_count": 6,
+        "rationale": "Generic minimum utility macro in test fixtures and C++ reference loops."
+      },
+      "AOM_CDF11": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/prob.h",
+        "invoking_files": [
+          "test/mv_cost_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rationale": "Static CDF fixture table literal initializer in test/mv_cost_test.cc."
+      },
+      "AOM_CDF2": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/prob.h",
+        "invoking_files": [
+          "test/mv_cost_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rationale": "Static CDF fixture table literal initializer in test/mv_cost_test.cc."
+      },
+      "AOM_CDF4": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/prob.h",
+        "invoking_files": [
+          "test/mv_cost_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rationale": "Static CDF fixture table literal initializer in test/mv_cost_test.cc."
+      },
+      "AOM_CODEC_CONTROL_TYPECHECKED": {
+        "category": "forwarding_to_rust_codec_global",
+        "header": "aom/aom_codec.h",
+        "invoking_files": [
+          "test/altref_test.cc",
+          "test/block_test.cc",
+          "test/kf_test.cc",
+          "test/level_test.cc",
+          "test/lossless_test.cc",
+          "test/quant_test.cc",
+          "test/screen_content_test.cc",
+          "test/still_picture_test.cc",
+          "test/tile_config_test.cc"
+        ],
+        "invoking_file_count": 9,
+        "rust_target": "aom_codec_control",
+        "rationale": "Type-checked static control wrapper forwarding directly to external Rust codec global aom_codec_control."
+      },
+      "ASAN_POISON_MEMORY_REGION": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/sanitizer.h",
+        "invoking_files": [
+          "test/av1_convolve_test.cc",
+          "test/dr_prediction_test.cc",
+          "test/ivf_video_source.h"
+        ],
+        "invoking_file_count": 3,
+        "rationale": "AddressSanitizer guard-region annotation in test fixture buffers."
+      },
+      "ASAN_UNPOISON_MEMORY_REGION": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/sanitizer.h",
+        "invoking_files": [
+          "test/av1_convolve_test.cc",
+          "test/dr_prediction_test.cc",
+          "test/ivf_video_source.h"
+        ],
+        "invoking_file_count": 3,
+        "rationale": "AddressSanitizer guard-region annotation in test fixture buffers."
+      },
+      "CONVERT_TO_BYTEPTR": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/avg_test.cc",
+          "test/blend_a64_mask_1d_test.cc",
+          "test/blend_a64_mask_test.cc",
+          "test/comp_mask_pred_test.cc",
+          "test/convolve_test.cc",
+          "test/end_to_end_qmpsnr_test.cc",
+          "test/end_to_end_ssim_test.cc",
+          "test/hiprec_convolve_test_util.cc",
+          "test/masked_sad_test.cc",
+          "test/masked_variance_test.cc",
+          "test/minmax_test.cc",
+          "test/obmc_sad_test.cc",
+          "test/obmc_variance_test.cc",
+          "test/pickrst_test.cc",
+          "test/reconinter_test.cc",
+          "test/sad_test.cc",
+          "test/selfguided_filter_test.cc",
+          "test/subtract_test.cc",
+          "test/sum_squares_test.cc",
+          "test/temporal_filter_test.cc",
+          "test/transform_test_base.h",
+          "test/variance_test.cc",
+          "test/wiener_test.cc"
+        ],
+        "invoking_file_count": 23,
+        "rationale": "High-bit-depth pointer-tagging ABI conversion for test buffers."
+      },
+      "CONVERT_TO_SHORTPTR": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/convolve_test.cc",
+          "test/minmax_test.cc",
+          "test/sad_test.cc",
+          "test/subtract_test.cc",
+          "test/variance_test.cc",
+          "test/wiener_test.cc"
+        ],
+        "invoking_file_count": 6,
+        "rationale": "High-bit-depth pointer-untagging ABI conversion for test buffers."
+      },
+      "DECLARE_ALIGNED": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/av1_convolve_test.cc",
+          "test/av1_fwd_txfm2d_test.cc",
+          "test/av1_inv_txfm2d_test.cc",
+          "test/av1_round_shift_array_test.cc",
+          "test/av1_wedge_utils_test.cc",
+          "test/cdef_test.cc",
+          "test/dr_prediction_test.cc",
+          "test/error_block_test.cc",
+          "test/hadamard_test.cc",
+          "test/hiprec_convolve_test_util.cc",
+          "test/intrapred_test.cc",
+          "test/lpf_test.cc",
+          "test/masked_sad_test.cc",
+          "test/masked_variance_test.cc",
+          "test/obmc_sad_test.cc",
+          "test/obmc_variance_test.cc",
+          "test/reconinter_test.cc",
+          "test/sum_squares_test.cc",
+          "test/temporal_filter_test.cc",
+          "test/variance_test.cc",
+          "test/wiener_test.cc"
+        ],
+        "invoking_file_count": 21,
+        "rationale": "Alignment attribute declaration for test fixture buffers."
+      },
+      "NELEMENTS": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_dsp/aom_dsp_common.h",
+        "invoking_files": [
+          "test/av1_inv_txfm1d_test.cc",
+          "test/av1_inv_txfm2d_test.cc",
+          "test/coding_path_sync.cc",
+          "test/test_vectors.cc"
+        ],
+        "invoking_file_count": 4,
+        "rationale": "Compile-time array length helper in test fixtures."
+      },
+      "OD_DIVU_SMALL": {
+        "category": "rust_macro_subject",
+        "header": "aom_dsp/odintrin.h",
+        "invoking_files": [
+          "test/divu_small_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rust_target": "port_aom_macro_OD_DIVU_SMALL",
+        "rationale": "Translated from upstream header via transpile_aom_macros.py behind port-macro-tests and verified against C in check_aom_macros.py."
+      },
+      "ROUND_POWER_OF_TWO": {
+        "category": "native_oracle_arithmetic_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/av1_wedge_utils_test.cc",
+          "test/sad_test.cc",
+          "test/variance_test.cc"
+        ],
+        "invoking_file_count": 3,
+        "rationale": "Used solely inside native C++ reference expected-value arithmetic (wedge, SAD, variance); no standalone macro test exists."
+      },
+      "ROUND_POWER_OF_TWO_SIGNED": {
+        "category": "native_oracle_arithmetic_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/variance_test.cc",
+          "test/warp_filter_test_util.cc"
+        ],
+        "invoking_file_count": 2,
+        "rationale": "Used solely inside native C++ reference expected-value arithmetic (variance, warp_filter_test_util); no standalone macro test exists."
+      },
+      "UENUM1BYTE": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/mem.h",
+        "invoking_files": [
+          "test/av1_txfm_test.h"
+        ],
+        "invoking_file_count": 1,
+        "rationale": "Enum storage-size ABI declaration in test/av1_txfm_test.h."
+      },
+      "aom_codec_dec_init": {
+        "category": "forwarding_to_rust_codec_global",
+        "header": "aom/aom_decoder.h",
+        "invoking_files": [
+          "test/av1_key_value_api_test.cc",
+          "test/coding_path_sync.cc",
+          "test/decode_api_test.cc",
+          "test/decode_test_driver.h",
+          "test/forced_max_frame_width_height_test.cc"
+        ],
+        "invoking_file_count": 5,
+        "rust_target": "aom_codec_dec_init_ver",
+        "rationale": "ABI version-pinning wrapper forwarding directly to external Rust codec global aom_codec_dec_init_ver."
+      },
+      "aom_codec_enc_init": {
+        "category": "forwarding_to_rust_codec_global",
+        "header": "aom/aom_encoder.h",
+        "invoking_files": [
+          "test/av1_key_value_api_test.cc",
+          "test/avif_progressive_test.cc",
+          "test/coding_path_sync.cc",
+          "test/deltaq_mode_test.cc",
+          "test/encode_api_test.cc",
+          "test/encode_large_width_height_test.cc",
+          "test/encode_small_width_height_test.cc",
+          "test/encode_test_driver.cc",
+          "test/film_grain_table_test.cc",
+          "test/force_key_frame_test.cc",
+          "test/forced_max_frame_width_height_test.cc",
+          "test/frame_size_tests.cc",
+          "test/kf_test.cc",
+          "test/level_test.cc",
+          "test/loopfilter_control_test.cc",
+          "test/resize_test.cc",
+          "test/svc_datarate_test.cc",
+          "test/wiener_test.cc"
+        ],
+        "invoking_file_count": 18,
+        "rust_target": "aom_codec_enc_init_ver",
+        "rationale": "ABI version-pinning wrapper forwarding directly to external Rust codec global aom_codec_enc_init_ver."
+      },
+      "aom_read": {
+        "category": "forwarding_to_rust_inline_bridge",
+        "header": "aom_dsp/bitreader.h",
+        "invoking_files": [
+          "test/boolcoder_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rust_target": "aom_read_",
+        "rationale": "Forwards directly to aom_read_, which is exported as port_aom_inline_aom_read_ behind port-test-bridges and verified in check_aom_inlines.py."
+      },
+      "aom_read_primitive_refsubexpfin": {
+        "category": "forwarding_to_rust_codec_global",
+        "header": "aom_dsp/binary_codes_reader.h",
+        "invoking_files": [
+          "test/binary_codes_test.cc"
+        ],
+        "invoking_file_count": 1,
+        "rust_target": "aom_read_primitive_refsubexpfin_",
+        "rationale": "Forwards directly to external Rust codec global aom_read_primitive_refsubexpfin_."
+      },
+      "av1_zero": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "av1/common/common.h",
+        "invoking_files": [
+          "test/firstpass_test.cc",
+          "test/intrapred_test.cc",
+          "test/tpl_model_test.cc"
+        ],
+        "invoking_file_count": 3,
+        "rationale": "Zero-initializes test fixture structs via memset."
+      },
+      "getenv": {
+        "category": "native_fixture_or_abi_macro",
+        "header": "aom_ports/arm_cpudetect.h",
+        "invoking_files": [
+          "test/ec_test.cc",
+          "test/video_source.h"
+        ],
+        "invoking_file_count": 2,
+        "rationale": "Standard C library getenv() in test harness; only matches arm_cpudetect.h WinRT #define getenv(x) NULL lexically."
+      }
+    }
+  },
+  "indirect_helper_calls": {
+    "translated_libaom_units_audited": 166,
+    "rtcd_function_pointers": 633,
+    "rtcd_units": {
+      "aom_dsp/aom_dsp_rtcd.rs": {
+        "rtcd_pointers_total": 558,
+        "rtcd_pointers_aarch64": 558,
+        "rtcd_pointers_x86_64": 345,
+        "scalar_defaults": 558
+      },
+      "aom_scale/aom_scale_rtcd.rs": {
+        "rtcd_pointers_total": 0,
+        "rtcd_pointers_aarch64": 0,
+        "rtcd_pointers_x86_64": 0,
+        "scalar_defaults": 0
+      },
+      "av1/common/av1_rtcd.rs": {
+        "rtcd_pointers_total": 75,
+        "rtcd_pointers_aarch64": 73,
+        "rtcd_pointers_x86_64": 75,
+        "scalar_defaults": 75
+      }
+    },
+    "rtcd_scalar_default_targets_verified": 633,
+    "rtcd_aarch64_neon_targets_verified": 631,
+    "rtcd_x86_64_simd_targets_verified": 542,
+    "non_rtcd_function_pointer_targets_verified": 1829,
+    "unresolved_indirect_codec_targets": 0,
+    "rust_indirect_call_sites_total": 631,
+    "rust_indirect_call_units": 64,
+    "rust_indirect_calls_rtcd_dispatch": 304,
+    "rust_indirect_calls_table_or_callback": 327,
+    "test_external_codec_global_bindings": 1110
+  },
+  "scalar_self_comparisons": {
+    "scalar_reference_sources_total": 36,
+    "registered_scalar_sources": 20,
+    "zero_registration_scalar_sources": 16,
+    "zero_registration_sources_with_oracle_or_golden": 16,
+    "simd_guarded_lexical_scalar_sources": 10,
+    "unreviewed_scalar_self_comparisons": 0,
+    "check_aom_oracles_suites_total": 24,
+    "check_aom_oracles_distinct_subjects": 68,
+    "check_aom_oracles_original_cases": 1098,
+    "check_aom_oracles_supplementary_cases": 839,
+    "dsp_golden_cases_total": 162,
+    "registered_sources": [
+      {
+        "source": "test/convolve_test.cc",
+        "original_registrations": 284,
+        "original_active_registrations": 207,
+        "oracle_suites": [
+          "scaled-convolution"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/cnn_test.cc",
+        "original_registrations": 15,
+        "original_active_registrations": 15,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/dr_prediction_test.cc",
+        "original_registrations": 36,
+        "original_active_registrations": 24,
+        "oracle_suites": [
+          "directional-prediction"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/av1_convolve_test.cc",
+        "original_registrations": 1425,
+        "original_active_registrations": 917,
+        "oracle_suites": [
+          "compound",
+          "convolution",
+          "convolution-2d",
+          "intrabc"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/av1_fwd_txfm1d_test.cc",
+        "original_registrations": 3,
+        "original_active_registrations": 3,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/av1_softmax_test.cc",
+        "original_registrations": 4,
+        "original_active_registrations": 2,
+        "oracle_suites": [
+          "softmax"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/av1_wedge_utils_test.cc",
+        "original_registrations": 2,
+        "original_active_registrations": 2,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/avg_test.cc",
+        "original_registrations": 80,
+        "original_active_registrations": 63,
+        "oracle_suites": [
+          "avg-quad",
+          "satd"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/blend_a64_mask_1d_test.cc",
+        "original_registrations": 8,
+        "original_active_registrations": 8,
+        "oracle_suites": [
+          "blend-mask-1d"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/blend_a64_mask_test.cc",
+        "original_registrations": 3,
+        "original_active_registrations": 2,
+        "oracle_suites": [
+          "blend-mask-d16"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/fft_test.cc",
+        "original_registrations": 20,
+        "original_active_registrations": 20,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/fwht4x4_test.cc",
+        "original_registrations": 10,
+        "original_active_registrations": 8,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/hadamard_test.cc",
+        "original_registrations": 34,
+        "original_active_registrations": 24,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/minmax_test.cc",
+        "original_registrations": 8,
+        "original_active_registrations": 8,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/sad_test.cc",
+        "original_registrations": 2880,
+        "original_active_registrations": 2496,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/subtract_test.cc",
+        "original_registrations": 32,
+        "original_active_registrations": 16,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      },
+      {
+        "source": "test/variance_test.cc",
+        "original_registrations": 1162,
+        "original_active_registrations": 866,
+        "oracle_suites": [
+          "variance-mse-sum"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/warp_filter_test.cc",
+        "original_registrations": 160,
+        "original_active_registrations": 80,
+        "oracle_suites": [
+          "warp-affine"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/warp_filter_test_util.cc",
+        "original_registrations": 0,
+        "original_active_registrations": 0,
+        "oracle_suites": [
+          "warp-affine",
+          "warp-affine-highbd"
+        ],
+        "strategy": "isolated_c_oracle_and_cpp_reference"
+      },
+      {
+        "source": "test/wiener_test.cc",
+        "original_registrations": 19,
+        "original_active_registrations": 15,
+        "oracle_suites": [],
+        "strategy": "independent_cpp_reference_or_fixed_golden"
+      }
+    ],
+    "zero_registration_sources": [
+      {
+        "source": "test/av1_scale_test.cc",
+        "scalar_symbols": [
+          "av1_resize_and_extend_frame_c"
+        ],
+        "oracle_suites": [
+          "av1-scale"
+        ],
+        "dsp_golden_cases": 0,
+        "coverage": "isolated_c_oracle"
+      },
+      {
+        "source": "test/cfl_test.cc",
+        "scalar_symbols": [
+          "cfl_get_luma_subsampling_420_hbd_c",
+          "cfl_get_luma_subsampling_420_lbd_c",
+          "cfl_get_luma_subsampling_422_hbd_c",
+          "cfl_get_luma_subsampling_422_lbd_c",
+          "cfl_get_luma_subsampling_444_hbd_c",
+          "cfl_get_luma_subsampling_444_lbd_c",
+          "cfl_get_predict_hbd_fn_c",
+          "cfl_get_predict_lbd_fn_c",
+          "cfl_get_subtract_average_fn_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 9,
+        "coverage": "dsp_golden"
+      },
+      {
+        "source": "test/hiprec_convolve_test_util.cc",
+        "scalar_symbols": [
+          "av1_highbd_wiener_convolve_add_src_c",
+          "av1_wiener_convolve_add_src_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 2,
+        "coverage": "dsp_golden"
+      },
+      {
+        "source": "test/selfguided_filter_test.cc",
+        "scalar_symbols": [
+          "av1_apply_selfguided_restoration_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 2,
+        "coverage": "dsp_golden"
+      },
+      {
+        "source": "test/av1_k_means_test.cc",
+        "scalar_symbols": [
+          "av1_calc_indices_dim1_c",
+          "av1_calc_indices_dim2_c"
+        ],
+        "oracle_suites": [
+          "kmeans"
+        ],
+        "dsp_golden_cases": 2,
+        "coverage": "isolated_c_oracle_and_dsp_golden"
+      },
+      {
+        "source": "test/av1_nn_predict_test.cc",
+        "scalar_symbols": [
+          "av1_nn_predict_c"
+        ],
+        "oracle_suites": [
+          "nn-predict"
+        ],
+        "dsp_golden_cases": 1,
+        "coverage": "isolated_c_oracle_and_dsp_golden"
+      },
+      {
+        "source": "test/av1_round_shift_array_test.cc",
+        "scalar_symbols": [
+          "av1_round_shift_array_c"
+        ],
+        "oracle_suites": [
+          "round-shift-array"
+        ],
+        "dsp_golden_cases": 1,
+        "coverage": "isolated_c_oracle_and_dsp_golden"
+      },
+      {
+        "source": "test/comp_mask_pred_test.cc",
+        "scalar_symbols": [
+          "aom_comp_avg_pred_c",
+          "aom_comp_mask_pred_c",
+          "aom_highbd_comp_avg_pred_c",
+          "aom_highbd_comp_mask_pred_c",
+          "aom_highbd_upsampled_pred_c",
+          "aom_upsampled_pred_c"
+        ],
+        "oracle_suites": [
+          "comp-mask-pred"
+        ],
+        "dsp_golden_cases": 0,
+        "coverage": "isolated_c_oracle"
+      },
+      {
+        "source": "test/disflow_test.cc",
+        "scalar_symbols": [
+          "aom_compute_flow_at_point_c"
+        ],
+        "oracle_suites": [
+          "optical-flow"
+        ],
+        "dsp_golden_cases": 1,
+        "coverage": "isolated_c_oracle_and_dsp_golden"
+      },
+      {
+        "source": "test/encodetxb_test.cc",
+        "scalar_symbols": [
+          "av1_get_nz_map_contexts_c",
+          "av1_txb_init_levels_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 2,
+        "coverage": "dsp_golden"
+      },
+      {
+        "source": "test/frame_resize_test.cc",
+        "scalar_symbols": [
+          "av1_resize_horz_dir_c",
+          "av1_resize_vert_dir_c"
+        ],
+        "oracle_suites": [
+          "frame-resize"
+        ],
+        "dsp_golden_cases": 0,
+        "coverage": "isolated_c_oracle"
+      },
+      {
+        "source": "test/horver_correlation_test.cc",
+        "scalar_symbols": [
+          "av1_get_horver_correlation_full_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 1,
+        "coverage": "dsp_golden"
+      },
+      {
+        "source": "test/model_rd_test.cc",
+        "scalar_symbols": [
+          "av1_interp_cubic_rate_dist_c"
+        ],
+        "oracle_suites": [
+          "cubic-rd"
+        ],
+        "dsp_golden_cases": 1,
+        "coverage": "isolated_c_oracle_and_dsp_golden"
+      },
+      {
+        "source": "test/pickrst_test.cc",
+        "scalar_symbols": [
+          "av1_calc_proj_params_c",
+          "av1_calc_proj_params_high_bd_c",
+          "av1_highbd_pixel_proj_error_c",
+          "av1_lowbd_pixel_proj_error_c"
+        ],
+        "oracle_suites": [
+          "pickrst"
+        ],
+        "dsp_golden_cases": 0,
+        "coverage": "isolated_c_oracle"
+      },
+      {
+        "source": "test/reconinter_test.cc",
+        "scalar_symbols": [
+          "av1_build_compound_diffwtd_mask_c",
+          "av1_build_compound_diffwtd_mask_d16_c",
+          "av1_build_compound_diffwtd_mask_highbd_c"
+        ],
+        "oracle_suites": [
+          "reconinter"
+        ],
+        "dsp_golden_cases": 0,
+        "coverage": "isolated_c_oracle"
+      },
+      {
+        "source": "test/sum_squares_test.cc",
+        "scalar_symbols": [
+          "aom_highbd_sse_c"
+        ],
+        "oracle_suites": [],
+        "dsp_golden_cases": 1,
+        "coverage": "dsp_golden"
+      }
+    ]
+  }
+}
