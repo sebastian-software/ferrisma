@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse or manually publish the initial functional Ferrisma release."""
+"""Rehearse or manually publish the Ferrisma crates.io dependency chain."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.1.0"
 CRATES = (
     "ferrisma-sharpyuv",
     "ferrisma-kernels",
@@ -48,7 +47,7 @@ def run(*args: str, cwd: Path = ROOT, capture: bool = False) -> str:
     return result.stdout or ""
 
 
-def validate_workspace() -> None:
+def validate_workspace(expected_version: str | None) -> str:
     data = json.loads(run(
         "cargo", "metadata", "--offline", "--locked", "--no-deps",
         "--format-version", "1", capture=True,
@@ -57,11 +56,12 @@ def validate_workspace() -> None:
     missing = sorted(set(CRATES) - packages.keys())
     if missing:
         raise RuntimeError(f"Release crates missing from the workspace: {', '.join(missing)}")
+    version = expected_version or packages["ferrisma"]["version"]
     wrong_registry = [name for name in CRATES if packages[name]["publish"] != ["crates-io"]]
     if wrong_registry:
         raise RuntimeError(
             'Release manifests must set publish = ["crates-io"]. '
-            f"Check out the Ferrisma {VERSION} release commit. Affected crates: {', '.join(wrong_registry)}"
+            f"Check out the Ferrisma {version} release commit. Affected crates: {', '.join(wrong_registry)}"
         )
     unexpected = sorted(
         name for name, package in packages.items() if name not in CRATES and package["publish"] != []
@@ -72,17 +72,18 @@ def validate_workspace() -> None:
     earlier = set()
     for name in CRATES:
         package = packages[name]
-        if package["version"] != VERSION:
-            raise RuntimeError(f"{name} is {package['version']}; the release version must be {VERSION}")
+        if package["version"] != version:
+            raise RuntimeError(f"{name} is {package['version']}; the release version must be {version}")
         for dependency in package["dependencies"]:
             if not dependency.get("path") or (dependency["kind"] == "dev" and dependency["req"] == "*"):
                 continue
             if dependency["name"] not in earlier:
                 raise RuntimeError(f"{name} needs {dependency['name']} earlier in the publish order")
         earlier.add(name)
+    return version
 
 
-def verify_packages(publish: bool) -> None:
+def verify_packages(version: str, publish: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="ferrisma-release-") as temp:
         staging = Path(temp)
         selection = [arg for name in CRATES for arg in ("-p", name)]
@@ -93,21 +94,21 @@ def verify_packages(publish: bool) -> None:
             "--target-dir", temp, *([] if publish else ["--allow-dirty"]), *selection,
         )
         for name in CRATES:
-            archive = staging / "package" / f"{name}-{VERSION}.crate"
+            archive = staging / "package" / f"{name}-{version}.crate"
             size = archive.stat().st_size
             if size > MAX_CRATE_BYTES:
                 raise RuntimeError(f"{name} is {size:,} bytes, above the crates.io upload limit")
-            print(f"{name} {VERSION}: {size:,} bytes", flush=True)
+            print(f"{name} {version}: {size:,} bytes", flush=True)
             # These archives were generated from this checkout by Cargo.
             run("tar", "-xzf", str(archive), cwd=staging)
 
         shutil.copyfile(ROOT / "rust-toolchain.toml", staging / "rust-toolchain.toml")
-        engine = staging / f"ferrisma-{VERSION}"
+        engine = staging / f"ferrisma-{version}"
         # Every internal crate must resolve to its packaged sources.
         with (engine / "Cargo.toml").open("a", encoding="utf-8") as manifest:
             manifest.write("\n[patch.crates-io]\n")
             for name in CRATES[:-1]:
-                manifest.write(f'{name} = {{ path = "../{name}-{VERSION}" }}\n')
+                manifest.write(f'{name} = {{ path = "../{name}-{version}" }}\n')
         run(
             "cargo", "run", "--features", "cli", "--bin", "ferrisma",
             "--target-dir", str(ROOT / "target" / "initial-release-build"), "--", "--version",
@@ -134,8 +135,8 @@ def index_versions(name: str) -> dict:
     return {record["vers"]: record for record in map(json.loads, content.splitlines())}
 
 
-def verify_uploaded(name: str, record: dict, sha: str) -> None:
-    label = f"{name}-{VERSION}"
+def verify_uploaded(name: str, version: str, record: dict, sha: str) -> None:
+    label = f"{name}-{version}"
     if record["yanked"]:
         raise RuntimeError(f"{label} is yanked on crates.io")
     archive = download(f"https://static.crates.io/crates/{name}/{label}.crate")
@@ -148,17 +149,15 @@ def verify_uploaded(name: str, record: dict, sha: str) -> None:
         raise RuntimeError(f"{label} was published from a different checkout than {sha}")
 
 
-def pending_crates(sha: str) -> list[str]:
+def pending_crates(version: str, sha: str) -> list[str]:
     pending = []
     for name in CRATES:
         versions = index_versions(name)
-        if VERSION in versions:
-            verify_uploaded(name, versions[VERSION], sha)
-            print(f"Already published from {sha[:12]}: {name} {VERSION}", flush=True)
-        elif not versions or (name == "ferrisma" and set(versions) == {"0.0.0"}):
-            pending.append(name)
+        if version in versions:
+            verify_uploaded(name, version, versions[version], sha)
+            print(f"Already published from {sha[:12]}: {name} {version}", flush=True)
         else:
-            raise RuntimeError(f"{name} already exists on crates.io with unexpected versions")
+            pending.append(name)
     return pending
 
 
@@ -170,27 +169,31 @@ def clean_head() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--version",
+        help="Require this shared workspace version (default: ferrisma package version)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Build and check all packages (default)")
-    mode.add_argument("--publish", action="store_true", help="Upload 0.1.0 using Cargo credentials")
+    mode.add_argument("--publish", action="store_true", help="Upload the release using Cargo credentials")
     args = parser.parse_args()
 
     sha = clean_head() if args.publish else None
-    validate_workspace()
-    pending = pending_crates(sha) if sha is not None else []
+    version = validate_workspace(args.version)
+    pending = pending_crates(version, sha) if sha is not None else []
     if sha is not None and not pending:
-        print(f"All {len(CRATES)} crates at {VERSION} are already on crates.io from {sha}.")
+        print(f"All {len(CRATES)} crates at {version} are already on crates.io from {sha}.")
         return
 
-    verify_packages(args.publish)
+    verify_packages(version, args.publish)
     if sha is None:
-        print(f"Dry run passed for all {len(CRATES)} crates at {VERSION}.")
+        print(f"Dry run passed for all {len(CRATES)} crates at {version}.")
         return
 
     for name in pending:
         if clean_head() != sha:
             raise RuntimeError("The release checkout changed during publication")
-        print(f"Publishing {name} {VERSION} from {sha[:12]}", flush=True)
+        print(f"Publishing {name} {version} from {sha[:12]}", flush=True)
         try:
             features = ["--features", "cli"] if name == "ferrisma" else []
             run("cargo", "publish", *REGISTRY_ARGS, "-p", name, *features)
@@ -198,11 +201,11 @@ def main() -> None:
             raise RuntimeError(
                 f"Cargo stopped at {name}. Resolve the error above and rerun --publish from {sha}."
             ) from error
-        record = index_versions(name).get(VERSION)
+        record = index_versions(name).get(version)
         if record is None:
             raise RuntimeError(f"{name} is not indexed yet. Rerun --publish from {sha} once it is visible.")
-        verify_uploaded(name, record, sha)
-    print(f"All {len(CRATES)} crates at {VERSION} are on crates.io from {sha}.")
+        verify_uploaded(name, version, record, sha)
+    print(f"All {len(CRATES)} crates at {version} are on crates.io from {sha}.")
 
 
 if __name__ == "__main__":
