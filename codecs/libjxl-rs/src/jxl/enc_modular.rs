@@ -6,14 +6,15 @@
 //! color and extra channels, `PrepareStreamParams`, `ComputeTree`,
 //! `ComputeTokens`, `EncodeGlobalInfo`, `EncodeStream`, `ClearStreamData`,
 //! `ClearModularStreamData`, `ComputeStreamingAbsoluteAcGroupId`,
-//! `AddVarDCTDC`, `AddACMetadata`), `MergeTrees`, `QuantizeChannel`,
+//! `AddVarDCTDC`, `AddACMetadata`, `AddQuantTable`, `EncodeQuantTable`),
+//! `MergeTrees`, `QuantizeChannel`,
 //! `float_to_int`, `EstimateWPCost`, `do_transform`, `maybe_do_transform`, and
 //! `try_palettes`.
 //! The general entries take the caller's pool: their RunOnPool schedules run in
 //! index order without a runner and serialized by `run_on_pool_exclusive` under
 //! one (port ADR 0003, "Encoder schedules under a runner"). The fixed Thunder
-//! entry keeps the null-pool configuration. Custom splines remain an admission
-//! result (step 7). Owning vectors replace their C++ owners; borrowed custom
+//! entry keeps the null-pool configuration. Owning vectors replace their C++
+//! owners; borrowed custom
 //! parameter views retain their original lifetime obligations. Disjoint slices
 //! replace the source's row pointers. Source-undefined floating conversions and
 //! shifts remain caller preconditions, checked with assertions. A failed
@@ -37,7 +38,7 @@ use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_cache::PassesEncoderState;
 use super::enc_frame::LosslessThunderConfig;
-use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, FrameResult};
+use super::enc_frame_vardct::FrameResult;
 use super::enc_gaborish::gaborish_inverse;
 use super::enc_modular_simd::estimate_cost;
 use super::enc_params::CompressParams;
@@ -2223,7 +2224,7 @@ pub fn float_to_int(
     Ok(())
 }
 
-impl ModularFrameEncoder<'_> {
+impl<'a> ModularFrameEncoder<'a> {
     /// Complete `ModularFrameEncoder::ComputeEncodingData` from
     /// `lib/jxl/enc_modular.cc`, supporting both `do_color = true` (Modular
     /// frames, lossless and lossy, integer, float, XYB, Squeeze, palettes,
@@ -2246,7 +2247,7 @@ impl ModularFrameEncoder<'_> {
         group_rect: Rect,
         patch_dim: &FrameDimensions,
         frame_area_rect: Rect,
-        enc_state: &mut PassesEncoderState<'_>,
+        enc_state: &mut PassesEncoderState<'a>,
         cms: &JxlCmsInterface,
         pool: Option<&ThreadPool>,
         aux_out: Option<&mut AuxOut>,
@@ -2281,7 +2282,12 @@ impl ModularFrameEncoder<'_> {
         }
 
         if self.cparams.custom_splines.has_any() {
-            return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+            enc_state
+                .shared
+                .image_features
+                .splines
+                .borrow_mut()
+                .set_data(self.cparams.custom_splines);
         }
 
         // Convert ImageBundle to modular Image object
@@ -2776,6 +2782,79 @@ impl ModularFrameEncoder<'_> {
             }
         }
         validate_channel_dimensions(&self.stream_images[0], &self.stream_options[0])?;
+        Ok(())
+    }
+
+    pub fn encode_quant_table(
+        size_x: usize,
+        size_y: usize,
+        writer: &mut BitWriter,
+        encoding: &super::quant_weights::QuantEncoding,
+        idx: usize,
+        modular_frame_encoder: Option<&mut ModularFrameEncoder<'_>>,
+    ) -> Status {
+        let super::quant_weights::QuantEncodingData::Raw {
+            qtable: Some(qtable),
+            qtable_den,
+        } = encoding.data()
+        else {
+            return Err(StatusCode::GenericError);
+        };
+        if size_x * size_y * 3 != qtable.len()
+            || idx >= super::quant_weights::NUM_QUANT_TABLES as usize
+        {
+            return Err(StatusCode::GenericError);
+        }
+        super::enc_fields::f16_coder::write(*qtable_den, writer)?;
+        if let Some(mfe) = modular_frame_encoder {
+            let qt = ModularStreamId::quant_table(idx)?;
+            return mfe.encode_stream(writer, None, LayerType::Header, &qt);
+        }
+        let mut image = Image::create(size_x, size_y, 8, 3)?;
+        for c in 0..3 {
+            for y in 0..size_y {
+                let row = image.channel[c].row_mut(y);
+                for x in 0..size_x {
+                    row[x] = qtable[c * size_x * size_y + y * size_x + x];
+                }
+            }
+        }
+        let cfopts = ModularOptions::default();
+        modular_generic_compress(&image, &cfopts, writer, None, LayerType::Header, 0)
+    }
+
+    pub fn add_quant_table(
+        &mut self,
+        size_x: usize,
+        size_y: usize,
+        encoding: &super::quant_weights::QuantEncoding,
+        idx: usize,
+    ) -> Status {
+        if idx >= super::quant_weights::NUM_QUANT_TABLES as usize {
+            return Err(StatusCode::GenericError);
+        }
+        let qt = ModularStreamId::quant_table(idx)?;
+        let stream_id = qt.id(&self.frame_dim);
+        let super::quant_weights::QuantEncodingData::Raw {
+            qtable: Some(qtable),
+            ..
+        } = encoding.data()
+        else {
+            return Err(StatusCode::GenericError);
+        };
+        if size_x * size_y * 3 != qtable.len() {
+            return Err(StatusCode::GenericError);
+        }
+        let mut image = Image::create(size_x, size_y, 8, 3)?;
+        for c in 0..3 {
+            for y in 0..size_y {
+                let row = image.channel[c].row_mut(y);
+                for x in 0..size_x {
+                    row[x] = qtable[c * size_x * size_y + y * size_x + x];
+                }
+            }
+        }
+        self.stream_images[stream_id] = image;
         Ok(())
     }
 }

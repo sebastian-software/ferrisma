@@ -4,7 +4,7 @@ use jxl_oxide::image::BitDepth;
 use jxl_oxide::{ExtraChannelType, JxlImage};
 
 use super::{
-    Admission, Alpha, Color, ColorChannels, Encoder, Error, FrameOptions, ImageInfo, Stage, encode,
+    Alpha, Color, ColorChannels, Encoder, Error, FrameOptions, ImageInfo, Stage, encode,
     encode_lossless, encode_lossless_u16, encode_u16, estimated_codec_bytes,
 };
 
@@ -186,21 +186,22 @@ fn port_api_usage_errors_are_typed_and_poison_the_encoder() {
 }
 
 #[test]
-fn distances_outside_the_profile_are_frame_profile_admissions() {
+fn distances_above_dots_threshold_encode_and_decode() {
     for distance in [3.0, 4.5] {
         let _ = take_admissions();
-        let mut out = vec![9];
-        let error = encode(
+        let mut out = Vec::new();
+        encode(
             ImageInfo::srgb8(32, 32),
             FrameOptions::with_distance(distance),
             &photo(32, 32, 3),
             &mut out,
             LIMIT,
         )
-        .unwrap_err();
-        assert_eq!(error, Error::NotAdmitted(Admission::FrameProfile));
-        assert_eq!(take_admissions(), [JxlEncoderAdmission::FrameProfile]);
-        assert_eq!(out, [9], "output restored");
+        .unwrap();
+        assert!(take_admissions().is_empty());
+        let decoded = decode(&out);
+        assert_eq!((decoded.width(), decoded.height()), (32, 32));
+        decoded.render_frame(0).unwrap();
     }
 }
 

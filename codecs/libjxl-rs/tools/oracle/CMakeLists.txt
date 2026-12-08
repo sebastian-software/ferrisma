@@ -449,4 +449,5 @@ target_sources(jxl_oracle PRIVATE encoder_aq_simd.cc)
 # original's public API (port ADR 0004, "Encoder selection"). The TU only
 # calls the pinned public API.
 target_sources(jxl_oracle PRIVATE encoder_selection.cc)
+target_sources(jxl_oracle PRIVATE encoder_vardct_all.cc)
 # end encoder selection

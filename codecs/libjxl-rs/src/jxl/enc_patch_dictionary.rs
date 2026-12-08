@@ -4,12 +4,9 @@
 //! Patch dictionary encoder from lib/jxl/enc_patch_dictionary.{h,cc}:
 //! PatchDictionaryEncoder (Encode, SetPositions, SubtractFrom),
 //! FindTextLikePatches (row schedule through RunOnPool, serialized under a
-//! runner, without WantDebugOutput dumps), FindBestPatchDictionary (area sort
-//! with the reference libc++ specialization, bin packing, and
-//! RoundtripPatchFrame).
-//!
-//! Dot detection (`FindDotDictionary`, step 7) remains unported and returns
-//! `FrameAdmission::FrameProfile` at its branch when enabled.
+//! runner, without WantDebugOutput dumps), FindBestPatchDictionary (including
+//! `FindDotDictionary`, area sort with the reference libc++ specialization,
+//! bin packing, and RoundtripPatchFrame).
 //!
 //! Contraction map: `is_similar_v`'s `distance += std::abs(v1[c] - v2[c]) *
 //! kChannelWeights[c]` and `FindBestPatchDictionary`'s
@@ -36,9 +33,7 @@ use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_cache::PassesEncoderState;
 use super::enc_frame::FrameInfo;
-use super::enc_frame_vardct::{
-    EncodeFrameError, FrameAdmission, FrameResult, encode_frame_image_bundle,
-};
+use super::enc_frame_vardct::{FrameResult, encode_frame_image_bundle};
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_FOR_DOTS};
 use super::frame_dimensions::FrameDimensions;
 use super::frame_header::FrameType;
@@ -694,8 +689,19 @@ pub unsafe fn find_best_patch_dictionary<'m>(
                 && !state.cparams.disable_perceptual_optimizations,
         )
     {
-        // FindDotDictionary (enc_detect_dots.cc) is step 7.
-        return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
+        let rect = super::base::rect::Rect::new(
+            0,
+            0,
+            state.shared.frame_dim.xsize,
+            state.shared.frame_dim.ysize,
+        );
+        info = super::enc_dot_dictionary::find_dot_dictionary(
+            &state.cparams,
+            opsin,
+            rect,
+            &state.shared.cmap.base(),
+            pool,
+        )?;
     }
 
     if info.is_empty() {

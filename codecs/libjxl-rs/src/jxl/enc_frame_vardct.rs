@@ -68,6 +68,7 @@ use super::enc_chroma_from_luma::color_correlation_encode_dc;
 use super::enc_coeff_order::{compute_coeff_order, compute_used_orders, encode_coeff_orders};
 use super::enc_context_map::CLUSTERS_LIMIT;
 use super::enc_context_map::encode_block_ctx_map;
+use super::enc_downsample::{downsample_image2_iterative, downsample_image2_sharper};
 use super::enc_entropy::{build_and_encode_histograms, encode_histograms};
 use super::enc_entropy_coder::tokenize_coefficients;
 use super::enc_external_image::convert_from_external_plane_no_size_check;
@@ -79,9 +80,12 @@ use super::enc_group::encode_group_tokenized_coefficients;
 use super::enc_heuristics_ar::compute_ar_heuristics;
 use super::enc_heuristics_lossy::lossy_frame_heuristics;
 use super::enc_modular::ModularFrameEncoder;
-use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE, MIN_BUTTERAUGLI_FOR_DOTS};
+use super::enc_noise::{encode_noise, get_noise_parameter};
+use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::enc_patch_dictionary::PatchDictionaryEncoder;
-use super::enc_quant_weights::{dequant_matrices_encode_dc, dequant_matrices_encode_default};
+use super::enc_photon_noise::simulate_photon_noise;
+use super::enc_quant_weights::{dequant_matrices_encode, dequant_matrices_encode_dc};
+use super::enc_splines::encode_splines;
 use super::enc_toc::{write_toc_permutation, write_toc_sizes};
 use super::enc_xyb::to_xyb_with_cms;
 use super::encode_internal::{
@@ -100,8 +104,12 @@ use super::frame_header::{
 use super::image::{Image3, Image3F, Plane};
 use super::image_bundle::ImageBundle;
 use super::image_metadata::{CodecMetadata, ExtraChannel, ImageMetadata, Orientation};
-use super::image_ops::{copy_image_to, copy_rect3_to, pad_image_to_block_multiple_in_place};
+use super::image_ops::{
+    copy_image_to, copy_rect3_to, downsample_image, downsample_image3,
+    pad_image_to_block_multiple_in_place,
+};
 use super::modular::options::{Predictor, TreeMode};
+use super::noise::{NUM_NOISE_POINTS, NoiseParams};
 use super::toc::{ac_group_index, num_toc_entries};
 
 /// kNumFixedHistograms from enc_ans.h.
@@ -187,37 +195,30 @@ pub fn admitted_frame_profile(
         );
     }
     let m = &metadata.m;
+    let (expected_xsize, expected_ysize) = if cparams.already_downsampled {
+        let factor = cparams.resampling.max(1) as usize;
+        (
+            metadata.xsize().div_ceil(factor),
+            metadata.ysize().div_ceil(factor),
+        )
+    } else {
+        (metadata.xsize(), metadata.ysize())
+    };
     default_memory_manager
-        && cparams.speed_tier == SpeedTier::Squirrel
         && !cparams.modular_mode
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
         && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE
-        && cparams.butteraugli_distance < MIN_BUTTERAUGLI_FOR_DOTS
-        && !cparams.max_error_mode
-        && !cparams.disable_perceptual_optimizations
-        && cparams.decoding_speed_tier == 0
-        && cparams.noise == Override::DEFAULT
-        && cparams.dots == Override::DEFAULT
-        && cparams.gaborish == Override::DEFAULT
-        && cparams.epf == -1
-        && cparams.progressive_mode == Override::DEFAULT
-        && cparams.qprogressive_mode == Override::DEFAULT
+        && cparams.progressive_mode != Override::ON
+        && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
         && cparams.responsive < 1
         && !cparams.centerfirst
-        && cparams.photon_noise_iso == 0.0
-        && cparams.manual_noise.is_empty()
-        && cparams.manual_xyb_factors.is_empty()
-        && !cparams.custom_splines.has_any()
-        && cparams.resampling == 1
-        && cparams.ec_resampling == 1
-        && !cparams.already_downsampled
         && !cparams.lossy_palette
         && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
-        // Output modes 0 and 1 (encoder step 2) and 2 (encoder container).
-        && (cparams.output_mode == 0 || cparams.output_mode == 1 || cparams.output_mode == 2)
+        // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
+        && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
         && !m.have_animation
@@ -238,8 +239,8 @@ pub fn admitted_frame_profile(
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty()
-        && frame_data.xsize() == metadata.xsize()
-        && frame_data.ysize() == metadata.ysize()
+        && frame_data.xsize() == expected_xsize
+        && frame_data.ysize() == expected_ysize
         // A stripped alpha channel keeps its input channel in the adapter;
         // CopyExtraChannels reads only the metadata's extra channels.
         && frame_data.channels().len() > m.num_extra_channels as usize
@@ -275,6 +276,15 @@ fn admitted_modular_profile(
     default_memory_manager: bool,
 ) -> bool {
     let m = &metadata.m;
+    let (expected_xsize, expected_ysize) = if cparams.already_downsampled {
+        let factor = cparams.resampling.max(1) as usize;
+        (
+            metadata.xsize().div_ceil(factor),
+            metadata.ysize().div_ceil(factor),
+        )
+    } else {
+        (metadata.xsize(), metadata.ysize())
+    };
     let is_regular_frame = frame_info.is_last
         && !frame_info.is_preview
         && frame_info.frame_type == FrameType::REGULAR
@@ -288,8 +298,8 @@ fn admitted_modular_profile(
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty()
-        && frame_data.xsize() == metadata.xsize()
-        && frame_data.ysize() == metadata.ysize();
+        && frame_data.xsize() == expected_xsize
+        && frame_data.ysize() == expected_ysize;
     let is_patch_reference_frame = frame_info.frame_type == FrameType::REFERENCE_ONLY
         && frame_info.save_before_color_transform
         && !frame_info.ib_needs_color_transform
@@ -303,19 +313,12 @@ fn admitted_modular_profile(
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
         && !cparams.max_error_mode
-        && (cparams.noise == Override::DEFAULT || cparams.noise == Override::OFF)
         && (cparams.dots == Override::DEFAULT || cparams.dots == Override::OFF)
         && cparams.progressive_mode != Override::ON
         && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
         && !cparams.centerfirst
-        && cparams.photon_noise_iso == 0.0
-        && cparams.manual_noise.is_empty()
-        && !cparams.custom_splines.has_any()
-        && cparams.resampling == 1
-        && cparams.ec_resampling == 1
-        && !cparams.already_downsampled
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
@@ -695,42 +698,79 @@ fn compute_chromacity_adjustments(
     frame_header.b_qm_scale = (2 + pixel_stats.how_much_is_b_channel_pixelized()) as u32;
 }
 
-/// ComputeNoiseParams at its reached branches. Noise synthesis (photon noise,
-/// manual noise points, the noise estimate) is not translated.
+/// `ComputeNoiseParams` from `lib/jxl/enc_frame.cc`.
 fn compute_noise_params(
     cparams: &CompressParams<'_>,
     streaming_mode: bool,
     color_is_jpeg: bool,
+    opsin: &Image3F,
     frame_header: &mut FrameHeader<'_>,
-) -> FrameResult {
+    noise_params: &mut NoiseParams,
+) {
     if frame_header.frame_type == FrameType::DC {
         frame_header.flags &= !FLAG_NOISE;
-        return Ok(());
+        return;
     }
-    if cparams.photon_noise_iso > 0.0 || cparams.manual_noise.len() == 8 {
-        return admission(FrameAdmission::FrameProfile);
-    }
-    if frame_header.encoding == FrameEncoding::VAR_DCT
+    if cparams.photon_noise_iso > 0.0 {
+        let full_frame_dim = frame_header.to_frame_dimensions();
+        *noise_params = simulate_photon_noise(
+            full_frame_dim.xsize,
+            full_frame_dim.ysize,
+            cparams.photon_noise_iso,
+        );
+    } else if cparams.manual_noise.len() == NUM_NOISE_POINTS {
+        noise_params.lut[..NUM_NOISE_POINTS]
+            .copy_from_slice(&cparams.manual_noise[..NUM_NOISE_POINTS]);
+    } else if frame_header.encoding == FrameEncoding::VAR_DCT
         && frame_header.flags & FLAG_NOISE != 0
         && !color_is_jpeg
         && !streaming_mode
     {
-        return admission(FrameAdmission::FrameProfile);
+        const NOISE_MODELING_RAMP_UP_DISTANCE_RANGE: f32 = 0.6;
+        const NOISE_LEVEL_AT_START_OF_RAMP_UP: f32 = 0.25;
+        const NOISE_RAMPUP_START: f32 = 1.0;
+        let mut quality_coef = 1.0f32;
+        let rampup = (cparams.butteraugli_distance - NOISE_RAMPUP_START)
+            / NOISE_MODELING_RAMP_UP_DISTANCE_RANGE;
+        if rampup < 1.0 {
+            quality_coef = mul_add_f32(
+                1.0 - NOISE_LEVEL_AT_START_OF_RAMP_UP,
+                rampup,
+                NOISE_LEVEL_AT_START_OF_RAMP_UP,
+            );
+        }
+        if rampup < 0.0 {
+            quality_coef = NOISE_RAMPUP_START;
+        }
+        if !get_noise_parameter(opsin, noise_params, quality_coef) {
+            frame_header.flags &= !FLAG_NOISE;
+        }
     }
-    Ok(())
 }
 
-/// DownsampleColorChannels at its early return; downsampling is not
-/// translated.
+/// `DownsampleColorChannels` from `lib/jxl/enc_frame.cc`.
 fn downsample_color_channels(
     cparams: &CompressParams<'_>,
     frame_header: &FrameHeader<'_>,
     color_is_jpeg: bool,
-) -> FrameResult {
+    opsin: &mut Image3F,
+) -> Status {
     if color_is_jpeg || frame_header.upsampling == 1 || cparams.already_downsampled {
         return Ok(());
     }
-    admission(FrameAdmission::FrameProfile)
+    if frame_header.encoding == FrameEncoding::VAR_DCT && frame_header.upsampling == 2 {
+        if cparams.speed_tier <= SpeedTier::Glacier {
+            downsample_image2_iterative(opsin)?;
+        } else {
+            downsample_image2_sharper(opsin)?;
+        }
+    } else {
+        *opsin = downsample_image3(opsin, frame_header.upsampling as usize)?;
+    }
+    if frame_header.encoding == FrameEncoding::VAR_DCT {
+        pad_image_to_block_multiple_in_place(opsin, BLOCK_DIM)?;
+    }
+    Ok(())
 }
 
 /// The boundary to ComputeARHeuristics (enc_heuristics.cc), called once from
@@ -790,7 +830,18 @@ unsafe fn compute_var_dct_encoding_data(
     )?;
 
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
-    unsafe { lossy_frame_heuristics(frame_header, enc_state, linear, opsin, rect, cms, pool) }?;
+    unsafe {
+        lossy_frame_heuristics(
+            frame_header,
+            enc_state,
+            enc_modular,
+            linear,
+            opsin,
+            rect,
+            cms,
+            pool,
+        )
+    }?;
     observe(
         Checkpoint::LossyFrameHeuristics,
         frame_header,
@@ -948,14 +999,20 @@ fn encode_global_dc_info(enc_state: &PassesEncoderState<'_>, writer: &mut BitWri
     Ok(())
 }
 
-/// EncodeGlobalACInfo with the default matrices that FindBestDequantMatrices
-/// selects in the admitted profile. In streaming mode it only clusters and
-/// stores the histograms; OutputAcGlobal writes the AC global section.
+/// `EncodeGlobalACInfo` from `lib/jxl/enc_frame.cc`. In streaming mode it only
+/// clusters and stores the histograms; OutputAcGlobal writes the AC global section.
 fn encode_global_ac_info(
     enc_state: &mut PassesEncoderState<'_>,
     writer: &mut BitWriter,
+    enc_modular: &mut ModularFrameEncoder<'_>,
 ) -> FrameResult {
-    dequant_matrices_encode_default(&enc_state.shared.matrices, writer, LayerType::Quant, None)?;
+    dequant_matrices_encode(
+        &enc_state.shared.matrices,
+        writer,
+        LayerType::Quant,
+        None,
+        Some(enc_modular),
+    )?;
     let num_histo_bits = ceil_log2_nonzero(enc_state.shared.frame_dim.num_groups);
     if !enc_state.streaming_mode && num_histo_bits != 0 {
         let num_histograms = enc_state.shared.num_histograms;
@@ -1072,9 +1129,19 @@ fn encode_groups(
             let patches = enc_state.shared.image_features.patches.borrow();
             PatchDictionaryEncoder::encode(&patches, out, LayerType::Dictionary, None)?;
         }
-        if frame_header.flags & (FLAG_SPLINES | FLAG_NOISE) != 0 {
-            // EncodeSplines and EncodeNoise (step 7).
-            return admission(FrameAdmission::FrameProfile);
+        if frame_header.flags & FLAG_SPLINES != 0 {
+            let splines = enc_state.shared.image_features.splines.borrow();
+            encode_splines(
+                &splines,
+                out,
+                LayerType::Splines,
+                &HistogramParams::default(),
+                None,
+            )?;
+        }
+        if frame_header.flags & FLAG_NOISE != 0 {
+            let noise_params = enc_state.shared.image_features.noise_params.borrow();
+            encode_noise(&noise_params, out, LayerType::Noise, None)?;
         }
         dequant_matrices_encode_dc(&enc_state.shared.matrices, out, LayerType::Quant, None)?;
         if frame_header.encoding == FrameEncoding::VAR_DCT {
@@ -1192,7 +1259,7 @@ fn encode_groups(
     }
     if frame_header.encoding == FrameEncoding::VAR_DCT {
         let output = &mut group_codes[output_index(global_ac_index)];
-        encode_global_ac_info(enc_state, output)?;
+        encode_global_ac_info(enc_state, output, enc_modular)?;
     }
 
     let process_group =
@@ -1290,7 +1357,7 @@ unsafe fn compute_encoding_data<'m>(
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     mutable_frame_header: &mut FrameHeader<'m>,
-    enc_modular: &mut ModularFrameEncoder<'_>,
+    enc_modular: &mut ModularFrameEncoder<'m>,
     enc_state: &mut PassesEncoderState<'m>,
     group_codes: &mut Vec<BitWriter>,
 ) -> FrameResult {
@@ -1404,15 +1471,18 @@ unsafe fn compute_encoding_data<'m>(
 
     enc_state.cparams = cparams.clone();
 
-    let linear: Option<&Image3F> = None;
+    let mut linear_storage: Option<Image3F> = None;
     if mutable_frame_header.color_transform == ColorTransform::XYB
         && frame_info.ib_needs_color_transform
     {
         if mutable_frame_header.encoding == FrameEncoding::VAR_DCT
             && cparams.speed_tier <= SpeedTier::Kitten
         {
-            // The linear image feeds FindBestQuantization (Butteraugli).
-            return admission(FrameAdmission::FrameProfile);
+            linear_storage = Some(Image3F::create_in(
+                patch_rect.xsize(),
+                patch_rect.ysize(),
+                memory_manager,
+            )?);
         }
         // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
         unsafe {
@@ -1423,7 +1493,7 @@ unsafe fn compute_encoding_data<'m>(
                 pool,
                 &mut color,
                 cms,
-                None,
+                linear_storage.as_mut(),
             )
         }?;
     } else {
@@ -1440,7 +1510,9 @@ unsafe fn compute_encoding_data<'m>(
     {
         // simplify invisible pixels
         simplify_invisible(&mut color, &extra_channels[alpha_idx], lossless);
-        // `linear` is null at the admitted speed tiers.
+        if let Some(linear) = linear_storage.as_mut() {
+            simplify_invisible(linear, &extra_channels[alpha_idx], lossless);
+        }
     }
     pad_image_to_block_multiple_in_place(&mut color, BLOCK_DIM)?;
 
@@ -1461,19 +1533,24 @@ unsafe fn compute_encoding_data<'m>(
         cparams,
         enc_state.streaming_mode,
         false,
+        &color,
         mutable_frame_header,
-    )?;
+        &mut enc_state.shared.image_features.noise_params.borrow_mut(),
+    );
 
-    downsample_color_channels(cparams, mutable_frame_header, false)?;
+    downsample_color_channels(cparams, mutable_frame_header, false, &mut color)?;
 
-    if cparams.ec_resampling != 1 && !cparams.already_downsampled && !extra_channels.is_empty() {
-        // DownsampleImage of the extra channels is not translated.
-        return admission(FrameAdmission::FrameProfile);
+    if cparams.ec_resampling != 1 && !cparams.already_downsampled {
+        for ec in &mut extra_channels {
+            *ec = downsample_image(ec, cparams.ec_resampling as usize)?;
+        }
     }
 
     if !enc_state.streaming_mode {
         group_rect = Rect::new(0, 0, color.xsize(), color.ysize());
     }
+
+    let linear = linear_storage.as_ref();
 
     let num_passes = enc_state.progressive_splitter.get_num_passes();
     let frame_header: &FrameHeader<'_> = mutable_frame_header;

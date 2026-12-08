@@ -1,16 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! The kSquirrel quantization field heuristics of
-//! lib/jxl/enc_adaptive_quantization.{h,cc}: InitialQuantDC,
-//! InitialQuantField with the one-lane (HWY_SCALAR) AdaptiveQuantizationMap
-//! (AdaptiveQuantizationImpl::PrepareBuffers/ComputeTile, ComputeMask,
-//! GammaModulation, BlueModulation, HfModulation, PerBlockModulations,
-//! MaskingSqrt, StoreMin4, FuzzyErosion, ComputeMaskForAcStrategyUse,
-//! RatioOfDerivativesOfCubicRootToSimpleGamma) and Blur1x1Masking, and
-//! AdjustQuantField. FindBestQuantizer is a no-op at kSquirrel and faster; its
-//! butteraugli loops (FindBestQuantization, FindBestQuantizationMaxError,
-//! RoundtripImage, TileDistMap) and the debug heat maps are unported.
+//! Adaptive quantization heuristics from lib/jxl/enc_adaptive_quantization.{h,cc}:
+//! InitialQuantDC, InitialQuantField with AdaptiveQuantizationMap and
+//! Blur1x1Masking, AdjustQuantField, TileDistMap, RoundtripImage,
+//! FindBestQuantization, FindBestQuantizationMaxError, and FindBestQuantizer.
+//! Debug heat map dumps remain omitted.
 //!
 //! Highway's scalar Mul is a double product narrowed to binary32, which is the
 //! correctly rounded binary32 product; MulAdd, Add, Div and Sqrt are separate
@@ -867,4 +862,600 @@ pub fn initial_quant_field(
         mask,
         mask1x1,
     )
+}
+
+fn tile_dist_map(
+    distmap: &ImageF,
+    tile_size: i32,
+    margin: i32,
+    ac_strategy: &AcStrategyImage,
+) -> StatusOr<ImageF> {
+    let tile_xsize = (distmap.xsize() as i32 + tile_size - 1) / tile_size;
+    let tile_ysize = (distmap.ysize() as i32 + tile_size - 1) / tile_size;
+    let mm = distmap.memory_manager();
+    let mut tile_distmap = ImageF::create_in(tile_xsize as usize, tile_ysize as usize, 0, mm)?;
+    let distmap_stride = tile_distmap.pixels_per_row() as usize;
+    for tile_y in 0..tile_ysize {
+        let ac_strategy_row = ac_strategy.const_row(tile_y as usize, 0);
+        let row_offset = tile_y as usize * distmap_stride;
+        let pixels = tile_distmap
+            .pixels_mut()
+            .expect("allocated tile_distmap has storage");
+        let dist_row = &mut pixels[row_offset..];
+        for tile_x in 0..tile_xsize {
+            let acs = ac_strategy_row.get(tile_x as usize);
+            if !acs.is_first_block() {
+                continue;
+            }
+            let this_tile_xsize = acs.covered_blocks_x() as i32 * tile_size;
+            let this_tile_ysize = acs.covered_blocks_y() as i32 * tile_size;
+            let y_begin = (tile_size * tile_y - margin).max(0);
+            let y_end = (tile_size * tile_y + this_tile_ysize + margin).min(distmap.ysize() as i32);
+            let x_begin = (tile_size * tile_x - margin).max(0);
+            let x_end = (tile_size * tile_x + this_tile_xsize + margin).min(distmap.xsize() as i32);
+            let mut dist_norm = 0.0f32;
+            let mut pixels_sum = 0.0f64;
+            for y in y_begin..y_end {
+                let mut ymul = 1.0f32;
+                const BORDER_MUL: f32 = 0.98;
+                const CORNER_MUL: f32 = 0.7;
+                if margin != 0 && (y == y_begin || y == y_end - 1) {
+                    ymul = BORDER_MUL;
+                }
+                let row = distmap.row(y as usize);
+                for x in x_begin..x_end {
+                    let mut xmul = ymul;
+                    if margin != 0 && (x == x_begin || x == x_end - 1) {
+                        if xmul == 1.0 {
+                            xmul = BORDER_MUL;
+                        } else {
+                            xmul = CORNER_MUL;
+                        }
+                    }
+                    let mut v = row[x as usize];
+                    v *= v;
+                    v *= v;
+                    v *= v;
+                    v *= v;
+                    dist_norm = mul_add_f32(xmul, v, dist_norm);
+                    pixels_sum += f64::from(xmul);
+                }
+            }
+            if pixels_sum == 0.0 {
+                pixels_sum = 1.0;
+            }
+            const TILE_NORM: f32 = 1.2;
+            // C++: kTileNorm * std::pow(dist_norm / pixels, 1.0f / 16.0f) promotes to f64.
+            let tile_dist = (f64::from(TILE_NORM)
+                * (f64::from(dist_norm) / pixels_sum).powf(f64::from(1.0f32 / 16.0f32)))
+                as f32;
+            let tx = tile_x as usize;
+            dist_row[tx] = tile_dist;
+            for iy in 0..acs.covered_blocks_y() {
+                for ix in 0..acs.covered_blocks_x() {
+                    dist_row[tx + distmap_stride * iy + ix] = tile_dist;
+                }
+            }
+        }
+    }
+    Ok(tile_distmap)
+}
+
+fn roundtrip_image<'a>(
+    frame_header: &super::frame_header::FrameHeader<'_>,
+    opsin: &Image3F,
+    enc_state: &mut super::enc_cache::PassesEncoderState<'a>,
+    pool: Option<&ThreadPool>,
+) -> StatusOr<super::image_bundle::ImageBundle<'a>> {
+    use super::base::sync_cell::SyncRefCell;
+    use super::dec_cache::PassesDecoderState;
+    use super::enc_cache::initialize_passes_encoder;
+    use super::enc_modular::ModularFrameEncoder;
+    use super::frame_dimensions::GROUP_DIM;
+    use super::image_bundle::ImageBundle;
+
+    if frame_header.dc_level != 0 {
+        return Err(StatusCode::Unsupported);
+    }
+    let memory_manager = enc_state.shared.memory_manager();
+    let shared_metadata = enc_state
+        .shared
+        .metadata
+        .expect("source requires shared metadata");
+    if !opsin.ysize().is_multiple_of(BLOCK_DIM) {
+        return Err(StatusCode::GenericError);
+    }
+
+    let xsize_groups = opsin.xsize().div_ceil(GROUP_DIM);
+    let ysize_groups = opsin.ysize().div_ceil(GROUP_DIM);
+    let num_groups = xsize_groups * ysize_groups;
+
+    let num_special_frames = enc_state.special_frames.len();
+    let num_passes = enc_state.progressive_splitter.get_num_passes();
+    let mut modular_frame_encoder =
+        ModularFrameEncoder::create(frame_header, &enc_state.cparams, false)?;
+    initialize_passes_encoder(
+        frame_header,
+        opsin,
+        Rect::new(0, 0, opsin.xsize(), opsin.ysize()),
+        pool,
+        enc_state,
+        &mut modular_frame_encoder,
+    )?;
+
+    let decoded = SyncRefCell::new(ImageBundle::new_in(
+        memory_manager,
+        Some(&shared_metadata.m),
+    ));
+    let mut dec_state: PassesDecoderState<'a, '_> = PassesDecoderState::new_in(memory_manager);
+    dec_state
+        .output_encoding_info
+        .set_from_metadata(shared_metadata)?;
+    std::mem::swap(&mut dec_state.shared_storage, &mut enc_state.shared);
+
+    let result = roundtrip_with_state(
+        frame_header,
+        shared_metadata,
+        opsin.xsize(),
+        opsin.ysize(),
+        num_passes,
+        num_groups,
+        &decoded,
+        &mut dec_state,
+        &enc_state.coeffs,
+        pool,
+    );
+    dec_state.render_pipeline = None;
+    std::mem::swap(&mut dec_state.shared_storage, &mut enc_state.shared);
+    drop(dec_state);
+    result?;
+
+    enc_state.special_frames.truncate(num_special_frames);
+    Ok(decoded.into_inner())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal borrow-splitting helper."
+)]
+fn roundtrip_with_state<'a, 'p>(
+    frame_header: &'p super::frame_header::FrameHeader<'_>,
+    shared_metadata: &'a super::image_metadata::CodecMetadata,
+    opsin_xsize: usize,
+    opsin_ysize: usize,
+    num_passes: usize,
+    num_groups: usize,
+    decoded: &'p super::base::sync_cell::SyncRefCell<super::image_bundle::ImageBundle<'a>>,
+    dec_state: &mut super::dec_cache::PassesDecoderState<'a, 'p>,
+    coeffs: &[Option<Box<super::dct_util::AcImage>>],
+    pool: Option<&ThreadPool>,
+) -> Status
+where
+    'a: 'p,
+{
+    use super::dec_cache::{GroupDecCache, PassesDecoderState, PipelineOptions};
+    use super::dec_group::{AcGroupDecoderState, decode_group_for_roundtrip};
+    use super::image_ops::fill_plane;
+
+    dec_state.init(frame_header)?;
+    dec_state.init_for_ac(num_passes)?;
+    let memory_manager = dec_state.memory_manager();
+    let frame_dim = dec_state.shared().frame_dim;
+    let num_extra_channels = shared_metadata.m.num_extra_channels as usize;
+    {
+        let mut decoded = decoded.borrow_mut();
+        decoded.origin = frame_header.frame_origin;
+        let mut tmp = Some(Image3F::create_in(
+            opsin_xsize,
+            opsin_ysize,
+            memory_manager,
+        )?);
+        decoded.set_from_image(&mut tmp, &dec_state.output_encoding_info.color_encoding)?;
+    }
+
+    let options = PipelineOptions {
+        use_slow_render_pipeline: false,
+        coalescing: false,
+        render_spotcolors: false,
+        render_noise: false,
+    };
+    // SAFETY: Init cleared the main and extra outputs and SetFromMetadata
+    // leaves cms_set false, matching ReconstructImage.
+    unsafe { dec_state.prepare_pipeline(frame_header, &shared_metadata.m, decoded, options) }?;
+
+    type State<'s, 'a, 'p> = (
+        &'s mut PassesDecoderState<'a, 'p>,
+        &'s mut Vec<GroupDecCache>,
+    );
+    let mut group_dec_caches: Vec<GroupDecCache> = Vec::new();
+    let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
+        state
+            .0
+            .render_pipeline
+            .as_mut()
+            .expect("PreparePipeline built the pipeline")
+            .prepare_for_threads(num_threads, false)?;
+        state.1.clear();
+        state.1.resize_with(num_threads, GroupDecCache::default);
+        Ok(())
+    };
+    let process_group =
+        |state: &mut State<'_, 'a, 'p>, group_index: u32, thread: usize| -> Status {
+            let dec_state = &mut *state.0;
+            let group_dec_caches = &mut *state.1;
+            let group_index = group_index as usize;
+            if frame_header.loop_filter.epf_iters > 0 {
+                super::epf::compute_sigma(
+                    &frame_header.loop_filter,
+                    frame_dim.block_group_rect(group_index),
+                    dec_state,
+                )?;
+            }
+            let mut input = dec_state
+                .render_pipeline
+                .as_mut()
+                .unwrap()
+                .get_input_buffers(group_index, thread);
+            let group_state = AcGroupDecoderState {
+                shared: &dec_state.shared_storage,
+                code: &dec_state.code,
+                context_map: &dec_state.context_map,
+                coefficients: dec_state.coefficients.as_mut().unwrap(),
+                x_dm_multiplier: dec_state.x_dm_multiplier,
+                b_dm_multiplier: dec_state.b_dm_multiplier,
+                quant_biases: &dec_state.output_encoding_info.opsin_params.quant_biases,
+                upsampler8x: dec_state.upsampler8x.as_deref_mut(),
+            };
+            decode_group_for_roundtrip(
+                frame_header,
+                coeffs,
+                group_index,
+                group_state,
+                &mut group_dec_caches[thread],
+                &mut input,
+                None,
+            )?;
+            for c in 0..num_extra_channels {
+                let (plane, rect) = input.get_buffer_mut(3 + c);
+                fill_plane(0.0f32, plane, rect);
+            }
+            input.done()
+        };
+    let mut state: State<'_, 'a, 'p> = (dec_state, &mut group_dec_caches);
+    // SAFETY: Exclusive borrow of dec_state and per-thread caches; matches ReconstructImage.
+    unsafe {
+        run_on_pool_exclusive(
+            pool,
+            0,
+            num_groups as u32,
+            &mut state,
+            allocate_storage,
+            process_group,
+        )
+    }
+}
+
+const DEFAULT_BUTTERAUGLI_ITERS: i32 = 2;
+const MAX_BUTTERAUGLI_ITERS: i32 = 4;
+
+/// # Safety
+/// `cms` must satisfy the `cms_interface.h` contract.
+#[allow(clippy::too_many_arguments, reason = "Matches C++ signature.")]
+unsafe fn find_best_quantization(
+    frame_header: &super::frame_header::FrameHeader<'_>,
+    linear: &Image3F,
+    opsin: &Image3F,
+    quant_field: &mut ImageF,
+    enc_state: &mut super::enc_cache::PassesEncoderState<'_>,
+    cms: &super::cms_interface::JxlCmsInterface,
+    pool: Option<&ThreadPool>,
+    mut aux_out: Option<&mut super::enc_aux_out::AuxOut>,
+) -> Status {
+    use super::base::float::mul_add_f64;
+    use super::butteraugli::ButteraugliParams;
+    use super::common::SpeedTier;
+    use super::enc_butteraugli_comparator::JxlButteraugliComparator;
+    use super::enc_comparator::Comparator;
+    use super::image_ops::{copy_image_to, image_min_max_f32, scale_image_f32};
+
+    let resampling = enc_state.cparams.resampling;
+    let butteraugli_target = enc_state.cparams.butteraugli_distance;
+    let original_butteraugli = enc_state.cparams.original_butteraugli_distance;
+    let speed_tier = enc_state.cparams.speed_tier;
+    if resampling > 1 && f64::from(original_butteraugli) <= 4.0 * resampling as f64 {
+        return Ok(());
+    }
+    let mm = enc_state.shared.memory_manager();
+    let mut params = ButteraugliParams::default();
+    let meta = frame_header
+        .nonserialized_metadata
+        .expect("frame_header metadata");
+    let tf = meta.m.color_encoding.tf();
+    params.intensity_target = if tf.is_pq() || tf.is_hlg() {
+        meta.m.intensity_target()
+    } else {
+        80.0
+    };
+    let mut comparator = JxlButteraugliComparator::new(params, cms);
+    comparator.set_linear_reference_image(linear)?;
+    let lower_is_better = comparator.good_quality_score() < comparator.bad_quality_score();
+    let initial_quant_dc = initial_quant_dc(butteraugli_target);
+    let qf_rect = Rect::new(0, 0, quant_field.xsize(), quant_field.ysize());
+    adjust_quant_field(
+        &enc_state.shared.ac_strategy,
+        qf_rect,
+        original_butteraugli,
+        quant_field,
+    )?;
+
+    let mut initial_quant_field =
+        ImageF::create_in(quant_field.xsize(), quant_field.ysize(), 0, mm)?;
+    copy_image_to(quant_field, &mut initial_quant_field)?;
+
+    let (initial_qf_min, initial_qf_max) = image_min_max_f32(&initial_quant_field);
+    let initial_qf_ratio = initial_qf_max / initial_qf_min;
+    let qf_max_deviation_low = (250.0f32 / initial_qf_ratio).sqrt();
+    let mut asymmetry = 2.0f32;
+    if qf_max_deviation_low < asymmetry {
+        asymmetry = qf_max_deviation_low;
+    }
+    let qf_lower = initial_qf_min / (asymmetry * qf_max_deviation_low);
+    let qf_higher = initial_qf_max * (qf_max_deviation_low / asymmetry);
+
+    if qf_higher / qf_lower >= 253.0 {
+        return Err(StatusCode::GenericError);
+    }
+
+    const ORIGINAL_COMPARISON_ROUND: i32 = 1;
+    let iters = if speed_tier <= SpeedTier::Tortoise {
+        MAX_BUTTERAUGLI_ITERS
+    } else {
+        DEFAULT_BUTTERAUGLI_ITERS
+    };
+
+    for i in 0..=iters {
+        enc_state.shared.quantizer.set_quant_field(
+            &enc_state.shared.matrices,
+            initial_quant_dc,
+            quant_field,
+            Some(&mut enc_state.shared.raw_quant_field),
+        )?;
+        let dec_linear = roundtrip_image(frame_header, opsin, enc_state, pool)?;
+        let mut score = 0.0f32;
+        let mut diffmap = ImageF::default();
+        // SAFETY: Caller guarantees cms contract.
+        unsafe {
+            comparator.compare_with(&dec_linear, Some(&mut diffmap), Some(&mut score))?;
+        }
+        if !lower_is_better {
+            score = -score;
+            scale_image_f32(-1.0, &mut diffmap);
+        }
+        let _ = score;
+        let tile_distmap =
+            tile_dist_map(&diffmap, 8 * resampling, 0, &enc_state.shared.ac_strategy)?;
+        if let Some(aux) = aux_out.as_deref_mut() {
+            aux.num_butteraugli_iters += 1;
+        }
+        if i == iters {
+            break;
+        }
+
+        const K_POW: [f64; 8] = [0.2, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        const K_POW_MOD: [f64; 8] = [0.0; 8];
+        let qf_xsize = quant_field.xsize();
+        let qf_ysize = quant_field.ysize();
+        if i == ORIGINAL_COMPARISON_ROUND {
+            let k_init_mul = 0.6f64;
+            let k_one_minus_init_mul = 1.0 - k_init_mul;
+            for y in 0..qf_ysize {
+                let row_q = quant_field.row_mut(y);
+                let row_init = initial_quant_field.row(y);
+                for x in 0..qf_xsize {
+                    let clamp = mul_add_f64(
+                        k_one_minus_init_mul,
+                        f64::from(row_q[x]),
+                        k_init_mul * f64::from(row_init[x]),
+                    );
+                    if f64::from(row_q[x]) < clamp {
+                        row_q[x] = clamp as f32;
+                        if row_q[x] > qf_higher {
+                            row_q[x] = qf_higher;
+                        }
+                        if row_q[x] < qf_lower {
+                            row_q[x] = qf_lower;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut cur_pow = 0.0f64;
+        if i < 7 {
+            cur_pow =
+                K_POW[i as usize] + (f64::from(original_butteraugli) - 1.0) * K_POW_MOD[i as usize];
+            if cur_pow < 0.0 {
+                cur_pow = 0.0;
+            }
+        }
+        let inv_global_scale = enc_state.shared.quantizer.inv_global_scale();
+        let quant_scale = enc_state.shared.quantizer.scale();
+        if cur_pow == 0.0 {
+            for y in 0..qf_ysize {
+                let row_dist = tile_distmap.row(y);
+                let row_q = quant_field.row_mut(y);
+                for x in 0..qf_xsize {
+                    let diff = row_dist[x] / original_butteraugli;
+                    if diff > 1.0 {
+                        let old = row_q[x];
+                        row_q[x] *= diff;
+                        let qf_old = (old * inv_global_scale).round() as i32;
+                        let qf_new = (row_q[x] * inv_global_scale).round() as i32;
+                        if qf_old == qf_new {
+                            row_q[x] = old + quant_scale;
+                        }
+                    }
+                    if row_q[x] > qf_higher {
+                        row_q[x] = qf_higher;
+                    }
+                    if row_q[x] < qf_lower {
+                        row_q[x] = qf_lower;
+                    }
+                }
+            }
+        } else {
+            for y in 0..qf_ysize {
+                let row_dist = tile_distmap.row(y);
+                let row_q = quant_field.row_mut(y);
+                for x in 0..qf_xsize {
+                    let diff = row_dist[x] / original_butteraugli;
+                    if diff <= 1.0 {
+                        row_q[x] = (f64::from(row_q[x]) * f64::from(diff).powf(cur_pow)) as f32;
+                    } else {
+                        let old = row_q[x];
+                        row_q[x] *= diff;
+                        let qf_old = (old * inv_global_scale).round() as i32;
+                        let qf_new = (row_q[x] * inv_global_scale).round() as i32;
+                        if qf_old == qf_new {
+                            row_q[x] = old + quant_scale;
+                        }
+                    }
+                    if row_q[x] > qf_higher {
+                        row_q[x] = qf_higher;
+                    }
+                    if row_q[x] < qf_lower {
+                        row_q[x] = qf_lower;
+                    }
+                }
+            }
+        }
+    }
+
+    enc_state.shared.quantizer.set_quant_field(
+        &enc_state.shared.matrices,
+        initial_quant_dc,
+        quant_field,
+        Some(&mut enc_state.shared.raw_quant_field),
+    )?;
+    Ok(())
+}
+
+fn find_best_quantization_max_error(
+    frame_header: &super::frame_header::FrameHeader<'_>,
+    opsin: &Image3F,
+    quant_field: &mut ImageF,
+    enc_state: &mut super::enc_cache::PassesEncoderState<'_>,
+    pool: Option<&ThreadPool>,
+) -> Status {
+    let initial_quant_dc = 16.0f32 * (0.1f32 / enc_state.cparams.butteraugli_distance).sqrt();
+    let qf_rect = Rect::new(0, 0, quant_field.xsize(), quant_field.ysize());
+    adjust_quant_field(
+        &enc_state.shared.ac_strategy,
+        qf_rect,
+        enc_state.cparams.original_butteraugli_distance,
+        quant_field,
+    )?;
+
+    let inv_max_err = [
+        1.0f32 / enc_state.cparams.max_error[0],
+        1.0f32 / enc_state.cparams.max_error[1],
+        1.0f32 / enc_state.cparams.max_error[2],
+    ];
+
+    for _ in 0..=MAX_BUTTERAUGLI_ITERS {
+        enc_state.shared.quantizer.set_quant_field(
+            &enc_state.shared.matrices,
+            initial_quant_dc,
+            quant_field,
+            Some(&mut enc_state.shared.raw_quant_field),
+        )?;
+        let decoded = roundtrip_image(frame_header, opsin, enc_state, pool)?;
+        let xsize_blocks = enc_state.shared.frame_dim.xsize_blocks;
+        let ysize_blocks = enc_state.shared.frame_dim.ysize_blocks;
+        for by in 0..ysize_blocks {
+            let ac_strategy_row = enc_state.shared.ac_strategy.const_row(by, 0);
+            for bx in 0..xsize_blocks {
+                let acs = ac_strategy_row.get(bx);
+                if !acs.is_first_block() {
+                    continue;
+                }
+                let mut max_error = 0.0f32;
+                for (c, &inv_err) in inv_max_err.iter().enumerate() {
+                    for y in (by * BLOCK_DIM)..((by + acs.covered_blocks_y()) * BLOCK_DIM) {
+                        if y >= decoded.ysize() {
+                            continue;
+                        }
+                        let in_row = opsin.plane_row(c, y);
+                        let dec_row = decoded.color().plane_row(c, y);
+                        for x in (bx * BLOCK_DIM)..((bx + acs.covered_blocks_x()) * BLOCK_DIM) {
+                            if x >= decoded.xsize() {
+                                continue;
+                            }
+                            max_error =
+                                max_f32((in_row[x] - dec_row[x]).abs() * inv_err, max_error);
+                        }
+                    }
+                }
+                let qf_mul = if max_error < 0.5 {
+                    max_error * 2.0
+                } else if max_error > 1.0 {
+                    max_error
+                } else {
+                    1.0
+                };
+                for qy in by..(by + acs.covered_blocks_y()) {
+                    let quant_field_row = quant_field.row_mut(qy);
+                    for qv in &mut quant_field_row[bx..(bx + acs.covered_blocks_x())] {
+                        *qv *= qf_mul;
+                    }
+                }
+            }
+        }
+    }
+
+    enc_state.shared.quantizer.set_quant_field(
+        &enc_state.shared.matrices,
+        initial_quant_dc,
+        quant_field,
+        Some(&mut enc_state.shared.raw_quant_field),
+    )?;
+    Ok(())
+}
+
+/// `FindBestQuantizer` from `lib/jxl/enc_adaptive_quantization.cc`.
+///
+/// # Safety
+/// `cms` must satisfy the `cms_interface.h` contract.
+#[allow(clippy::too_many_arguments, reason = "Matches C++ signature.")]
+pub unsafe fn find_best_quantizer(
+    frame_header: &super::frame_header::FrameHeader<'_>,
+    linear: Option<&Image3F>,
+    opsin: &Image3F,
+    quant_field: &mut ImageF,
+    enc_state: &mut super::enc_cache::PassesEncoderState<'_>,
+    cms: &super::cms_interface::JxlCmsInterface,
+    pool: Option<&ThreadPool>,
+    aux_out: Option<&mut super::enc_aux_out::AuxOut>,
+    _rescale: f64,
+) -> Status {
+    if enc_state.cparams.max_error_mode {
+        find_best_quantization_max_error(frame_header, opsin, quant_field, enc_state, pool)?;
+    } else if let Some(linear) = linear
+        && enc_state.cparams.speed_tier <= super::common::SpeedTier::Kitten
+    {
+        // SAFETY: Caller guarantees cms contract.
+        unsafe {
+            find_best_quantization(
+                frame_header,
+                linear,
+                opsin,
+                quant_field,
+                enc_state,
+                cms,
+                pool,
+                aux_out,
+            )?;
+        }
+    }
+    Ok(())
 }

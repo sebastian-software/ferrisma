@@ -266,6 +266,21 @@ pub trait SimdF32: Copy + core::fmt::Debug + Send + Sync + 'static {
     fn q_mul_add(self, mul: Self::Q, x: Self::Q, add: Self::Q) -> Self::Q;
     /// `NegMulAdd(mul, x, add)` of four lanes, fused.
     fn q_neg_mul_add(self, mul: Self::Q, x: Self::Q, add: Self::Q) -> Self::Q;
+    /// `TableLookupLanes(v, IndicesFromVec(d, idx))`: lane `i` of the result
+    /// is lane `idx[i]` of `v`. NEON uses `vqtbl1q_u8`; AVX2 uses
+    /// `_mm256_permutevar8x32_ps`.
+    #[inline(always)]
+    fn table_lookup_lanes(self, v: Self::V, idx: Self::I) -> Self::V {
+        let mut src = [0.0f32; 16];
+        let mut indices = [0i32; 16];
+        let mut out = [0.0f32; 16];
+        self.store(v, &mut src);
+        self.store_i32(idx, &mut indices);
+        for i in 0..Self::LANES {
+            out[i] = src[indices[i] as usize];
+        }
+        self.load(&out)
+    }
     // end capped4
 }
 

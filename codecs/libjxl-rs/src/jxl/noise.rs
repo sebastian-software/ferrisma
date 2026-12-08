@@ -25,3 +25,28 @@ impl NoiseParams {
         false
     }
 }
+
+/// `IndexAndFrac` from `lib/jxl/noise.h`.
+#[inline]
+pub fn index_and_frac(x: f32) -> (i32, f32) {
+    const SCALE_NUMERATOR: usize = NUM_NOISE_POINTS - 2;
+    const SCALE: f32 = SCALE_NUMERATOR as f32 / 1.0f32;
+    let scaled_x = if 0.0f32 < x * SCALE {
+        x * SCALE
+    } else {
+        0.0f32
+    };
+    let mut floor_x = scaled_x.trunc();
+    let mut frac_x = scaled_x - floor_x;
+    if scaled_x >= (SCALE_NUMERATOR + 1) as f32 {
+        floor_x = SCALE_NUMERATOR as f32;
+        frac_x = 1.0f32;
+    }
+    (floor_x as i32, frac_x)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoiseLevel {
+    pub noise_level: f32,
+    pub intensity: f32,
+}

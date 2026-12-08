@@ -584,6 +584,7 @@ bool EncoderAqSimdCommand(const std::string&,std::istringstream&,JxlMemoryManage
 // encoder selection
 bool EncoderSelectionCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 // end encoder selection
+bool EncoderVarDctAllCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 
 int main() {
   try {
@@ -739,6 +740,7 @@ int main() {
       // encoder selection
       else if (EncoderSelectionCommand(command, in, &mm)) {}
       // end encoder selection
+      else if (EncoderVarDctAllCommand(command, in, &mm)) {}
       else if (command == "bits" || command == "u32" || command == "u64" || command == "f32")
         Primitive(command, in, &mm);
       else throw std::runtime_error("unknown command");
