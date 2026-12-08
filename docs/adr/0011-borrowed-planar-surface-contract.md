@@ -2,9 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None
-- **Related:** [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [experiment notes](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/design/planar-surface-experiment.md) (removed 2026-12-03, last commit)
+- **Related:** [0002](0002-semantic-graph-and-planner.md), [0003](0003-demand-driven-regions.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0023](0023-decode-side-work-and-scaling-policy.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [experiment notes](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/design/planar-surface-experiment.md) (removed 2026-12-03, last commit)
 
 ## Context
 
@@ -49,3 +49,4 @@ The first real decoder requires packed/tiled data or a shorter borrowing lifetim
 - 2026-10-31 — Introduced a narrow borrowed YUV420P10 source and crop-only experiment. Retain broader codec and color negotiation decisions as Proposed under ADR-0005.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-12-03 — The experiment notes are removed (issue #52); the Related line links their last commit. Their contract is this record's Decision and the module documentation of `src/surface.rs` and `src/planar.rs` (plane strides, little-endian samples, `ceil` chroma dimensions, even-origin crops). Their follow-up on chroma-aware planar processing is issue #57.
+- 2026-12-08 — [ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md) resolves issue #57 for AVIF-to-AVIF native planar YUV processing (`NativeYuvPolicy::GammaDomainStrict` / `GammaDomainOrFallback`). The ADR-0011 even-origin rule remains strictly enforced for crop-only passthrough (`ChromaPhaseRequiresResampling` refuses unaligned subsampled crop origins in strict mode; fallback routes explicitly to `LinearRgb`), while explicit chroma-siting-aligned gamma-domain planar resize is defined and measured under ADR-0046. The `src/surface.rs` / `src/planar.rs` proof-of-contract experiment remains unchanged.

@@ -11,11 +11,11 @@ use std::str::FromStr;
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, Crop,
-    DecodeScaling, EncoderBackend, ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy,
-    JpegXlOptions, KernelLevel, KernelLevelReason, Output, OutputFormat, OutputGeometry,
-    OutputSettings, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit,
-    ResizeOptions, Threads, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision,
-    transcode, transcode_with,
+    DecodeScaling, EncoderBackend, ExecutionPath, ImageFormat, InputProfilePolicy, JpegXlLossless,
+    JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason, NativeYuvPolicy, Output,
+    OutputFormat, OutputGeometry, OutputSettings, ProcessingError, ProcessingErrorKind,
+    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads, TransformOptions, WebpLossless,
+    WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -172,6 +172,11 @@ fn apply_option(
         "--assume-srgb" => options.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         "--use-rendered-icc" => options.with_profile_policy(InputProfilePolicy::UseRenderedIcc),
         "--jpeg-shrink-on-load" => options.with_decode_scaling(DecodeScaling::JpegHalf),
+        "--native-yuv=disabled" => options.with_native_yuv_policy(NativeYuvPolicy::Disabled),
+        "--native-yuv=strict" => options.with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict),
+        "--native-yuv=fallback" => {
+            options.with_native_yuv_policy(NativeYuvPolicy::GammaDomainOrFallback)
+        }
         "--filter=area" => options.with_filter(ResizeFilter::Area),
         "--filter=lanczos3" => options.with_filter(ResizeFilter::Lanczos3),
         "--fit=inside" => apply_fit(options, ResizeFit::Inside),
@@ -218,6 +223,9 @@ fn apply_option(
         })?,
         "--avif-chroma=444" => avif_setting(options, option, |avif| {
             Ok(avif.with_chroma(ChromaSubsampling::Yuv444))
+        })?,
+        "--avif-chroma=422" => avif_setting(options, option, |avif| {
+            Ok(avif.with_chroma(ChromaSubsampling::Yuv422))
         })?,
         "--avif-chroma=420" => avif_setting(options, option, |avif| {
             Ok(avif.with_chroma(ChromaSubsampling::Yuv420))
@@ -385,7 +393,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -444,6 +452,8 @@ fn reason_name(reason: RefusalReason) -> &'static str {
         RefusalReason::GeometricTransform => "geometric-transform",
         RefusalReason::UnsupportedEssentialProperty => "unsupported-essential-property",
         RefusalReason::IccColorSpaceMismatch => "icc-color-space-mismatch",
+        RefusalReason::ChromaPhaseRequiresResampling => "chroma-phase-requires-resampling",
+        RefusalReason::NativeYuvPrecondition => "native-yuv-precondition",
     }
 }
 
@@ -652,7 +662,8 @@ fn report_line(output: &Output) -> String {
          output_bytes={} peak_managed_bytes={} encoder_frame_bytes={} orientation_buffer_bytes={} \
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
-         decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} discarded={}",
+         decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -677,6 +688,9 @@ fn report_line(output: &Output) -> String {
         estimate_basis_value(report.decoder_internal_memory),
         estimate_bytes_value(report.encoder_internal_memory),
         estimate_basis_value(report.encoder_internal_memory),
+        execution_path_name(report.execution_path),
+        native_yuv_policy_name(report.native_yuv_policy),
+        report.avoided_rgb_materialization_bytes,
         discarded_value(report.discarded),
     )
 }
@@ -773,6 +787,22 @@ fn decode_scaling_name(scaling: DecodeScaling) -> &'static str {
     match scaling {
         DecodeScaling::FullResolution => "full-resolution",
         DecodeScaling::JpegHalf => "jpeg-half",
+    }
+}
+
+fn execution_path_name(path: ExecutionPath) -> &'static str {
+    match path {
+        ExecutionPath::LinearRgb => "linear-rgb",
+        ExecutionPath::NativeYuvCropPassthrough => "native-yuv-crop",
+        ExecutionPath::NativeYuvPlanarResize => "native-yuv-resize",
+    }
+}
+
+fn native_yuv_policy_name(policy: NativeYuvPolicy) -> &'static str {
+    match policy {
+        NativeYuvPolicy::Disabled => "disabled",
+        NativeYuvPolicy::GammaDomainStrict => "gamma-domain-strict",
+        NativeYuvPolicy::GammaDomainOrFallback => "gamma-domain-or-fallback",
     }
 }
 
@@ -1150,6 +1180,7 @@ mod tests {
                  input_depth=8 depth=8 \
                  decoder_internal_bytes={dec_bytes} decoder_internal_basis=jpeg-baseline-imcu-strip \
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
+                 execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  discarded=none"
             )),
             "{line}"

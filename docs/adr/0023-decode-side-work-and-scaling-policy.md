@@ -1,10 +1,10 @@
 # ADR-0023: Decode-side work, shrink-on-load and native layouts
 
-- **Status:** Accepted (decisions 1 and 2 implemented; JPEG half-scale opt-in implemented under decision 3; native AVIF layouts pending)
+- **Status:** Accepted (decisions 1–4 implemented; JPEG half-scale opt-in under decision 3, opt-in native AVIF YUV policy under decision 4 and [ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md))
 - **Date:** 2026-11-06
-- **Last reviewed:** 2026-12-04
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None
-- **Related:** [0012](0012-codec-source-contract.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [codec capability audit](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/research/2026-11-05-decode-scaling-and-encoder-capabilities.md), [M2 milestone](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md) work package 5
+- **Related:** [0011](0011-borrowed-planar-surface-contract.md), [0012](0012-codec-source-contract.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [codec capability audit](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/research/2026-11-05-decode-scaling-and-encoder-capabilities.md), [M2 milestone](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md) work package 5
 
 ## Context
 
@@ -27,7 +27,7 @@ Verified facts from the [codec capability audit](https://github.com/sebastian-so
    - Measure the orientation wrapper on real photographs before changing ADR-0019; a streaming path is possible for mirror-only orientations but not for rotations.
    - Take the per-row work of source wrappers off the thread that drives the decoder. A wrapper may hand its stateless per-row conversion to the executor (`DecodeSource::defer_conversion`, a `RowConversion`), which runs it where it linearizes the row, on the row-pipeline workers when parallel; the ICC adapter does this, and the reference executor keeps converting inside the adapter with the same function. The orientation wrapper gathers upright rows from its stored-order buffer in blocks on the transform threads and emits them in order. Both produce the same values as before for every thread count.
 3. **Shrink-on-load requires an explicit quality policy.** `DecodeScaling::JpegHalf` (`--jpeg-shrink-on-load` in the CLI) permits half-size IDCT in the workspace libjpeg-turbo port (ADR-0025). It applies to even-sized sequential JPEGs with no explicit crop and a resolved whole-frame crop. Both upright axes must still downsample by at least 2× after the JPEG decode. The original upright frame determines output geometry, and the original size applies to the input pixel limit. The report distinguishes requested and achieved decode resolution for every adapter. Other cases decode at full resolution. The [2026-12-04 amendment](#2026-12-04-jpeg-half-scale-policy) records the evidence for offering only half-scale.
-4. **JPEG XL threads and AVIF native layouts are measured before they are enabled.** The `jxl-oxide` threading half is moot (jxl-oxide left the runtime). A native YUV path for AVIF to AVIF is not implemented and waits for a measurement on real inputs.
+4. **JPEG XL threads and AVIF native layouts are measured before they are enabled.** The `jxl-oxide` threading half is moot (jxl-oxide left the runtime; `libjxl-rs` decode threading landed 2026-11-27 under issue #100). The opt-in native AVIF YUV policy is defined, implemented, and measured in [ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md) (issue #57, 2026-12-08); the default path remains full-resolution linear-light RGB.
 
 ## Consequences
 
@@ -167,3 +167,15 @@ their respective coordinate frames. `entropy_rows` counts original stored
 rows. The same managed budget covers the smaller scanline and orientation
 buffers. `tests/jpeg_shrink.rs` exercises the admission boundary, orientation
 and sizing, fallback, input limits and malformed input.
+
+## 2026-12-08: opt-in native AVIF YUV policy (issue #57)
+
+Decision 4's AVIF native-layout question is resolved by
+[ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md) and its
+[benchmark record](../benchmarks/native-avif-yuv-2026-12-08.md). The default
+pipeline stays linear-light RGB (`NativeYuvPolicy::Disabled`). Callers may
+explicitly opt into `NativeYuvPolicy::GammaDomainStrict` or
+`NativeYuvPolicy::GammaDomainOrFallback` (`--native-yuv=strict|fallback`) for
+AVIF-to-AVIF crop-only passthrough and chroma-siting-aligned gamma-domain
+planar resize, with `ProcessingReport::{native_yuv_policy, execution_path,
+avoided_rgb_materialization_bytes}` reporting what actually ran.

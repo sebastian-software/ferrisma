@@ -198,3 +198,7 @@ required-features = ["jpeg-xl-read", "jpeg-xl-write", "webp-read"]
 [[example]]
 name = "multi_output_bench"
 required-features = ["cli"]
+
+[[example]]
+name = "native_avif_yuv_bench"
+required-features = ["cli"]

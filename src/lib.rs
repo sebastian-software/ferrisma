@@ -85,6 +85,7 @@ mod jxl_sink;
 )]
 mod linear_srgb;
 mod memory;
+mod native_yuv;
 mod orientation;
 mod output_depth;
 #[cfg(feature = "avif-write")]
@@ -175,6 +176,7 @@ mod hardening_tests;
     feature = "webp-write",
     feature = "jpeg-xl-read",
     feature = "avif-read",
+    feature = "avif-write",
     feature = "icc"
 ))]
 mod refusal_reason_tests;

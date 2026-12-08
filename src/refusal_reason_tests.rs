@@ -6,13 +6,13 @@
 //! `GeometricTransform` and `UnsupportedEssentialProperty` are AVIF-only
 //! refusals).
 
-use crate::pipeline::Threads;
 use crate::pipeline::{
-    ImageFormat, InputProfilePolicy, OutputFormat, RefusalReason, TransformOptions, transcode,
+    AvifOptions, ChromaSubsampling, Crop, ImageFormat, InputProfilePolicy, NativeYuvPolicy,
+    OutputFormat, OutputGeometry, OutputSettings, RefusalReason, Threads, TransformOptions,
+    transcode,
 };
-use crate::pipeline::{OutputGeometry, OutputSettings};
 
-const ALL: [RefusalReason; 13] = [
+const ALL: [RefusalReason; 15] = [
     RefusalReason::Animation,
     RefusalReason::ColorSignalMissing,
     RefusalReason::RenderedIccRequiresOptIn,
@@ -26,6 +26,8 @@ const ALL: [RefusalReason; 13] = [
     RefusalReason::GeometricTransform,
     RefusalReason::UnsupportedEssentialProperty,
     RefusalReason::IccColorSpaceMismatch,
+    RefusalReason::ChromaPhaseRequiresResampling,
+    RefusalReason::NativeYuvPrecondition,
 ];
 
 /// Reasons no built-in reader produces any more; their former fixture must
@@ -69,6 +71,7 @@ fn unknown_essential_property() -> Vec<u8> {
 
 /// One fixture, format and policy per reason; the position in `ALL` is
 /// returned with it.
+#[allow(clippy::too_many_lines)] // Exhaustive match over every RefusalReason variant.
 fn case(reason: RefusalReason) -> (usize, Vec<u8>, ImageFormat, InputProfilePolicy) {
     use InputProfilePolicy::{AssumeSrgbIfMissing, Strict, UseRenderedIcc};
     let (index, path, format, policy) = match reason {
@@ -170,6 +173,18 @@ fn case(reason: RefusalReason) -> (usize, Vec<u8>, ImageFormat, InputProfilePoli
                 AssumeSrgbIfMissing,
             );
         }
+        RefusalReason::ChromaPhaseRequiresResampling => (
+            13,
+            "tests/fixtures/avif-deep/d10-420-alpha-q60.avif".to_owned(),
+            ImageFormat::Avif,
+            Strict,
+        ),
+        RefusalReason::NativeYuvPrecondition => (
+            14,
+            "tests/fixtures/avif-deep/d10-420-alpha-q60.avif".to_owned(),
+            ImageFormat::Avif,
+            Strict,
+        ),
     };
     (index, file(&path), format, policy)
 }
@@ -182,13 +197,38 @@ fn every_refusal_reason_is_produced_by_a_fixture() {
         assert_eq!(ALL[index], reason, "ALL and case disagree");
         assert!(!seen[index], "{reason:?} listed twice");
         seen[index] = true;
-        let options = TransformOptions::new(OutputGeometry::Exact {
-            width: 4,
-            height: 4,
-        })
-        .with_output(OutputSettings::default_for(OutputFormat::WebP))
-        .with_transform_threads(Threads::ONE)
-        .with_profile_policy(profile_policy);
+        let options = match reason {
+            RefusalReason::ChromaPhaseRequiresResampling => {
+                TransformOptions::new(OutputGeometry::Exact {
+                    width: 4,
+                    height: 4,
+                })
+                .with_crop(Some(Crop::new(1, 0, 4, 4)))
+                .with_output(OutputSettings::Avif(
+                    AvifOptions::default().with_chroma(ChromaSubsampling::Yuv420),
+                ))
+                .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict)
+                .with_transform_threads(Threads::ONE)
+                .with_profile_policy(profile_policy)
+            }
+            RefusalReason::NativeYuvPrecondition => TransformOptions::new(OutputGeometry::Exact {
+                width: 4,
+                height: 4,
+            })
+            .with_output(OutputSettings::Avif(
+                AvifOptions::default().with_chroma(ChromaSubsampling::Yuv444),
+            ))
+            .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict)
+            .with_transform_threads(Threads::ONE)
+            .with_profile_policy(profile_policy),
+            _ => TransformOptions::new(OutputGeometry::Exact {
+                width: 4,
+                height: 4,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_transform_threads(Threads::ONE)
+            .with_profile_policy(profile_policy),
+        };
         if RETIRED.contains(&reason) {
             let output = transcode(&bytes, format, &options)
                 .unwrap_or_else(|error| panic!("{reason:?} is retired: {error}"));

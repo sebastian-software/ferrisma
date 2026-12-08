@@ -69,6 +69,7 @@ impl LibavifBackend {
             threads: request.threads,
             chroma: match avif.chroma() {
                 ChromaSubsampling::Yuv444 => writer::Chroma::Yuv444,
+                ChromaSubsampling::Yuv422 => writer::Chroma::Yuv422,
                 ChromaSubsampling::Yuv420 => writer::Chroma::Yuv420,
             },
             // The rows arrive at the image depth, quantized by the engine
@@ -175,6 +176,7 @@ pub(crate) fn encode_for_test(
         threads: 1,
         chroma: match chroma {
             ChromaSubsampling::Yuv444 => writer::Chroma::Yuv444,
+            ChromaSubsampling::Yuv422 => writer::Chroma::Yuv422,
             ChromaSubsampling::Yuv420 => writer::Chroma::Yuv420,
         },
         depth: 10,
