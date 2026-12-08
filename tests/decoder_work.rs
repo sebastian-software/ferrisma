@@ -283,3 +283,244 @@ fn avif_crop_reports_the_full_frame_fallback_and_orientation_copies() {
     );
     assert_eq!(output.report.decoder_work.overfetch_pixels, 24 * 16 - 180);
 }
+
+/// Rewrite the 3-bit codestream orientation (`1..=8`) in an `all_default`
+/// bare JPEG XL header written by Ferrisma's workspace lossy encoder, keeping
+/// all byte-aligned multi-group frame data unchanged (ISO/IEC 18181-1 Annex A).
+#[cfg(all(feature = "jpeg-xl-read", feature = "jpeg-xl-write"))]
+fn jxl_with_orientation(codestream: &[u8], orientation: u8) -> Vec<u8> {
+    struct Bits<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Bits<'_> {
+        fn read(&mut self, n: usize) -> u32 {
+            let mut value = 0_u32;
+            for i in 0..n {
+                let byte = self.data[(self.pos + i) / 8];
+                value |= u32::from((byte >> ((self.pos + i) % 8)) & 1) << i;
+            }
+            self.pos += n;
+            value
+        }
+        fn skip_size_u32(&mut self) {
+            let extra = [9, 13, 18, 30][self.read(2) as usize];
+            self.read(extra);
+        }
+    }
+
+    assert!((1..=8).contains(&orientation));
+    assert_eq!(
+        &codestream[..2],
+        b"\xff\x0a",
+        "bare JXL codestream expected"
+    );
+
+    let mut reader = Bits {
+        data: codestream,
+        pos: 16,
+    };
+    let div8 = reader.read(1) != 0;
+    if div8 {
+        reader.read(5);
+    } else {
+        reader.skip_size_u32();
+    }
+    let ratio = reader.read(3);
+    if ratio == 0 {
+        if div8 {
+            reader.read(5);
+        } else {
+            reader.skip_size_u32();
+        }
+    }
+    let meta_start = reader.pos;
+    assert_eq!(
+        reader.read(1),
+        1,
+        "workspace 8-bit lossy sRGB JXL writes all_default ImageMetadata"
+    );
+    let aligned_frame_start = reader.pos.div_ceil(8);
+
+    let mut bits = Vec::with_capacity(meta_start + 32);
+    for i in 0..meta_start {
+        bits.push((codestream[i / 8] >> (i % 8)) & 1);
+    }
+    let mut push = |n: usize, value: u32| {
+        for i in 0..n {
+            bits.push(((value >> i) & 1) as u8);
+        }
+    };
+    push(1, 0); // ImageMetadata.all_default = false
+    push(1, 1); // extra_fields = true
+    push(3, u32::from(orientation - 1)); // orientation - 1
+    push(1, 0); // have_intrinsic_size = false
+    push(1, 0); // have_preview = false
+    push(1, 0); // have_animation = false
+    push(1, 0); // float_sample = false
+    push(2, 0); // bits_per_sample = 8
+    push(1, 1); // modular_16bit_buffers = true
+    push(2, 0); // num_extra_channels = 0
+    push(1, 1); // xyb_encoded = true
+    push(1, 1); // colour_encoding.all_default = true (enum sRGB)
+    push(1, 1); // tone_mapping.all_default = true
+    push(2, 0); // extensions = 0
+    push(1, 1); // default_m = true
+    while bits.len() % 8 != 0 {
+        bits.push(0);
+    }
+    let mut out = Vec::with_capacity(bits.len() / 8 + codestream.len() - aligned_frame_start);
+    for chunk in bits.as_chunks::<8>().0 {
+        let mut byte = 0_u8;
+        for (i, &bit) in chunk.iter().enumerate() {
+            byte |= bit << i;
+        }
+        out.push(byte);
+    }
+    out.extend_from_slice(&codestream[aligned_frame_start..]);
+    out
+}
+
+#[cfg(all(
+    feature = "jpeg-xl-read",
+    feature = "jpeg-xl-write",
+    feature = "webp-read"
+))]
+fn encode_multigroup_lossy_jxl(stored_w: u32, stored_h: u32) -> Vec<u8> {
+    use ferrisma::pipeline::{JpegXlLossy, JpegXlOptions, transcode};
+    use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
+
+    let mut rgb = vec![0_u8; stored_w as usize * stored_h as usize * 3];
+    for y in 0..stored_h as usize {
+        for x in 0..stored_w as usize {
+            let at = (y * stored_w as usize + x) * 3;
+            rgb[at] = u8::try_from((x * 255) / stored_w as usize).unwrap();
+            rgb[at + 1] = u8::try_from((y * 255) / stored_h as usize).unwrap();
+            rgb[at + 2] = u8::try_from(((x / 32) * 19 + (y / 32) * 37) % 256).unwrap();
+        }
+    }
+    let seed_webp = encode_lossless(PixelRows {
+        layout: PixelLayout::Rgb,
+        data: &rgb,
+        width: stored_w,
+        height: stored_h,
+        stride: stored_w as usize * 3,
+    })
+    .unwrap();
+    transcode(
+        &seed_webp,
+        ImageFormat::WebP,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: stored_w,
+            height: stored_h,
+        })
+        .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossy(
+            JpegXlLossy::default().with_distance(1.5),
+        )))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::ONE)
+        .with_encoder_threads(Threads::ONE),
+    )
+    .unwrap()
+    .bytes
+}
+
+/// Issue #211: multi-group lossy JPEG XL (including streaming >8-group
+/// 600×540 = 3×3 = 9 groups, encoded by Ferrisma's own workspace JXL encoder)
+/// with codestream orientation and crops crossing 256×256 group boundaries.
+/// Honestly records `SourceAccess::FullFrameFallback` and full-frame
+/// reconstruction/entropy work (no group skipping), while confirming that
+/// codestream orientation uses zero engine orientation buffer and strict
+/// sub-crops avoid holding a full-frame buffer.
+#[cfg(all(
+    feature = "jpeg-xl-read",
+    feature = "jpeg-xl-write",
+    feature = "webp-read"
+))]
+#[test]
+fn multigroup_lossy_jxl_oriented_crop_records_honest_full_frame_fallback() {
+    // 600×540 spans 3×3 = 9 groups of 256×256 (streaming multi-group path).
+    let (stored_w, stored_h) = (600_u32, 540_u32);
+    let encoded_jxl = encode_multigroup_lossy_jxl(stored_w, stored_h);
+
+    // Orientation 6 (90° CW): stored 600×540 becomes upright 540×600.
+    let oriented_jxl = jxl_with_orientation(&encoded_jxl, 6);
+    let (upright_w, upright_h) = (stored_h, stored_w);
+    let upright_pixels = u64::from(upright_w) * u64::from(upright_h);
+
+    let full_opts = || {
+        TransformOptions::new(OutputGeometry::Exact {
+            width: 1,
+            height: 1,
+        })
+        .with_profile_policy(InputProfilePolicy::Strict)
+    };
+    let full = run(
+        &oriented_jxl,
+        ImageFormat::JpegXl,
+        rect(0, 0, upright_w, upright_h),
+        full_opts(),
+    );
+    assert_eq!(full.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(full.report.decoder_full_frame_buffers, 1);
+    assert_eq!(full.report.orientation_buffer_bytes, 0);
+    assert_eq!(full.report.decoder_work.overfetch_pixels, 0);
+
+    // Interior crop crossing the 256×256 group boundary in upright space.
+    let crop = rect(220, 260, 140, 120);
+    let crop_pixels = u64::from(crop.width()) * u64::from(crop.height());
+    let cropped = run(&oriented_jxl, ImageFormat::JpegXl, crop, full_opts());
+    assert_eq!(cropped.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(cropped.report.decoder_full_frame_buffers, 0);
+    assert_eq!(cropped.report.orientation_buffer_bytes, 0);
+    assert_work(
+        &cropped.report.decoder_work,
+        crop,
+        rect(0, 0, upright_w, upright_h),
+        WorkCount::AtLeast(upright_pixels),
+        WorkCount::AtLeast(u64::from(upright_h)),
+        0,
+    );
+    assert_eq!(
+        cropped.report.decoder_work.overfetch_pixels,
+        upright_pixels - crop_pixels
+    );
+    assert!(
+        full.report.peak_managed_bytes - cropped.report.peak_managed_bytes
+            >= usize::try_from((upright_pixels - crop_pixels) * 3 * 4).unwrap(),
+        "full peak {} crop peak {}",
+        full.report.peak_managed_bytes,
+        cropped.report.peak_managed_bytes
+    );
+
+    // Identity-geometry crop output must match slicing the full upright decode.
+    let capture_exact = |c: Crop| {
+        transcode_with(
+            &oriented_jxl,
+            ImageFormat::JpegXl,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: c.width(),
+                height: c.height(),
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_crop(Some(c))
+            .with_profile_policy(InputProfilePolicy::Strict)
+            .with_transform_threads(Threads::ONE),
+            &RowCapture,
+        )
+        .unwrap()
+        .bytes
+    };
+    let full_rgba = capture_exact(rect(0, 0, upright_w, upright_h));
+    let crop_rgba = capture_exact(crop);
+    for dy in 0..crop.height() as usize {
+        let src_y = crop.y() as usize + dy;
+        let src_start = (src_y * upright_w as usize + crop.x() as usize) * 4;
+        let dst_start = dy * crop.width() as usize * 4;
+        assert_eq!(
+            &crop_rgba[dst_start..dst_start + crop.width() as usize * 4],
+            &full_rgba[src_start..src_start + crop.width() as usize * 4],
+            "upright row {src_y} must match full-frame slice"
+        );
+    }
+}

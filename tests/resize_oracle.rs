@@ -569,38 +569,87 @@ fn avif_identity_display_p3_matches_the_independent_resize_oracle() {
         .chunks_exact(3)
         .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
         .collect();
-    let mut request = Request {
-        kernel: Kernel::Area,
-        primaries: Primaries::DisplayP3,
-        crop: (0, 0, 24, 16),
-        output: (11, 7),
-        alpha: false,
-        clip_before_filter: false,
-    };
-    let expected = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
-    request.primaries = Primaries::Srgb;
-    let assumed_srgb = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
-    assert!(compare8(&expected, &assumed_srgb).max_rgb > 1);
 
-    for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
-        let capture = Capture(Mutex::new(Vec::new()));
-        let options = TransformOptions::new(OutputGeometry::Exact {
-            width: 11,
-            height: 7,
-        })
-        .with_output(OutputSettings::default_for(OutputFormat::WebP))
-        .with_avif_decoder(decoder)
-        .with_filter(ResizeFilter::Area)
-        .with_transform_threads(Threads::ONE);
-        let output = transcode_with(encoded, ImageFormat::Avif, &options, &capture).unwrap();
-        assert_eq!((output.width, output.height), (11, 7));
-        assert_eq!(output.report.color_signal, ColorSignal::Cicp);
-        let stats = compare8(&capture.0.into_inner().unwrap(), &expected);
-        assert!(
-            stats.max_rgb <= 1 && stats.max_alpha == 0,
-            "{decoder:?}: {stats:?}"
-        );
+    let geometries: &[(Option<Crop>, (u32, u32, u32, u32), (u32, u32))] = &[
+        (None, (0, 0, 24, 16), (11, 7)),
+        (Some(Crop::new(3, 2, 17, 11)), (3, 2, 17, 11), (9, 5)),
+    ];
+
+    let mut clipped_differences = 0_usize;
+    for &(crop_opt, crop_tuple, output_size) in geometries {
+        for (kernel, filter) in [
+            (Kernel::Area, ResizeFilter::Area),
+            (Kernel::Lanczos3, ResizeFilter::Lanczos3),
+        ] {
+            let mut request = Request {
+                kernel,
+                primaries: Primaries::DisplayP3,
+                crop: crop_tuple,
+                output: output_size,
+                alpha: false,
+                clip_before_filter: false,
+            };
+            let expected = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
+            request.clip_before_filter = true;
+            let clipped = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
+            if compare8(&expected, &clipped).max_rgb > 1 {
+                clipped_differences += 1;
+            }
+            request.clip_before_filter = false;
+            request.primaries = Primaries::Srgb;
+            let assumed_srgb = resize_oracle::quantize(&resize_oracle::resize(&rgba, 24, &request));
+            assert!(
+                compare8(&expected, &assumed_srgb).max_rgb > 1,
+                "{filter:?} {crop_tuple:?}: Display P3 must diverge from sRGB"
+            );
+
+            for precision in [WorkingPrecision::F32, WorkingPrecision::F64Reference] {
+                let mut baseline: Option<Vec<u8>> = None;
+                for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+                    for policy in [
+                        InputProfilePolicy::Strict,
+                        InputProfilePolicy::AssumeSrgbIfMissing,
+                        InputProfilePolicy::UseRenderedIcc,
+                    ] {
+                        let capture = Capture(Mutex::new(Vec::new()));
+                        let options = TransformOptions::new(OutputGeometry::Exact {
+                            width: output_size.0,
+                            height: output_size.1,
+                        })
+                        .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                        .with_avif_decoder(decoder)
+                        .with_crop(crop_opt)
+                        .with_filter(filter)
+                        .with_precision(precision)
+                        .with_profile_policy(policy)
+                        .with_transform_threads(Threads::ONE);
+                        let output =
+                            transcode_with(encoded, ImageFormat::Avif, &options, &capture).unwrap();
+                        assert_eq!((output.width, output.height), output_size);
+                        assert_eq!(output.report.color_signal, ColorSignal::Cicp);
+                        let actual = capture.0.into_inner().unwrap();
+                        let stats = compare8(&actual, &expected);
+                        assert!(
+                            stats.max_rgb <= 1 && stats.max_alpha == 0,
+                            "{decoder:?} {filter:?} {precision:?} {policy:?} {crop_tuple:?}: {stats:?}"
+                        );
+                        if let Some(ref first) = baseline {
+                            assert_eq!(
+                                &actual, first,
+                                "{decoder:?} {policy:?} must match Dav1d/Strict bytes"
+                            );
+                        } else {
+                            baseline = Some(actual);
+                        }
+                    }
+                }
+            }
+        }
     }
+    assert!(
+        clipped_differences > 0,
+        "at least one geometry/filter must distinguish unclipped P3 filtering from pre-clipped"
+    );
 }
 
 /// The final quantization alone: an identity geometry carries every sRGB8

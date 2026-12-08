@@ -104,3 +104,22 @@ shasum -a 256 "$fixtures/identity-display-p3.avif" "$fixtures/cicp-hlg.avif"
 The resize test compares the final sRGB rows through both AV1 backends with
 the independent linear-light oracle. The HDR refusal test runs PQ and HLG
 AVIF through all three input color policies.
+
+## Extended AVIF HDR CICP and embedded HDR ICC rejection corpus (#211, 2026-12-08)
+
+Additional compact fixtures derived from `../orientation/jpeg-1.rgb` (24 × 16)
+using `avifenc` 1.4.2 (`aom` 3.15.3) expand the AVIF HDR refusal corpus across
+limited-range HLG, Display P3 HLG, identity-matrix RGB PQ, and embedded ICC
+profiles carrying PQ (`9/16/0/1`) or HLG (`9/18/0/1`) `cicp` tags (built by
+appending the 12-byte `cicp` tag to `../icc/DisplayP3-v4.icc`):
+
+| File | Color signaling | Expected refusal | SHA-256 |
+| --- | --- | --- | --- |
+| `cicp-hlg-limited.avif` | `nclx` 9/18/9, limited range (10-bit YUV420) | `HdrTransfer` under every policy | `b93648d4411d3d94df56274de0e3b32d7db7add59ebd5f8475d9e1a4cb518daa` |
+| `cicp-p3-hlg.avif` | `nclx` 12/18/6, full range (10-bit YUV444) | `HdrTransfer` under every policy | `360a4413af460d066e0bd40e70c7ba6fae16640f2b26765a1bd20a0d339a4341` |
+| `cicp-pq-identity.avif` | `nclx` 9/16/0, full range (10-bit identity RGB) | `HdrTransfer` under every policy | `5466e9e71a19098915971b3530d7fd9157a7169c5bc412546cc3d3fe92a42f9f` |
+| `icc-pq.avif` | `prof` 504 B (`DisplayP3-v4.icc` + `cicp` 9/16/0/1) + `nclx` 2/2/6 | `RenderedIccRequiresOptIn` without opt-in; `CicpBesideIcc` under `UseRenderedIcc` | `5f38f7cb90a981a7d78309748f54c01224735dc880556e153636ad68385e6158` |
+| `icc-hlg.avif` | `prof` 504 B (`DisplayP3-v4.icc` + `cicp` 9/18/0/1) + `nclx` 2/2/6 | `RenderedIccRequiresOptIn` without opt-in; `CicpBesideIcc` under `UseRenderedIcc` | `d5d830dc3517b6a19183a5824af11eb20ebc5d2b3a70564e41551fb7a3291a09` |
+
+Tested through both `AvifDecoder::Dav1d` and `AvifDecoder::Libaom` under all
+three `InputProfilePolicy` values in `tests/color_signal_and_refusals.rs`.

@@ -280,23 +280,177 @@ fn hdr_transfer_is_refused_with_its_reason_under_every_policy() {
     }
 }
 
-/// AVIF PQ and HLG CICP without an ICC report the same HDR reason under
-/// every policy, including when requested ICC conversion finds no profile.
+/// AVIF PQ and HLG CICP rejection corpus (#211): BT.2020 PQ, Display P3 PQ,
+/// sRGB-primaries PQ, identity-matrix RGB PQ, PQ-with-gain-map, BT.2020 HLG
+/// (full and limited range), and Display P3 HLG. Every file reports
+/// `RefusalReason::HdrTransfer` under every policy and through both AV1
+/// decoders (`Dav1d` and `Libaom`).
 #[cfg(feature = "avif-read")]
 #[test]
 fn avif_pq_and_hlg_are_refused_as_hdr_under_every_policy() {
-    let pq = avif("colors_hdr_rec2020.avif");
-    let hlg = include_bytes!("fixtures/avif-color/cicp-hlg.avif");
-    for (name, bytes) in [("PQ", pq.as_slice()), ("HLG", hlg.as_slice())] {
-        for policy in POLICIES {
+    use ferrisma::pipeline::AvifDecoder;
+
+    let upstream = [
+        (
+            "BT.2020 PQ (colors_hdr_rec2020)",
+            avif("colors_hdr_rec2020.avif"),
+        ),
+        ("Display P3 PQ (colors_hdr_p3)", avif("colors_hdr_p3.avif")),
+        (
+            "sRGB-primaries PQ (colors_hdr_srgb)",
+            avif("colors_hdr_srgb.avif"),
+        ),
+        (
+            "WCG BT.2020 PQ (colors_wcg_hdr_rec2020)",
+            avif("colors_wcg_hdr_rec2020.avif"),
+        ),
+        (
+            "BT.2020 PQ photo (seine_hdr_rec2020)",
+            avif("seine_hdr_rec2020.avif"),
+        ),
+        (
+            "sRGB-primaries PQ photo (seine_hdr_srgb)",
+            avif("seine_hdr_srgb.avif"),
+        ),
+        (
+            "PQ base + gain map (seine_hdr_gainmap_srgb)",
+            avif("seine_hdr_gainmap_srgb.avif"),
+        ),
+    ];
+    let local: [(&str, &[u8]); 4] = [
+        (
+            "BT.2020 HLG full-range (cicp-hlg)",
+            include_bytes!("fixtures/avif-color/cicp-hlg.avif"),
+        ),
+        (
+            "BT.2020 HLG limited-range (cicp-hlg-limited)",
+            include_bytes!("fixtures/avif-color/cicp-hlg-limited.avif"),
+        ),
+        (
+            "Display P3 HLG (cicp-p3-hlg)",
+            include_bytes!("fixtures/avif-color/cicp-p3-hlg.avif"),
+        ),
+        (
+            "BT.2020 PQ identity-RGB (cicp-pq-identity)",
+            include_bytes!("fixtures/avif-color/cicp-pq-identity.avif"),
+        ),
+    ];
+
+    for (name, bytes) in upstream
+        .iter()
+        .map(|(n, b)| (*n, b.as_slice()))
+        .chain(local)
+    {
+        for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+            for policy in POLICIES {
+                let options = TransformOptions::new(OutputGeometry::Exact {
+                    width: 4,
+                    height: 4,
+                })
+                .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                .with_avif_decoder(decoder)
+                .with_transform_threads(Threads::ONE)
+                .with_profile_policy(policy);
+                assert_eq!(
+                    refusal(transcode_with(bytes, ImageFormat::Avif, &options, &Discard)),
+                    (
+                        ProcessingErrorKind::UnsupportedColor,
+                        Some(RefusalReason::HdrTransfer)
+                    ),
+                    "{name} with {decoder:?} under {policy:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Embedded PQ and HLG ICC profiles across AVIF and JPEG XL (#211, ADR-0042,
+/// ADR-0043): without opt-in every format refuses with
+/// `RenderedIccRequiresOptIn`; under `UseRenderedIcc` every format refuses
+/// through the profile's HDR `cicp` tag with `CicpBesideIcc`.
+#[cfg(all(feature = "jpeg-xl-read", feature = "icc"))]
+#[test]
+fn embedded_hdr_icc_profiles_fail_closed_across_avif_and_jpeg_xl() {
+    let jxl_cases: [(&str, ImageFormat, &[u8]); 2] = [
+        (
+            "JXL unrecognized PQ ICC",
+            ImageFormat::JpegXl,
+            include_bytes!("fixtures/jxl-color/icc-unrecognized-pq.jxl"),
+        ),
+        (
+            "JXL unrecognized HLG ICC",
+            ImageFormat::JpegXl,
+            include_bytes!("fixtures/jxl-color/icc-unrecognized-hlg.jxl"),
+        ),
+    ];
+
+    for (name, format, bytes) in jxl_cases {
+        for (policy, expected_reason) in [
+            (
+                InputProfilePolicy::Strict,
+                RefusalReason::RenderedIccRequiresOptIn,
+            ),
+            (
+                InputProfilePolicy::AssumeSrgbIfMissing,
+                RefusalReason::RenderedIccRequiresOptIn,
+            ),
+            (
+                InputProfilePolicy::UseRenderedIcc,
+                RefusalReason::CicpBesideIcc,
+            ),
+        ] {
             assert_eq!(
-                avif_refusal(bytes, policy),
-                (
-                    ProcessingErrorKind::UnsupportedColor,
-                    Some(RefusalReason::HdrTransfer)
-                ),
+                refusal(run(bytes, format, policy)),
+                (ProcessingErrorKind::UnsupportedColor, Some(expected_reason)),
                 "{name} under {policy:?}"
             );
+        }
+    }
+
+    #[cfg(feature = "avif-read")]
+    {
+        use ferrisma::pipeline::AvifDecoder;
+
+        for (name, bytes) in [
+            (
+                "AVIF embedded PQ ICC",
+                include_bytes!("fixtures/avif-color/icc-pq.avif").as_slice(),
+            ),
+            (
+                "AVIF embedded HLG ICC",
+                include_bytes!("fixtures/avif-color/icc-hlg.avif").as_slice(),
+            ),
+        ] {
+            for decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+                for (policy, expected_reason) in [
+                    (
+                        InputProfilePolicy::Strict,
+                        RefusalReason::RenderedIccRequiresOptIn,
+                    ),
+                    (
+                        InputProfilePolicy::AssumeSrgbIfMissing,
+                        RefusalReason::RenderedIccRequiresOptIn,
+                    ),
+                    (
+                        InputProfilePolicy::UseRenderedIcc,
+                        RefusalReason::CicpBesideIcc,
+                    ),
+                ] {
+                    let options = TransformOptions::new(OutputGeometry::Exact {
+                        width: 4,
+                        height: 4,
+                    })
+                    .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                    .with_avif_decoder(decoder)
+                    .with_transform_threads(Threads::ONE)
+                    .with_profile_policy(policy);
+                    assert_eq!(
+                        refusal(transcode_with(bytes, ImageFormat::Avif, &options, &Discard)),
+                        (ProcessingErrorKind::UnsupportedColor, Some(expected_reason)),
+                        "{name} with {decoder:?} under {policy:?}"
+                    );
+                }
+            }
         }
     }
 }

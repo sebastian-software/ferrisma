@@ -43,11 +43,28 @@ without any H.273 code point for its gamut was converted as SDR under
 synthesized ICC carries no `cicp` tag. The regenerated earlier files are
 byte-identical to their previous hashes.
 
-Both jxl-oxide 0.12.6 and the libjxl-rs port decode every file. No file
-carries an embedded ICC profile: writing one needs a JPEG XL ICC-stream
-encoder, which this tool does not implement. ICC-signalled JPEG XL input
-therefore remains covered only by the source review recorded in ADR-0015
-(2026-11-12), not by a fixture.
+Both jxl-oxide 0.12.6 and the libjxl-rs port decode every file.
+
+## Embedded unrecognized PQ/HLG ICC profiles (#211, 2026-12-08)
+
+`tools/embed_icc.py` (standard library only) embeds an arbitrary ICC profile
+into a bare JPEG XL codestream (`want_icc = true`, flat 8-bit prefix-coded
+JXL ICC stream after the 128-byte header prediction). Using it on
+`../orientation/jxl-1.jxl` with `../icc/DisplayP3-v4.icc` extended by a PQ
+(`9/16/0/1`) or HLG (`9/18/0/1`) `cicp` tag produces two ICC-signalled files
+whose profiles libjxl does **not** recognize as enum encodings
+(`original_icc == true`, `data_transfer == None`, `data_encoding == None`):
+
+| File | Source | Embedded profile | SHA-256 |
+| --- | --- | --- | --- |
+| `icc-unrecognized-pq.jxl` | `jxl-1.jxl` | `DisplayP3-v4.icc` + `cicp` 9/16/0/1 (504 B) | `0b3c7451b6718c6efac4257851358adf2867ff26994a326cae6be29d3b1de526` |
+| `icc-unrecognized-hlg.jxl` | `jxl-1.jxl` | `DisplayP3-v4.icc` + `cicp` 9/18/0/1 (504 B) | `994d4c82a3b308cf7dba291c43fc17afce78732aab13fbcffe87199c0c7dc5f2` |
+
+`jxl_color_tests::unrecognized_hdr_icc_jxl_is_not_enum_and_fails_closed_via_profile_cicp`
+and `tests/color_signal_and_refusals.rs::embedded_hdr_icc_profiles_fail_closed_across_avif_and_jpeg_xl`
+confirm `jxl-oxide` recovers the exact embedded profile bytes and Ferrisma
+refuses both files (`RenderedIccRequiresOptIn` without opt-in; `CicpBesideIcc`
+under `UseRenderedIcc`).
 
 These files inherit the license of their sources (BSD-3-Clause libjxl test
 output and the repository's own `sample.jxl`).

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
-- **Last reviewed:** 2026-11-27
+- **Last reviewed:** 2026-12-08
 - **Supersedes:** None
 - **Related:** [0002](0002-semantic-graph-and-planner.md), [0004](0004-buffer-ownership-and-budget.md), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [M1](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-complete-image-pipeline.md)
 
@@ -60,8 +60,8 @@ Real codec and encoder dataflow makes the proposed format contract too expensive
 
 ## Open questions
 
-- LUT-based profiles beyond one synthesized profile, a larger photograph corpus and an HDR rejection corpus are not validated; no issue tracks them (broader color work: #113).
 - Data residency on image edges is not implemented, and transform nodes carry no declared source and destination meaning (it lives in the semantics descriptor).
+- Broader post-v1.0 color management (HDR tone mapping, wide-gamut outputs, arbitrary ICC output profiles) is tracked under #113.
 
 ## Amendment log
 
@@ -73,6 +73,7 @@ Real codec and encoder dataflow makes the proposed format contract too expensive
 - 2026-11-15 — The per-channel table for 8-bit matrix-shaper input (#219) is confirmed by the owner (owner decision of 2026-11-15); the "pending owner confirmation" labels of its section are replaced by a pointer to that decision.
 - 2026-11-15 — Gray ICC profiles are converted through their tone curve, and a profile of the other color space than the channels is refused (`IccColorSpaceMismatch`), with gray input accepted by the owner's grayscale decision (ADR-0043); see the section of that date below.
 - 2026-11-27 — Remaining #219 optimizations: batch-scoped, `MemoryBudget`-backed `IccTableCache` inside multi-item `Engine::transcode_batch` calls (0 bytes retained between calls; caches only fallibly allocated `Vec<u8>` profile keys and `ChannelTable`/`GrayTable` — never `moxcms` executors or ineligible LUT profiles — with `Vec` capacity and alignment-padded `Arc` headers accounted, configurable via `Engine::with_icc_cache_bytes` and observable via `ProcessingReport::batch_icc_cache_peak_bytes`), crop-invariant full-image RGB cutoff (`< 10,000` full source px for `ChannelTable`) and cache-invariant gray cutoff (`< 512` resolved crop px for `GrayTable`), exact 256-entry `GrayTable` for 8-bit gray profiles, fused direct-to-linear conversion with zero `ConversionScratch` allocations, and deferred Gray/GrayAlpha ICC conversion on worker threads (see the section of that date below).
+- 2026-12-08 — Extended rendered-color evidence (#211): real `mAB ` (`sRGB_v4_ICC_preference_displayclass.icc`) and `mft2` (`adobe-rgb-lut16.icc`) LUT profile rendering-intent evidence against `moxcms` and LittleCMS 2.20 plus fail-closed `cmyk-lut16.icc` / `devicelink-lut16.icc` refusal tests (`cms::tests::real_lut_profiles_select_relative_colorimetric_and_match_littlecms`, `unsupported_lut_profile_classes_and_color_spaces_fail_closed`, `tests/icc_photo.rs`); four-photograph ICC/Display P3 corpus and cross-format WebP/AVIF/JPEG XL Display P3 ICC parity (`tests/icc_photo.rs`); expanded AVIF CICP Display P3 `[12,13,0,1]` resize coverage (`tests/resize_oracle.rs`); 11-fixture AVIF PQ/HLG + embedded HDR ICC rejection corpus across AVIF and JPEG XL (`tests/color_signal_and_refusals.rs`, `src/jxl_color_tests.rs`); and multi-group lossy JPEG XL orientation and honest `FullFrameFallback` / `decoder_work` evidence (`src/orientation_tests.rs`, `tests/decoder_work.rs`).
 
 ## 2026-10-31: narrow reference experiment (not acceptance)
 

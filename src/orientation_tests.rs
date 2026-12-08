@@ -1217,6 +1217,260 @@ fn lossy_jpeg_xl_orientations_and_crops_through_libjxl_rs() {
     assert_eq!(worst, 0, "libjxl-rs versus libjxl capture");
 }
 
+#[cfg(all(feature = "jpeg-xl-read", feature = "jpeg-xl-write"))]
+fn rewrite_jxl_orientation(codestream: &[u8], orientation: u8) -> Vec<u8> {
+    assert_eq!(&codestream[..2], b"\xff\x0a");
+    let mut pos = 16_usize;
+    let read = |pos: &mut usize, n: usize| -> u32 {
+        let mut v = 0_u32;
+        for i in 0..n {
+            let b = codestream[(*pos + i) / 8];
+            v |= u32::from((b >> ((*pos + i) % 8)) & 1) << i;
+        }
+        *pos += n;
+        v
+    };
+    let skip_size = |pos: &mut usize| {
+        let extra = [9, 13, 18, 30][read(pos, 2) as usize];
+        read(pos, extra);
+    };
+    let div8 = read(&mut pos, 1) != 0;
+    if div8 {
+        read(&mut pos, 5);
+    } else {
+        skip_size(&mut pos);
+    }
+    let ratio = read(&mut pos, 3);
+    if ratio == 0 {
+        if div8 {
+            read(&mut pos, 5);
+        } else {
+            skip_size(&mut pos);
+        }
+    }
+    let meta_start = pos;
+    assert_eq!(read(&mut pos, 1), 1);
+    let aligned_end = pos.div_ceil(8);
+
+    let mut bits = Vec::with_capacity(meta_start + 32);
+    for i in 0..meta_start {
+        bits.push((codestream[i / 8] >> (i % 8)) & 1);
+    }
+    let mut push = |n: usize, val: u32| {
+        for i in 0..n {
+            bits.push(((val >> i) & 1) as u8);
+        }
+    };
+    push(1, 0); // all_default = false
+    push(1, 1); // extra_fields = true
+    push(3, u32::from(orientation - 1));
+    push(1, 0); // have_intrinsic_size
+    push(1, 0); // have_preview
+    push(1, 0); // have_animation
+    push(1, 0); // float_sample
+    push(2, 0); // bits_per_sample = 8
+    push(1, 1); // modular_16bit_buffers = true
+    push(2, 0); // num_extra_channels = 0
+    push(1, 1); // xyb_encoded = true
+    push(1, 1); // colour_encoding.all_default = true
+    push(1, 1); // tone_mapping.all_default = true
+    push(2, 0); // extensions = 0
+    push(1, 1); // default_m = true
+    while bits.len() % 8 != 0 {
+        bits.push(0);
+    }
+    let mut out = Vec::with_capacity(bits.len() / 8 + codestream.len() - aligned_end);
+    for chunk in bits.as_chunks::<8>().0 {
+        let mut byte = 0_u8;
+        for (i, &bit) in chunk.iter().enumerate() {
+            byte |= bit << i;
+        }
+        out.push(byte);
+    }
+    out.extend_from_slice(&codestream[aligned_end..]);
+    out
+}
+
+#[cfg(all(feature = "jpeg-xl-read", feature = "jpeg-xl-write"))]
+fn decode_jxl_rgb_f32(bytes: &[u8], region: Rect, threads: usize) -> Vec<f32> {
+    use crate::codecs::jxl::JxlSource;
+
+    let mut source = JxlSource::new(bytes).unwrap();
+    source.set_decode_threads(threads);
+    let mut out = Vec::with_capacity(region.width as usize * region.height as usize * 3);
+    let mut next = region.y;
+    let report = source
+        .read_region(region, &MemoryBudget::new(32 << 20), &mut |y, row| {
+            assert_eq!(y, next);
+            next += 1;
+            let DecodedRow::F32(samples) = row else {
+                panic!("expected F32 rows");
+            };
+            out.extend_from_slice(samples);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next, region.bottom());
+    assert_eq!(report.engine_buffer_bytes, 0);
+    out
+}
+
+#[cfg(all(feature = "jpeg-xl-read", feature = "jpeg-xl-write"))]
+fn assert_oriented_permutation(
+    value: u8,
+    base_size: (usize, usize),
+    display_size: (usize, usize),
+    base_pixels: &[f32],
+    full: &[f32],
+) {
+    let (sw, sh) = base_size;
+    let (dw, dh) = display_size;
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let (sx, sy) = match value {
+                1 => (dx, dy),
+                2 => (sw - 1 - dx, dy),
+                3 => (sw - 1 - dx, sh - 1 - dy),
+                4 => (dx, sh - 1 - dy),
+                5 => (dy, dx),
+                6 => (dy, sh - 1 - dx),
+                7 => (sw - 1 - dy, sh - 1 - dx),
+                8 => (sw - 1 - dy, dx),
+                _ => unreachable!(),
+            };
+            let dst = (dy * dw + dx) * 3;
+            let src = (sy * sw + sx) * 3;
+            assert_eq!(
+                [
+                    full[dst].to_bits(),
+                    full[dst + 1].to_bits(),
+                    full[dst + 2].to_bits()
+                ],
+                [
+                    base_pixels[src].to_bits(),
+                    base_pixels[src + 1].to_bits(),
+                    base_pixels[src + 2].to_bits()
+                ],
+                "orientation {value} pixel ({dx}, {dy}) <- ({sx}, {sy})"
+            );
+        }
+    }
+}
+
+/// Issue #211: multi-group lossy `VarDCT` JPEG XL (304×272 = 2×2 = 4 groups of
+/// 256×256, crossing both horizontal and vertical group boundaries) written by
+/// Ferrisma's workspace encoder with every codestream orientation `1..=8`
+/// rewritten in `ImageMetadata`. Verifies bit-identical EXIF permutations
+/// across all 8 orientations, exact cross-group crop slices on 1 and 4 decode
+/// threads, and independent `jxl-oxide` validation. (Streaming 9-group
+/// 600×540 `decoder_work` and `FullFrameFallback` behavior is pinned in
+/// `tests/decoder_work.rs`.)
+#[cfg(all(feature = "jpeg-xl-read", feature = "jpeg-xl-write"))]
+#[test]
+fn multigroup_lossy_jpeg_xl_orientations_and_cross_group_crops() {
+    use crate::codecs::jxl::JxlSource;
+    use crate::jxl_sink::JxlSink;
+    use crate::pipeline::{
+        JpegXlLossy, JpegXlOptions, OutputGeometry, OutputSettings, Threads, TransformOptions,
+    };
+
+    let (w, h) = (304_u32, 272_u32);
+    let mut rgba = vec![0_u8; w as usize * h as usize * 4];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 4;
+            rgba[at] = ((x * 255) / w as usize) as u8;
+            rgba[at + 1] = ((y * 255) / h as usize) as u8;
+            rgba[at + 2] = (((x / 32) * 23 + (y / 32) * 41) % 256) as u8;
+            rgba[at + 3] = 255;
+        }
+    }
+    let opts = TransformOptions::new(OutputGeometry::Exact {
+        width: w,
+        height: h,
+    })
+    .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossy(
+        JpegXlLossy::default().with_distance(1.5),
+    )))
+    .with_encoder_threads(Threads::ONE);
+    let budget = MemoryBudget::new(64 << 20);
+    let mut sink = JxlSink::new(Size::new(w, h).unwrap(), &opts, &budget).unwrap();
+    for (y, row) in rgba.chunks_exact(w as usize * 4).enumerate() {
+        sink.write_row(y as u32, row).unwrap();
+    }
+    let base_jxl = sink.finish().unwrap().bytes;
+    let base_pixels = decode_jxl_rgb_f32(&base_jxl, Rect::new(0, 0, w, h).unwrap(), 1);
+
+    for value in 1..=8_u8 {
+        let oriented = rewrite_jxl_orientation(&base_jxl, value);
+        let source = JxlSource::new(&oriented).unwrap();
+        assert!(source.orientation().is_identity(), "orientation {value}");
+        let orientation = Orientation::from_exif(u16::from(value)).unwrap();
+        let expected_size = orientation.display_size(Size::new(w, h).unwrap()).unwrap();
+        assert_eq!(source.info().size, expected_size, "orientation {value}");
+
+        let full = decode_jxl_rgb_f32(
+            &oriented,
+            Rect::new(0, 0, expected_size.width, expected_size.height).unwrap(),
+            1,
+        );
+        // Verify exact geometric permutation against orientation-1 decode on
+        // every pixel across all 4 (256x256) groups.
+        let (dw, dh) = (expected_size.width as usize, expected_size.height as usize);
+        assert_oriented_permutation(
+            value,
+            (w as usize, h as usize),
+            (dw, dh),
+            &base_pixels,
+            &full,
+        );
+
+        // Cross-group crop (crossing x=256 and y=256 boundaries) on 1 and 4
+        // decode threads must match slicing `full` bit-for-bit.
+        let crop = Rect::new(180, 180, 92, 92).unwrap();
+        let thread_counts: &[usize] = if matches!(value, 3 | 6) {
+            &[1, 4]
+        } else {
+            &[1]
+        };
+        for &threads in thread_counts {
+            let got = decode_jxl_rgb_f32(&oriented, crop, threads);
+            for (row, y) in got.chunks_exact(crop.width as usize * 3).zip(crop.y..) {
+                let start = (y as usize * dw + crop.x as usize) * 3;
+                let want = &full[start..start + crop.width as usize * 3];
+                assert_eq!(
+                    row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "orientation {value} threads {threads} row {y}"
+                );
+            }
+        }
+
+        // Independently validate transposing orientation 6 with jxl-oxide.
+        if value == 6 {
+            let oxide = jxl_oxide::JxlImage::builder()
+                .read(oriented.as_slice())
+                .unwrap();
+            assert_eq!(
+                (oxide.width(), oxide.height()),
+                (expected_size.width, expected_size.height)
+            );
+            let render = oxide.render_frame(0).unwrap();
+            let mut stream = render.stream();
+            let mut oxide_u8 = vec![0_u8; full.len()];
+            stream.write_to_buffer(&mut oxide_u8);
+            let worst = full
+                .iter()
+                .map(|&v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+                .zip(&oxide_u8)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 2, "jxl-oxide orientation 6 max diff {worst}");
+        }
+    }
+}
+
 #[test]
 fn partial_gather_worker_start_failure_releases_buffers_and_returns_error() {
     let orientation = Orientation::from_exif(6).unwrap();
