@@ -533,6 +533,26 @@ fn sha256_nist_vectors() {
     );
 }
 
+/// Initialize x86-64 RTCD pointers that `intra_filter` SIMD kernels invoke
+/// internally (`aom_lpf_horizontal_{6,8,14}_quad` in `loopfilter_sse2` and
+/// `cdef_find_dir` in `cdef_find_dir_dual_sse4_1`), matching
+/// `tests/simd/loopfilter.rs` and `tests/simd/cdef.rs` without disturbing
+/// `av1_round_shift_array` or `av1_highbd_inv_txfm_add`.
+#[cfg(target_arch = "x86_64")]
+fn init_x86_intra_filter_rtcd_pointers() {
+    use aom::simd::av1__common__x86__cdef_block_avx2::cdef_find_dir_avx2;
+    use aom::simd::av1__common__x86__cdef_block_sse4::cdef_find_dir_sse4_1;
+    // SAFETY: idempotent RTCD initialization for x86-64 SIMD helpers.
+    unsafe {
+        aom::aom_dsp__aom_dsp_rtcd::aom_dsp_rtcd();
+        if std::arch::is_x86_feature_detected!("avx2") {
+            aom::av1__common__av1_rtcd::cdef_find_dir = Some(cdef_find_dir_avx2);
+        } else {
+            aom::av1__common__av1_rtcd::cdef_find_dir = Some(cdef_find_dir_sse4_1);
+        }
+    }
+}
+
 #[test]
 fn dsp_roles_match_golden_hashes() {
     init_scalar_rtcd_pointers();
@@ -542,6 +562,8 @@ fn dsp_roles_match_golden_hashes() {
     blend_warp_misc::run(&mut rec);
     variance_metrics::run(&mut rec);
     txfm_quant::run(&mut rec);
+    #[cfg(target_arch = "x86_64")]
+    init_x86_intra_filter_rtcd_pointers();
     intra_filter::run(&mut rec);
 
     assert!(
