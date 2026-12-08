@@ -129,7 +129,7 @@ line, not these functions, is the stable CLI contract.
 | `--crop=x,y,w,h` | Stable |
 | `--max-input-mb=`, `--max-input-mpx=`, `--budget-mb=`, `--max-output-mb=` | Stable (`--budget-mb` default 2048 since 2026-11-16, 1024 before) |
 | `--transform-threads=`, `--encoder-threads=` | Stable |
-| `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill` (`--area` kept as compatibility alias for `--filter=area`) | Stable (owner decision 2026-12-08, problem 15) |
+| `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill` (`--area` removed without compatibility alias) | Stable (owner decision 2026-12-08, problem 15) |
 | `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=8\|10\|12` (12 and "omitted follows the input" since 2026-11-15), `--avif-chroma=444\|420` | Experimental, as `AvifOptions` |
 | `--reference`, `--kernel-level=scalar\|neon\|avx2\|avx512` | Experimental (verification and diagnostics) |
 | `.jxl` output, `--jxl-distance=`, `--jxl-lossless` (ADR-0039) | Experimental |
@@ -312,9 +312,7 @@ including the streaming compatibility check in item 16.
     not express `ResizeFit`, and `--kernel-level` lacked `avx512` (added
     2026-11-13 as the AVX-512 opt-in, ADR-0020 decision D6).
     _Done on 2026-12-08 (owner decision, #271):_ `--filter=area|lanczos3` and
-    `--fit=inside|cover|fill` are implemented in the Stable tier, keeping
-    `--area` as a compatibility alias for `--filter=area` (mutually exclusive
-    with `--filter=`).
+    `--fit=inside|cover|fill` replace `--area` outright without a legacy alias.
 16. **Compatibility with later streaming** (owner constraint of
     2026-11-15). Row-wise or streaming reading and writing at both ends
     (#197, #198) and ROI decode (#60) stay after 1.0; the scope is not
@@ -407,7 +405,7 @@ by the owner on 2026-12-08:
 | Backend and diagnostic API | `transcode_with`, `Engine::transcode_batch_with`, `EncoderBackend`, `RowEncoder`, `LibavifBackend`, `AvifDecoder`, `KernelLevel`/`KernelLevelReason`/`kernel_level_ceiling`, and batch ICC cache controls stay **Experimental**. `ferrisma::cli`, `cli::run`, and `cli::main` are marked `#[doc(hidden)]`. |
 | Cargo features and codec controls | `avif-read`, `avif-write`, and `cli` are promoted to **Stable** on supported native targets (Rust 1.99). `jpeg-xl-write` stays **Experimental**. Native encoder structs (`AvifOptions`, `WebpOptions`, `JpegXlOptions`), `BitDepth`, and codec constants stay **Experimental** overrides in recipe configuration (`[encoder.*]`). |
 | Error categories, resource limits, and reports | `ProcessingErrorKind`, `RefusalReason`, `Discarded`/`DiscardedSet`, and `ColorSignal` are promoted to **Stable** (`#[non_exhaustive]`). `DecoderWork`, `WorkCount`, `StageTimings`, `CancellationToken`/deadlines, `input_depth`/`output_depth`, backend strings, and exact output-cap check timing stay **Experimental** so streaming (#197, #198) and ROI decode (#60) remain additive. |
-| CLI invocation and machine-readable output | Exit codes (`0`/`1`/`2`), `--help`/`-h`, `--version`/`-V`, `failure: kind=… reason=…`, and `report:` keys plus CLI-owned enum value names (`precision`, `color_signal`, `discarded`) are promoted to **Stable**. `--filter=area\|lanczos3` and `--fit=inside\|cover\|fill` replace `--area` (kept as a compatibility alias until the recipe CLI takes over). `decoder_work:` stays **Experimental**. |
+| CLI invocation and machine-readable output | Exit codes (`0`/`1`/`2`), `--help`/`-h`, `--version`/`-V`, `failure: kind=… reason=…`, and `report:` keys plus CLI-owned enum value names (`precision`, `color_signal`, `discarded`) are promoted to **Stable**. `--filter=area\|lanczos3` and `--fit=inside\|cover\|fill` replace `--area` without a legacy alias. `decoder_work:` stays **Experimental**. |
 | CLI destination and geometry behavior | Atomic staged destination replacement (#255) is promoted to **Stable**. `CoverAnchor` (#256) stays **Experimental** and is subsumed by `Focus` in [ADR-0045](0045-recipe-api.md). |
 
 Remaining pre-1.0 verification: exercise the full `Recipe` + `Engine::run`
@@ -982,8 +980,12 @@ cutting 1.0.0.
      Experimental.
   5. CLI exit codes (`0`/`1`/`2`), `--help`/`-h`, `--version`/`-V`,
      `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names,
-     `--filter=area|lanczos3`, `--fit=inside|cover|fill` (`--area` kept as
-     compatibility alias), and atomic destination replacement (#255) are
-     promoted to Stable; `decoder_work:` stays Experimental.
+     `--filter=area|lanczos3`, `--fit=inside|cover|fill` (`--area` removed
+     without alias), and atomic destination replacement (#255) are promoted to
+     Stable; `decoder_work:` stays Experimental.
   6. `CoverAnchor` (#256) stays Experimental and is subsumed by `Focus` in
      ADR-0045.
+  7. **No pre-1.0 backwards-compatibility shims:** Ferrisma is pre-1.0 with no
+     external production dependents yet. Do not keep deprecated flags, aliases,
+     or parallel legacy interfaces alive before 1.0; design and evolve directly
+     to the clean target shape (`Recipe` + `Engine::run`).

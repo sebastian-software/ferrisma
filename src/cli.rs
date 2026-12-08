@@ -171,7 +171,7 @@ fn apply_option(
         "--assume-srgb" => options.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         "--use-rendered-icc" => options.with_profile_policy(InputProfilePolicy::UseRenderedIcc),
         "--jpeg-shrink-on-load" => options.with_decode_scaling(DecodeScaling::JpegHalf),
-        "--area" | "--filter=area" => options.with_filter(ResizeFilter::Area),
+        "--filter=area" => options.with_filter(ResizeFilter::Area),
         "--filter=lanczos3" => options.with_filter(ResizeFilter::Lanczos3),
         "--fit=inside" => apply_fit(options, ResizeFit::Inside),
         "--fit=cover" => apply_fit(options, ResizeFit::Cover),
@@ -338,7 +338,6 @@ fn apply_fit(options: TransformOptions, fit: ResizeFit) -> TransformOptions {
 /// own: its level sets both.
 const EXCLUSIVE_FLAGS: &[(&str, &str)] = &[
     ("--assume-srgb", "--use-rendered-icc"),
-    ("--area", "--filter"),
     ("--jxl-lossless", "--jxl-distance"),
     ("--webp-lossless", "--webp-quality"),
     ("--webp-lossless", "--webp-method"),
@@ -385,7 +384,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3|--area] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --area and --filter; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -998,22 +997,11 @@ mod tests {
             );
         }
 
-        let args: Vec<String> = [
-            "ferrisma",
-            "missing.jpg",
-            "out.webp",
-            "8",
-            "8",
-            "--area",
-            "--filter=lanczos3",
-        ]
-        .map(String::from)
-        .to_vec();
+        let args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8", "--area"]
+            .map(String::from)
+            .to_vec();
         let error = super::run(&args, None).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "--area and --filter are mutually exclusive"
-        );
+        assert_eq!(error.to_string(), "unknown option: --area");
     }
 
     /// Owner decision of 2026-11-15: every flag may be given once, and a
@@ -1056,8 +1044,8 @@ mod tests {
             ),
             (
                 "out.avif",
-                &["--area", "--area"],
-                "--area may only be given once",
+                &["--filter=area", "--filter=lanczos3"],
+                "--filter may only be given once",
             ),
             (
                 "out.webp",

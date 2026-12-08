@@ -104,8 +104,8 @@ fn usage_errors_exit_with_status_2() {
         (webp, &["--fast"][..], "error: unknown option: --fast\n"),
         (
             webp,
-            &["--area", "--area"],
-            "error: --area may only be given once\n",
+            &["--filter=area", "--filter=lanczos3"],
+            "error: --filter may only be given once\n",
         ),
         (
             webp,
