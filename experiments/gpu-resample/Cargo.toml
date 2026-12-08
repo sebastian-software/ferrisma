@@ -1,0 +1,28 @@
+[package]
+name = "ferrisma-gpu-resample-experiment"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Bounded wgpu compute shader resampling experiment for Ferrisma (issue #63)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone: intentionally excluded from the root Ferrisma Cargo workspace and
+# root Cargo.lock (ADR-0006, issue #63) so wgpu never enters Ferrisma's default
+# dependency graph, MSRV, or license inventory.
+[workspace]
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+ferrisma = { path = "../..", default-features = false, features = ["webp-read", "webp-write"] }
+ferrisma-kernels = { path = "../../crates/ferrisma-kernels" }
+ferrisma-libwebp = { path = "../../codecs/libwebp-rs" }
+pollster = "1.0"
+wgpu = { version = "31.0", default-features = false, features = ["std", "metal", "vulkan", "dx12", "wgsl"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+debug = false

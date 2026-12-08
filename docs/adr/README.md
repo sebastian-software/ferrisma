@@ -63,6 +63,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0045](0045-recipe-api.md) | Recipe API: one source, several crops, several outputs; one quality scale calibrated on SSIMULACRA 2, quality as displayed for dense screens; encoder settings only through configuration | Accepted |
 | [0046](0046-chroma-aware-native-avif-yuv-pipeline.md) | Opt-in chroma-aware native AVIF YUV pipeline: zero-phase-shift aligned crop passthrough, siting-aligned gamma-domain planar resize, strict odd-origin refusal, and observable report fields | Accepted |
 | [0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md) | Opt-in HDR (BT.2100 PQ and HLG) tone mapping and ITU-R BT.2408 reference white into linear-light sRGB, preserving default fail-closed refusal (`HdrTransfer`) and reporting `Discarded::HdrDynamicRange` | Accepted |
+| [0048](0048-gpu-resampling-execution-policy.md) | GPU resampling execution policy: defer GPU backend based on `wgpu`/Metal measurements (CPU NEON wins single-target latency and batch throughput; transfer/sync dominate; 2.1×–2.6× memory footprint; `f16` intermediate fails ADR-0021); keep `wgpu` excluded from root workspace | Accepted |
 
 ## Changing an ADR
 
