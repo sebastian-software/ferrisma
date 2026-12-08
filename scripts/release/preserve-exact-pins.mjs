@@ -1,18 +1,17 @@
 // Restore the exact (`=`) requirements of `ferrisma` on its internal crates
-// after Release Please rewrote them (inert draft, docs/release-automation.md).
+// after Release Please rewrites them (docs/release-automation.md).
 //
 // `ferrisma` requires its kernels and its four bridges with `=`: they are
 // internal to the engine and follow no SemVer of their own (ADR-0040 problem
 // 7, amendment of 2026-11-16). Release Please's Rust updater writes the new
-// version without the `=`, so the publish workflow runs this script on the
-// release branch after Release Please has updated it, and pushes the
-// correction when it changed anything. Precedent: sebastian-software/ferromark
-// `scripts/preserve-exact-transform-pin.mjs`. The rehearsal (`rehearse.mjs`)
-// applies the same function to every proposed release and checks the result.
+// version without the `=`, so `.github/workflows/publish.yml` runs this script
+// on the release branch after Release Please updates it and pushes the
+// correction when anything changed. Precedent: sebastian-software/ferromark
+// `scripts/preserve-exact-transform-pin.mjs`.
 //
 // Usage, from the repository root:
 //
-//   node publishing/release-please/preserve-exact-pins.mjs
+//   node scripts/release/preserve-exact-pins.mjs
 //
 // Exit status 0: the pins are exact (the root Cargo.toml was rewritten if
 // needed); 1: a pinned dependency is missing, or its version disagrees with
@@ -43,9 +42,8 @@ function packageVersion(manifest, path) {
  * Return the engine manifest with every pin of {@link EXACT_PINS} written as
  * `=<version of the named package>`. `read(path)` returns a manifest's text
  * relative to the repository root; `engineDir` is the engine package's
- * directory (`""`, the root, today; the rehearsal of configuration B moves it
- * to `crates/ferrisma`). Throws when a pin is missing or names a version
- * other than its package's (a stale requirement is not repaired).
+ * directory (`""` for the repository root). Throws when a pin is missing or
+ * names a version other than its package's.
  */
 export function preserveExactPins(engineCargoToml, read, engineDir = "") {
   let content = engineCargoToml;
@@ -58,7 +56,9 @@ export function preserveExactPins(engineCargoToml, read, engineDir = "") {
       "m",
     );
     const match = content.match(pattern);
-    if (!match) throw new Error(`no requirement on ${name} (path ${relative}) in the engine manifest`);
+    if (!match) {
+      throw new Error(`no requirement on ${name} (path ${relative}) in the engine manifest`);
+    }
     const current = match[2];
     if (current.replace(/^=/, "") !== version) {
       throw new Error(`the engine requires ${name} ${current}, but the package is ${version}`);
@@ -76,7 +76,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const read = (path) => readFileSync(resolve(path), "utf8");
     const { content, changed } = preserveExactPins(read("Cargo.toml"), read);
     if (changed.length) writeFileSync(resolve("Cargo.toml"), content);
-    console.log(changed.length ? `restored exact pins: ${changed.join(", ")}` : "exact pins intact");
+    console.log(
+      changed.length ? `restored exact pins: ${changed.join(", ")}` : "exact pins intact",
+    );
   } catch (error) {
     console.error(`error: ${error.message}`);
     process.exit(1);

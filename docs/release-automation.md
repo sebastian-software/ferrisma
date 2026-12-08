@@ -2,12 +2,12 @@
 
 Status: **active (configuration A, shared version, activated 2026-12-08).**
 The active configuration lives at [`release-please-config.json`](../release-please-config.json),
-[`.release-please-manifest.json`](../.release-please-manifest.json) (starting
-from `0.1.0`, bootstrapped at the published `0.1.0` commit `2d88b09b`), and
-[`.github/workflows/publish.yml`](../.github/workflows/publish.yml). The
-rehearsal harness and historical drafts remain under
-[`publishing/release-please/`](../publishing/release-please/). Configuration B
-remains an alternative that requires a workspace change.
+[`.release-please-manifest.json`](../.release-please-manifest.json),
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml), and
+[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml).
+The release helper, verification, test, and rehearsal scripts live under
+[`scripts/release/`](../scripts/release/). Configuration B remains documented
+below only as a historical alternative that would require a workspace change.
 
 Related: [publishing](publishing.md) (the crates.io chain, order, and manual
 procedure, #137), [ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)
@@ -98,12 +98,16 @@ version, the members' path requirements, and `Cargo.lock`. It reaches what
 ferrugo reaches with `cargo-workspace` plus `linked-versions`, without
 fourteen tags and fourteen GitHub releases per release.
 
-File: [`publishing/release-please/config-shared-version.json`](../publishing/release-please/config-shared-version.json)
+File: [`release-please-config.json`](../release-please-config.json) and
+[`.release-please-manifest.json`](../.release-please-manifest.json) (active at
+the repository root).
 
-The draft includes the affected secondary lockfiles. The companion
-[`manifest-shared-version.json`](../publishing/release-please/manifest-shared-version.json)
-retains `0.0.0` as the input for the historical first-release rehearsal. Set
-the active manifest to `0.1.0` when enabling automation.
+The active configuration tracks from the published `ferrisma-v0.2.0` release
+and updates all six secondary `Cargo.lock` files (`fuzz/Cargo.lock`,
+`codecs/libjpeg-turbo-rs/fuzz/Cargo.lock`,
+`codecs/libjxl-rs/fuzz/Cargo.lock`, `codecs/libwebp-rs/fuzz/Cargo.lock`,
+`codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock`, and
+`scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock`).
 
 What A implies:
 
@@ -116,9 +120,9 @@ What A implies:
   `ferrisma-avif-write`, `ferrisma-jxl-decoder` and `ferrisma-jxl-encoder`
   with `=` (working decision, delegated, revisable by the owner; ADR-0040
   problem 7). The Rust updater writes a plain version and drops the `=`
-  (rehearsed: all five pins lose it on every proposed release), so the
-  publish draft runs
-  [`publishing/release-please/preserve-exact-pins.mjs`](../publishing/release-please/preserve-exact-pins.mjs)
+  (rehearsed: all five pins lose it on every proposed release), so
+  [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) runs
+  [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs)
   on the release branch after Release Please and pushes the correction, as
   ferromark does with `scripts/preserve-exact-transform-pin.mjs`. The
   script refuses a pin whose version disagrees with its package instead of
@@ -156,7 +160,8 @@ ferromark made in its ADR-0020 for the `rust` strategy. That move is a
 workspace change (shared root `Cargo.toml`, CI paths, `cargo xtask`, docs) and
 needs its own decision.
 
-File: [`publishing/release-please/config-per-port.json`](../publishing/release-please/config-per-port.json)
+Historical design sketch (removed from `publishing/release-please/` when
+configuration A was finalized):
 
 ```json
 {
@@ -275,7 +280,7 @@ File: [`publishing/release-please/config-per-port.json`](../publishing/release-p
 }
 ```
 
-Manifest, [`publishing/release-please/manifest-per-port.json`](../publishing/release-please/manifest-per-port.json):
+Manifest sketch:
 
 ```json
 {
@@ -382,29 +387,35 @@ proposed release.
   new types (and the commit-subject check to accept them) or curated notes
   above the generated entry. Owner decision; the drafts keep the defaults.
 
-## Publishing (draft workflow)
+## Publishing (`.github/workflows/publish.yml`)
 
-[`publishing/release-please/publish.workflow.yml.draft`](../publishing/release-please/publish.workflow.yml.draft)
-is the blueprint's skeleton for crates only (no npm, no native matrix):
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml) implements
+the organization blueprint for crates publication (no npm or native matrix yet):
 
-1. `release-please` on push to `main`, action pinned to the peeled v5.0.0
-   commit, `RELEASE_PLEASE_TOKEN` with `GITHUB_TOKEN` fallback.
-2. `validate-release` resolves the release commit (the push SHA, or the tag on
-   a manual retry) and checks that every tag at that commit names a
-   publishable package at that version (`cargo metadata`, `jq`).
-3. `publish-crates` checks out that commit, installs the pinned toolchain
-   from `rust-toolchain.toml`, and packages the chain. The project-infra
-   `publish-crates` action verifies and publishes the 15 crates in dependency
-   order using Trusted Publishing. The
-   [manual 0.1.0 upload](publishing.md#release-procedure-for-the-maintainer)
-   creates the initial crates before the workflow is activated.
+1. `release-please` runs on every push to `main` (action pinned to the peeled
+   v5.0.0 commit, `RELEASE_PLEASE_TOKEN` with `GITHUB_TOKEN` fallback) and runs
+   [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs)
+   whenever a release PR is created or updated (`prs_created == 'true'`).
+2. `validate-release` checks out the workflow commit (`github.workflow_sha`)
+   and runs
+   [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs)
+   to resolve `inputs.tag || needs.release-please.outputs.tag_name`, require a
+   published (non-draft) GitHub release for that tag, and verify all 19
+   workspace manifests, the 15 publishable crates, the 5 exact internal pins,
+   and all 6 secondary `Cargo.lock` files at that exact commit.
+3. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
+   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 15
+   crates up front with `cargo package --locked --no-verify --registry
+   crates-io`, and publishes them in dependency order through
+   `sebastian-software/project-infra/.github/actions/publish-crates` using
+   crates.io Trusted Publishing (`id-token: write`).
 
-It works unchanged for A and B, because the shared action skips versions that
-already exist. It does not run the engine and codec test gates; the release
-pull request's CI (which needs `RELEASE_PLEASE_TOKEN`) carries them, as in
-ferromark. Not covered: license bundles and source identities as release
-assets (publishing step 4 and 9), consumer verification outside the workspace
-(publishing step 8), CLI binaries.
+Pull request titles are validated by
+[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml),
+and [`scripts/release/test-release-scripts.mjs`](../scripts/release/test-release-scripts.mjs)
+runs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) to ensure
+workspace manifests, exact pins, secondary lockfiles,
+`release-please-config.json`, and `.github/workflows/publish.yml` stay in sync.
 
 ## The one exception to "push to main, no pull requests"
 
@@ -433,46 +444,20 @@ Nothing below needs GitHub or crates.io credentials.
    ```
 
 2. Run the release proposals with the real Manifest, strategies, plugins, and
-   updaters against this checkout and a synthetic history (first release with
-   `Release-As: 0.1.0`, a port fix, a port feature, a breaking engine change,
-   and for A the `bump-minor-pre-major` negative control):
+   updaters against the active root configuration and a synthetic history
+   (patch fix, minor feature, breaking change below 1.0, plus both negative
+   controls):
 
    ```sh
-   node publishing/release-please/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules" shared
-   node publishing/release-please/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules" per-port
-   # the same with the proposed dependency-key fix applied in memory
-   node publishing/release-please/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules" shared --key-by-package
-   node publishing/release-please/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules" per-port --key-by-package
+   node scripts/release/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules"
+   node scripts/release/rehearse.mjs "$TMPDIR/rp-17.6.0/node_modules" --without-post-step
    ```
 
-   `per-port` always applies the virtual-root move in memory. Both apply the
-   exact-pin post-step (`preserve-exact-pins.mjs`) to every proposal, as the
-   publish draft does on the release branch, and report a finding for an
-   engine pin without `=`; `--without-post-step` is the negative control and
-   must exit 1. Exit status 0 means no finding. Results on 2026-11-13: without the key fix, A 24 and B 6
-   findings (exit 1); with it, both clean (exit 0). Results on 2026-11-14,
-   after #248 landed: A and B clean (exit 0) on the committed manifests, with
-   and without `--key-by-package` (which no longer changes anything). A
-   proposes 0.1.0 for all sixteen members on the first release, 0.1.1 for a
-   port fix, 0.2.0 for a feature and for a breaking change, and its negative
-   control still proposes 1.0.0 without `bump-minor-pre-major`; B gives the
-   per-component versions described under configuration B. Remaining library
-   warnings are the expected ones of an offline run (no release pull
-   request, no previous release) and "member . declared but did not find
-   Cargo.toml" (see the table above). Results on 2026-11-16, with the
-   engine's five `=` pins: A and B clean (exit 0), with and without
-   `--key-by-package`; Release Please dropped the `=` of all five pins on
-   the first release and the post-step restored them; with
-   `--without-post-step` A and B each report 20 findings (exit 1). Results on
-   2026-11-21, after the rename (`main` at `4265cdfd` plus
-   `ferrisma-dav1d-kernels` in both drafts): the first run of A found 3
-   stale versions, `ferrisma-sharpyuv` in `codecs/libwebp-rs/fuzz/Cargo.lock`
-   (that lockfile names the SharpYUV core since the rename refreshed it, and
-   neither draft carried its jsonpath). With the jsonpath added to both
-   drafts: A and B clean (exit 0), with and without `--key-by-package`; A
-   proposes 0.1.0 for all seventeen members on the first release, the kernels
-   crate included; `--without-post-step` A and B each report 20 findings
-   (exit 1).
+   Rehearsed on 2026-12-08 against `release-please` 17.6.0 from the active
+   `0.2.0` manifest across all 19 workspace packages and all 6 secondary
+   lockfiles: clean (exit 0), zero `"member ."` warnings, all five `=` pins
+   restored after Release Please dropped them, and both negative controls
+   confirmed.
 
 3. Validate the drafts against the Release Please schema (`schemas/config.json`
    and `schemas/manifest.json` at v17.6.0 and at `main`), for example with Ajv
