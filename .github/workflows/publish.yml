@@ -1,0 +1,178 @@
+# Release automation and crates.io publication (ADR-0041 D10, #137).
+# Activated on 2026-12-08 (configuration A: one shared version across all 15
+# published crates; see docs/release-automation.md and docs/publishing.md).
+#
+# One release signal. Every push to `main` runs Release Please, which keeps one
+# release pull request open. Merging it writes the version commit, creates the
+# tag and the GitHub release, and the jobs below publish that commit to
+# crates.io through Trusted Publishing (OIDC).
+#
+# `workflow_dispatch` is the retry path only: it takes an existing release tag
+# and republishes from exactly that commit. The shared publish action skips
+# versions that are already on crates.io, so a retry is safe.
+
+name: publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)publish, for example ferrisma-v0.2.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release please
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the release branch, create tags and releases
+      pull-requests: write # open and update the release pull request
+      issues: write # create and move the `autorelease:` labels
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+    steps:
+      - id: release
+        # v5.0.0, peeled commit of the annotated `v5` tag. Bundles
+        # release-please 17.6.0, the version the local rehearsal runs.
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          # Events created with the built-in GITHUB_TOKEN start no workflow
+          # runs, so the release pull request would carry no CI checks.
+          # RELEASE_PLEASE_TOKEN is the organization secret; the fallback keeps
+          # forks and a revoked token from failing the workflow.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      # Release Please writes the engine's exact (`=`) requirements on its
+      # kernels and bridges without the `=` (ADR-0040 problem 7, amendment of
+      # 2026-11-16). Restore them on the release branch so CI runs on the
+      # corrected manifest.
+      - if: ${{ steps.release.outputs.pr }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - if: ${{ steps.release.outputs.pr }}
+        env:
+          RELEASE_BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+        run: |
+          node publishing/release-please/preserve-exact-pins.mjs
+          if ! git diff --quiet -- Cargo.toml; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.toml
+            git commit -m "chore: preserve exact internal dependency pins"
+            git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          fi
+
+  validate-release:
+    name: validate release source
+    needs: release-please
+    if: >-
+      ${{ !cancelled() && (
+        (github.event_name == 'push' && needs.release-please.outputs.releases_created == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      ) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: source
+        name: Resolve the release commit
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${RELEASE_TAG:-}" ]; then
+            sha="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+          else
+            # On a push, the commit that triggered this run is the merged
+            # release pull request, which is the release commit.
+            sha="$PUSH_SHA"
+          fi
+          git checkout --quiet "$sha"
+          # Every tag at this commit must name a package and its version
+          # (`<component>-v<version>`), and that package must be publishable.
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          tags="$(git tag --points-at "$sha")"
+          [ -n "$tags" ] || { echo "::error::no release tag at $sha"; exit 1; }
+          for tag in $tags; do
+            name="${tag%-v*}"; version="${tag##*-v}"
+            jq -e --arg n "$name" --arg v "$version" \
+              '[.packages[] | select(.name == $n and .version == $v and .publish == ["crates-io"])] | length == 1' \
+              "$RUNNER_TEMP/meta.json" > /dev/null ||
+              { echo "::error::$tag does not match a publishable package version"; exit 1; }
+          done
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+
+  publish-crates:
+    name: publish to crates.io
+    needs: [release-please, validate-release]
+    if: ${{ !cancelled() && needs.validate-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # crates.io Trusted Publishing exchanges this OIDC token for a
+      # short-lived registry token. No long-lived registry secret is stored.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate-release.outputs.source_sha }}
+
+      # Use the same pinned toolchain as the locally rehearsed release.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The individual uploads build against the actual crates.io index.
+      - name: Package the whole chain before uploading
+        run: |
+          cargo package --locked --no-verify --registry crates-io \
+            -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-libjpeg-turbo \
+            -p ferrisma-libjxl -p ferrisma-libaom -p ferrisma-dav1d-kernels -p ferrisma-dav1d \
+            -p ferrisma-libwebp \
+            -p ferrisma-libavif-sharpyuv -p ferrisma-libavif -p ferrisma-avif-read \
+            -p ferrisma-avif-write -p ferrisma-jxl-decoder \
+            -p ferrisma-jxl-encoder -p ferrisma
+
+      # Leaves first, in the order of docs/publishing.md. The action skips
+      # versions already on crates.io and waits for the index between crates,
+      # so it publishes the full shared release idempotently on retries.
+      - uses: sebastian-software/project-infra/.github/actions/publish-crates@c97d8db475ce5abb7e7ab7b0ac22e249346b9fab # v0.3.0
+        with:
+          crates: |
+            ferrisma-sharpyuv
+            ferrisma-kernels
+            ferrisma-libjpeg-turbo
+            ferrisma-libjxl
+            ferrisma-libaom
+            ferrisma-dav1d-kernels
+            ferrisma-dav1d
+            ferrisma-libwebp
+            ferrisma-libavif-sharpyuv
+            ferrisma-libavif
+            ferrisma-avif-read
+            ferrisma-avif-write
+            ferrisma-jxl-decoder
+            ferrisma-jxl-encoder
+            ferrisma
