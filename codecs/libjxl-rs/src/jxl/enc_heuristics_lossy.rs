@@ -9,9 +9,10 @@
 //!
 //! Reached branches: FindSplines returns no splines at the pinned revision,
 //! so InitializeDrawCache and SubtractFrom draw nothing. FindBestPatchDictionary
-//! runs FindTextLikePatches; a non-empty result enters the reference-frame
-//! encode of step 5 and is an admission result here, as is the dot detection
-//! (`dots` at distances from kMinButteraugliForDots). FindBestQuantizer has no
+//! runs FindTextLikePatches, packs patches into a reference frame via
+//! RoundtripPatchFrame, and subtracts them via PatchDictionaryEncoder::SubtractFrom;
+//! dot detection (`dots` at distances from kMinButteraugliForDots) remains an
+//! admission result (step 7). FindBestQuantizer has no
 //! effect at kSquirrel and faster without `max_error_mode` (it optimizes only
 //! with a linear image at kKitten and slower); `max_error_mode` and the
 //! kKitten branch are admission results. The tile loop runs through
@@ -33,6 +34,7 @@ use super::base::override_option::apply_override;
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::chroma_from_luma::{COLOR_TILE_DIM_IN_BLOCKS, ColorCorrelationMap};
+use super::cms_interface::JxlCmsInterface;
 use super::common::SpeedTier;
 use super::enc_ac_strategy::{AcStrategyHeuristics, AcsConfigScalars, AcsPlanes};
 use super::enc_adaptive_quantization::{initial_quant_dc, initial_quant_field};
@@ -41,8 +43,8 @@ use super::enc_chroma_from_luma::{CfLHeuristics, compute_tile, init_dc_storage};
 use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, FrameResult};
 use super::enc_gaborish::gaborish_inverse;
 use super::enc_heuristics::find_best_block_entropy_model;
-use super::enc_params::{CompressParams, ENC_TILE_DIM_IN_BLOCKS, MIN_BUTTERAUGLI_FOR_DOTS};
-use super::enc_patch_dictionary::find_text_like_patches;
+use super::enc_params::{CompressParams, ENC_TILE_DIM_IN_BLOCKS};
+use super::enc_patch_dictionary::{PatchDictionaryEncoder, find_best_patch_dictionary};
 use super::frame_dimensions::BLOCK_DIM;
 use super::frame_header::FrameHeader;
 use super::image::{Image3F, ImageF, ImageI, Plane, Sample};
@@ -65,34 +67,6 @@ fn find_best_dequant_matrices(
         return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
     }
     Ok(())
-}
-
-/// FindBestPatchDictionary up to its empty-result return, with the source's
-/// default `is_xyb = true`.
-fn find_best_patch_dictionary(
-    opsin: &Image3F,
-    enc_state: &PassesEncoderState<'_>,
-    pool: Option<&ThreadPool>,
-) -> FrameResult {
-    let cparams = &enc_state.cparams;
-    let info = find_text_like_patches(cparams, opsin, &enc_state.shared.frame_dim, pool, true)?;
-    if info.is_empty()
-        && apply_override(
-            cparams.dots,
-            cparams.speed_tier <= SpeedTier::Squirrel
-                && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_FOR_DOTS
-                && !cparams.disable_perceptual_optimizations,
-        )
-    {
-        // FindDotDictionary (enc_detect_dots.cc) is not translated.
-        return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
-    }
-    if info.is_empty() {
-        return Ok(());
-    }
-    // The bin packing, RoundtripPatchFrame and the reference-frame encode
-    // are step 5.
-    Err(EncodeFrameError::Admission(FrameAdmission::PatchDictionary))
 }
 
 // Concurrent tile tasks (port ADR 0003, "Concurrent encoder tasks").
@@ -346,12 +320,17 @@ impl TileShared<'_> {
 }
 
 /// LossyFrameHeuristics.
-pub fn lossy_frame_heuristics(
+///
+/// # Safety
+/// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
+/// duration of this call.
+pub unsafe fn lossy_frame_heuristics(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
     linear: Option<&Image3F>,
     opsin: &mut Image3F,
     rect: Rect,
+    cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
 ) -> FrameResult {
     let cparams = enc_state.cparams.clone();
@@ -380,8 +359,11 @@ pub fn lossy_frame_heuristics(
     // Find and subtract patches/dots.
     if !streaming_mode && apply_override(cparams.patches, cparams.speed_tier <= SpeedTier::Squirrel)
     {
-        find_best_patch_dictionary(opsin, enc_state, pool)?;
-        // PatchDictionaryEncoder::SubtractFrom with no patches changes nothing.
+        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+        unsafe { find_best_patch_dictionary(opsin, enc_state, cms, pool, None, true) }?;
+        let patches = enc_state.shared.image_features.patches.borrow();
+        let references = enc_state.shared.reference_frames.borrow();
+        PatchDictionaryEncoder::subtract_from(&patches, &references, opsin)?;
     }
 
     let quant_dc = initial_quant_dc(cparams.butteraugli_distance);

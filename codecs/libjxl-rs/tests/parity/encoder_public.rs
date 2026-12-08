@@ -2102,8 +2102,10 @@ fn public_encoder_lossy_vardct_patches_off_matches_original() {
 /// Text-like content at the default patches setting: FindTextLikePatches
 /// (compared with the original by `ecf-patches`) finds patches, and the
 /// encode returns the PatchDictionary admission result after an exact prefix.
-/// The same content with the patches option at 0 is exact (see
-/// [`public_encoder_lossy_vardct_patches_off_matches_original`]).
+/// Lossy VarDCT on text-like content with default patches (encoder step 5,
+/// issue #114): every history finds patches (its codestream differs from the
+/// patches-off codestream) and matches the original byte-for-byte, including
+/// the Modular patch reference frame.
 #[test]
 fn public_encoder_lossy_vardct_text_like_default_admission_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -2121,27 +2123,9 @@ fn public_encoder_lossy_vardct_text_like_default_admission_matches_original() {
             ));
         }
     }
-    let patches = requests
-        .iter()
-        .filter(|request| {
-            let mut args = request.split_whitespace();
-            args.next();
-            driver::observe(&mut args)
-                .admission
-                .is_some_and(|(_, checkpoint)| checkpoint == JxlEncoderAdmission::PatchDictionary)
-        })
-        .count();
-    println!(
-        "text-like default: {patches} of {} histories found patches",
-        requests.len()
-    );
-    assert!(
-        patches > 0,
-        "text-like content must reach the patch dictionary"
-    );
-    // The original's evidence: with patches found, its default codestream
-    // (with the patch reference frame) differs from its codestream with the
-    // patches option at 0, which the Rust encoder matches exactly.
+    // Verify that the original encodes patches on every history (its default
+    // codestream with the patch reference frame differs from patches-off), and
+    // that the Rust encoder matches both byte-for-byte.
     let off: Vec<String> = requests
         .iter()
         .map(|request| request.replacen(" s- ", " s- o0,8,0 ", 1))
@@ -2158,7 +2142,7 @@ fn public_encoder_lossy_vardct_text_like_default_admission_matches_original() {
         );
     }
     compare_admitted("lossy-text-patches-off", off);
-    compare("lossy-text-default", requests);
+    compare_admitted("lossy-text-default", requests);
 }
 
 /// One lossy history with several extra channels: an optional alpha channel
@@ -3148,3 +3132,8 @@ mod encoder_container;
 #[path = "encoder_lossless.rs"]
 mod encoder_lossless;
 // end encoder lossless streaming
+
+// encoder general modular (issue #114)
+#[path = "encoder_modular.rs"]
+mod encoder_modular;
+// end encoder general modular

@@ -1,31 +1,30 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Sample conversion and transform/tree helpers from lib/jxl/enc_modular.cc.
-//! The general entries (ComputeEncodingData for extra channels and for the
-//! lossless Modular frame, ComputeTree, ComputeTokens) take the caller's
-//! pool: their RunOnPool schedules run in index order without a runner and
-//! serialized by `run_on_pool_exclusive` under one (port ADR 0003, "Encoder
-//! schedules under a runner"). The fixed Thunder entry keeps the null-pool
-//! configuration. Pixel preparation is
-//! translated for enc_frame::LosslessThunderConfig's fixed source path and for
-//! the extra channels of VarDCT frames (`do_color = false`), and for the
-//! lossless Modular frames of the public encoder at effort 2, one-shot and
-//! streaming (`compute_encoding_data_lossless`); the color pixel preparation
-//! of other Modular frames (lossy, XYB, float, slower efforts) remains
-//! unported. The VarDCT AddVarDCTDC and
-//! AddACMetadata are translated; their frame orchestration is not.
-//! Owning vectors replace their C++ owners;
-//! borrowed custom parameter views retain their original lifetime obligations.
-//! Disjoint slices replace the source's row pointers. Source-undefined floating
-//! conversions and shifts remain caller preconditions, checked with assertions.
-//! A failed custom-float conversion retains its already written output prefix.
+//! Modular frame encoder from lib/jxl/enc_modular.{h,cc}:
+//! `ModularFrameEncoder` (`Create`, `Init`, `ComputeEncodingData` for both
+//! color and extra channels, `PrepareStreamParams`, `ComputeTree`,
+//! `ComputeTokens`, `EncodeGlobalInfo`, `EncodeStream`, `ClearStreamData`,
+//! `ClearModularStreamData`, `ComputeStreamingAbsoluteAcGroupId`,
+//! `AddVarDCTDC`, `AddACMetadata`), `MergeTrees`, `QuantizeChannel`,
+//! `float_to_int`, `EstimateWPCost`, `do_transform`, `maybe_do_transform`, and
+//! `try_palettes`.
+//! The general entries take the caller's pool: their RunOnPool schedules run in
+//! index order without a runner and serialized by `run_on_pool_exclusive` under
+//! one (port ADR 0003, "Encoder schedules under a runner"). The fixed Thunder
+//! entry keeps the null-pool configuration. Custom splines remain an admission
+//! result (step 7). Owning vectors replace their C++ owners; borrowed custom
+//! parameter views retain their original lifetime obligations. Disjoint slices
+//! replace the source's row pointers. Source-undefined floating conversions and
+//! shifts remain caller preconditions, checked with assertions. A failed
+//! custom-float conversion retains its already written output prefix.
 
 use super::base::bits::ceil_log2_nonzero;
 use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::{min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
+use super::cms_interface::JxlCmsInterface;
 use super::common::SpeedTier;
 use super::compressed_dc::dequant_dc;
 use super::dec_ans::HybridUintConfig;
@@ -38,9 +37,13 @@ use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_cache::PassesEncoderState;
 use super::enc_frame::LosslessThunderConfig;
+use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, FrameResult};
+use super::enc_gaborish::gaborish_inverse;
 use super::enc_modular_simd::estimate_cost;
 use super::enc_params::CompressParams;
+use super::enc_patch_dictionary::{PatchDictionaryEncoder, find_best_patch_dictionary};
 use super::enc_progressive_split::ProgressiveSplitter;
+use super::enc_quant_weights::dequant_matrices_set_custom_dc;
 use super::fields::bundle;
 use super::frame_dimensions::FrameDimensions;
 use super::frame_header::{ColorTransform, FrameHeader};
@@ -62,15 +65,34 @@ use super::modular::options::{
 };
 use super::modular::transform::enc_rct::fwd_rct_channels;
 use super::modular::transform::enc_transform::{compute_minmax, transform_forward};
+use super::modular::transform::squeeze::default_squeeze_parameters;
 use super::modular::transform::transform::{Transform, TransformId};
 use super::pack_signed::pack_signed;
 
-// Squeeze default quantization factors, as far as extra channels reach them.
+// Squeeze default quantization factors.
 const SQUEEZE_QUALITY_FACTOR: f32 = 0.35;
 const SQUEEZE_LUMA_FACTOR: f32 = 1.1;
+const SQUEEZE_QUALITY_FACTOR_XYB: f32 = 4.0;
+const SQUEEZE_QUALITY_FACTOR_Y: f32 = 1.5;
+const SQUEEZE_XYB_QTABLE: [[f32; 16]; 3] = [
+    [
+        163.84, 81.92, 40.96, 20.48, 10.24, 5.12, 2.56, 1.28, 0.64, 0.32, 0.16, 0.08, 0.04, 0.02,
+        0.01, 0.005,
+    ], // Y
+    [
+        1024.0, 512.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5,
+    ], // X
+    [
+        2048.0, 1024.0, 512.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.5, 0.5,
+        0.5,
+    ], // B-Y
+];
 const SQUEEZE_LUMA_QTABLE: [f32; 16] = [
     163.84, 81.92, 40.96, 20.48, 10.24, 5.12, 2.56, 1.28, 0.64, 0.32, 0.16, 0.08, 0.04, 0.02, 0.01,
     0.005,
+];
+const SQUEEZE_CHROMA_QTABLE: [f32; 16] = [
+    1024.0, 512.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5,
 ];
 
 /// Internal source state; these fields are exposed for differential fixtures,
@@ -2201,51 +2223,65 @@ pub fn float_to_int(
     Ok(())
 }
 
-// encoder lossless streaming
 impl ModularFrameEncoder<'_> {
-    /// ComputeEncodingData with `do_color = true` for the lossless Modular
-    /// frames of the public encoder (`enc_frame_vardct.rs`,
-    /// `admitted_frame_profile`): the whole frame one-shot, or one DC group
-    /// in streaming mode (`groupwise`), with its extra channels. The caller
-    /// admits only lossless integer samples without XYB, at a speed tier
-    /// above kCheetah with the default Modular options; the branches that
-    /// profile cannot reach (GaborishInverse, FindBestPatchDictionary, custom
-    /// splines, float samples, the XYB factors and the lossy quantization)
-    /// return `Unsupported` at their checkpoints instead of being translated.
-    /// The rows and the stream parameters run through RunOnPool.
+    /// Complete `ModularFrameEncoder::ComputeEncodingData` from
+    /// `lib/jxl/enc_modular.cc`, supporting both `do_color = true` (Modular
+    /// frames, lossless and lossy, integer, float, XYB, Squeeze, palettes,
+    /// RCT, patches, Gaborish) and `do_color = false` (extra channels of
+    /// VarDCT frames), one-shot and streaming (`groupwise`).
+    ///
+    /// # Safety
+    /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for
+    /// the duration of this call.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserve the source's ComputeEncodingData parameters"
     )]
-    pub fn compute_encoding_data_lossless(
+    pub unsafe fn compute_encoding_data(
         &mut self,
         frame_header: &FrameHeader<'_>,
         metadata: &super::image_metadata::ImageMetadata,
-        color: &Image3<f32>,
+        color: &mut Image3<f32>,
         extra_channels: &[Plane<f32>],
         group_rect: Rect,
         patch_dim: &FrameDimensions,
         frame_area_rect: Rect,
-        num_passes: usize,
-        groupwise: bool,
+        enc_state: &mut PassesEncoderState<'_>,
+        cms: &JxlCmsInterface,
         pool: Option<&ThreadPool>,
-    ) -> Status {
-        let do_color = true;
+        aux_out: Option<&mut AuxOut>,
+        do_color: bool,
+    ) -> FrameResult {
+        let groupwise = enc_state.streaming_mode;
+
         if do_color && frame_header.loop_filter.gab && !groupwise {
-            // GaborishInverse: VarDCT-only by default, outside the profile.
-            return Err(StatusCode::Unsupported);
+            // C++ literal `0.9908511000000001f` rounds to `0.9908511_f32`.
+            let w = 0.9908511_f32;
+            let weights = [w, w, w];
+            gaborish_inverse(
+                color,
+                Rect::new(0, 0, color.xsize(), color.ysize()),
+                &weights,
+                pool,
+            )?;
         }
+
         if do_color
             && metadata.bit_depth.bits_per_sample <= 16
             && self.cparams.speed_tier < SpeedTier::Cheetah
             && self.cparams.decoding_speed_tier < 2
             && !groupwise
         {
-            // FindBestPatchDictionary and SubtractFrom (encoder step 5).
-            return Err(StatusCode::Unsupported);
+            let is_xyb = self.cparams.color_transform == ColorTransform::XYB;
+            // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+            unsafe { find_best_patch_dictionary(color, enc_state, cms, None, aux_out, is_xyb) }?;
+            let patches = enc_state.shared.image_features.patches.borrow();
+            let references = enc_state.shared.reference_frames.borrow();
+            PatchDictionaryEncoder::subtract_from(&patches, &references, color)?;
         }
+
         if self.cparams.custom_splines.has_any() {
-            return Err(StatusCode::Unsupported);
+            return Err(EncodeFrameError::Admission(FrameAdmission::FrameProfile));
         }
 
         // Convert ImageBundle to modular Image object
@@ -2254,32 +2290,31 @@ impl ModularFrameEncoder<'_> {
 
         let gray_none = metadata.color_encoding.is_gray()
             && self.cparams.color_transform == ColorTransform::NONE;
-        let mut nb_chans = 3usize;
-        if gray_none {
-            nb_chans = 1;
-        }
+        let mut nb_chans = if !do_color {
+            0usize
+        } else if gray_none {
+            1usize
+        } else {
+            3usize
+        };
         nb_chans += extra_channels.len();
 
         let fp = metadata.bit_depth.floating_point_sample
             && self.cparams.color_transform != ColorTransform::XYB;
-        if fp {
-            // Float samples (encoder step 5).
-            return Err(StatusCode::Unsupported);
-        }
 
         // bits_per_sample is just metadata for XYB images.
         if metadata.bit_depth.bits_per_sample >= 32
             && do_color
             && self.cparams.color_transform != ColorTransform::XYB
-            && (metadata.bit_depth.bits_per_sample == 32 && !fp
+            && ((metadata.bit_depth.bits_per_sample == 32 && !fp)
                 || metadata.bit_depth.bits_per_sample > 32)
         {
-            return Err(StatusCode::GenericError);
+            return Err(StatusCode::GenericError.into());
         }
 
         // in the non-float case, there is an implicit 0 sign bit
         let mut max_bitdepth = if do_color {
-            metadata.bit_depth.bits_per_sample as i32 + if fp { 0 } else { 1 }
+            metadata.bit_depth.bits_per_sample as i32 + i32::from(!fp)
         } else {
             0
         };
@@ -2290,8 +2325,28 @@ impl ModularFrameEncoder<'_> {
             nb_chans as i32,
         )?;
         if self.cparams.color_transform == ColorTransform::XYB && self.cparams.modular_mode {
-            // The XYB DC factors of modular XYB (encoder step 5).
-            return Err(StatusCode::Unsupported);
+            let mut enc_factors = [65536.0f32, 4096.0f32, 4096.0f32];
+            if self.cparams.butteraugli_distance > 0.0 && self.cparams.responsive == 0 {
+                // quantize XYB here and then treat it as a lossless image
+                enc_factors[0] *=
+                    1.0f32 / mul_add_f32(23.0, self.cparams.butteraugli_distance, 1.0);
+                enc_factors[1] *=
+                    1.0f32 / mul_add_f32(14.0, self.cparams.butteraugli_distance, 1.0);
+                enc_factors[2] *=
+                    1.0f32 / mul_add_f32(14.0, self.cparams.butteraugli_distance, 1.0);
+                self.cparams.butteraugli_distance = 0.0;
+            }
+            if self.cparams.manual_xyb_factors.len() == 3 {
+                let manual = [
+                    self.cparams.manual_xyb_factors[0],
+                    self.cparams.manual_xyb_factors[1],
+                    self.cparams.manual_xyb_factors[2],
+                ];
+                dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &manual)?;
+            } else {
+                dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &enc_factors)?;
+                max_bitdepth = 12;
+            }
         }
         let bitdepth = self.stream_images[0].bitdepth;
         let mut maxval: i32 = if bitdepth < 32 {
@@ -2306,35 +2361,66 @@ impl ModularFrameEncoder<'_> {
                     c += 1;
                     continue;
                 }
-                let c_out = c;
-                let factor = f64::from(maxval);
-                let bits = metadata.bit_depth.bits_per_sample;
-                let exp_bits = metadata.bit_depth.exponent_bits_per_sample;
-                let ch = &mut self.stream_images[0].channel[c_out];
-                ch.hshift = frame_header.chroma_subsampling.h_shift(c) as i32;
-                ch.vshift = frame_header.chroma_subsampling.v_shift(c) as i32;
-                let xsize_shifted = xsize.div_ceil(1 << ch.hshift);
-                let ysize_shifted = ysize.div_ceil(1 << ch.vshift);
-                ch.shrink_to(xsize_shifted as i32, ysize_shifted as i32)?;
-                let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
-                    let y = task as usize;
-                    let row_in = &color.plane_row(c, y + group_rect.y0())[group_rect.x0()..];
-                    float_to_int(
-                        row_in,
-                        ch.row_mut(y),
-                        xsize_shifted,
-                        bits,
-                        exp_bits,
-                        fp,
-                        factor,
-                    )
+                let mut c_out = c;
+                // XYB is encoded as YX(B-Y)
+                if self.cparams.color_transform == ColorTransform::XYB && c < 2 {
+                    c_out = 1 - c_out;
+                }
+                let factor = if self.cparams.color_transform == ColorTransform::XYB {
+                    f64::from(enc_state.shared.matrices.inv_dc_quant(c))
+                } else {
+                    f64::from(maxval)
                 };
-                // SAFETY: As for the extra-channel rows below: the rows write
-                // only the exclusively borrowed channel and read the color
-                // image through a shared borrow.
-                unsafe {
-                    run_on_pool_exclusive_no_init(pool, 0, ysize_shifted as u32, ch, process_row)
-                }?;
+                if c == 2 && self.cparams.color_transform == ColorTransform::XYB {
+                    if fp {
+                        return Err(StatusCode::GenericError.into());
+                    }
+                    let (before, after) = self.stream_images[0].channel.split_at_mut(c_out);
+                    let ch_y = &before[0];
+                    let ch_out = &mut after[0];
+                    for y in 0..ysize {
+                        let row_in = color.plane_row(c, y);
+                        let row_y = ch_y.row(y);
+                        let row_out = ch_out.row_mut(y);
+                        for x in 0..xsize {
+                            let val = mul_add_f64(f64::from(row_in[x]), factor, 0.5) as i32;
+                            row_out[x] = val.wrapping_sub(row_y[x]);
+                        }
+                    }
+                } else {
+                    let bits = metadata.bit_depth.bits_per_sample;
+                    let exp_bits = metadata.bit_depth.exponent_bits_per_sample;
+                    let ch = &mut self.stream_images[0].channel[c_out];
+                    ch.hshift = frame_header.chroma_subsampling.h_shift(c) as i32;
+                    ch.vshift = frame_header.chroma_subsampling.v_shift(c) as i32;
+                    let xsize_shifted = xsize.div_ceil(1 << ch.hshift);
+                    let ysize_shifted = ysize.div_ceil(1 << ch.vshift);
+                    ch.shrink_to(xsize_shifted as i32, ysize_shifted as i32)?;
+                    let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+                        let y = task as usize;
+                        let row_in = &color.plane_row(c, y + group_rect.y0())[group_rect.x0()..];
+                        float_to_int(
+                            row_in,
+                            ch.row_mut(y),
+                            xsize_shifted,
+                            bits,
+                            exp_bits,
+                            fp,
+                            factor,
+                        )
+                    };
+                    // SAFETY: The rows write only the exclusively borrowed channel
+                    // and read the color image through a shared borrow.
+                    unsafe {
+                        run_on_pool_exclusive_no_init(
+                            pool,
+                            0,
+                            ysize_shifted as u32,
+                            ch,
+                            process_row,
+                        )
+                    }?;
+                }
                 c += 1;
             }
             if gray_none {
@@ -2358,8 +2444,10 @@ impl ModularFrameEncoder<'_> {
             let ec_fp = eci.bit_depth.floating_point_sample;
             let factor = if ec_fp {
                 1.0
-            } else {
+            } else if bits < 32 {
                 f64::from((1u32 << bits) - 1)
+            } else {
+                0.0
             };
             if bits as i32 + i32::from(!ec_fp) > max_bitdepth {
                 max_bitdepth = bits as i32 + i32::from(!ec_fp);
@@ -2379,18 +2467,22 @@ impl ModularFrameEncoder<'_> {
             c += 1;
         }
         if c != nb_chans {
-            return Err(StatusCode::GenericError);
+            return Err(StatusCode::GenericError.into());
         }
 
         let level_max_bitdepth = if self.cparams.level == 5 { 16 } else { 32 };
         if max_bitdepth > level_max_bitdepth {
-            return Err(StatusCode::GenericError);
+            return Err(StatusCode::GenericError.into());
         }
 
         // Set options and apply transformations
         if !self.cparams.modular_part_is_lossless() {
-            // Lossy Modular (encoder step 5).
-            return Err(StatusCode::Unsupported);
+            if self.cparams.color_transform == ColorTransform::XYB {
+                self.cparams.channel_colors_pre_transform_percent = 0.0;
+            }
+            self.cparams.channel_colors_percent = 0.0;
+            self.cparams.palette_colors = 0;
+            self.cparams.lossy_palette = false;
         }
 
         // Global palette transforms
@@ -2471,8 +2563,33 @@ impl ModularFrameEncoder<'_> {
             && !self.stream_images[0].channel.is_empty()
             && max_bitdepth + 2 < level_max_bitdepth
         {
-            // Squeeze for progressive lossless (encoder step 5).
-            return Err(StatusCode::Unsupported);
+            let mut t = Transform::new(TransformId::SQUEEZE);
+            let mut params = Vec::new();
+            default_squeeze_parameters(&mut params, &self.stream_images[0]);
+            let shift_cap = 7 + frame_header.group_size_shift as usize;
+            let mut hshift = 0usize;
+            let mut vshift = 0usize;
+            for i in 0..params.len() {
+                if params[i].horizontal {
+                    hshift += 1;
+                } else {
+                    vshift += 1;
+                }
+                let dc_boost = if hshift.min(vshift) >= 3 { 3 } else { 0 };
+                // In case we squeeze too much, truncate squeeze script.
+                if hshift.max(vshift) > shift_cap + dc_boost {
+                    params.truncate(i - 1);
+                    t.squeezes = params;
+                    break;
+                }
+            }
+            do_transform(
+                &mut self.stream_images[0],
+                &t,
+                &weighted::Header::default(),
+                false,
+            );
+            max_bitdepth += 2;
         }
 
         if max_bitdepth + 1 > level_max_bitdepth {
@@ -2480,7 +2597,86 @@ impl ModularFrameEncoder<'_> {
             self.cparams.colorspace = 0;
         }
         if max_bitdepth > level_max_bitdepth {
-            return Err(StatusCode::GenericError);
+            return Err(StatusCode::GenericError.into());
+        }
+
+        if !self.cparams.modular_part_is_lossless() {
+            let gi = &mut self.stream_images[0];
+            self.quants.resize(gi.channel.len(), 1);
+            let mut quantizer = 0.25f32;
+            if self.cparams.responsive == 0 {
+                quantizer *= 0.1f32;
+            }
+            let mut bitdepth_correction = 1.0f32;
+            if self.cparams.color_transform != ColorTransform::XYB {
+                bitdepth_correction = maxval as f32 / 255.0;
+            }
+            let mut quantizers: Vec<f32> = Vec::new();
+            for _ in 0..3 {
+                let dist = self.cparams.butteraugli_distance;
+                quantizers.push(quantizer * dist.powf(1.2) * bitdepth_correction);
+            }
+            for i in 0..extra_channels.len() {
+                let ec_bitdepth = metadata.extra_channel_info[i].bit_depth.bits_per_sample;
+                let ec_maxval: i32 = if ec_bitdepth < 32 {
+                    ((1u32 << ec_bitdepth) - 1) as i32
+                } else {
+                    0
+                };
+                bitdepth_correction = ec_maxval as f32 / 255.0;
+                let mut dist = 0.0f32;
+                if i < self.cparams.ec_distance.len() {
+                    dist = self.cparams.ec_distance[i];
+                }
+                if dist < 0.0 {
+                    dist = self.cparams.butteraugli_distance;
+                }
+                quantizers.push(quantizer * dist * bitdepth_correction);
+            }
+            if self.cparams.options.nb_repeats == 0.0 {
+                return Err(StatusCode::GenericError.into());
+            }
+            for i in gi.nb_meta_channels..gi.channel.len() {
+                let ch = &mut gi.channel[i];
+                let mut shift = ch.hshift + ch.vshift; // number of pixel halvings
+                if shift > 16 {
+                    shift = 16;
+                }
+                if shift > 0 {
+                    shift -= 1;
+                }
+                let component = (if do_color { 0 } else { 3 } + ch.component) as usize;
+                let mut q: i32;
+                if self.cparams.color_transform == ColorTransform::XYB && component < 3 {
+                    q = source_i32(
+                        (quantizers[component]
+                            * SQUEEZE_QUALITY_FACTOR_XYB
+                            * SQUEEZE_XYB_QTABLE[component][shift as usize])
+                            as f64,
+                    );
+                    if component == 0 {
+                        q = source_i32((q as f32 * SQUEEZE_QUALITY_FACTOR_Y) as f64);
+                    }
+                } else if self.cparams.colorspace != 0 && component > 0 && component < 3 {
+                    q = source_i32(
+                        (quantizers[component]
+                            * SQUEEZE_QUALITY_FACTOR
+                            * SQUEEZE_CHROMA_QTABLE[shift as usize]) as f64,
+                    );
+                } else {
+                    q = source_i32(
+                        (quantizers[component]
+                            * SQUEEZE_QUALITY_FACTOR
+                            * SQUEEZE_LUMA_FACTOR
+                            * SQUEEZE_LUMA_QTABLE[shift as usize]) as f64,
+                    );
+                }
+                if q < 1 {
+                    q = 1;
+                }
+                quantize_channel(ch, q);
+                self.quants[i] = q as u32;
+            }
         }
 
         // Fill other groups.
@@ -2508,6 +2704,7 @@ impl ModularFrameEncoder<'_> {
         }
         // AC global -> nothing.
         // AC
+        let num_passes = enc_state.progressive_splitter.get_num_passes();
         for group_id in 0..patch_dim.num_groups {
             let rgx = group_id % patch_dim.xsize_groups;
             let rgy = group_id / patch_dim.xsize_groups;
@@ -2578,7 +2775,7 @@ impl ModularFrameEncoder<'_> {
                 channel.plane = Plane::default();
             }
         }
-        validate_channel_dimensions(&self.stream_images[0], &self.stream_options[0])
+        validate_channel_dimensions(&self.stream_images[0], &self.stream_options[0])?;
+        Ok(())
     }
 }
-// end encoder lossless streaming

@@ -207,31 +207,44 @@ fn distances_outside_the_profile_are_frame_profile_admissions() {
 #[test]
 fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
     // Repeated glyphs: with the patch search on (libjxl's default),
-    // FindTextLikePatches finds patches.
+    // FindTextLikePatches finds patches and encodes them via the Modular patch
+    // reference frame (issue #114), producing a distinct codestream from
+    // patches-off with no admission result.
     for (width, height, glyph, copies, seed) in [(64, 64, 5, 6, 1), (128, 128, 9, 2, 6)] {
         let pixels = glyphs(width, height, glyph, copies, seed);
         let image = ImageInfo::srgb8(width as u32, height as u32);
         let _ = take_admissions();
-        let mut out = Vec::new();
-        let error = encode(
+        let mut with_patches = Vec::new();
+        encode(
             image,
             FrameOptions::default().with_patches(true),
             &pixels,
-            &mut out,
+            &mut with_patches,
             LIMIT,
         )
-        .unwrap_err();
-        assert_eq!(error, Error::NotAdmitted(Admission::PatchDictionary));
-        assert_eq!(take_admissions(), [JxlEncoderAdmission::PatchDictionary]);
-        assert!(out.is_empty());
-        assert!(error.to_string().contains("patch"));
-        // The bridge's default is patches off: the port skips the search and
-        // the same content encodes, with no admission result.
-        assert!(!FrameOptions::default().patches);
-        let mut out = Vec::new();
-        encode(image, FrameOptions::default(), &pixels, &mut out, LIMIT).unwrap();
+        .unwrap();
         assert!(take_admissions().is_empty());
-        let decoded = decode(&out);
+        let decoded_patches = decode(&with_patches);
+        assert_eq!(
+            (decoded_patches.width(), decoded_patches.height()),
+            (width as u32, height as u32)
+        );
+        // The bridge's default is patches off: the port skips the search and
+        // the same content encodes, with no admission result, to a different
+        // codestream than patches-on.
+        assert!(!FrameOptions::default().patches);
+        let mut without_patches = Vec::new();
+        encode(
+            image,
+            FrameOptions::default(),
+            &pixels,
+            &mut without_patches,
+            LIMIT,
+        )
+        .unwrap();
+        assert!(take_admissions().is_empty());
+        assert_ne!(with_patches, without_patches);
+        let decoded = decode(&without_patches);
         assert_eq!(
             (decoded.width(), decoded.height()),
             (width as u32, height as u32)

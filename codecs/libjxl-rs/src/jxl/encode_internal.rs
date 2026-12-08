@@ -872,14 +872,10 @@ struct InternalBuffer {
     owned_data: PaddedBytes,
 }
 impl InternalBuffer {
-    fn new(memory_manager: *const JxlMemoryManager) -> Self {
-        debug_assert!(!memory_manager.is_null());
+    fn new(memory_manager: MemoryManagerPtr) -> Self {
         Self {
             written_bytes: 0,
-            // SAFETY: The wrapper's manager is the encoder's stable manager
-            // cell (or a caller manager under set_avail_out's contract), which
-            // outlives every buffer the wrapper owns.
-            owned_data: PaddedBytes::new(unsafe { MemoryManagerPtr::from_raw(memory_manager) }),
+            owned_data: PaddedBytes::new(memory_manager),
         }
     }
 }
@@ -900,7 +896,7 @@ pub struct JxlEncoderOutputProcessorWrapper {
     output_position: usize,
     stop_requested: bool,
     has_buffer: bool,
-    memory_manager: *const JxlMemoryManager,
+    memory_manager: MemoryManagerPtr,
     external_output_processor: Option<JxlEncoderOutputProcessor>,
 }
 
@@ -913,6 +909,21 @@ macro_rules! ensure {
 }
 
 impl JxlEncoderOutputProcessorWrapper {
+    /// Buffer-mode constructor backed by the crate's native Rust allocator.
+    pub fn new_native() -> Self {
+        Self {
+            internal_buffers: BTreeMap::new(),
+            next_out: std::ptr::null_mut(),
+            avail_out: std::ptr::null_mut(),
+            position: 0,
+            finalized_position: 0,
+            output_position: 0,
+            stop_requested: false,
+            has_buffer: false,
+            memory_manager: MemoryManagerPtr::NATIVE,
+            external_output_processor: None,
+        }
+    }
     /// The buffer-mode constructor.
     ///
     /// # Safety
@@ -929,7 +940,8 @@ impl JxlEncoderOutputProcessorWrapper {
             output_position: 0,
             stop_requested: false,
             has_buffer: false,
-            memory_manager,
+            // SAFETY: Caller guarantees `memory_manager` outlives this wrapper.
+            memory_manager: unsafe { MemoryManagerPtr::from_raw(memory_manager) },
             external_output_processor: None,
         }
     }
@@ -991,7 +1003,7 @@ impl JxlEncoderOutputProcessorWrapper {
         // Otherwise, output_position <= position.
         ensure!(self.output_position <= self.position);
         let additional_size = self.position - self.output_position;
-        ensure!(!self.memory_manager.is_null());
+        ensure!(self.memory_manager.is_some());
 
         if let Some(processor) = self.external_output_processor {
             // TODO(veluca): here, we cannot just ask for a larger buffer, as it
@@ -1126,6 +1138,27 @@ impl JxlEncoderOutputProcessorWrapper {
         self.next_out = next_out;
         // SAFETY: The caller supplies the pointer contract.
         unsafe { self.flush_output(self.next_out, self.avail_out) }
+    }
+
+    /// JxlEncoderOutputProcessorWrapper::CopyOutput.
+    pub fn copy_output(&mut self, output: &mut Vec<u8>) -> Status {
+        output.resize(64, 0);
+        let mut avail_out = output.len();
+        let mut offset = 0usize;
+        while self.has_output_to_write() {
+            let mut next_out = output[offset..].as_mut_ptr();
+            // SAFETY: `next_out` points to `avail_out` writable bytes within `output`.
+            unsafe { self.flush_output(&mut next_out, &mut avail_out) }?;
+            offset = next_out as usize - output.as_ptr() as usize;
+            if avail_out == 0 {
+                let new_len = output.len() * 2;
+                output.resize(new_len, 0);
+                avail_out = output.len() - offset;
+            }
+        }
+        let final_len = output.len() - avail_out;
+        output.resize(final_len, 0);
+        Ok(())
     }
 
     fn release_buffer(&mut self, bytes_used: usize) -> Status {
