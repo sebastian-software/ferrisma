@@ -80,7 +80,7 @@ use crate::jdct::FLOAT_MULT_TYPE;
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, FAST_FLOAT, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, DCTSIZE2, JBLOCK, JSAMPROWS_MUT};
-use crate::x86::{_mm_loadl_epi64, _mm_loadu_ps, _mm_loadu_si128, _mm_storel_epi64, _mm_storeu_ps};
+use crate::x86::{_mm_loadl_epi64, _mm_loadu_ps, _mm_loadu_si128, _mm_storeu_ps};
 
 // upstream: simd/nasm/jsimdext.inc WORD_BIT
 const WORD_BIT: i32 = 16; /* sizeof(word) * BYTE_BIT */
@@ -144,8 +144,6 @@ const WK_NUM: usize = 2;
 const COEFS: &str = "a block row holds 4 coefficients from rsi on";
 /// The message of a workspace access that cannot fail. Not an upstream item.
 const WORKSPACE: &str = "a workspace row holds 4 floats from rdi on";
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds 8 samples from output_col on";
 
 // upstream: simd/x86_64/jidctflt-sse2.asm jsimd_idct_float_sse2
 /// Perform dequantization and inverse DCT on one block of coefficients.
@@ -660,14 +658,16 @@ pub fn jsimd_idct_float_sse2(
         let xmm3 = _mm_shuffle_epi32::<0x4E>(xmm7);
         // xmm3 = (30 31 32 33 34 35 36 37 20 21 22 23 24 25 26 27)
 
-        let rdx = output_buf.row_mut(rdi + 0);
-        _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm6);
-        let rbx = output_buf.row_mut(rdi + 2);
-        _mm_storel_epi64(rbx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm7);
-        let rdx = output_buf.row_mut(rdi + 1);
-        _mm_storel_epi64(rdx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm5);
-        let rbx = output_buf.row_mut(rdi + 3);
-        _mm_storel_epi64(rbx[eax..].first_chunk_mut::<8>().expect(OUTPUT), xmm3);
+        output_buf.write_rows(
+            rdi,
+            eax,
+            [
+                _mm_cvtsi128_si64(xmm6).to_le_bytes(),
+                _mm_cvtsi128_si64(xmm5).to_le_bytes(),
+                _mm_cvtsi128_si64(xmm7).to_le_bytes(),
+                _mm_cvtsi128_si64(xmm3).to_le_bytes(),
+            ],
+        );
 
         rsi += 4; // wsptr
         rdi += 4;

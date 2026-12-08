@@ -363,6 +363,45 @@ impl<'r, T: Copy> RowListMut<'_, 'r, T> {
         }
     }
 
+    /// Writes `N` fixed-width row segments starting at `(start_row, col)`,
+    /// matching `Shared`/`Separate` and checking the row list length once.
+    ///
+    /// # Panics
+    ///
+    /// When any of the `N` rows lies outside the list or has fewer than
+    /// `col + W` elements.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: IDCT kernels write 4 or 8 rows and must not spill SIMD registers across a call"
+    )]
+    pub fn write_rows<const N: usize, const W: usize>(
+        &mut self,
+        start_row: usize,
+        col: usize,
+        data: [[T; W]; N],
+    ) {
+        match self {
+            RowListMut::Shared { storage, rows } => {
+                let row_offs = rows[start_row..]
+                    .first_chunk::<N>()
+                    .expect("row list too short");
+                for i in 0..N {
+                    let start = row_offs[i] + col;
+                    storage[start..start + W].copy_from_slice(&data[i]);
+                }
+            }
+            RowListMut::Separate(rows) => {
+                let row_slices = rows[start_row..]
+                    .first_chunk_mut::<N>()
+                    .expect("row list too short");
+                for i in 0..N {
+                    row_slices[i][col..col + W].copy_from_slice(&data[i]);
+                }
+            }
+        }
+    }
+
     /// Rows `first` and `first + 1` at once, for a routine that writes two
     /// rows of one output array, as `jdmerge.c`'s `merged_2v_upsample` does.
     ///

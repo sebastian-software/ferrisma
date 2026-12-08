@@ -122,7 +122,7 @@ fn DEQUANTIZE(coef: JCOEF, quantval: ISLOW_MULT_TYPE) -> JLONG {
     reason = "C's conversion to int, then a nonnegative masked index"
 )]
 #[inline]
-fn range_limit_sample(range_limit: &[JSAMPLE], x: JLONG) -> JSAMPLE {
+fn range_limit_sample(range_limit: &[JSAMPLE; 1024], x: JLONG) -> JSAMPLE {
     range_limit[((x as i32) & RANGE_MASK) as usize]
 }
 
@@ -229,9 +229,10 @@ pub fn jpeg_idct_4x4(
 
     /* Pass 2: process 4 rows from work array, store into output array. */
 
+    let mut out_rows = [[0 as JSAMPLE; 4]; 4];
     for ctr in 0..4 {
         let wsptr = &workspace[ctr * DCTSIZE..(ctr + 1) * DCTSIZE];
-        let outptr = &mut output_buf.row_mut(ctr)[output_col as usize..];
+        let outptr = &mut out_rows[ctr];
         /* It's not clear whether a zero row test is worthwhile here ... */
 
         /* NO_ZERO_ROW_TEST is undefined, so the test is compiled in. */
@@ -246,10 +247,7 @@ pub fn jpeg_idct_4x4(
             let dcval =
                 range_limit_sample(range_limit, DESCALE(JLONG::from(wsptr[0]), PASS1_BITS + 3));
 
-            outptr[0] = dcval;
-            outptr[1] = dcval;
-            outptr[2] = dcval;
-            outptr[3] = dcval;
+            *outptr = [dcval; 4];
 
             continue; /* advance pointer to next row */
         }
@@ -302,6 +300,7 @@ pub fn jpeg_idct_4x4(
 
         /* advance pointer to next row */
     }
+    output_buf.write_rows(0, output_col as usize, out_rows);
 }
 
 // upstream: src/jidctred.c _jpeg_idct_2x2
@@ -381,9 +380,10 @@ pub fn jpeg_idct_2x2(
 
     /* Pass 2: process 2 rows from work array, store into output array. */
 
+    let mut out_rows = [[0 as JSAMPLE; 2]; 2];
     for ctr in 0..2 {
         let wsptr = &workspace[ctr * DCTSIZE..(ctr + 1) * DCTSIZE];
-        let outptr = &mut output_buf.row_mut(ctr)[output_col as usize..];
+        let outptr = &mut out_rows[ctr];
         /* It's not clear whether a zero row test is worthwhile here ... */
 
         /* NO_ZERO_ROW_TEST is undefined, so the test is compiled in. */
@@ -392,8 +392,7 @@ pub fn jpeg_idct_2x2(
             let dcval =
                 range_limit_sample(range_limit, DESCALE(JLONG::from(wsptr[0]), PASS1_BITS + 3));
 
-            outptr[0] = dcval;
-            outptr[1] = dcval;
+            *outptr = [dcval; 2];
 
             continue; /* advance pointer to next row */
         }
@@ -422,6 +421,7 @@ pub fn jpeg_idct_2x2(
 
         /* advance pointer to next row */
     }
+    output_buf.write_rows(0, output_col as usize, out_rows);
 }
 
 // upstream: src/jidctred.c _jpeg_idct_1x1

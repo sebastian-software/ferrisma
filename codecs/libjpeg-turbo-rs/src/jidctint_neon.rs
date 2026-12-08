@@ -43,17 +43,17 @@
 #![forbid(unsafe_code)]
 
 use core::arch::aarch64::{
-    int16x4_t, int16x4x3_t, int16x4x4_t, uint16x4x4_t, vadd_s16, vadd_u8, vaddhn_s32, vaddq_s32,
-    vcombine_s16, vdup_n_u8, vget_lane_s64, vmlal_lane_s16, vmlsl_lane_s16, vmul_s16,
+    int16x4_t, int16x4x3_t, int16x4x4_t, vadd_s16, vadd_u8, vaddhn_s32, vaddq_s32, vcombine_s16,
+    vdup_n_u8, vget_lane_s64, vget_lane_u64, vmlal_lane_s16, vmlsl_lane_s16, vmul_s16,
     vmull_lane_s16, vorr_s16, vqrshrn_n_s16, vreinterpret_s64_s16, vreinterpret_u8_s8,
-    vreinterpret_u16_u8, vrshrn_n_s32, vshl_n_s16, vshll_n_s16, vsub_s16, vsubhn_s32, vsubq_s32,
-    vzip_u8,
+    vreinterpret_u16_u8, vreinterpret_u32_u16, vreinterpret_u64_u32, vrshrn_n_s32, vshl_n_s16,
+    vshll_n_s16, vsub_s16, vsubhn_s32, vsubq_s32, vtrn_u16, vtrn_u32, vzip_u8,
 };
 
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::neon::{vld1_s16, vld1_s16_x3, vst4_lane_u16, vst4_s16};
+use crate::neon::{vld1_s16, vld1_s16_x3, vst4_s16};
 
 // upstream: simd/arm/jidctint-neon.c CONST_BITS
 const CONST_BITS: i32 = 13;
@@ -145,15 +145,17 @@ const COEFS: &str = "a block row holds 8 coefficients";
 const QUANTS: &str = "a table row holds 8 multipliers";
 /// The message of a workspace access that cannot fail. Not an upstream item.
 const WORKSPACE: &str = "a workspace holds 8 rows of 4 elements";
-/// The message of an output row that is too short. Not an upstream item.
-const OUTPUT: &str = "an output row holds 8 samples from output_col on";
 
 /// The first 12 constants of `jsimd_idct_islow_neon_consts`, which
-/// `vld1_s16_x3` reads from its start. Not an upstream item.
+/// `vld1_s16_x3` reads from its start. `black_box` keeps the table address
+/// opaque so LLVM emits one `ld1` + indexed lane multiplies instead of
+/// materializing scalar `mov` + `dup` per constant. Not an upstream item.
 fn islow_consts_x3() -> &'static [i16; 12] {
-    jsimd_idct_islow_neon_consts
-        .first_chunk()
-        .expect("the table has 16 constants")
+    core::hint::black_box(
+        jsimd_idct_islow_neon_consts
+            .first_chunk()
+            .expect("the table has 16 constants"),
+    )
 }
 
 /* Perform dequantization and inverse DCT on one block of coefficients.  For
@@ -777,27 +779,29 @@ macro_rules! jsimd_idct_islow_pass2_regular {
             vdup_n_u8(CENTERJSAMPLE as u8),
         );
 
-        /* Transpose 4x8 block and store to memory.  (Zipping adjacent columns
-         * together allows us to store 16-bit elements.)
-         */
+        /* Transpose 4x8 block in registers and write the 4 8-byte rows. */
         let cols_01_23 = vzip_u8(cols_02_u8, cols_13_u8);
         let cols_45_67 = vzip_u8(cols_46_u8, cols_57_u8);
-        let cols_01_23_45_67 = uint16x4x4_t(
+        let ab = vtrn_u16(
             vreinterpret_u16_u8(cols_01_23.0),
             vreinterpret_u16_u8(cols_01_23.1),
+        );
+        let cd = vtrn_u16(
             vreinterpret_u16_u8(cols_45_67.0),
             vreinterpret_u16_u8(cols_45_67.1),
         );
-
-        /* VST4 of 16-bit elements completes the transpose. */
-        let outptr0 = &mut output_buf.row_mut((buf_offset + 0) as usize)[output_col as usize..];
-        vst4_lane_u16::<0>(outptr0.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr1 = &mut output_buf.row_mut((buf_offset + 1) as usize)[output_col as usize..];
-        vst4_lane_u16::<1>(outptr1.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr2 = &mut output_buf.row_mut((buf_offset + 2) as usize)[output_col as usize..];
-        vst4_lane_u16::<2>(outptr2.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr3 = &mut output_buf.row_mut((buf_offset + 3) as usize)[output_col as usize..];
-        vst4_lane_u16::<3>(outptr3.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
+        let r02 = vtrn_u32(vreinterpret_u32_u16(ab.0), vreinterpret_u32_u16(cd.0));
+        let r13 = vtrn_u32(vreinterpret_u32_u16(ab.1), vreinterpret_u32_u16(cd.1));
+        output_buf.write_rows(
+            buf_offset as usize,
+            output_col as usize,
+            [
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r02.0)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r13.0)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r02.1)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r13.1)).to_ne_bytes(),
+            ],
+        );
     }};
 }
 use jsimd_idct_islow_pass2_regular;
@@ -887,27 +891,29 @@ macro_rules! jsimd_idct_islow_pass2_sparse {
             vdup_n_u8(CENTERJSAMPLE as u8),
         );
 
-        /* Transpose 4x8 block and store to memory.  (Zipping adjacent columns
-         * together allows us to store 16-bit elements.)
-         */
+        /* Transpose 4x8 block in registers and write the 4 8-byte rows. */
         let cols_01_23 = vzip_u8(cols_02_u8, cols_13_u8);
         let cols_45_67 = vzip_u8(cols_46_u8, cols_57_u8);
-        let cols_01_23_45_67 = uint16x4x4_t(
+        let ab = vtrn_u16(
             vreinterpret_u16_u8(cols_01_23.0),
             vreinterpret_u16_u8(cols_01_23.1),
+        );
+        let cd = vtrn_u16(
             vreinterpret_u16_u8(cols_45_67.0),
             vreinterpret_u16_u8(cols_45_67.1),
         );
-
-        /* VST4 of 16-bit elements completes the transpose. */
-        let outptr0 = &mut output_buf.row_mut((buf_offset + 0) as usize)[output_col as usize..];
-        vst4_lane_u16::<0>(outptr0.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr1 = &mut output_buf.row_mut((buf_offset + 1) as usize)[output_col as usize..];
-        vst4_lane_u16::<1>(outptr1.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr2 = &mut output_buf.row_mut((buf_offset + 2) as usize)[output_col as usize..];
-        vst4_lane_u16::<2>(outptr2.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
-        let outptr3 = &mut output_buf.row_mut((buf_offset + 3) as usize)[output_col as usize..];
-        vst4_lane_u16::<3>(outptr3.first_chunk_mut().expect(OUTPUT), cols_01_23_45_67);
+        let r02 = vtrn_u32(vreinterpret_u32_u16(ab.0), vreinterpret_u32_u16(cd.0));
+        let r13 = vtrn_u32(vreinterpret_u32_u16(ab.1), vreinterpret_u32_u16(cd.1));
+        output_buf.write_rows(
+            buf_offset as usize,
+            output_col as usize,
+            [
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r02.0)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r13.0)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r02.1)).to_ne_bytes(),
+                vget_lane_u64::<0>(vreinterpret_u64_u32(r13.1)).to_ne_bytes(),
+            ],
+        );
     }};
 }
 use jsimd_idct_islow_pass2_sparse;

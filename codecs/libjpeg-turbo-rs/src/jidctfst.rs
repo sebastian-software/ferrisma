@@ -150,7 +150,7 @@ fn IDESCALE(x: i32, n: u32) -> i32 {
 /// output. Not an upstream item.
 #[expect(clippy::cast_sign_loss, reason = "the masked index is nonnegative")]
 #[inline]
-fn range_limit_sample(range_limit: &[JSAMPLE], x: i32) -> JSAMPLE {
+fn range_limit_sample(range_limit: &[JSAMPLE; 1024], x: i32) -> JSAMPLE {
     range_limit[(x & RANGE_MASK) as usize]
 }
 
@@ -313,9 +313,10 @@ pub fn jpeg_idct_ifast(
     /* Note that we must descale the results by a factor of 8 == 2**3, */
     /* and also undo the PASS1_BITS scaling. */
 
+    let mut out_rows = [[0 as JSAMPLE; DCTSIZE]; DCTSIZE];
     for ctr in 0..DCTSIZE {
         let wsptr = &workspace[ctr * DCTSIZE..(ctr + 1) * DCTSIZE];
-        let outptr = &mut output_buf.row_mut(ctr)[output_col as usize..];
+        let outptr = &mut out_rows[ctr];
         /* Rows of zeroes can be exploited in the same way as we did with columns.
          * However, the column calculation has created many nonzero AC terms, so
          * the simplification applies less often (typically 5% to 10% of the time).
@@ -336,14 +337,7 @@ pub fn jpeg_idct_ifast(
             /* AC terms all zero */
             let dcval = range_limit_sample(range_limit, IDESCALE(wsptr[0], PASS1_BITS + 3));
 
-            outptr[0] = dcval;
-            outptr[1] = dcval;
-            outptr[2] = dcval;
-            outptr[3] = dcval;
-            outptr[4] = dcval;
-            outptr[5] = dcval;
-            outptr[6] = dcval;
-            outptr[7] = dcval;
+            *outptr = [dcval; DCTSIZE];
 
             continue; /* advance pointer to next row */
         }
@@ -405,4 +399,5 @@ pub fn jpeg_idct_ifast(
 
         /* advance pointer to next row */
     }
+    output_buf.write_rows(0, output_col as usize, out_rows);
 }

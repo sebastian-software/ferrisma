@@ -800,6 +800,11 @@ impl Scanlines<'_> {
     /// multiple of the row length, and the libjpeg errors and, with
     /// [`DecoderOptions::fail_on_warning`], warnings of decoding the rows.
     pub fn read_rows(&mut self, buffer: &mut [u8]) -> Result<u32, Error> {
+        // One `jpeg_read_scanlines` call processes at most one iMCU row
+        // (max_v_samp_factor * DCT_v_scaled_size <= 4 * 16 = 64 rows), so a
+        // fixed stack offset table avoids a heap allocation on every call.
+        const BATCH: u32 = 64;
+
         let row_bytes = self.info.row_bytes();
         if buffer.is_empty() || row_bytes == 0 || !buffer.len().is_multiple_of(row_bytes) {
             return Err(Error::InvalidArgument(
@@ -810,17 +815,22 @@ impl Scanlines<'_> {
         let wanted = u32::try_from(buffer.len() / row_bytes)
             .unwrap_or(u32::MAX)
             .min(remaining);
-        let offsets: Vec<usize> = (0..wanted as usize).map(|row| row * row_bytes).collect();
+        let max_batch = wanted.min(BATCH);
+        let mut offsets = [0usize; BATCH as usize];
+        for (row, slot) in offsets[..max_batch as usize].iter_mut().enumerate() {
+            *slot = row * row_bytes;
+        }
         let mut read = 0;
         while read < wanted {
+            let chunk = (wanted - read).min(max_batch);
             let start = read as usize;
             let result = jpeg_read_scanlines(
                 &mut self.object.cinfo,
                 RowListMut::Shared {
                     storage: &mut buffer[start * row_bytes..],
-                    rows: &offsets[..(wanted - read) as usize],
+                    rows: &offsets[..chunk as usize],
                 },
-                wanted - read,
+                chunk,
             );
             let lines = self.object.check(result)?;
             if lines == 0 {

@@ -115,15 +115,14 @@ pub fn jsimd_h2v1_fancy_upsample_neon(
          * For c1: containing sample = s0, nearest neighboring sample = s1
          * For c2: containing sample = s1, nearest neighboring sample = s0
          */
-        let mut s0: uint8x16_t = vld1q_u8(inptr.first_chunk::<16>().expect("input row too short"));
-        let mut s1: uint8x16_t =
-            vld1q_u8(inptr[1..].first_chunk::<16>().expect("input row too short"));
+        let s0: uint8x16_t = vld1q_u8(inptr.first_chunk::<16>().expect("input row too short"));
+        let s1: uint8x16_t = vld1q_u8(inptr[1..].first_chunk::<16>().expect("input row too short"));
         /* Multiplication makes vectors twice as wide.  '_l' and '_h' suffixes
          * denote low half and high half respectively.
          */
-        let mut s1_add_3s0_l: uint16x8_t =
+        let s1_add_3s0_l: uint16x8_t =
             vmlal_u8(vmovl_u8(vget_low_u8(s1)), vget_low_u8(s0), three_u8);
-        let mut s1_add_3s0_h: uint16x8_t =
+        let s1_add_3s0_h: uint16x8_t =
             vmlal_u8(vmovl_u8(vget_high_u8(s1)), vget_high_u8(s0), three_u8);
         let mut s0_add_3s1_l: uint16x8_t =
             vmlal_u8(vmovl_u8(vget_low_u8(s0)), vget_low_u8(s1), three_u8);
@@ -133,70 +132,8 @@ pub fn jsimd_h2v1_fancy_upsample_neon(
         s0_add_3s1_l = vaddq_u16(s0_add_3s1_l, one_u16);
         s0_add_3s1_h = vaddq_u16(s0_add_3s1_h, one_u16);
 
-        /* The offset is initially 1, because the first component has already been
-         * stored.  However, in subsequent iterations of the SIMD loop, this offset
-         * is (2 * colctr - 1) to stay within the bounds of the sample buffers
-         * without having to resort to a slow scalar tail case for the last
-         * (downsampled_width % 16) samples.  See "Creation of 2-D sample arrays"
-         * in jmemmgr.c for more details.
-         */
-        let mut outptr_offset: u32 = 1;
-        let mut output_components: uint8x16x2_t;
-
-        /* We use software pipelining to maximise performance.  The code indented
-         * an extra two spaces begins the next iteration of the loop.
-         */
-        let mut colctr: u32 = 16;
-        while colctr < downsampled_width {
-            s0 = vld1q_u8(
-                inptr[(colctr - 1) as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s1 = vld1q_u8(
-                inptr[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-
-            /* Right-shift by 2 (divide by 4), narrow to 8-bit, and combine. */
-            output_components = uint8x16x2_t(
-                vcombine_u8(
-                    vrshrn_n_u16::<2>(s1_add_3s0_l),
-                    vrshrn_n_u16::<2>(s1_add_3s0_h),
-                ),
-                vcombine_u8(
-                    vshrn_n_u16::<2>(s0_add_3s1_l),
-                    vshrn_n_u16::<2>(s0_add_3s1_h),
-                ),
-            );
-
-            /* Multiplication makes vectors twice as wide.  '_l' and '_h' suffixes
-             * denote low half and high half respectively.
-             */
-            s1_add_3s0_l = vmlal_u8(vmovl_u8(vget_low_u8(s1)), vget_low_u8(s0), three_u8);
-            s1_add_3s0_h = vmlal_u8(vmovl_u8(vget_high_u8(s1)), vget_high_u8(s0), three_u8);
-            s0_add_3s1_l = vmlal_u8(vmovl_u8(vget_low_u8(s0)), vget_low_u8(s1), three_u8);
-            s0_add_3s1_h = vmlal_u8(vmovl_u8(vget_high_u8(s0)), vget_high_u8(s1), three_u8);
-            /* Add ordered dithering bias to odd component values. */
-            s0_add_3s1_l = vaddq_u16(s0_add_3s1_l, one_u16);
-            s0_add_3s1_h = vaddq_u16(s0_add_3s1_h, one_u16);
-
-            /* Store component values to memory. */
-            vst2q_u8(
-                outptr[outptr_offset as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components,
-            );
-            outptr_offset = 2 * colctr - 1;
-            colctr += 16;
-        }
-
-        /* Complete the last iteration of the loop. */
-
         /* Right-shift by 2 (divide by 4), narrow to 8-bit, and combine. */
-        output_components = uint8x16x2_t(
+        let output_components = uint8x16x2_t(
             vcombine_u8(
                 vrshrn_n_u16::<2>(s1_add_3s0_l),
                 vrshrn_n_u16::<2>(s1_add_3s0_h),
@@ -206,13 +143,47 @@ pub fn jsimd_h2v1_fancy_upsample_neon(
                 vshrn_n_u16::<2>(s0_add_3s1_h),
             ),
         );
-        /* Store component values to memory. */
         vst2q_u8(
-            outptr[outptr_offset as usize..]
+            outptr[1..]
                 .first_chunk_mut::<32>()
                 .expect("output row too short"),
             output_components,
         );
+
+        /* Subsequent iterations start at 2 * colctr - 1 = 31, 63, ... so the
+         * loads and stores can iterate over exact fixed-size chunks with one
+         * bounds check per row. */
+        let iters = downsampled_width.saturating_sub(1) as usize / 16;
+        if iters > 0 {
+            let in0_chunks = inptr[15..15 + iters * 16].as_chunks::<16>().0;
+            let in1_chunks = inptr[16..16 + iters * 16].as_chunks::<16>().0;
+            let out_chunks = outptr[31..31 + iters * 32].as_chunks_mut::<32>().0;
+            for ((c0, c1), out_c) in in0_chunks.iter().zip(in1_chunks).zip(out_chunks) {
+                let s0 = vld1q_u8(c0);
+                let s1 = vld1q_u8(c1);
+
+                let s1_add_3s0_l = vmlal_u8(vmovl_u8(vget_low_u8(s1)), vget_low_u8(s0), three_u8);
+                let s1_add_3s0_h = vmlal_u8(vmovl_u8(vget_high_u8(s1)), vget_high_u8(s0), three_u8);
+                let mut s0_add_3s1_l =
+                    vmlal_u8(vmovl_u8(vget_low_u8(s0)), vget_low_u8(s1), three_u8);
+                let mut s0_add_3s1_h =
+                    vmlal_u8(vmovl_u8(vget_high_u8(s0)), vget_high_u8(s1), three_u8);
+                s0_add_3s1_l = vaddq_u16(s0_add_3s1_l, one_u16);
+                s0_add_3s1_h = vaddq_u16(s0_add_3s1_h, one_u16);
+
+                let output_components = uint8x16x2_t(
+                    vcombine_u8(
+                        vrshrn_n_u16::<2>(s1_add_3s0_l),
+                        vrshrn_n_u16::<2>(s1_add_3s0_h),
+                    ),
+                    vcombine_u8(
+                        vshrn_n_u16::<2>(s0_add_3s1_l),
+                        vshrn_n_u16::<2>(s0_add_3s1_h),
+                    ),
+                );
+                vst2q_u8(out_c, output_components);
+            }
+        }
 
         /* Last component value in this row of the original image */
         outptr[(2 * downsampled_width - 1) as usize] = inptr[(downsampled_width - 1) as usize];
@@ -423,97 +394,68 @@ pub fn jsimd_h2v2_fancy_upsample_neon(
          * a slow scalar tail case for the last (downsampled_width % 16) samples.
          * See "Creation of 2-D sample arrays" in jmemmgr.c for more details.
          */
-        let mut colctr: u32 = 16;
-        while colctr < downsampled_width {
-            /* Step 1: Blend samples vertically in columns s0 and s1. */
+        let iters = downsampled_width.saturating_sub(1) as usize / 16;
+        if iters > 0 {
+            let top_s0 = inptr0[15..15 + iters * 16].as_chunks::<16>().0;
+            let mid_s0 = inptr1[15..15 + iters * 16].as_chunks::<16>().0;
+            let bot_s0 = inptr2[15..15 + iters * 16].as_chunks::<16>().0;
+            let top_s1 = inptr0[16..16 + iters * 16].as_chunks::<16>().0;
+            let mid_s1 = inptr1[16..16 + iters * 16].as_chunks::<16>().0;
+            let bot_s1 = inptr2[16..16 + iters * 16].as_chunks::<16>().0;
+            let out0_chunks = outptr0[31..31 + iters * 32].as_chunks_mut::<32>().0;
+            let out1_chunks = outptr1[31..31 + iters * 32].as_chunks_mut::<32>().0;
+            for i in 0..iters {
+                /* Step 1: Blend samples vertically in columns s0 and s1. */
+                s0A = vld1q_u8(&top_s0[i]);
+                s0B = vld1q_u8(&mid_s0[i]);
+                s0C = vld1q_u8(&bot_s0[i]);
+                s0colsum0_l = vmlal_u8(vmovl_u8(vget_low_u8(s0A)), vget_low_u8(s0B), three_u8);
+                s0colsum0_h = vmlal_u8(vmovl_u8(vget_high_u8(s0A)), vget_high_u8(s0B), three_u8);
+                s0colsum1_l = vmlal_u8(vmovl_u8(vget_low_u8(s0C)), vget_low_u8(s0B), three_u8);
+                s0colsum1_h = vmlal_u8(vmovl_u8(vget_high_u8(s0C)), vget_high_u8(s0B), three_u8);
+                s1A = vld1q_u8(&top_s1[i]);
+                s1B = vld1q_u8(&mid_s1[i]);
+                s1C = vld1q_u8(&bot_s1[i]);
+                s1colsum0_l = vmlal_u8(vmovl_u8(vget_low_u8(s1A)), vget_low_u8(s1B), three_u8);
+                s1colsum0_h = vmlal_u8(vmovl_u8(vget_high_u8(s1A)), vget_high_u8(s1B), three_u8);
+                s1colsum1_l = vmlal_u8(vmovl_u8(vget_low_u8(s1C)), vget_low_u8(s1B), three_u8);
+                s1colsum1_h = vmlal_u8(vmovl_u8(vget_high_u8(s1C)), vget_high_u8(s1B), three_u8);
 
-            /* Load and compute s0colsum0 and s0colsum1. */
-            s0A = vld1q_u8(
-                inptr0[(colctr - 1) as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s0B = vld1q_u8(
-                inptr1[(colctr - 1) as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s0C = vld1q_u8(
-                inptr2[(colctr - 1) as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s0colsum0_l = vmlal_u8(vmovl_u8(vget_low_u8(s0A)), vget_low_u8(s0B), three_u8);
-            s0colsum0_h = vmlal_u8(vmovl_u8(vget_high_u8(s0A)), vget_high_u8(s0B), three_u8);
-            s0colsum1_l = vmlal_u8(vmovl_u8(vget_low_u8(s0C)), vget_low_u8(s0B), three_u8);
-            s0colsum1_h = vmlal_u8(vmovl_u8(vget_high_u8(s0C)), vget_high_u8(s0B), three_u8);
-            /* Load and compute s1colsum0 and s1colsum1. */
-            s1A = vld1q_u8(
-                inptr0[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s1B = vld1q_u8(
-                inptr1[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s1C = vld1q_u8(
-                inptr2[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            s1colsum0_l = vmlal_u8(vmovl_u8(vget_low_u8(s1A)), vget_low_u8(s1B), three_u8);
-            s1colsum0_h = vmlal_u8(vmovl_u8(vget_high_u8(s1A)), vget_high_u8(s1B), three_u8);
-            s1colsum1_l = vmlal_u8(vmovl_u8(vget_low_u8(s1C)), vget_low_u8(s1B), three_u8);
-            s1colsum1_h = vmlal_u8(vmovl_u8(vget_high_u8(s1C)), vget_high_u8(s1B), three_u8);
-
-            /* Step 2: Blend the already-blended columns. */
-
-            output0_c1_l = vmlaq_u16(s1colsum0_l, s0colsum0_l, three_u16);
-            output0_c1_h = vmlaq_u16(s1colsum0_h, s0colsum0_h, three_u16);
-            output0_c2_l = vmlaq_u16(s0colsum0_l, s1colsum0_l, three_u16);
-            output0_c2_h = vmlaq_u16(s0colsum0_h, s1colsum0_h, three_u16);
-            output1_c1_l = vmlaq_u16(s1colsum1_l, s0colsum1_l, three_u16);
-            output1_c1_h = vmlaq_u16(s1colsum1_h, s0colsum1_h, three_u16);
-            output1_c2_l = vmlaq_u16(s0colsum1_l, s1colsum1_l, three_u16);
-            output1_c2_h = vmlaq_u16(s0colsum1_h, s1colsum1_h, three_u16);
-            /* Add ordered dithering bias to odd component values. */
-            output0_c1_l = vaddq_u16(output0_c1_l, seven_u16);
-            output0_c1_h = vaddq_u16(output0_c1_h, seven_u16);
-            output1_c1_l = vaddq_u16(output1_c1_l, seven_u16);
-            output1_c1_h = vaddq_u16(output1_c1_h, seven_u16);
-            /* Right-shift by 4 (divide by 16), narrow to 8-bit, and combine. */
-            output_components0.0 = vcombine_u8(
-                vshrn_n_u16::<4>(output0_c1_l),
-                vshrn_n_u16::<4>(output0_c1_h),
-            );
-            output_components0.1 = vcombine_u8(
-                vrshrn_n_u16::<4>(output0_c2_l),
-                vrshrn_n_u16::<4>(output0_c2_h),
-            );
-            output_components1.0 = vcombine_u8(
-                vshrn_n_u16::<4>(output1_c1_l),
-                vshrn_n_u16::<4>(output1_c1_h),
-            );
-            output_components1.1 = vcombine_u8(
-                vrshrn_n_u16::<4>(output1_c2_l),
-                vrshrn_n_u16::<4>(output1_c2_h),
-            );
-            /* Store component values to memory. */
-            vst2q_u8(
-                outptr0[(2 * colctr - 1) as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components0,
-            );
-            vst2q_u8(
-                outptr1[(2 * colctr - 1) as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components1,
-            );
-            colctr += 16;
+                /* Step 2: Blend the already-blended columns. */
+                output0_c1_l = vmlaq_u16(s1colsum0_l, s0colsum0_l, three_u16);
+                output0_c1_h = vmlaq_u16(s1colsum0_h, s0colsum0_h, three_u16);
+                output0_c2_l = vmlaq_u16(s0colsum0_l, s1colsum0_l, three_u16);
+                output0_c2_h = vmlaq_u16(s0colsum0_h, s1colsum0_h, three_u16);
+                output1_c1_l = vmlaq_u16(s1colsum1_l, s0colsum1_l, three_u16);
+                output1_c1_h = vmlaq_u16(s1colsum1_h, s0colsum1_h, three_u16);
+                output1_c2_l = vmlaq_u16(s0colsum1_l, s1colsum1_l, three_u16);
+                output1_c2_h = vmlaq_u16(s0colsum1_h, s1colsum1_h, three_u16);
+                /* Add ordered dithering bias to odd component values. */
+                output0_c1_l = vaddq_u16(output0_c1_l, seven_u16);
+                output0_c1_h = vaddq_u16(output0_c1_h, seven_u16);
+                output1_c1_l = vaddq_u16(output1_c1_l, seven_u16);
+                output1_c1_h = vaddq_u16(output1_c1_h, seven_u16);
+                /* Right-shift by 4 (divide by 16), narrow to 8-bit, and combine. */
+                output_components0.0 = vcombine_u8(
+                    vshrn_n_u16::<4>(output0_c1_l),
+                    vshrn_n_u16::<4>(output0_c1_h),
+                );
+                output_components0.1 = vcombine_u8(
+                    vrshrn_n_u16::<4>(output0_c2_l),
+                    vrshrn_n_u16::<4>(output0_c2_h),
+                );
+                output_components1.0 = vcombine_u8(
+                    vshrn_n_u16::<4>(output1_c1_l),
+                    vshrn_n_u16::<4>(output1_c1_h),
+                );
+                output_components1.1 = vcombine_u8(
+                    vrshrn_n_u16::<4>(output1_c2_l),
+                    vrshrn_n_u16::<4>(output1_c2_h),
+                );
+                /* Store component values to memory. */
+                vst2q_u8(&mut out0_chunks[i], output_components0);
+                vst2q_u8(&mut out1_chunks[i], output_components1);
+            }
         }
 
         /* Last component value in this row of the original image */
@@ -603,24 +545,17 @@ pub fn jsimd_h1v2_fancy_upsample_neon(
          * memory.  See "Creation of 2-D sample arrays" in jmemmgr.c for more
          * details.
          */
-        let mut colctr: u32 = 0;
-        while colctr < downsampled_width {
+        let iters = (downsampled_width as usize).div_ceil(16);
+        let in0_chunks = inptr0[..iters * 16].as_chunks::<16>().0;
+        let in1_chunks = inptr1[..iters * 16].as_chunks::<16>().0;
+        let in2_chunks = inptr2[..iters * 16].as_chunks::<16>().0;
+        let out0_chunks = outptr0[..iters * 16].as_chunks_mut::<16>().0;
+        let out1_chunks = outptr1[..iters * 16].as_chunks_mut::<16>().0;
+        for i in 0..iters {
             /* Load samples. */
-            let sA: uint8x16_t = vld1q_u8(
-                inptr0[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            let sB: uint8x16_t = vld1q_u8(
-                inptr1[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            let sC: uint8x16_t = vld1q_u8(
-                inptr2[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
+            let sA: uint8x16_t = vld1q_u8(&in0_chunks[i]);
+            let sB: uint8x16_t = vld1q_u8(&in1_chunks[i]);
+            let sC: uint8x16_t = vld1q_u8(&in2_chunks[i]);
             /* Blend samples vertically. */
             let mut colsum0_l: uint16x8_t =
                 vmlal_u8(vmovl_u8(vget_low_u8(sA)), vget_low_u8(sB), three_u8);
@@ -639,19 +574,8 @@ pub fn jsimd_h1v2_fancy_upsample_neon(
             let output_components1: uint8x16_t =
                 vcombine_u8(vrshrn_n_u16::<2>(colsum1_l), vrshrn_n_u16::<2>(colsum1_h));
             /* Store component values to memory. */
-            vst1q_u8(
-                outptr0[colctr as usize..]
-                    .first_chunk_mut::<16>()
-                    .expect("output row too short"),
-                output_components0,
-            );
-            vst1q_u8(
-                outptr1[colctr as usize..]
-                    .first_chunk_mut::<16>()
-                    .expect("output row too short"),
-                output_components1,
-            );
-            colctr += 16;
+            vst1q_u8(&mut out0_chunks[i], output_components0);
+            vst1q_u8(&mut out1_chunks[i], output_components1);
         }
     }
 }
@@ -693,33 +617,16 @@ pub fn jsimd_h2v1_upsample_neon(
 ) {
     let mut output_data = output_data_ptr;
 
+    let iters = (output_width as usize).div_ceil(32);
     for inrow in 0..max_v_samp_factor {
         let inptr = input_data.row(inrow as isize);
         let outptr = output_data.row_mut(inrow as usize);
-        let mut colctr: u32 = 0;
-        while 2 * colctr < output_width {
-            let samples: uint8x16_t = vld1q_u8(
-                inptr[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            /* Duplicate the samples.  The store operation below interleaves them so
-             * that adjacent component values take on the same sample value, per
-             * above.
-             */
+        let in_chunks = inptr[..iters * 16].as_chunks::<16>().0;
+        let out_chunks = outptr[..iters * 32].as_chunks_mut::<32>().0;
+        for (in_c, out_c) in in_chunks.iter().zip(out_chunks) {
+            let samples: uint8x16_t = vld1q_u8(in_c);
             let output_components = uint8x16x2_t(samples, samples);
-            /* Store component values to memory.
-             * Due to the way sample buffers are allocated, we don't need to worry
-             * about tail cases when output_width is not a multiple of 32.  See
-             * "Creation of 2-D sample arrays" in jmemmgr.c for details.
-             */
-            vst2q_u8(
-                outptr[(2 * colctr) as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components,
-            );
-            colctr += 16;
+            vst2q_u8(out_c, output_components);
         }
     }
 }
@@ -767,6 +674,7 @@ pub fn jsimd_h2v2_upsample_neon(
 ) {
     let mut output_data = output_data_ptr;
 
+    let iters = (output_width as usize).div_ceil(32);
     let mut inrow: i32 = 0;
     let mut outrow: i32 = 0;
     while outrow < max_v_samp_factor {
@@ -774,36 +682,14 @@ pub fn jsimd_h2v2_upsample_neon(
         let (outptr0, outptr1) = output_data.two_rows_mut(outrow as usize);
         outrow += 2;
 
-        let mut colctr: u32 = 0;
-        while 2 * colctr < output_width {
-            let samples: uint8x16_t = vld1q_u8(
-                inptr[colctr as usize..]
-                    .first_chunk::<16>()
-                    .expect("input row too short"),
-            );
-            /* Duplicate the samples.  The store operation below interleaves them so
-             * that adjacent component values take on the same sample value, per
-             * above.
-             */
+        let in_chunks = inptr[..iters * 16].as_chunks::<16>().0;
+        let out0_chunks = outptr0[..iters * 32].as_chunks_mut::<32>().0;
+        let out1_chunks = outptr1[..iters * 32].as_chunks_mut::<32>().0;
+        for ((in_c, out0_c), out1_c) in in_chunks.iter().zip(out0_chunks).zip(out1_chunks) {
+            let samples: uint8x16_t = vld1q_u8(in_c);
             let output_components = uint8x16x2_t(samples, samples);
-            /* Store component values for both output rows to memory.
-             * Due to the way sample buffers are allocated, we don't need to worry
-             * about tail cases when output_width is not a multiple of 32.  See
-             * "Creation of 2-D sample arrays" in jmemmgr.c for details.
-             */
-            vst2q_u8(
-                outptr0[(2 * colctr) as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components,
-            );
-            vst2q_u8(
-                outptr1[(2 * colctr) as usize..]
-                    .first_chunk_mut::<32>()
-                    .expect("output row too short"),
-                output_components,
-            );
-            colctr += 16;
+            vst2q_u8(out0_c, output_components);
+            vst2q_u8(out1_c, output_components);
         }
         inrow += 1;
     }

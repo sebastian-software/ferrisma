@@ -203,8 +203,13 @@ pub fn jsimd_ycc_rgb_convert_neon<
     mut output_buf: JSAMPROWS_MUT<'_, '_>,
     mut num_rows: i32,
 ) {
-    let consts: int16x4_t = vld1_s16(&jsimd_ycc_rgb_convert_neon_consts);
+    let consts: int16x4_t = vld1_s16(core::hint::black_box(&jsimd_ycc_rgb_convert_neon_consts));
     let neg_128: int16x8_t = vdupq_n_s16(-128);
+
+    let full = (output_width as usize) / 16;
+    let full_px = full * 16;
+    let full_out = full_px * RGB_PIXELSIZE as usize;
+    let rem_px = (output_width % 16) as i32;
 
     let mut out_row = 0;
     loop {
@@ -213,17 +218,26 @@ pub fn jsimd_ycc_rgb_convert_neon<
             break;
         }
         /* Pointers to Y, Cb, and Cr data */
-        let mut inptr0 = input_buf[0].row(input_row as usize);
-        let mut inptr1 = input_buf[1].row(input_row as usize);
-        let mut inptr2 = input_buf[2].row(input_row as usize);
+        let (in0_main, mut inptr0) = input_buf[0].row(input_row as usize).split_at(full_px);
+        let (in1_main, mut inptr1) = input_buf[1].row(input_row as usize).split_at(full_px);
+        let (in2_main, mut inptr2) = input_buf[2].row(input_row as usize).split_at(full_px);
         input_row += 1;
-        let mut outptr = output_buf.row_mut(out_row);
+        let (out_main, mut outptr) = output_buf.row_mut(out_row).split_at_mut(full_out);
         out_row += 1;
-        let mut cols_remaining = output_width as i32;
-        while cols_remaining >= 16 {
-            let y: uint8x16_t = vld1q_u8(input(inptr0));
-            let cb: uint8x16_t = vld1q_u8(input(inptr1));
-            let cr: uint8x16_t = vld1q_u8(input(inptr2));
+
+        let in0_chunks = in0_main.as_chunks::<16>().0;
+        let in1_chunks = in1_main.as_chunks::<16>().0;
+        let in2_chunks = in2_main.as_chunks::<16>().0;
+        let out_chunks = out_main.chunks_exact_mut(RGB_PIXELSIZE as usize * 16);
+        for (((y_c, cb_c), cr_c), out_c) in in0_chunks
+            .iter()
+            .zip(in1_chunks)
+            .zip(in2_chunks)
+            .zip(out_chunks)
+        {
+            let y: uint8x16_t = vld1q_u8(y_c);
+            let cb: uint8x16_t = vld1q_u8(cb_c);
+            let cr: uint8x16_t = vld1q_u8(cr_c);
             /* Subtract 128 from Cb and Cr. */
             let cr_128_l: int16x8_t =
                 vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(neg_128), vget_low_u8(cr)));
@@ -282,7 +296,7 @@ pub fn jsimd_ycc_rgb_convert_neon<
                 );
                 let rgba = uint8x16x4_t(rgba[0], rgba[1], rgba[2], rgba[3]);
                 /* Store RGBA pixel data to memory. */
-                vst4q_u8(output(outptr, 0), rgba);
+                vst4q_u8(output(out_c, 0), rgba);
             } else {
                 /* Convert each component to unsigned and narrow, clamping to [0-255]. */
                 let rgb = rgb_val::<RGB_RED, RGB_GREEN, RGB_BLUE, _>(
@@ -292,16 +306,10 @@ pub fn jsimd_ycc_rgb_convert_neon<
                 );
                 let rgb = uint8x16x3_t(rgb[0], rgb[1], rgb[2]);
                 /* Store RGB pixel data to memory. */
-                vst3q_u8(output(outptr, 0), rgb);
+                vst3q_u8(output(out_c, 0), rgb);
             }
-
-            /* Increment pointers. */
-            inptr0 = &inptr0[16..];
-            inptr1 = &inptr1[16..];
-            inptr2 = &inptr2[16..];
-            outptr = &mut outptr[RGB_PIXELSIZE as usize * 16..];
-            cols_remaining -= 16;
         }
+        let mut cols_remaining = rem_px;
 
         if cols_remaining >= 8 {
             let y: uint8x8_t = vld1_u8(input(inptr0));

@@ -133,24 +133,37 @@ pub fn jsimd_h2v1_merged_upsample_neon<
     in_row_group_ctr: JDIMENSION,
     output_buf: &mut [&mut [JSAMPLE]],
 ) {
-    let consts: int16x4_t = vld1_s16(&jsimd_ycc_rgb_convert_neon_consts);
+    let consts: int16x4_t = vld1_s16(core::hint::black_box(&jsimd_ycc_rgb_convert_neon_consts));
     let neg_128: int16x8_t = vdupq_n_s16(-128);
 
-    /* Pointers to Y, Cb, and Cr data */
-    let mut inptr0 = input_buf[0].row(in_row_group_ctr as isize);
-    let mut inptr1 = input_buf[1].row(in_row_group_ctr as isize);
-    let mut inptr2 = input_buf[2].row(in_row_group_ctr as isize);
-    let mut outptr: &mut [JSAMPLE] = &mut *output_buf[0];
+    let full = (output_width as usize) / 16;
+    let full_y = full * 16;
+    let full_c = full * 8;
+    let full_out = full_y * RGB_PIXELSIZE as usize;
 
-    let mut cols_remaining = output_width as i32;
-    while cols_remaining >= 16 {
+    /* Pointers to Y, Cb, and Cr data */
+    let (in0_main, inptr0) = input_buf[0].row(in_row_group_ctr as isize).split_at(full_y);
+    let (in1_main, inptr1) = input_buf[1].row(in_row_group_ctr as isize).split_at(full_c);
+    let (in2_main, inptr2) = input_buf[2].row(in_row_group_ctr as isize).split_at(full_c);
+    let (out_main, outptr) = output_buf[0].split_at_mut(full_out);
+
+    let in0_chunks = in0_main.as_chunks::<16>().0;
+    let in1_chunks = in1_main.as_chunks::<8>().0;
+    let in2_chunks = in2_main.as_chunks::<8>().0;
+    let out_chunks = out_main.chunks_exact_mut(RGB_PIXELSIZE as usize * 16);
+    for (((y_c, cb_c), cr_c), out_c) in in0_chunks
+        .iter()
+        .zip(in1_chunks)
+        .zip(in2_chunks)
+        .zip(out_chunks)
+    {
         /* De-interleave Y component values into two separate vectors, one
          * containing the component values with even-numbered indices and one
          * containing the component values with odd-numbered indices.
          */
-        let y: uint8x8x2_t = vld2_u8(input(inptr0));
-        let cb: uint8x8_t = vld1_u8(input(inptr1));
-        let cr: uint8x8_t = vld1_u8(input(inptr2));
+        let y: uint8x8x2_t = vld2_u8(y_c);
+        let cb: uint8x8_t = vld1_u8(cb_c);
+        let cr: uint8x8_t = vld1_u8(cr_c);
         /* Subtract 128 from Cb and Cr. */
         let cr_128: int16x8_t = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(neg_128), cr));
         let cb_128: int16x8_t = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(neg_128), cb));
@@ -196,7 +209,7 @@ pub fn jsimd_h2v1_merged_upsample_neon<
             );
             let rgba = uint8x16x4_t(rgba[0], rgba[1], rgba[2], rgba[3]);
             /* Store RGBA pixel data to memory. */
-            vst4q_u8(output(outptr, 0), rgba);
+            vst4q_u8(output(out_c, 0), rgba);
         } else {
             let rgb = rgb_val::<RGB_RED, RGB_GREEN, RGB_BLUE, _>(
                 vcombine_u8(r.0, r.1),
@@ -205,16 +218,10 @@ pub fn jsimd_h2v1_merged_upsample_neon<
             );
             let rgb = uint8x16x3_t(rgb[0], rgb[1], rgb[2]);
             /* Store RGB pixel data to memory. */
-            vst3q_u8(output(outptr, 0), rgb);
+            vst3q_u8(output(out_c, 0), rgb);
         }
-
-        /* Increment pointers. */
-        inptr0 = &inptr0[16..];
-        inptr1 = &inptr1[8..];
-        inptr2 = &inptr2[8..];
-        outptr = &mut outptr[RGB_PIXELSIZE as usize * 16..];
-        cols_remaining -= 16;
     }
+    let cols_remaining = (output_width % 16) as i32;
 
     if cols_remaining > 0 {
         /* De-interleave Y component values into two separate vectors, one
@@ -417,28 +424,49 @@ pub fn jsimd_h2v2_merged_upsample_neon<
     in_row_group_ctr: JDIMENSION,
     output_buf: &mut [&mut [JSAMPLE]],
 ) {
-    let consts: int16x4_t = vld1_s16(&jsimd_ycc_rgb_convert_neon_consts);
+    let consts: int16x4_t = vld1_s16(core::hint::black_box(&jsimd_ycc_rgb_convert_neon_consts));
     let neg_128: int16x8_t = vdupq_n_s16(-128);
 
-    /* Pointers to Y (both rows), Cb, and Cr data */
-    let mut inptr0_0 = input_buf[0].row(in_row_group_ctr as isize * 2);
-    let mut inptr0_1 = input_buf[0].row(in_row_group_ctr as isize * 2 + 1);
-    let mut inptr1 = input_buf[1].row(in_row_group_ctr as isize);
-    let mut inptr2 = input_buf[2].row(in_row_group_ctr as isize);
-    let (outptr0, rest) = output_buf.split_at_mut(1);
-    let mut outptr0: &mut [JSAMPLE] = &mut *outptr0[0];
-    let mut outptr1: &mut [JSAMPLE] = &mut *rest[0];
+    let full = (output_width as usize) / 16;
+    let full_y = full * 16;
+    let full_c = full * 8;
+    let full_out = full_y * RGB_PIXELSIZE as usize;
 
-    let mut cols_remaining = output_width as i32;
-    while cols_remaining >= 16 {
+    /* Pointers to Y (both rows), Cb, and Cr data */
+    let (in0_0_main, inptr0_0) = input_buf[0]
+        .row(in_row_group_ctr as isize * 2)
+        .split_at(full_y);
+    let (in0_1_main, inptr0_1) = input_buf[0]
+        .row(in_row_group_ctr as isize * 2 + 1)
+        .split_at(full_y);
+    let (in1_main, inptr1) = input_buf[1].row(in_row_group_ctr as isize).split_at(full_c);
+    let (in2_main, inptr2) = input_buf[2].row(in_row_group_ctr as isize).split_at(full_c);
+    let (outptr0_slice, rest) = output_buf.split_at_mut(1);
+    let (out0_main, outptr0) = outptr0_slice[0].split_at_mut(full_out);
+    let (out1_main, outptr1) = rest[0].split_at_mut(full_out);
+
+    let in0_0_chunks = in0_0_main.as_chunks::<16>().0;
+    let in0_1_chunks = in0_1_main.as_chunks::<16>().0;
+    let in1_chunks = in1_main.as_chunks::<8>().0;
+    let in2_chunks = in2_main.as_chunks::<8>().0;
+    let out0_chunks = out0_main.chunks_exact_mut(RGB_PIXELSIZE as usize * 16);
+    let out1_chunks = out1_main.chunks_exact_mut(RGB_PIXELSIZE as usize * 16);
+    for (((((y0_c, y1_c), cb_c), cr_c), out0_c), out1_c) in in0_0_chunks
+        .iter()
+        .zip(in0_1_chunks)
+        .zip(in1_chunks)
+        .zip(in2_chunks)
+        .zip(out0_chunks)
+        .zip(out1_chunks)
+    {
         /* For each row, de-interleave Y component values into two separate
          * vectors, one containing the component values with even-numbered indices
          * and one containing the component values with odd-numbered indices.
          */
-        let y0: uint8x8x2_t = vld2_u8(input(inptr0_0));
-        let y1: uint8x8x2_t = vld2_u8(input(inptr0_1));
-        let cb: uint8x8_t = vld1_u8(input(inptr1));
-        let cr: uint8x8_t = vld1_u8(input(inptr2));
+        let y0: uint8x8x2_t = vld2_u8(y0_c);
+        let y1: uint8x8x2_t = vld2_u8(y1_c);
+        let cb: uint8x8_t = vld1_u8(cb_c);
+        let cr: uint8x8_t = vld1_u8(cr_c);
         /* Subtract 128 from Cb and Cr. */
         let cr_128: int16x8_t = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(neg_128), cr));
         let cb_128: int16x8_t = vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(neg_128), cb));
@@ -517,8 +545,8 @@ pub fn jsimd_h2v2_merged_upsample_neon<
             let rgba0 = uint8x16x4_t(rgba0[0], rgba0[1], rgba0[2], rgba0[3]);
             let rgba1 = uint8x16x4_t(rgba1[0], rgba1[1], rgba1[2], rgba1[3]);
             /* Store RGBA pixel data to memory. */
-            vst4q_u8(output(outptr0, 0), rgba0);
-            vst4q_u8(output(outptr1, 0), rgba1);
+            vst4q_u8(output(out0_c, 0), rgba0);
+            vst4q_u8(output(out1_c, 0), rgba1);
         } else {
             let rgb0_red = vcombine_u8(r0.0, r0.1);
             let rgb1_red = vcombine_u8(r1.0, r1.1);
@@ -531,19 +559,11 @@ pub fn jsimd_h2v2_merged_upsample_neon<
             let rgb0 = uint8x16x3_t(rgb0[0], rgb0[1], rgb0[2]);
             let rgb1 = uint8x16x3_t(rgb1[0], rgb1[1], rgb1[2]);
             /* Store RGB pixel data to memory. */
-            vst3q_u8(output(outptr0, 0), rgb0);
-            vst3q_u8(output(outptr1, 0), rgb1);
+            vst3q_u8(output(out0_c, 0), rgb0);
+            vst3q_u8(output(out1_c, 0), rgb1);
         }
-
-        /* Increment pointers. */
-        inptr0_0 = &inptr0_0[16..];
-        inptr0_1 = &inptr0_1[16..];
-        inptr1 = &inptr1[8..];
-        inptr2 = &inptr2[8..];
-        outptr0 = &mut outptr0[RGB_PIXELSIZE as usize * 16..];
-        outptr1 = &mut outptr1[RGB_PIXELSIZE as usize * 16..];
-        cols_remaining -= 16;
     }
+    let cols_remaining = (output_width % 16) as i32;
 
     if cols_remaining > 0 {
         /* For each row, de-interleave Y component values into two separate

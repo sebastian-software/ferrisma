@@ -83,7 +83,7 @@ fn DEQUANTIZE(coef: JCOEF, quantval: FLOAT_MULT_TYPE) -> FAST_FLOAT {
     reason = "C's conversion of a float to int, then a nonnegative masked index"
 )]
 #[inline]
-fn range_limit_sample(range_limit: &[JSAMPLE], x: FAST_FLOAT) -> JSAMPLE {
+fn range_limit_sample(range_limit: &[JSAMPLE; 1024], x: FAST_FLOAT) -> JSAMPLE {
     range_limit[((x as i32) & RANGE_MASK) as usize]
 }
 
@@ -129,7 +129,10 @@ pub fn jpeg_idct_float(
     let mut z11: FAST_FLOAT;
     let mut z12: FAST_FLOAT;
     let mut z13: FAST_FLOAT;
-    let range_limit = cinfo.sample_range_limit();
+    let range_limit = cinfo
+        .sample_range_limit()
+        .first_chunk::<1024>()
+        .expect("range limit table holds RANGE_MASK + 1 samples");
     let mut workspace = [0.0 as FAST_FLOAT; DCTSIZE2]; /* buffers data between passes */
 
     /* Pass 1: process columns from input, store into work array. */
@@ -253,9 +256,10 @@ pub fn jpeg_idct_float(
 
     /* Pass 2: process rows from work array, store into output array. */
 
+    let mut out_rows = [[0 as JSAMPLE; DCTSIZE]; DCTSIZE];
     for ctr in 0..DCTSIZE {
         let wsptr = &workspace[ctr * DCTSIZE..(ctr + 1) * DCTSIZE];
-        let outptr = &mut output_buf.row_mut(ctr)[output_col as usize..];
+        let outptr = &mut out_rows[ctr];
         /* Rows of zeroes can be exploited in the same way as we did with columns.
          * However, the column calculation has created many nonzero AC terms, so
          * the simplification applies less often (typically 5% to 10% of the time).
@@ -308,4 +312,5 @@ pub fn jpeg_idct_float(
 
         /* advance pointer to next row */
     }
+    output_buf.write_rows(0, output_col as usize, out_rows);
 }

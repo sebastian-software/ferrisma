@@ -429,18 +429,14 @@ pub fn h2v1_upsample(
 ) {
     let output_data = own_rows(output_data_ptr);
 
+    let pairs = (cinfo.output_width as usize).div_ceil(2);
     for inrow in 0..cinfo.max_v_samp_factor as usize {
-        let inptr = input_data.row(inrow as isize);
-        let outptr = output_data.row_mut(inrow);
-        let outend = cinfo.output_width as usize;
-        let mut out = 0;
-        let mut inp = 0;
-        while out < outend {
-            let invalue: JSAMPLE = inptr[inp];
-            inp += 1;
-            outptr[out] = invalue;
-            outptr[out + 1] = invalue;
-            out += 2;
+        let inptr = &input_data.row(inrow as isize)[..pairs];
+        let outptr = output_data.row_mut(inrow)[..pairs * 2]
+            .as_chunks_mut::<2>()
+            .0;
+        for (outpair, &invalue) in outptr.iter_mut().zip(inptr) {
+            *outpair = [invalue, invalue];
         }
     }
 }
@@ -463,20 +459,16 @@ pub fn h2v2_upsample(
 ) {
     let output_data = own_rows(output_data_ptr);
 
+    let pairs = (cinfo.output_width as usize).div_ceil(2);
     let mut inrow: isize = 0;
     let mut outrow: i32 = 0;
     while outrow < cinfo.max_v_samp_factor {
-        let inptr = input_data.row(inrow);
-        let outptr = output_data.row_mut(outrow as usize);
-        let outend = cinfo.output_width as usize;
-        let mut out = 0;
-        let mut inp = 0;
-        while out < outend {
-            let invalue: JSAMPLE = inptr[inp];
-            inp += 1;
-            outptr[out] = invalue;
-            outptr[out + 1] = invalue;
-            out += 2;
+        let inptr = &input_data.row(inrow)[..pairs];
+        let outptr = output_data.row_mut(outrow as usize)[..pairs * 2]
+            .as_chunks_mut::<2>()
+            .0;
+        for (outpair, &invalue) in outptr.iter_mut().zip(inptr) {
+            *outpair = [invalue, invalue];
         }
         output_data.as_rows_mut().copy_row(
             outrow as usize,
@@ -537,16 +529,21 @@ pub fn h2v1_fancy_upsample(
         /* The rows of the loop, split off once, as C's pointers need no
          * bounds checks: inptr[-1], inptr[0] and inptr[1] of each column. */
         let n = colctr as usize;
-        for (outpair, window) in outptr[out..out + 2 * n]
+        let prev = &inptr[inp - 1..inp - 1 + n];
+        let curr = &inptr[inp..inp + n];
+        let next = &inptr[inp + 1..inp + 1 + n];
+        for (((outpair, &p), &c), &nx) in outptr[out..out + 2 * n]
             .as_chunks_mut::<2>()
             .0
             .iter_mut()
-            .zip(inptr[(inp - 1)..=(inp + n)].windows(3))
+            .zip(prev)
+            .zip(curr)
+            .zip(next)
         {
             /* General case: 3/4 * nearer component + 1/4 * further component */
-            invalue = i32::from(window[1]) * 3;
-            outpair[0] = ((invalue + i32::from(window[0]) + 1) >> 2) as JSAMPLE;
-            outpair[1] = ((invalue + i32::from(window[2]) + 2) >> 2) as JSAMPLE;
+            invalue = i32::from(c) * 3;
+            outpair[0] = ((invalue + i32::from(p) + 1) >> 2) as JSAMPLE;
+            outpair[1] = ((invalue + i32::from(nx) + 2) >> 2) as JSAMPLE;
         }
         inp += n;
         out += 2 * n;
@@ -599,9 +596,10 @@ pub fn h1v2_fancy_upsample(
             let outptr = output_data.row_mut(outrow);
             outrow += 1;
 
-            for colctr in 0..compptr.downsampled_width as usize {
-                let thiscolsum: i32 = i32::from(inptr0[colctr]) * 3 + i32::from(inptr1[colctr]);
-                outptr[colctr] = ((thiscolsum + bias) >> 2) as JSAMPLE;
+            let w = compptr.downsampled_width as usize;
+            for ((dst, &s0), &s1) in outptr[..w].iter_mut().zip(&inptr0[..w]).zip(&inptr1[..w]) {
+                let thiscolsum: i32 = i32::from(s0) * 3 + i32::from(s1);
+                *dst = ((thiscolsum + bias) >> 2) as JSAMPLE;
             }
         }
         inrow += 1;

@@ -361,39 +361,57 @@ pub fn start_pass_main(
 }
 
 /// The workspace as the coefficient controller's output: list `w`, or the
-/// arrays themselves when `w` is `None`. Not an upstream item.
+/// arrays themselves when `w` is `None`. Returns a fixed stack array and the
+/// active component count to avoid per-iMCU-row heap allocation. Not an
+/// upstream item.
 fn decompress_target(
     main_ptr: &mut my_main_controller,
     w: Option<usize>,
-) -> Vec<JSAMPROWS_MUT<'_, '_>> {
+) -> ([JSAMPROWS_MUT<'_, '_>; MAX_COMPONENTS], usize) {
     let xbuf = &main_ptr.xbuf;
     let xbuffer = &main_ptr.xbuffer;
-    main_ptr
-        .buffer
-        .iter_mut()
-        .enumerate()
-        .map(|(ci, array)| match w {
+    let n = main_ptr.buffer.len();
+    assert!(
+        n <= MAX_COMPONENTS,
+        "component count exceeds MAX_COMPONENTS"
+    );
+    let mut out = core::array::from_fn(|_| RowListMut::Shared {
+        storage: &mut [],
+        rows: &[],
+    });
+    for (ci, array) in main_ptr.buffer.iter_mut().enumerate() {
+        out[ci] = match w {
             None => array.as_rows_mut(),
             Some(w) => RowListMut::Shared {
                 storage: &mut array.buffer,
                 rows: &xbuf[ci][xbuffer[w][ci]..],
             },
-        })
-        .collect()
+        };
+    }
+    (out, n)
 }
 
 /// The workspace as the postprocessor's input: list `w`, or the arrays
-/// themselves when `w` is `None`. Not an upstream item.
+/// themselves when `w` is `None`. Returns a fixed stack array and the active
+/// component count to avoid per-call heap allocation. Not an upstream item.
 fn post_input<'a>(
     buffer: &'a [SampleArray],
     xbuf: &'a [Vec<usize>],
     xbuffer: &'a [Vec<usize>; 2],
     w: Option<usize>,
-) -> Vec<JSAMPROWS_AT<'a>> {
-    buffer
-        .iter()
-        .enumerate()
-        .map(|(ci, array)| match w {
+) -> ([JSAMPROWS_AT<'a>; MAX_COMPONENTS], usize) {
+    let n = buffer.len();
+    assert!(
+        n <= MAX_COMPONENTS,
+        "component count exceeds MAX_COMPONENTS"
+    );
+    let mut out = [RowListAt {
+        storage: &[],
+        rows: &[],
+        origin: 0,
+    }; MAX_COMPONENTS];
+    for (ci, array) in buffer.iter().enumerate() {
+        out[ci] = match w {
             None => RowListAt {
                 storage: &array.buffer,
                 rows: &array.rows,
@@ -404,8 +422,9 @@ fn post_input<'a>(
                 rows: &xbuf[ci],
                 origin: xbuffer[w][ci],
             },
-        })
-        .collect()
+        };
+    }
+    (out, n)
 }
 
 // upstream: src/jdmainct.c process_data_simple_main
@@ -430,8 +449,8 @@ pub fn process_data_simple_main(
         /* Read input data if we haven't filled the main buffer yet */
         if !main_ptr.buffer_full {
             let decompress_data = cinfo.coef().decompress_data;
-            let mut target = decompress_target(main_ptr, None);
-            if decompress_data(cinfo, &mut target)? == 0 {
+            let (mut target, n) = decompress_target(main_ptr, None);
+            if decompress_data(cinfo, &mut target[..n])? == 0 {
                 return Ok(()); /* suspension forced, can do nothing more */
             }
             main_ptr.buffer_full = true; /* OK, we have an iMCU row to work with */
@@ -449,17 +468,16 @@ pub fn process_data_simple_main(
             .post()
             .post_process_data
             .expect("post_process_data is NULL");
-        let input = post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, None);
+        let (input, n) = post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, None);
         post_process_data(
             cinfo,
-            &input,
+            &input[..n],
             &mut main_ptr.rowgroup_ctr,
             rowgroups_avail,
             output_buf,
             out_row_ctr,
             out_rows_avail,
         );
-        drop(input);
 
         /* Has postprocessor consumed all the data yet? If so, mark buffer empty */
         if main_ptr.rowgroup_ctr >= rowgroups_avail {
@@ -496,8 +514,8 @@ pub fn process_data_context_main(
         if !main_ptr.buffer_full {
             let decompress_data = cinfo.coef().decompress_data;
             let w = main_ptr.whichptr as usize;
-            let mut target = decompress_target(main_ptr, Some(w));
-            if decompress_data(cinfo, &mut target)? == 0 {
+            let (mut target, n) = decompress_target(main_ptr, Some(w));
+            if decompress_data(cinfo, &mut target[..n])? == 0 {
                 return Ok(()); /* suspension forced, can do nothing more */
             }
             main_ptr.buffer_full = true; /* OK, we have an iMCU row to work with */
@@ -516,17 +534,17 @@ pub fn process_data_context_main(
         if main_ptr.context_state == CTX_POSTPONED_ROW {
             /* Call postprocessor using previously set pointers for postponed row */
             let w = main_ptr.whichptr as usize;
-            let input = post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, Some(w));
+            let (input, n) =
+                post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, Some(w));
             post_process_data(
                 cinfo,
-                &input,
+                &input[..n],
                 &mut main_ptr.rowgroup_ctr,
                 main_ptr.rowgroups_avail,
                 output_buf.reborrow(),
                 out_row_ctr,
                 out_rows_avail,
             );
-            drop(input);
             if main_ptr.rowgroup_ctr < main_ptr.rowgroups_avail {
                 return Ok(()); /* Need to suspend */
             }
@@ -550,17 +568,17 @@ pub fn process_data_context_main(
         if main_ptr.context_state == CTX_PROCESS_IMCU {
             /* Call postprocessor using previously set pointers */
             let w = main_ptr.whichptr as usize;
-            let input = post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, Some(w));
+            let (input, n) =
+                post_input(&main_ptr.buffer, &main_ptr.xbuf, &main_ptr.xbuffer, Some(w));
             post_process_data(
                 cinfo,
-                &input,
+                &input[..n],
                 &mut main_ptr.rowgroup_ctr,
                 main_ptr.rowgroups_avail,
                 output_buf.reborrow(),
                 out_row_ctr,
                 out_rows_avail,
             );
-            drop(input);
             if main_ptr.rowgroup_ctr < main_ptr.rowgroups_avail {
                 return Ok(()); /* Need to suspend */
             }

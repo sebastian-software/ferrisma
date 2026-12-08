@@ -41,18 +41,18 @@
 #![forbid(unsafe_code)]
 
 use core::arch::aarch64::{
-    int16x4x3_t, uint16x4x2_t, vaddhn_s32, vaddq_s32, vcombine_s16, vdupq_n_s16, vget_high_s16,
-    vget_high_s32, vget_low_s16, vget_low_s32, vgetq_lane_s64, vmlal_lane_s16, vmul_s16,
-    vmull_lane_s16, vmulq_s16, vorrq_s16, vqmovun_s16, vreinterpret_s16_s32, vreinterpret_u16_u8,
-    vreinterpretq_s16_s32, vreinterpretq_s32_s16, vreinterpretq_s64_s16, vrshrn_n_s32,
-    vrsraq_n_s16, vshl_n_s16, vshll_n_s16, vshlq_n_s16, vsubhn_s32, vsubq_s32, vtrnq_s16,
-    vtrnq_s32, vzip_u8,
+    int16x4x3_t, vaddhn_s32, vaddq_s32, vcombine_s16, vdupq_n_s16, vget_high_s16, vget_high_s32,
+    vget_lane_u8, vget_lane_u32, vget_low_s16, vget_low_s32, vgetq_lane_s64, vmlal_lane_s16,
+    vmul_s16, vmull_lane_s16, vmulq_s16, vorrq_s16, vqmovun_s16, vreinterpret_s16_s32,
+    vreinterpret_u16_u8, vreinterpret_u32_u16, vreinterpretq_s16_s32, vreinterpretq_s32_s16,
+    vreinterpretq_s64_s16, vrshrn_n_s32, vrsraq_n_s16, vshl_n_s16, vshll_n_s16, vshlq_n_s16,
+    vsubhn_s32, vsubq_s32, vtrn_u16, vtrnq_s16, vtrnq_s32, vzip_u8,
 };
 
 use crate::jddctmgr::multiplier_table;
 use crate::jmorecfg::{CENTERJSAMPLE, JDIMENSION};
 use crate::jpeglib::{DCTSIZE, JBLOCK, JSAMPROWS_MUT};
-use crate::neon::{vld1_s16, vld1_s16_x3, vld1q_s16, vst1_lane_u8, vst2_lane_u16};
+use crate::neon::{vld1_s16, vld1_s16_x3, vld1q_s16};
 
 // upstream: simd/arm/jidctred-neon.c CONST_BITS
 const CONST_BITS: i32 = 13;
@@ -93,9 +93,6 @@ const COEFS: &str = "a block row holds 8 coefficients";
 /// The message of a multiplier-table load that cannot fail. Not an upstream
 /// item.
 const QUANTS: &str = "a table row holds 8 multipliers";
-/// The message of an output row that is too short for the 4x4 block. Not an
-/// upstream item.
-const OUTPUT_4: &str = "an output row holds 4 samples from output_col on";
 
 /* jsimd_idct_2x2_neon() is an inverse DCT function that produces reduced-size
  * 2x2 output from an 8x8 DCT block.  It uses the same calculations and
@@ -170,7 +167,7 @@ pub fn jsimd_idct_2x2_neon(
     row7 = vmulq_s16(row7, quant_row7);
 
     /* Load IDCT conversion constants. */
-    let consts = vld1_s16(&jsimd_idct_2x2_neon_consts);
+    let consts = vld1_s16(core::hint::black_box(&jsimd_idct_2x2_neon_consts));
 
     /* Pass 1: process columns from input, put results in vectors row0 and
      * row1.
@@ -235,15 +232,13 @@ pub fn jsimd_idct_2x2_neon(
     let output_u8 = vqmovun_s16(output_s16);
 
     /* Store 2x2 block to memory. */
-    vst1_lane_u8::<0>(&mut output_buf.row_mut(0)[output_col as usize], output_u8);
-    vst1_lane_u8::<1>(&mut output_buf.row_mut(1)[output_col as usize], output_u8);
-    vst1_lane_u8::<4>(
-        &mut output_buf.row_mut(0)[output_col as usize + 1],
-        output_u8,
-    );
-    vst1_lane_u8::<5>(
-        &mut output_buf.row_mut(1)[output_col as usize + 1],
-        output_u8,
+    output_buf.write_rows(
+        0,
+        output_col as usize,
+        [
+            [vget_lane_u8::<0>(output_u8), vget_lane_u8::<4>(output_u8)],
+            [vget_lane_u8::<1>(output_u8), vget_lane_u8::<5>(output_u8)],
+        ],
     );
 }
 
@@ -335,7 +330,7 @@ pub fn jsimd_idct_4x4_neon(
     let right_ac_bitmap: i64 = vgetq_lane_s64::<1>(vreinterpretq_s64_s16(bitmap));
 
     /* Load constants for IDCT computation. */
-    let consts: int16x4x3_t = vld1_s16_x3(&jsimd_idct_4x4_neon_consts);
+    let consts: int16x4x3_t = vld1_s16_x3(core::hint::black_box(&jsimd_idct_4x4_neon_consts));
 
     if left_ac_bitmap == 0 && right_ac_bitmap == 0 {
         /* All AC coefficients are zero.
@@ -590,22 +585,22 @@ pub fn jsimd_idct_4x4_neon(
         vdupq_n_s16(CENTERJSAMPLE as i16),
         output_cols_13,
     );
-    /* Narrow to 8-bit and convert to unsigned while zipping 8-bit elements.
-     * An interleaving store completes the transpose.
-     */
+    /* Narrow to 8-bit, transpose the 4x4 block in registers, and store. */
     let output_0123 = vzip_u8(vqmovun_s16(output_cols_02), vqmovun_s16(output_cols_13));
-    let output_01_23 = uint16x4x2_t(
+    let rows_02_13 = vtrn_u16(
         vreinterpret_u16_u8(output_0123.0),
         vreinterpret_u16_u8(output_0123.1),
     );
-
-    /* Store 4x4 block to memory. */
-    let outptr0 = &mut output_buf.row_mut(0)[output_col as usize..];
-    vst2_lane_u16::<0>(outptr0.first_chunk_mut().expect(OUTPUT_4), output_01_23);
-    let outptr1 = &mut output_buf.row_mut(1)[output_col as usize..];
-    vst2_lane_u16::<1>(outptr1.first_chunk_mut().expect(OUTPUT_4), output_01_23);
-    let outptr2 = &mut output_buf.row_mut(2)[output_col as usize..];
-    vst2_lane_u16::<2>(outptr2.first_chunk_mut().expect(OUTPUT_4), output_01_23);
-    let outptr3 = &mut output_buf.row_mut(3)[output_col as usize..];
-    vst2_lane_u16::<3>(outptr3.first_chunk_mut().expect(OUTPUT_4), output_01_23);
+    let rows_02 = vreinterpret_u32_u16(rows_02_13.0);
+    let rows_13 = vreinterpret_u32_u16(rows_02_13.1);
+    output_buf.write_rows(
+        0,
+        output_col as usize,
+        [
+            vget_lane_u32::<0>(rows_02).to_ne_bytes(),
+            vget_lane_u32::<0>(rows_13).to_ne_bytes(),
+            vget_lane_u32::<1>(rows_02).to_ne_bytes(),
+            vget_lane_u32::<1>(rows_13).to_ne_bytes(),
+        ],
+    );
 }
