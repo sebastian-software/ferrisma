@@ -1,0 +1,910 @@
+//! Integration tests for `avif::safe`, covering explicit RAII ownership,
+//! roundtrip encoding/decoding across bit depths and metadata, custom
+//! `IoSource` callback ownership (including partial reads, EOF, `WaitingOnIo`,
+//! error propagation, and panic safety), diagnostics reporting, and drop
+//! ordering / reset safety.
+
+use std::cell::Cell;
+use std::io::{self, Cursor};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+use avif::safe::{
+    AddImageFlags, Channel, ChromaSamplePosition, Cicp, CodecChoice, ColorPrimaries,
+    ContentLightLevelInfo, Decoder, Encoder, ErrorCode, Image, IoReadStatus, IoSource,
+    MatrixCoefficients, PixelFormat, Planes, QUALITY_LOSSLESS, RgbFormat, RgbImage, RwData,
+    SPEED_FASTEST, SeekReader, StrictFlags, TransferCharacteristics, YuvRange, codec_versions,
+    peek_compatible_file_type, version,
+};
+
+/// Build a small deterministic 8-bit RGB or RGBA pattern.
+fn make_pattern_u8(width: u32, height: u32, with_alpha: bool) -> Vec<u8> {
+    let channels = if with_alpha { 4 } else { 3 };
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * channels);
+    for y in 0..height {
+        for x in 0..width {
+            let r = ((x * 255) / width.max(1)) as u8;
+            let g = ((y * 255) / height.max(1)) as u8;
+            let b = (((x + y) * 127) / (width + height).max(1)) as u8;
+            pixels.push(r);
+            pixels.push(g);
+            pixels.push(b);
+            if with_alpha {
+                let a = if (x + y) % 3 == 0 { 96 } else { 240 };
+                pixels.push(a);
+            }
+        }
+    }
+    pixels
+}
+
+/// Build a small deterministic 10-bit or 12-bit RGB/RGBA pattern in `u16`.
+fn make_pattern_u16(width: u32, height: u32, depth: u32, with_alpha: bool) -> Vec<u16> {
+    let max_val = (1u32 << depth) - 1;
+    let channels = if with_alpha { 4 } else { 3 };
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * channels);
+    for y in 0..height {
+        for x in 0..width {
+            let r = ((x * max_val) / width.max(1)) as u16;
+            let g = ((y * max_val) / height.max(1)) as u16;
+            let b = (((x + y) * max_val) / (width + height).max(1)) as u16;
+            pixels.push(r);
+            pixels.push(g);
+            pixels.push(b);
+            if with_alpha {
+                let a = if (x + y) % 2 == 0 {
+                    (max_val / 2) as u16
+                } else {
+                    max_val as u16
+                };
+                pixels.push(a);
+            }
+        }
+    }
+    pixels
+}
+
+/// Minimal valid little-endian TIFF/EXIF payload with one Software tag and no orientation tag.
+fn minimal_valid_exif() -> Vec<u8> {
+    // TIFF header: "II", 42, offset to IFD0 = 8; IFD0: 0 entries, next IFD = 0.
+    vec![
+        b'I', b'I', 0x2A, 0x00, // little-endian TIFF magic
+        0x08, 0x00, 0x00, 0x00, // offset to IFD0
+        0x00, 0x00, // 0 directory entries
+        0x00, 0x00, 0x00, 0x00, // next IFD offset = 0
+    ]
+}
+
+/// Encode a simple 8-bit RGB still image for reuse across tests.
+fn encode_simple_rgb_avif(width: u32, height: u32) -> RwData {
+    let mut image = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
+    image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+
+    let pixels = make_pattern_u8(width, height, false);
+    let rgb = RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &pixels, width * 3)
+        .expect("borrowed RGB view should validate");
+    image.from_rgb(&rgb).expect("RGB to YUV should succeed");
+
+    let mut encoder = Encoder::new().unwrap();
+    encoder
+        .set_codec_choice(CodecChoice::Aom)
+        .set_max_threads(1)
+        .set_speed(SPEED_FASTEST)
+        .unwrap()
+        .set_quality(QUALITY_LOSSLESS)
+        .unwrap();
+    encoder.write(&image).expect("encode should succeed")
+}
+
+#[test]
+fn version_and_codec_queries_work() {
+    assert!(!version().is_empty());
+    let versions = codec_versions();
+    assert!(versions.contains("aom"), "expected aom in {versions}");
+    assert!(versions.contains("dav1d"), "expected dav1d in {versions}");
+    assert_eq!(CodecChoice::Aom.encode_name(), Some("aom"));
+    assert_eq!(CodecChoice::Dav1d.decode_name(), Some("dav1d"));
+    assert_eq!(CodecChoice::Aom.decode_name(), Some("aom"));
+}
+
+#[test]
+fn roundtrip_8bit_rgb_and_rgba() {
+    for with_alpha in [false, true] {
+        let width = 16;
+        let height = 12;
+        let format = if with_alpha {
+            RgbFormat::Rgba
+        } else {
+            RgbFormat::Rgb
+        };
+
+        let mut image = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
+        image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+
+        let src_pixels = make_pattern_u8(width, height, with_alpha);
+        let mut src_rgb = RgbImage::new(width, height, 8, format).unwrap();
+        assert!(src_rgb.is_owned());
+        assert!(src_rgb.is_mutable());
+        src_rgb.pixels_u8_mut().unwrap().copy_from_slice(&src_pixels);
+
+        image.from_rgb(&src_rgb).unwrap();
+        assert_eq!(image.has_alpha_plane(), with_alpha);
+        assert_eq!(image.is_opaque(), !with_alpha);
+
+        let mut encoder = Encoder::new().unwrap();
+        encoder
+            .set_codec_choice(CodecChoice::Aom)
+            .set_max_threads(2)
+            .set_speed(SPEED_FASTEST)
+            .unwrap()
+            .set_quality(QUALITY_LOSSLESS)
+            .unwrap()
+            .set_quality_alpha(QUALITY_LOSSLESS)
+            .unwrap();
+        let (encoded, stats) = encoder.write_with_stats(&image).unwrap();
+        assert!(!encoded.is_empty());
+        assert!(stats.color_obu_size > 0);
+        if with_alpha {
+            assert!(stats.alpha_obu_size > 0);
+        } else {
+            assert_eq!(stats.alpha_obu_size, 0);
+        }
+        assert!(peek_compatible_file_type(&encoded));
+
+        // Decode with both dav1d and libaom and verify identical output.
+        let mut decoded_dav1d = None;
+        for codec in [CodecChoice::Dav1d, CodecChoice::Aom] {
+            let mut decoder = Decoder::new().unwrap();
+            decoder.set_codec_choice(codec).set_max_threads(2);
+            let decoded = decoder.read_memory(&encoded).unwrap();
+            assert_eq!(decoded.width(), width);
+            assert_eq!(decoded.height(), height);
+            assert_eq!(decoded.depth(), 8);
+            assert_eq!(decoded.yuv_format(), PixelFormat::Yuv444);
+            assert_eq!(decoded.has_alpha_plane(), with_alpha);
+
+            let out_rgb = decoded.to_rgb_image(format).unwrap();
+            let out_pixels = out_rgb.pixels_u8().unwrap();
+            assert_eq!(out_pixels.len(), src_pixels.len());
+
+            // Check that every channel is close to the original (YUV roundtrip
+            // rounding is at most a few levels for BT.601 full-range 8-bit).
+            for (idx, (&orig, &got)) in src_pixels.iter().zip(out_pixels.iter()).enumerate() {
+                let diff = orig.abs_diff(got);
+                if with_alpha && idx % 4 == 3 {
+                    assert_eq!(diff, 0, "lossless alpha mismatch at byte {idx}");
+                } else {
+                    assert!(
+                        diff <= 3,
+                        "8-bit channel mismatch at byte {idx}: orig={orig}, got={got}"
+                    );
+                }
+            }
+
+            if let Some(prev) = &decoded_dav1d {
+                assert_eq!(prev, out_pixels, "dav1d and aom outputs must match");
+            } else {
+                decoded_dav1d = Some(out_pixels.to_vec());
+            }
+        }
+    }
+}
+
+#[test]
+fn roundtrip_10bit_and_12bit_rgb_and_rgba() {
+    for (depth, with_alpha) in [(10, false), (10, true), (12, false)] {
+        let width = 16;
+        let height = 10;
+        let format = if with_alpha {
+            RgbFormat::Rgba
+        } else {
+            RgbFormat::Rgb
+        };
+        let channels = format.channel_count();
+
+        let mut image = Image::new(width, height, depth, PixelFormat::Yuv444).unwrap();
+        image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+
+        let src_pixels = make_pattern_u16(width, height, depth, with_alpha);
+        let row_bytes = width * channels * 2;
+        let borrowed = RgbImage::from_borrowed_u16(
+            width,
+            height,
+            depth,
+            format,
+            &src_pixels,
+            row_bytes,
+        )
+        .unwrap();
+        assert!(!borrowed.is_owned());
+        assert!(!borrowed.is_mutable());
+        assert_eq!(borrowed.pixels_u16().unwrap(), src_pixels.as_slice());
+
+        image.from_rgb(&borrowed).unwrap();
+        assert!(image.uses_u16());
+        assert!(image.plane_row_u16(Channel::Y, 0).is_some());
+        assert!(image.plane_row_u8(Channel::Y, 0).is_none());
+
+        let mut encoder = Encoder::new().unwrap();
+        encoder
+            .set_codec_choice(CodecChoice::Aom)
+            .set_speed(SPEED_FASTEST)
+            .unwrap()
+            .set_quality(QUALITY_LOSSLESS)
+            .unwrap()
+            .set_quality_alpha(QUALITY_LOSSLESS)
+            .unwrap();
+        let encoded = encoder.write(&image).unwrap();
+
+        let decoded = Decoder::decode_memory(&encoded).unwrap();
+        assert_eq!(decoded.width(), width);
+        assert_eq!(decoded.height(), height);
+        assert_eq!(decoded.depth(), depth);
+        assert!(decoded.uses_u16());
+        assert_eq!(decoded.has_alpha_plane(), with_alpha);
+
+        // Decode into a mutably borrowed u16 slice.
+        let mut dst_pixels = vec![0u16; src_pixels.len()];
+        {
+            let mut dst_rgb = RgbImage::from_borrowed_u16_mut(
+                width,
+                height,
+                depth,
+                format,
+                &mut dst_pixels,
+                row_bytes,
+            )
+            .unwrap();
+            assert!(!dst_rgb.is_owned());
+            assert!(dst_rgb.is_mutable());
+            decoded.to_rgb(&mut dst_rgb).unwrap();
+        }
+
+        let max_diff: u16 = if depth == 10 { 4 } else { 8 };
+        for (idx, (&orig, &got)) in src_pixels.iter().zip(dst_pixels.iter()).enumerate() {
+            let diff = orig.abs_diff(got);
+            if with_alpha && idx % 4 == 3 {
+                assert_eq!(diff, 0, "lossless {depth}-bit alpha mismatch at {idx}");
+            } else {
+                assert!(
+                    diff <= max_diff,
+                    "{depth}-bit sample mismatch at {idx}: orig={orig}, got={got}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn roundtrip_preserves_cicp_icc_exif_xmp_and_clli() {
+    let width = 8;
+    let height = 8;
+    let mut image = Image::new(width, height, 10, PixelFormat::Yuv420).unwrap();
+    let cicp = Cicp {
+        color_primaries: ColorPrimaries::DCI_P3,
+        transfer_characteristics: TransferCharacteristics::SRGB,
+        matrix_coefficients: MatrixCoefficients::BT709,
+    };
+    let clli = ContentLightLevelInfo {
+        max_cll: 1000,
+        max_pall: 400,
+    };
+    let icc_payload = b"FAKE-ICC-PROFILE-PAYLOAD-FOR-TEST-ROUNDTRIP-0123456789".to_vec();
+    let exif_payload = minimal_valid_exif();
+    let xmp_payload =
+        b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF>ferrisma</rdf:RDF></x:xmpmeta>".to_vec();
+
+    image
+        .set_cicp(cicp)
+        .set_yuv_range(YuvRange::Limited)
+        .set_chroma_sample_position(ChromaSamplePosition::Colocated)
+        .set_clli(clli)
+        .set_icc_profile(&icc_payload)
+        .unwrap()
+        .set_exif(&exif_payload)
+        .unwrap()
+        .set_xmp(&xmp_payload)
+        .unwrap();
+
+    // Populate YUV420 10-bit planes directly via safe mutable row access.
+    image.allocate_planes(Planes::YUV).unwrap();
+    for y in 0..image.plane_height(Channel::Y) {
+        let row = image.plane_row_u16_mut(Channel::Y, y).unwrap();
+        row.fill(512);
+    }
+    for ch in [Channel::U, Channel::V] {
+        for y in 0..image.plane_height(ch) {
+            let row = image.plane_row_u16_mut(ch, y).unwrap();
+            row.fill(512);
+        }
+    }
+
+    let mut encoder = Encoder::new().unwrap();
+    encoder
+        .set_speed(SPEED_FASTEST)
+        .unwrap()
+        .set_quality(90)
+        .unwrap();
+    let encoded = encoder.write(&image).unwrap();
+
+    // Full decode preserves all metadata.
+    let decoded = Decoder::decode_memory(&encoded).unwrap();
+    assert_eq!(decoded.cicp(), cicp);
+    assert_eq!(decoded.yuv_range(), YuvRange::Limited);
+    assert_eq!(decoded.chroma_sample_position(), ChromaSamplePosition::Colocated);
+    assert_eq!(decoded.clli(), clli);
+    assert_eq!(decoded.icc_profile(), Some(icc_payload.as_slice()));
+    assert_eq!(decoded.exif(), Some(exif_payload.as_slice()));
+    assert_eq!(decoded.xmp(), Some(xmp_payload.as_slice()));
+
+    // Ignore flags suppress ICC, EXIF, and XMP.
+    let mut decoder = Decoder::new().unwrap();
+    decoder
+        .set_ignore_icc(true)
+        .set_ignore_exif(true)
+        .set_ignore_xmp(true);
+    let stripped = decoder.read_memory(&encoded).unwrap();
+    assert_eq!(stripped.icc_profile(), None);
+    assert_eq!(stripped.exif(), None);
+    assert_eq!(stripped.xmp(), None);
+    assert_eq!(stripped.cicp(), cicp);
+}
+
+#[test]
+fn roundtrip_direct_8bit_yuv420_planes() {
+    let width = 12;
+    let height = 8;
+    let mut image = Image::new(width, height, 8, PixelFormat::Yuv420).unwrap();
+    image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+    image.allocate_planes(Planes::ALL).unwrap();
+
+    assert_eq!(image.plane_width(Channel::Y), 12);
+    assert_eq!(image.plane_height(Channel::Y), 8);
+    assert_eq!(image.plane_width(Channel::U), 6);
+    assert_eq!(image.plane_height(Channel::U), 4);
+    assert_eq!(image.plane_width(Channel::A), 12);
+
+    // Verify newly allocated planes are zero-initialized.
+    assert!(image.plane_row_u8(Channel::Y, 0).unwrap().iter().all(|&b| b == 0));
+
+    for y in 0..height {
+        image.plane_row_u8_mut(Channel::Y, y).unwrap().fill(180);
+        image.plane_row_u8_mut(Channel::A, y).unwrap().fill(200);
+    }
+    for ch in [Channel::U, Channel::V] {
+        for y in 0..image.plane_height(ch) {
+            image.plane_row_u8_mut(ch, y).unwrap().fill(128);
+        }
+    }
+
+    let mut encoder = Encoder::new().unwrap();
+    encoder
+        .set_speed(SPEED_FASTEST)
+        .unwrap()
+        .set_quality(QUALITY_LOSSLESS)
+        .unwrap()
+        .set_quality_alpha(QUALITY_LOSSLESS)
+        .unwrap();
+    let encoded = encoder.write(&image).unwrap();
+
+    let decoded = Decoder::decode_memory(&encoded).unwrap();
+    assert_eq!(decoded.plane_row_u8(Channel::Y, 0).unwrap(), &[180; 12]);
+    assert_eq!(decoded.plane_row_u8(Channel::U, 0).unwrap(), &[128; 6]);
+    assert_eq!(decoded.plane_row_u8(Channel::V, 0).unwrap(), &[128; 6]);
+    assert_eq!(decoded.plane_row_u8(Channel::A, 0).unwrap(), &[200; 12]);
+}
+
+#[test]
+fn multi_frame_sequence_and_reset_safety() {
+    let width = 8;
+    let height = 8;
+
+    let mut frame0 = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
+    frame0.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+    let rgb0_bytes = vec![20u8; (width * height * 3) as usize];
+    let rgb0 = RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb0_bytes, width * 3)
+        .unwrap();
+    frame0.from_rgb(&rgb0).unwrap();
+
+    let mut frame1 = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
+    frame1.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+    let rgb1_bytes = vec![220u8; (width * height * 3) as usize];
+    let rgb1 = RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb1_bytes, width * 3)
+        .unwrap();
+    frame1.from_rgb(&rgb1).unwrap();
+
+    let mut encoder = Encoder::new().unwrap();
+    encoder
+        .set_timescale(30)
+        .set_repetition_count(0)
+        .set_speed(SPEED_FASTEST)
+        .unwrap()
+        .set_quality(QUALITY_LOSSLESS)
+        .unwrap();
+    encoder
+        .add_image(&frame0, 1, AddImageFlags::FORCE_KEYFRAME)
+        .unwrap();
+    encoder.add_image(&frame1, 2, AddImageFlags::NONE).unwrap();
+    let encoded = encoder.finish().unwrap();
+
+    let mut decoder = Decoder::new().unwrap();
+    decoder.set_io_memory(&encoded).unwrap();
+    decoder.parse().unwrap();
+
+    assert_eq!(decoder.image_count(), 2);
+    assert!(decoder.image_sequence_track_present());
+    assert_eq!(decoder.timescale(), 30);
+    assert_eq!(decoder.is_keyframe(0), Some(true));
+    assert_eq!(decoder.nearest_keyframe(1), Some(0));
+    let t1 = decoder.nth_image_timing(1).unwrap();
+    assert_eq!(t1.duration_in_timescales, 2);
+
+    decoder.next_image().unwrap();
+    let first_pass_frame0 = decoder
+        .image()
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap()
+        .pixels_u8()
+        .unwrap()
+        .to_vec();
+
+    decoder.next_image().unwrap();
+    let first_pass_frame1 = decoder
+        .image()
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap()
+        .pixels_u8()
+        .unwrap()
+        .to_vec();
+    assert_ne!(first_pass_frame0, first_pass_frame1);
+
+    // Next call after the last frame returns NoImagesRemaining.
+    let end_err = decoder.next_image().unwrap_err();
+    assert_eq!(end_err.code(), ErrorCode::NoImagesRemaining);
+
+    // Reset and re-decode frame 0; pixels must be identical.
+    decoder.reset().unwrap();
+    decoder.next_image().unwrap();
+    let second_pass_frame0 = decoder
+        .image()
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap()
+        .pixels_u8()
+        .unwrap()
+        .to_vec();
+    assert_eq!(first_pass_frame0, second_pass_frame0);
+
+    // Direct random access via nth_image(1).
+    decoder.nth_image(1).unwrap();
+    let second_pass_frame1 = decoder
+        .image()
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap()
+        .pixels_u8()
+        .unwrap()
+        .to_vec();
+    assert_eq!(first_pass_frame1, second_pass_frame1);
+}
+
+/// Custom `IoSource` that caps each read to `max_chunk` bytes, tracks read
+/// counts and drops, and optionally hides its `size_hint`.
+struct ChunkedSource<'a> {
+    data: &'a [u8],
+    max_chunk: usize,
+    expose_size_hint: bool,
+    read_calls: Rc<Cell<usize>>,
+    drops: Rc<Cell<usize>>,
+}
+
+impl IoSource for ChunkedSource<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
+        self.read_calls.set(self.read_calls.get() + 1);
+        let len = self.data.len() as u64;
+        if offset > len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "offset past EOF",
+            ));
+        }
+        let start = offset as usize;
+        let remaining = &self.data[start..];
+        if remaining.is_empty() {
+            return Ok(IoReadStatus::Read(0));
+        }
+        let n = remaining.len().min(buf.len()).min(self.max_chunk);
+        buf[..n].copy_from_slice(&remaining[..n]);
+        Ok(IoReadStatus::Read(n))
+    }
+
+    fn size_hint(&self) -> u64 {
+        if self.expose_size_hint {
+            self.data.len() as u64
+        } else {
+            0
+        }
+    }
+}
+
+impl Drop for ChunkedSource<'_> {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+#[test]
+fn custom_io_partial_reads_eof_and_clean_drop() {
+    let encoded = encode_simple_rgb_avif(16, 12);
+    let reference = Decoder::decode_memory(&encoded)
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap();
+
+    for expose_size_hint in [true, false] {
+        let read_calls = Rc::new(Cell::new(0));
+        let drops = Rc::new(Cell::new(0));
+
+        let decoded_pixels = {
+            let mut decoder = Decoder::new().unwrap();
+            decoder.set_io(ChunkedSource {
+                data: &encoded,
+                max_chunk: 13,
+                expose_size_hint,
+                read_calls: Rc::clone(&read_calls),
+                drops: Rc::clone(&drops),
+            });
+            decoder.parse().unwrap();
+            decoder.next_image().unwrap();
+            assert_eq!(drops.get(), 0, "source must stay alive while decoder lives");
+            decoder
+                .image()
+                .unwrap()
+                .to_rgb_image(RgbFormat::Rgb)
+                .unwrap()
+                .pixels_u8()
+                .unwrap()
+                .to_vec()
+        };
+
+        assert_eq!(drops.get(), 1, "source must be dropped exactly once");
+        assert!(read_calls.get() > 1, "chunked source should perform multiple reads");
+        assert_eq!(decoded_pixels, reference.pixels_u8().unwrap());
+    }
+}
+
+#[test]
+fn custom_io_seek_reader_roundtrip() {
+    let encoded = encode_simple_rgb_avif(10, 10);
+    let expected = Decoder::decode_memory(&encoded)
+        .unwrap()
+        .to_rgb_image(RgbFormat::Rgb)
+        .unwrap();
+
+    let reader = SeekReader::new(Cursor::new(encoded.to_vec())).unwrap();
+    let mut decoder = Decoder::new().unwrap();
+    decoder.set_io(reader);
+    let decoded = decoder.read().unwrap();
+    let actual = decoded.to_rgb_image(RgbFormat::Rgb).unwrap();
+    assert_eq!(actual.pixels_u8().unwrap(), expected.pixels_u8().unwrap());
+}
+
+/// Streaming `IoSource` backed by a shared growing byte limit to test
+/// `IoReadStatus::WaitingOnIo` followed by successful completion.
+struct StreamingSource {
+    data: Vec<u8>,
+    available: Rc<Cell<usize>>,
+    drops: Rc<Cell<usize>>,
+}
+
+impl IoSource for StreamingSource {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
+        let total = self.data.len() as u64;
+        if offset > total {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "offset past EOF",
+            ));
+        }
+        let avail = self.available.get().min(self.data.len()) as u64;
+        let end = offset.saturating_add(buf.len() as u64).min(total);
+        if end > avail {
+            return Ok(IoReadStatus::WaitingOnIo);
+        }
+        let n = (end - offset) as usize;
+        let start = offset as usize;
+        buf[..n].copy_from_slice(&self.data[start..start + n]);
+        Ok(IoReadStatus::Read(n))
+    }
+
+    fn size_hint(&self) -> u64 {
+        self.data.len() as u64
+    }
+}
+
+impl Drop for StreamingSource {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+#[test]
+fn custom_io_waiting_on_io_then_completes() {
+    let encoded = encode_simple_rgb_avif(8, 8);
+    let available = Rc::new(Cell::new(16));
+    let drops = Rc::new(Cell::new(0));
+
+    {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_io(StreamingSource {
+            data: encoded.to_vec(),
+            available: Rc::clone(&available),
+            drops: Rc::clone(&drops),
+        });
+
+        let err = decoder.parse().unwrap_err();
+        assert_eq!(err.code(), ErrorCode::WaitingOnIo);
+
+        // Reveal the rest of the stream and retry parse + decode.
+        available.set(encoded.len());
+        decoder.parse().unwrap();
+        decoder.next_image().unwrap();
+        assert_eq!(decoder.image().unwrap().width(), 8);
+    }
+
+    assert_eq!(drops.get(), 1);
+}
+
+struct FailingSource {
+    drops: Rc<Cell<usize>>,
+}
+
+impl IoSource for FailingSource {
+    fn read_at(&mut self, _offset: u64, _buf: &mut [u8]) -> io::Result<IoReadStatus> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "simulated disk I/O failure",
+        ))
+    }
+}
+
+impl Drop for FailingSource {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+#[test]
+fn custom_io_error_propagation_and_drop() {
+    let drops = Rc::new(Cell::new(0));
+    {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_io(FailingSource {
+            drops: Rc::clone(&drops),
+        });
+        let err = decoder.parse().unwrap_err();
+        assert_eq!(err.code(), ErrorCode::IoError);
+        let msg = err.to_string();
+        assert!(
+            msg.contains("simulated disk I/O failure") || err.diagnostics().is_some(),
+            "expected diagnostic message, got: {msg}"
+        );
+    }
+    assert_eq!(drops.get(), 1);
+}
+
+struct PanickingSource {
+    drops: Rc<Cell<usize>>,
+}
+
+impl IoSource for PanickingSource {
+    fn read_at(&mut self, _offset: u64, _buf: &mut [u8]) -> io::Result<IoReadStatus> {
+        panic!("intentional IoSource panic inside callback");
+    }
+}
+
+impl Drop for PanickingSource {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+#[test]
+fn custom_io_panic_is_caught_across_ffi_and_drops_cleanly() {
+    let drops = Rc::new(Cell::new(0));
+    let drops_inner = Rc::clone(&drops);
+
+    let outcome = catch_unwind(AssertUnwindSafe(move || {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_io(PanickingSource { drops: drops_inner });
+        let _ = decoder.parse();
+    }));
+
+    let payload = outcome.expect_err("panic from IoSource must resume on Rust side");
+    let msg = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        msg.contains("intentional IoSource panic"),
+        "unexpected panic payload: {msg}"
+    );
+    assert_eq!(
+        drops.get(),
+        1,
+        "PanickingSource must be dropped cleanly during unwind without leaking"
+    );
+}
+
+#[test]
+fn invalid_inputs_and_error_diagnostics() {
+    // Decode without IO set -> IoNotSet.
+    let mut decoder = Decoder::new().unwrap();
+    let err = decoder.parse().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::IoNotSet);
+    assert!(!err.result_message().is_empty());
+    let _: &dyn std::error::Error = &err;
+
+    // Calling next_image before parse -> InvalidArgument with diagnostics.
+    let err = decoder.next_image().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidArgument);
+    assert!(err.diagnostics().is_some());
+
+    // Invalid ftyp / garbage bytes.
+    assert!(!peek_compatible_file_type(b"not an avif file at all"));
+    let err = Decoder::decode_memory(b"not an avif file at all").unwrap_err();
+    assert!(
+        matches!(
+            err.code(),
+            ErrorCode::InvalidFtyp | ErrorCode::BmffParseFailed | ErrorCode::TruncatedData
+        ),
+        "unexpected error code for garbage input: {:?}",
+        err.code()
+    );
+
+    // Truncated real AVIF reports a parse/truncation error.
+    let valid = encode_simple_rgb_avif(8, 8);
+    let truncated = &valid[..valid.len() / 2];
+    let err = Decoder::decode_memory(truncated).unwrap_err();
+    assert!(
+        matches!(
+            err.code(),
+            ErrorCode::TruncatedData
+                | ErrorCode::BmffParseFailed
+                | ErrorCode::MissingImageItem
+                | ErrorCode::DecodeColorFailed
+        ),
+        "unexpected error code for truncated AVIF: {:?}",
+        err.code()
+    );
+    assert!(!err.to_string().is_empty());
+
+    // Invalid EXIF payload triggers InvalidExifPayload on encode.
+    let mut bad_exif_img = Image::new(4, 4, 8, PixelFormat::Yuv444).unwrap();
+    bad_exif_img.allocate_planes(Planes::YUV).unwrap();
+    bad_exif_img.set_exif(b"not-a-tiff-header").unwrap();
+    let enc_err = Encoder::new().unwrap().write(&bad_exif_img).unwrap_err();
+    assert_eq!(enc_err.code(), ErrorCode::InvalidExifPayload);
+
+    // Invalid Image / RgbImage / Encoder arguments.
+    assert_eq!(
+        Image::new(0, 8, 8, PixelFormat::Yuv444).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        Image::new(8, 8, 9, PixelFormat::Yuv444).unwrap_err().code(),
+        ErrorCode::UnsupportedDepth
+    );
+
+    let short_buf = [0u8; 4];
+    assert_eq!(
+        RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &short_buf, 24)
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidArgument
+    );
+
+    // Writing into an immutably borrowed RgbImage is rejected safely.
+    let decoded = Decoder::decode_memory(&valid).unwrap();
+    let ro_buf = vec![0u8; 8 * 8 * 3];
+    let mut ro_rgb =
+        RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &ro_buf, 8 * 3).unwrap();
+    assert_eq!(
+        decoded.to_rgb(&mut ro_rgb).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+
+    // Out-of-range encoder parameters are rejected safely.
+    let mut encoder = Encoder::new().unwrap();
+    assert_eq!(
+        encoder.set_quality(101).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        encoder.set_speed(11).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        encoder.set_tile_rows_log2(7).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        encoder
+            .set_codec_specific_option("bad\0key", Some("1"))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidArgument
+    );
+}
+
+#[test]
+fn drop_ordering_io_replacement_and_rwdata_lifecycle() {
+    let encoded = encode_simple_rgb_avif(8, 8);
+
+    // 1. Owned Image from Decoder::read outlives the Decoder cleanly.
+    let owned_image = {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_strict_flags(StrictFlags::ENABLED);
+        decoder.set_io_memory(&encoded).unwrap();
+        decoder.read().unwrap()
+    };
+    let rgb = owned_image.to_rgb_image(RgbFormat::Rgba).unwrap();
+    assert_eq!(rgb.width(), 8);
+    assert_eq!(rgb.height(), 8);
+
+    // 2. Replacing IO sources drops the old custom IoSource immediately.
+    let drops1 = Rc::new(Cell::new(0));
+    let drops2 = Rc::new(Cell::new(0));
+    {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_io(ChunkedSource {
+            data: &encoded,
+            max_chunk: 32,
+            expose_size_hint: true,
+            read_calls: Rc::new(Cell::new(0)),
+            drops: Rc::clone(&drops1),
+        });
+        decoder.parse().unwrap();
+        assert_eq!(drops1.get(), 0);
+
+        // Replacing with a second custom IO drops the first immediately.
+        decoder.set_io(ChunkedSource {
+            data: &encoded,
+            max_chunk: 64,
+            expose_size_hint: true,
+            read_calls: Rc::new(Cell::new(0)),
+            drops: Rc::clone(&drops2),
+        });
+        assert_eq!(drops1.get(), 1);
+        assert_eq!(drops2.get(), 0);
+        decoder.parse().unwrap();
+
+        // Switching to memory IO drops the second custom IO immediately.
+        decoder.set_io_memory(&encoded).unwrap();
+        assert_eq!(drops2.get(), 1);
+        decoder.parse().unwrap();
+
+        // read_memory detaches its temporary slice before returning.
+        let temp_copy = encoded.to_vec();
+        let img = decoder.read_memory(&temp_copy).unwrap();
+        drop(temp_copy);
+        assert_eq!(img.width(), 8);
+
+        // After read_memory, no IO is attached (no dangling pointer).
+        assert_eq!(decoder.parse().unwrap_err().code(), ErrorCode::IoNotSet);
+    }
+
+    // 3. RwData resize/set/clear lifecycle.
+    let mut buf = RwData::from_slice(b"hello").unwrap();
+    assert_eq!(&*buf, b"hello");
+    buf.resize(10, b'x').unwrap();
+    assert_eq!(&*buf, b"helloxxxxx");
+    buf.resize(3, 0).unwrap();
+    assert_eq!(&*buf, b"hel");
+    buf.clear();
+    assert!(buf.is_empty());
+    assert_eq!(&*buf, b"");
+}

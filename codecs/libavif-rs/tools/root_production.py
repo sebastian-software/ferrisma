@@ -18,6 +18,10 @@ SELECTORS = {LINUX: 'src/linux_profiles.rs', MACOS: 'src/modules.rs'}
 # (tools/transpile_root.py, tools/update_modules.py), because the seam calls the
 # file-local `avifDecoderPrepareSample`.
 OWNED = ['src/read_sample_access.rs']
+# Project-owned crate-root modules declared directly in `src/lib.rs` (not
+# composed into a translated module by the profile selectors). They contain no
+# translated implementation and wrap the C ABI safely.
+ROOT_MODULES = ['src/safe.rs']
 
 
 def digest(path):
@@ -67,9 +71,10 @@ def match_profile(compiled, record, target):
         if compiled.pop(fixed, None) is None:
             raise SystemExit(f'The production package did not compile its selector: {fixed}')
     units = record['units']
-    if any(unit['rust'] in OWNED for unit in units):
+    all_owned = [*OWNED, *ROOT_MODULES]
+    if any(unit['rust'] in all_owned for unit in units):
         raise SystemExit('A declared owned source is also a generated profile unit')
-    for owned in OWNED:
+    for owned in all_owned:
         if compiled.pop(owned, None) is None:
             raise SystemExit(f'The production package did not compile its declared owned source: {owned}')
     if target == LINUX:
@@ -83,7 +88,7 @@ def match_profile(compiled, record, target):
     if len(compiled) != record['original_translation_units']:
         raise SystemExit('The production package lacks the complete native profile closure')
     return dict(units=len(compiled), selector=record['selector'] if target == LINUX else SELECTORS[target],
-                exact_profile_paths=target == LINUX, owned_sources=list(OWNED))
+                exact_profile_paths=target == LINUX, owned_sources=all_owned)
 
 
 def record_build(target_dir, rust_profile, features, command, manifest, target):

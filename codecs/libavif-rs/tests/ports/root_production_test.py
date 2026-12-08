@@ -114,7 +114,8 @@ class ProductionSourceProof(unittest.TestCase):
         compiled = {unit['rust']: unit['rust_sha256'] for unit in record['units']}
         compiled[record['selector']] = record['selector_sha256']
         compiled.update({'src/lib.rs': 'root', 'src/linux_profiles.rs': 'selection'})
-        compiled.update({name: production.digest(REPOSITORY / name) for name in production.OWNED})
+        compiled.update({name: production.digest(REPOSITORY / name)
+                         for name in [*production.OWNED, *production.ROOT_MODULES]})
         return compiled
 
     def test_linux_package_must_compile_exactly_the_profile(self):
@@ -143,14 +144,15 @@ class ProductionSourceProof(unittest.TestCase):
     def test_macos_package_units_must_equal_the_profile_bytes(self):
         record = self.record('release', 'mini-extended-pixi', 'macos')
         compiled = {'src/lib.rs': 'root', 'src/modules.rs': 'selection'}
-        compiled.update({name: production.digest(REPOSITORY / name) for name in production.OWNED})
+        all_owned = [*production.OWNED, *production.ROOT_MODULES]
+        compiled.update({name: production.digest(REPOSITORY / name) for name in all_owned})
         for unit in record['units']:
             name = Path(unit['rust']).relative_to('src/profiles/macos/release/mini-extended-pixi')
             source = next(path for path in [Path('src/variants/mini-extended-pixi') / name, Path('src') / name]
                           if (REPOSITORY / path).is_file())
             compiled[str(source)] = production.digest(REPOSITORY / source)
         self.assertFalse(production.match_profile(compiled, record, production.MACOS)['exact_profile_paths'])
-        without_owned = {name: value for name, value in compiled.items() if name not in production.OWNED}
+        without_owned = {name: value for name, value in compiled.items() if name not in all_owned}
         with self.assertRaises(SystemExit):
             production.match_profile(without_owned, record, production.MACOS)
         compiled['src/read.rs'] = production.digest(REPOSITORY / 'src/read.rs')
