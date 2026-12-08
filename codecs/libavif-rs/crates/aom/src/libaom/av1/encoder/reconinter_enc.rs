@@ -11,7 +11,6 @@
 
 // Mechanically translated from upstream/aom/av1/encoder/reconinter_enc.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-use ::c2rust_bitfields;
 extern "C-unwind" {
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
     fn aom_blend_a64_mask_c(
@@ -1211,7 +1210,7 @@ pub struct CommonModeInfoParams {
         ) -> (),
     >,
 }
-#[derive(Copy, Clone, BitfieldStruct)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MB_MODE_INFO {
     pub bsize: BLOCK_SIZE,
@@ -1239,18 +1238,82 @@ pub struct MB_MODE_INFO {
     pub inter_tx_size: [TX_SIZE; 16],
     pub delta_lf_from_base: int8_t,
     pub delta_lf: [int8_t; 4],
-    #[bitfield(name = "segment_id", ty = "uint8_t", bits = "0..=2")]
-    #[bitfield(name = "seg_id_predicted", ty = "uint8_t", bits = "3..=3")]
-    #[bitfield(name = "ref_mv_idx", ty = "uint8_t", bits = "4..=5")]
-    #[bitfield(name = "skip_mode", ty = "uint8_t", bits = "6..=6")]
-    #[bitfield(name = "use_intrabc", ty = "uint8_t", bits = "7..=7")]
-    #[bitfield(name = "comp_group_idx", ty = "uint8_t", bits = "8..=8")]
-    #[bitfield(name = "compound_idx", ty = "uint8_t", bits = "9..=9")]
-    #[bitfield(name = "use_wedge_interintra", ty = "uint8_t", bits = "10..=10")]
-    #[bitfield(name = "cdef_strength", ty = "int8_t", bits = "11..=14")]
     pub segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength: [u8; 2],
-    #[bitfield(padding)]
     pub c2rust_padding: [u8; 7],
+}
+impl MB_MODE_INFO {
+    #[inline(always)]
+    pub fn segment_id(&self) -> uint8_t {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & 0x07
+    }
+    #[inline(always)]
+    pub fn set_segment_id(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !0x07) | (val & 0x07);
+    }
+    #[inline(always)]
+    pub fn seg_id_predicted(&self) -> uint8_t {
+        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 3) & 0x01
+    }
+    #[inline(always)]
+    pub fn set_seg_id_predicted(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 3)) | ((val & 0x01) << 3);
+    }
+    #[inline(always)]
+    pub fn ref_mv_idx(&self) -> uint8_t {
+        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 4) & 0x03
+    }
+    #[inline(always)]
+    pub fn set_ref_mv_idx(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x03 << 4)) | ((val & 0x03) << 4);
+    }
+    #[inline(always)]
+    pub fn skip_mode(&self) -> uint8_t {
+        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 6) & 0x01
+    }
+    #[inline(always)]
+    pub fn set_skip_mode(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 6)) | ((val & 0x01) << 6);
+    }
+    #[inline(always)]
+    pub fn use_intrabc(&self) -> uint8_t {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 7
+    }
+    #[inline(always)]
+    pub fn set_use_intrabc(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 7)) | ((val & 0x01) << 7);
+    }
+    #[inline(always)]
+    pub fn comp_group_idx(&self) -> uint8_t {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & 0x01
+    }
+    #[inline(always)]
+    pub fn set_comp_group_idx(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !0x01) | (val & 0x01);
+    }
+    #[inline(always)]
+    pub fn compound_idx(&self) -> uint8_t {
+        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] >> 1) & 0x01
+    }
+    #[inline(always)]
+    pub fn set_compound_idx(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x01 << 1)) | ((val & 0x01) << 1);
+    }
+    #[inline(always)]
+    pub fn use_wedge_interintra(&self) -> uint8_t {
+        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] >> 2) & 0x01
+    }
+    #[inline(always)]
+    pub fn set_use_wedge_interintra(&mut self, val: uint8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x01 << 2)) | ((val & 0x01) << 2);
+    }
+    #[inline(always)]
+    pub fn cdef_strength(&self) -> int8_t {
+        ((self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] << 1) as int8_t) >> 4
+    }
+    #[inline(always)]
+    pub fn set_cdef_strength(&mut self, val: int8_t) {
+        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x0f << 3)) | (((val as u8) & 0x0f) << 3);
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]

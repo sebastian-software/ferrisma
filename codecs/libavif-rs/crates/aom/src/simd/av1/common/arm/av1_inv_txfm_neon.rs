@@ -13,7 +13,8 @@
 // the static items of av1_inv_txfm_neon.h (ADR 0056). Intrinsic sequences,
 // helper structure, and names follow the original; only the AOM_ARCH_AARCH64
 // branches are retained. C locals that the original leaves uninitialized
-// start zeroed here. The original calls the RTCD function
+// start zeroed here, except the 2D work buffers (`a`, `b`) which use
+// `MaybeUninit` via raw pointers. The original calls the RTCD function
 // av1_round_shift_array, which the arm64 original resolves to
 // av1_round_shift_array_neon; the port calls its RTCD pointer, which selects
 // the same kernel whenever this Neon kernel runs.
@@ -3916,8 +3917,10 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
     mut eob: i32,
 ) {
     let _ = tx_type;
-    let mut a: [int16x8_t; 32 * 4] = core::mem::zeroed();
-    let mut b: [int16x8_t; 32 * 4] = core::mem::zeroed();
+    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 32 * 4]>::uninit();
+    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 32 * 4]>::uninit();
+    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
+    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     get_eobx_eoby_scan_default(&raw mut eobx, &raw mut eoby, tx_size, eob);
@@ -3926,8 +3929,8 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(&raw mut a[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
-    lowbd_inv_txfm2d_memset_neon(&raw mut b[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
+    lowbd_inv_txfm2d_memset_neon(a, (txfm_size_col * (txfm_size_row) >> 3), 0);
+    lowbd_inv_txfm2d_memset_neon(b, (txfm_size_col * (txfm_size_row) >> 3), 0);
     let buf_size_w_div8: i32 = txfm_size_col >> 3;
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
@@ -3936,7 +3939,7 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
     let mut temp_b: i32 = 0;
 
     for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = &raw mut a[(i * txfm_size_col) as usize];
+        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
         load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
         input = input.add(8);
         if rect_type.abs() == 1 {
@@ -3946,15 +3949,15 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
         for j in 0..buf_size_w_div8 {
             transpose_arrays_s16_8x8(
                 cur_a.offset((j * 8) as isize),
-                &raw mut b[(temp_b + txfm_size_row * j) as usize],
+                b.offset((temp_b + txfm_size_row * j) as isize),
             );
         }
         temp_b += 8;
     }
     for j in 0..buf_size_w_div8 {
         identity_txfm_round_neon(
-            &raw mut b[(j * txfm_size_row) as usize],
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.offset((j * txfm_size_row) as isize),
+            b.offset((j * txfm_size_row) as isize),
             txh_idx,
             txfm_size_row as i8,
             -(*shift.add(1) as i32),
@@ -3963,7 +3966,7 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
     if txfm_size_col >= 16 {
         for i in 0..(txfm_size_col >> 4) {
             lowbd_add_flip_buffer_16xn_neon(
-                &raw mut b[(i * txfm_size_row * 2) as usize],
+                b.offset((i * txfm_size_row * 2) as isize),
                 output.offset((16 * i) as isize),
                 stride,
                 0,
@@ -3971,7 +3974,7 @@ unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
             );
         }
     } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b.as_mut_ptr(), output, stride, 0, txfm_size_row);
+        lowbd_add_flip_buffer_8xn_neon(b, output, stride, 0, txfm_size_row);
     }
 }
 
@@ -3984,8 +3987,10 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
     mut tx_size: TX_SIZE,
     mut eob: i32,
 ) {
-    let mut a: [int16x8_t; 16 * 2] = core::mem::zeroed();
-    let mut b: [int16x8_t; 16 * 2] = core::mem::zeroed();
+    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
+    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
+    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
+    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     let mut ud_flip: i32 = 0;
@@ -3996,7 +4001,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(&raw mut b[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
+    lowbd_inv_txfm2d_memset_neon(b, (txfm_size_col * (txfm_size_row) >> 3), 0);
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     let buf_size_w_div8: i32 = txfm_size_col >> 3;
     let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
@@ -4012,7 +4017,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
 
     for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = &raw mut a[(i * txfm_size_col) as usize];
+        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
         load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
         input = input.add(8);
         if rect_type.abs() == 1 {
@@ -4025,7 +4030,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
                 flip_buf_ud_neon(cur_a.offset((j * 8) as isize), 8);
                 transpose_arrays_s16_8x8(
                     cur_a.offset((j * 8) as isize),
-                    &raw mut b[(temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as usize],
+                    b.offset((temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as isize),
                 );
             }
             temp_b += 8;
@@ -4033,7 +4038,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
             for j in 0..buf_size_w_div8 {
                 transpose_arrays_s16_8x8(
                     cur_a.offset((j * 8) as isize),
-                    &raw mut b[(temp_b + txfm_size_row * j) as usize],
+                    b.offset((temp_b + txfm_size_row * j) as isize),
                 );
             }
             temp_b += 8;
@@ -4041,8 +4046,8 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
     }
     for j in 0..buf_size_w_div8 {
         identity_txfm_round_neon(
-            &raw mut b[(j * txfm_size_row) as usize],
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.offset((j * txfm_size_row) as isize),
+            b.offset((j * txfm_size_row) as isize),
             txh_idx,
             txfm_size_row as i8,
             -(*shift.add(1) as i32),
@@ -4051,7 +4056,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
     if txfm_size_col >= 16 {
         for i in 0..(txfm_size_col >> 4) {
             lowbd_add_flip_buffer_16xn_neon(
-                &raw mut b[(i * txfm_size_row * 2) as usize],
+                b.offset((i * txfm_size_row * 2) as isize),
                 output.offset((16 * i) as isize),
                 stride,
                 0,
@@ -4059,7 +4064,7 @@ unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
             );
         }
     } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b.as_mut_ptr(), output, stride, 0, txfm_size_row);
+        lowbd_add_flip_buffer_8xn_neon(b, output, stride, 0, txfm_size_row);
     }
 }
 
@@ -4072,8 +4077,10 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
     mut tx_size: TX_SIZE,
     mut eob: i32,
 ) {
-    let mut a: [int16x8_t; 16 * 2] = core::mem::zeroed();
-    let mut b: [int16x8_t; 16 * 2] = core::mem::zeroed();
+    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
+    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
+    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
+    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     let mut ud_flip: i32 = 0;
@@ -4084,7 +4091,7 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(&raw mut a[0], (txfm_size_col * (txfm_size_row) >> 3), 0);
+    lowbd_inv_txfm2d_memset_neon(a, (txfm_size_col * (txfm_size_row) >> 3), 0);
     let buf_size_w_div8: i32 = txfm_size_col >> 3;
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
     let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
@@ -4100,7 +4107,7 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
 
     for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = &raw mut a[(i * txfm_size_col) as usize];
+        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
         load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
         input = input.add(8);
         if rect_type.abs() == 1 {
@@ -4110,19 +4117,19 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
         for j in 0..buf_size_w_div8 {
             transpose_arrays_s16_8x8(
                 cur_a.offset((j * 8) as isize),
-                &raw mut b[(temp_b + txfm_size_row * j) as usize],
+                b.offset((temp_b + txfm_size_row * j) as isize),
             );
         }
         temp_b += 8;
     }
     for j in 0..buf_size_w_div8 {
         col_txfm.unwrap()(
-            &raw mut b[(j * txfm_size_row) as usize],
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.offset((j * txfm_size_row) as isize),
+            b.offset((j * txfm_size_row) as isize),
             INV_COS_BIT as i8,
         );
         round_shift_array_16_neon(
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.offset((j * txfm_size_row) as isize),
             txfm_size_row,
             -(*shift.add(1) as i32),
         );
@@ -4130,7 +4137,7 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
     if txfm_size_col >= 16 {
         for i in 0..(txfm_size_col >> 4) {
             lowbd_add_flip_buffer_16xn_neon(
-                &raw mut b[(i * txfm_size_row * 2) as usize],
+                b.offset((i * txfm_size_row * 2) as isize),
                 output.offset((16 * i) as isize),
                 stride,
                 ud_flip,
@@ -4138,7 +4145,7 @@ unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
             );
         }
     } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+        lowbd_add_flip_buffer_8xn_neon(b, output, stride, ud_flip, txfm_size_row);
     }
 }
 
@@ -4277,8 +4284,10 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
     mut tx_size: TX_SIZE,
     mut eob: i32,
 ) {
-    let mut a: [int16x8_t; 64 * 8] = core::mem::zeroed();
-    let mut b: [int16x8_t; 64 * 8] = core::mem::zeroed();
+    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 64 * 8]>::uninit();
+    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 64 * 8]>::uninit();
+    let a: *mut int16x8_t = a_buf.as_mut_ptr() as *mut int16x8_t;
+    let b: *mut int16x8_t = b_buf.as_mut_ptr() as *mut int16x8_t;
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
     let mut ud_flip: i32 = 0;
@@ -4309,7 +4318,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
 
     for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = &raw mut a[(i * txfm_size_col) as usize];
+        let cur_a: *mut int16x8_t = a.add((i * txfm_size_col) as usize);
         load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
         input = input.add(8);
         if rect_type.abs() == 1 {
@@ -4322,7 +4331,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
                 flip_buf_ud_neon(cur_a.offset((j * 8) as isize), 8);
                 transpose_arrays_s16_8x8(
                     cur_a.offset((j * 8) as isize),
-                    &raw mut b[(temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as usize],
+                    b.add((temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as usize),
                 );
             }
             temp_b += 8;
@@ -4330,7 +4339,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
             for j in 0..buf_size_w_div8 {
                 transpose_arrays_s16_8x8(
                     cur_a.offset((j * 8) as isize),
-                    &raw mut b[(temp_b + txfm_size_row * j) as usize],
+                    b.add((temp_b + txfm_size_row * j) as usize),
                 );
             }
             temp_b += 8;
@@ -4338,12 +4347,12 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
     }
     for j in 0..buf_size_w_div8 {
         col_txfm.unwrap()(
-            &raw mut b[(j * txfm_size_row) as usize],
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.add((j * txfm_size_row) as usize),
+            b.add((j * txfm_size_row) as usize),
             INV_COS_BIT as i8,
         );
         round_shift_array_16_neon(
-            &raw mut b[(j * txfm_size_row) as usize],
+            b.add((j * txfm_size_row) as usize),
             txfm_size_row,
             -(*shift.add(1) as i32),
         );
@@ -4352,7 +4361,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
     if txfm_size_col >= 16 {
         for i in 0..(txfm_size_col >> 4) {
             lowbd_add_flip_buffer_16xn_neon(
-                &raw mut b[(i * txfm_size_row * 2) as usize],
+                b.add((i * txfm_size_row * 2) as usize),
                 output.offset((16 * i) as isize),
                 stride,
                 ud_flip,
@@ -4360,7 +4369,7 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
             );
         }
     } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+        lowbd_add_flip_buffer_8xn_neon(b, output, stride, ud_flip, txfm_size_row);
     }
 }
 

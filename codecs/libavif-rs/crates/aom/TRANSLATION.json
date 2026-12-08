@@ -1616,8 +1616,8 @@
     {
       "source": "upstream/aom/av1/common/alloccommon.c",
       "rust": "crates/aom/src/libaom/av1/common/alloccommon.rs",
-      "rust_sha256": "a9a604543e5deb95e5a23731c36093bb12e5c4273897d3632754fa1f237513ad",
-      "production_rust_sha256": "a9a604543e5deb95e5a23731c36093bb12e5c4273897d3632754fa1f237513ad",
+      "rust_sha256": "7cfec76569f93a7b576842ba2ba194af1d3ed529903f3d2c0c6c61c4cde5688a",
+      "production_rust_sha256": "7cfec76569f93a7b576842ba2ba194af1d3ed529903f3d2c0c6c61c4cde5688a",
       "raw_sha256": {
         "macos": "db9301f0f921a5e08993f02badf913ac7815586ca6093da77761470b4ebcfa1b",
         "linux": "19f687e5b16500a1025e3bce6b392f148d39c828fded16d89b9ea9787cd508d6"
@@ -1710,8 +1710,8 @@
     {
       "source": "upstream/aom/av1/common/av1_loopfilter.c",
       "rust": "crates/aom/src/libaom/av1/common/av1_loopfilter.rs",
-      "rust_sha256": "2c991de02f26c5f163dd5652d647e2498a46aed5bb2a072f201b2ac0b8cb465f",
-      "production_rust_sha256": "2c991de02f26c5f163dd5652d647e2498a46aed5bb2a072f201b2ac0b8cb465f",
+      "rust_sha256": "349675ad3aac0b6883d903090fd0d049acba4af6b0b32940df78f90444419b9b",
+      "production_rust_sha256": "349675ad3aac0b6883d903090fd0d049acba4af6b0b32940df78f90444419b9b",
       "raw_sha256": {
         "macos": "11f5c1785826af1b185871bd17c32a55e3ac82cd2ab85a415148c893b68667a3",
         "linux": "566aaa657aa6ae4577f73f6838b59fa47c57a250a20c169a2342d2862f3f2ba6"
@@ -1770,8 +1770,8 @@
     {
       "source": "upstream/aom/av1/common/blockd.c",
       "rust": "crates/aom/src/libaom/av1/common/blockd.rs",
-      "rust_sha256": "658c25e796d1737488ec79f9b9cec2a6871062bd4f71be50ccae40278aa5b324",
-      "production_rust_sha256": "658c25e796d1737488ec79f9b9cec2a6871062bd4f71be50ccae40278aa5b324",
+      "rust_sha256": "b579d3ad3a020359605dc27ff266bb8912dd775882153f3296b19282fb9eb656",
+      "production_rust_sha256": "b579d3ad3a020359605dc27ff266bb8912dd775882153f3296b19282fb9eb656",
       "raw_sha256": {
         "macos": "86098b95ea1640ab1f71b1834d24743843dce5e5115c68c7e7a63540f4e8b1bf",
         "linux": "99a7231da7ea5d84eb23fa3a1ffced7b5793cb73a48ee97a3dd3d67385a8c710"
@@ -1804,8 +1804,8 @@
     {
       "source": "upstream/aom/av1/common/cdef.c",
       "rust": "crates/aom/src/libaom/av1/common/cdef.rs",
-      "rust_sha256": "2dd0cd51a6e1f7aed7f57f59916bd9120db2a795e2293fad3b75af7333ce4253",
-      "production_rust_sha256": "2dd0cd51a6e1f7aed7f57f59916bd9120db2a795e2293fad3b75af7333ce4253",
+      "rust_sha256": "f12f2628a7bb26449870f1cb8731ac47319b1520f4764725a0a822282b4e15c0",
+      "production_rust_sha256": "f12f2628a7bb26449870f1cb8731ac47319b1520f4764725a0a822282b4e15c0",
       "raw_sha256": {
         "macos": "a34fbe01203888837ac45dcead02ebfcba06b578912ed7e5e9d8e3ce69c3a0a6",
         "linux": "1f4700d5c461274e01e4f053c2e208c65ec2607ec3fe02e7f193da0f5cb6406a"
@@ -1866,8 +1866,8 @@
     {
       "source": "upstream/aom/av1/common/cfl.c",
       "rust": "crates/aom/src/libaom/av1/common/cfl.rs",
-      "rust_sha256": "7dfa18e304403a04aaf57446c60f283e73ab81edd8c0266f7f7deb8e380ee614",
-      "production_rust_sha256": "1a90ebc7fb66a2d1fbc67d9b76d4f44643d89224b0e314d7c0006298bc9300d4",
+      "rust_sha256": "4a700258260611c474549e4508d504b3f19ce672f639afb30c8e717850daea78",
+      "production_rust_sha256": "374e6b52df391a8b44d1a84a845749af0a34db44a76c95c543e4669ac1e6c687",
       "raw_sha256": {
         "macos": "ecd2044ccf427768907da91645bbcc98c45de2289a2ba062a117d287e831690c",
         "linux": "3c07d3188695828faebe3c9d74fcbaea56962d98fe6985a9dd948771b610130d"
@@ -1964,8 +1964,8 @@
     {
       "source": "upstream/aom/av1/common/entropy.c",
       "rust": "crates/aom/src/libaom/av1/common/entropy.rs",
-      "rust_sha256": "08ef1dc5bdb8fbd7f195b1280b8b836fd5b40a0cc0795abb94d4227fd956c871",
-      "production_rust_sha256": "08ef1dc5bdb8fbd7f195b1280b8b836fd5b40a0cc0795abb94d4227fd956c871",
+      "rust_sha256": "ce3cf73de9926b4afd94341a235438eecdcb7e3fac6fb76d43ec5f05c732e7bd",
+      "production_rust_sha256": "ce3cf73de9926b4afd94341a235438eecdcb7e3fac6fb76d43ec5f05c732e7bd",
       "raw_sha256": {
         "macos": "03cd61daa497542fd9f161caa475cc975cdeba9dc882009678320be6d7e9d3e9",
         "linux": "ad54a1e9419f7852c69eb72a3848fdd0aec91313abba020d06c9e66a5fe1494b"
@@ -1994,8 +1994,8 @@
     {
       "source": "upstream/aom/av1/common/entropymode.c",
       "rust": "crates/aom/src/libaom/av1/common/entropymode.rs",
-      "rust_sha256": "9aeaeae49fe787d6b785ac89692b544bfa17e8f630f34fa2b4d0e5a3efa7d27f",
-      "production_rust_sha256": "9aeaeae49fe787d6b785ac89692b544bfa17e8f630f34fa2b4d0e5a3efa7d27f",
+      "rust_sha256": "76b4024f955ceb2eeff5395bf91cfa399b684860f1eb5698afb5e011c010b37f",
+      "production_rust_sha256": "76b4024f955ceb2eeff5395bf91cfa399b684860f1eb5698afb5e011c010b37f",
       "raw_sha256": {
         "macos": "1160d3c11d5b12bafd16eda4ba6bb5921b2303633a94084fd96003baf8aa07f1",
         "linux": "992aa553986b4565a945922f93354a336f3fc4a77c74c13000bbf40115081404"
@@ -2030,8 +2030,8 @@
     {
       "source": "upstream/aom/av1/common/entropymv.c",
       "rust": "crates/aom/src/libaom/av1/common/entropymv.rs",
-      "rust_sha256": "cd2a7362653e82f7ca0771a32a2651fe64f5ec98712cdb6dd587fd6a35dfb153",
-      "production_rust_sha256": "cd2a7362653e82f7ca0771a32a2651fe64f5ec98712cdb6dd587fd6a35dfb153",
+      "rust_sha256": "2d23e214ea74531032846708cfa01f80fe624291c7f4a6ecc94f3218e90ec640",
+      "production_rust_sha256": "2d23e214ea74531032846708cfa01f80fe624291c7f4a6ecc94f3218e90ec640",
       "raw_sha256": {
         "macos": "048cf638cddd6bdd9dd087f6020f6ce9f772d3fa35042c2dbee0e8bb2db05ebd",
         "linux": "07f4da1dceedc2a79b428847af5eb93ec08c1743eaf984ce3e46768b08fc525c"
@@ -2084,8 +2084,8 @@
     {
       "source": "upstream/aom/av1/common/idct.c",
       "rust": "crates/aom/src/libaom/av1/common/idct.rs",
-      "rust_sha256": "30a52bbd39992ce18ef0b6ecd9d3e509b2e4c94a8a9a20d4223130bdcfd6ddbc",
-      "production_rust_sha256": "30a52bbd39992ce18ef0b6ecd9d3e509b2e4c94a8a9a20d4223130bdcfd6ddbc",
+      "rust_sha256": "1417b1a972c07715bb997136746fec5852c7c7142cf62fd03f6fa794cdc1cd14",
+      "production_rust_sha256": "1417b1a972c07715bb997136746fec5852c7c7142cf62fd03f6fa794cdc1cd14",
       "raw_sha256": {
         "macos": "04bfbb8b5506d0d80500296820c8d37b4d28469be5f4d4612fc924f22ba20964",
         "linux": "7a4f6274d60bf81cfd46d2147f80e96aeaed0b4ca4ea7d3a7fb3ccd26a3613ac"
@@ -2118,8 +2118,8 @@
     {
       "source": "upstream/aom/av1/common/mvref_common.c",
       "rust": "crates/aom/src/libaom/av1/common/mvref_common.rs",
-      "rust_sha256": "58d3b1638797ff53eb76330dc949efe3c4e6b0e8a0e22f935343eb9c58aef88c",
-      "production_rust_sha256": "58d3b1638797ff53eb76330dc949efe3c4e6b0e8a0e22f935343eb9c58aef88c",
+      "rust_sha256": "ee94142390466aa2daf7961bf6b2873b7c997f88c009947bd75d0bd336b31f0e",
+      "production_rust_sha256": "ee94142390466aa2daf7961bf6b2873b7c997f88c009947bd75d0bd336b31f0e",
       "raw_sha256": {
         "macos": "db80ab32317d595b5e6c37cb29e9ddd4697b59f7c4f6d80fb8b82170ef941d95",
         "linux": "4d94c1acf27bffa9870d300101da6d9106d91570a4e16ce68ed2b4d1e53bb954"
@@ -2180,8 +2180,8 @@
     {
       "source": "upstream/aom/av1/common/pred_common.c",
       "rust": "crates/aom/src/libaom/av1/common/pred_common.rs",
-      "rust_sha256": "f62ba2e08037fa847313108338b9a6dde7ad33ec632169eece3700c2152f7c65",
-      "production_rust_sha256": "f62ba2e08037fa847313108338b9a6dde7ad33ec632169eece3700c2152f7c65",
+      "rust_sha256": "bb4e8ea151aaceb8e2578de0719a04ee605e789c0d815907058130b76d867664",
+      "production_rust_sha256": "bb4e8ea151aaceb8e2578de0719a04ee605e789c0d815907058130b76d867664",
       "raw_sha256": {
         "macos": "2fab9489924ef33cf3381833100bd640485357725bef5029d5deb78cb79bf177",
         "linux": "ced5e26a2982f0f3fbb93d5034e115d0c1d4eadeb1c3d8e9a94c142992c3c120"
@@ -2214,8 +2214,8 @@
     {
       "source": "upstream/aom/av1/common/quant_common.c",
       "rust": "crates/aom/src/libaom/av1/common/quant_common.rs",
-      "rust_sha256": "03cea241cff67f5a735730776d303eafcbeeed21d60d2b28b2363ff2242c399e",
-      "production_rust_sha256": "03cea241cff67f5a735730776d303eafcbeeed21d60d2b28b2363ff2242c399e",
+      "rust_sha256": "4ce44018610667f73cfec6337b55d1a7e26ff7eb5cb46aba6c0a6332f8d24adc",
+      "production_rust_sha256": "4ce44018610667f73cfec6337b55d1a7e26ff7eb5cb46aba6c0a6332f8d24adc",
       "raw_sha256": {
         "macos": "8700db3fa973637ed3aa586c90199135b109fe369e7fb202568ba4850bcc3cb5",
         "linux": "73405b5edfeb7b104668777bd4373f4125560d1c931705f670309db4d79468c1"
@@ -2248,8 +2248,8 @@
     {
       "source": "upstream/aom/av1/common/reconinter.c",
       "rust": "crates/aom/src/libaom/av1/common/reconinter.rs",
-      "rust_sha256": "eefb3effd3f0949fcf891f96701d611a3eb1b3c283dbfb48548a0b12e098b7f0",
-      "production_rust_sha256": "eefb3effd3f0949fcf891f96701d611a3eb1b3c283dbfb48548a0b12e098b7f0",
+      "rust_sha256": "aefbb0cbf4f6f2f4d5a9d4a7ff686491703dac6149541f2c89baf1e2595fcc72",
+      "production_rust_sha256": "aefbb0cbf4f6f2f4d5a9d4a7ff686491703dac6149541f2c89baf1e2595fcc72",
       "raw_sha256": {
         "macos": "b203d7918be94371b0dfba2931073f4c3d9e78f913ddab49267054e6fb2d694b",
         "linux": "1b035b443fa9bd33299bee53f30d2e06855391fc6cdd792e024450806c0f79b0"
@@ -2290,8 +2290,8 @@
     {
       "source": "upstream/aom/av1/common/reconintra.c",
       "rust": "crates/aom/src/libaom/av1/common/reconintra.rs",
-      "rust_sha256": "96bd70bb975754a23264e878e469881172fb1e698777c4d84f80f578a489ecb9",
-      "production_rust_sha256": "96bd70bb975754a23264e878e469881172fb1e698777c4d84f80f578a489ecb9",
+      "rust_sha256": "47704e6fe2414a71f6316efc0f731d7c8f252172177b148f50db7bb06c67a401",
+      "production_rust_sha256": "47704e6fe2414a71f6316efc0f731d7c8f252172177b148f50db7bb06c67a401",
       "raw_sha256": {
         "macos": "f369c5df982778b5ddd91adba08a67880fe683a62c2b2dec384c7c2e17388fcf",
         "linux": "038033a2771a97e05ad84a9b53203348baa37357e7990f7dc48b3a5d96bba391"
@@ -2334,8 +2334,8 @@
     {
       "source": "upstream/aom/av1/common/resize.c",
       "rust": "crates/aom/src/libaom/av1/common/resize.rs",
-      "rust_sha256": "03b72c1bba0db821ac93b1cab1006ea12f53d585627ab8a8d656d78a9404b81a",
-      "production_rust_sha256": "03b72c1bba0db821ac93b1cab1006ea12f53d585627ab8a8d656d78a9404b81a",
+      "rust_sha256": "41613ca2f0f7c5eeaa2d6d6a0ccbb7c84c5788204d1fa87af3b28efd865713fc",
+      "production_rust_sha256": "41613ca2f0f7c5eeaa2d6d6a0ccbb7c84c5788204d1fa87af3b28efd865713fc",
       "raw_sha256": {
         "macos": "cb7330dd42313f4a8d1bd45e8a3ed7b82e34768b1e9c32313442a27ed1771da4",
         "linux": "b60ac9ef43bc14b907973a8c78e2c66a884691e71fc5e8f8b4a33a5b454be544"
@@ -2372,8 +2372,8 @@
     {
       "source": "upstream/aom/av1/common/restoration.c",
       "rust": "crates/aom/src/libaom/av1/common/restoration.rs",
-      "rust_sha256": "e5a79211cdc679d140f2a0117c94fad479cec527ae4e3592672e6ab24b367eb2",
-      "production_rust_sha256": "e5a79211cdc679d140f2a0117c94fad479cec527ae4e3592672e6ab24b367eb2",
+      "rust_sha256": "b8854d50dddeccacba05758ba2b080ec9b81907b11d203f4c264b817362536d5",
+      "production_rust_sha256": "b8854d50dddeccacba05758ba2b080ec9b81907b11d203f4c264b817362536d5",
       "raw_sha256": {
         "macos": "7f1e6aa9c8fa3c1ecbbdf6193691efe2b52cc9ace1c186fb3b586b6a4c3bb412",
         "linux": "eea769010bff42cdb6ebf37bb19f196de58e3a6da16aa97ab8fcc4924104876e"
@@ -2470,8 +2470,8 @@
     {
       "source": "upstream/aom/av1/common/thread_common.c",
       "rust": "crates/aom/src/libaom/av1/common/thread_common.rs",
-      "rust_sha256": "6bf6f242a76f0adfbaf93c95338e54854d66661d958887d4af6705e507764803",
-      "production_rust_sha256": "6bf6f242a76f0adfbaf93c95338e54854d66661d958887d4af6705e507764803",
+      "rust_sha256": "8e063399bab40ccab2f0456249dc1b9d8e6948b2e238e8a3867f3cb55e9cb83d",
+      "production_rust_sha256": "8e063399bab40ccab2f0456249dc1b9d8e6948b2e238e8a3867f3cb55e9cb83d",
       "raw_sha256": {
         "macos": "d2de1a551eff9dd3b4d43872b8ff539491a33b6728b2e651786c9f9b18590428",
         "linux": "de711c10b21aa161f85c8a54db30a58730073a7c2980ade2c37582faa6abb7e7"
@@ -2510,8 +2510,8 @@
     {
       "source": "upstream/aom/av1/common/tile_common.c",
       "rust": "crates/aom/src/libaom/av1/common/tile_common.rs",
-      "rust_sha256": "3384997b657ebd9e8e7c16a2f16e4f34d5d66007f74fee7518497e997e188026",
-      "production_rust_sha256": "3384997b657ebd9e8e7c16a2f16e4f34d5d66007f74fee7518497e997e188026",
+      "rust_sha256": "cbf4361ad9a2a8dfb731666a37f5b500cb6fa02ad4130f246f6c3216663d040b",
+      "production_rust_sha256": "cbf4361ad9a2a8dfb731666a37f5b500cb6fa02ad4130f246f6c3216663d040b",
       "raw_sha256": {
         "macos": "87390612f6ed26d61b6818beaf21bc20d60a51e3b161d0659da3b6c17405e2b0",
         "linux": "92866f801c71c625c296cb8dd8a01fc463145b0a898006b2ed0a92094b0ec128"
@@ -2610,8 +2610,8 @@
     {
       "source": "upstream/aom/av1/av1_dx_iface.c",
       "rust": "crates/aom/src/libaom/av1/av1_dx_iface.rs",
-      "rust_sha256": "df2a46fb05a46299c92dbac7a88ce22abd25fc1c7a3ba06f60e6a79b147491e9",
-      "production_rust_sha256": "df2a46fb05a46299c92dbac7a88ce22abd25fc1c7a3ba06f60e6a79b147491e9",
+      "rust_sha256": "c1657631951407a08935ae82830ad7a4a4121465f2bd7c5f0b44adf35ce1923c",
+      "production_rust_sha256": "c1657631951407a08935ae82830ad7a4a4121465f2bd7c5f0b44adf35ce1923c",
       "raw_sha256": {
         "macos": "50d9a2c9cd3c88f6916c0b956db68bff58708821f7419b1eb513069107a8d1dd",
         "linux": "86d925c569d488ccc1181cb6910ed72a822b63c574346394d77d098d834a2e75"
@@ -2655,8 +2655,8 @@
     {
       "source": "upstream/aom/av1/decoder/decodeframe.c",
       "rust": "crates/aom/src/libaom/av1/decoder/decodeframe.rs",
-      "rust_sha256": "f26ad202c3a1d2d994f27e6794328bb7e7543d1ca393a67c6a6c6c2b8425a51e",
-      "production_rust_sha256": "f9d8e1ca297bb071f1530b9f12b559611e26e339b330697fccc6aab37b4c79d3",
+      "rust_sha256": "51f9c0477ef8dcbd190fec3a0e12a73c2508761cce1366b641bf6fed07f95f70",
+      "production_rust_sha256": "d906ad1ef9925227cffdb65c60b2532c893b97c5f1a86856475a180f43a867b1",
       "raw_sha256": {
         "macos": "ee5c85589c7f0704150f397c8e74a6de6dd4d01789ac0483d4c94c196a53b012",
         "linux": "27762bafc10817698c80d7963195eeba5ebf95fde943d13e78e77f6a87bb399d"
@@ -2701,8 +2701,8 @@
     {
       "source": "upstream/aom/av1/decoder/decodemv.c",
       "rust": "crates/aom/src/libaom/av1/decoder/decodemv.rs",
-      "rust_sha256": "aa6f55bbc2c33870dc83eda6e0edc2e2f1586d7d130d82583607066b72024a0b",
-      "production_rust_sha256": "c38298190b98a7a139798a326cff398ca70ef91104b53d55b938e614c1d0dde3",
+      "rust_sha256": "8d9e2a9789601bb3e3e1d5dc3096f4f60cfc2f91c281084bb0b96f7f41e0b303",
+      "production_rust_sha256": "2a7451740811d0f894904d4af4cdf7529a3ea690ee89ae9d78319b054f97b84d",
       "raw_sha256": {
         "macos": "31d8ef6127483b54f91cc5dfaad69ce0ba2230001ecfd9b81fc4fc7e99f30f98",
         "linux": "a48a31e6f99ce52d5003395f5ab65a8ed72f79b077ede225183ea46a77af4195"
@@ -2737,8 +2737,8 @@
     {
       "source": "upstream/aom/av1/decoder/decoder.c",
       "rust": "crates/aom/src/libaom/av1/decoder/decoder.rs",
-      "rust_sha256": "9b77c5745df2c241a9dac38a6546a36f14ee14e690d03619f1a191e04f03e3e3",
-      "production_rust_sha256": "9b77c5745df2c241a9dac38a6546a36f14ee14e690d03619f1a191e04f03e3e3",
+      "rust_sha256": "ac0c4eed46814b9e21e38ad48648fa99e6af1506c867329f626044f8d8b870da",
+      "production_rust_sha256": "ac0c4eed46814b9e21e38ad48648fa99e6af1506c867329f626044f8d8b870da",
       "raw_sha256": {
         "macos": "e22641f4af71e9e0c1d1584d0a8dd5fbbaf762123ec8a723f38c9a0e2995f8dd",
         "linux": "dbb2f67d3c896f6f785ca2eacc09f65a04def59f892fc557c764b486832b76f8"
@@ -2773,8 +2773,8 @@
     {
       "source": "upstream/aom/av1/decoder/decodetxb.c",
       "rust": "crates/aom/src/libaom/av1/decoder/decodetxb.rs",
-      "rust_sha256": "5093c2439104daf83ea12d019189ea8dd1097e5cc19d4d1ee1350f72e51ee93b",
-      "production_rust_sha256": "c343405150bb52f10810450ddc370b41782d6f9b243553ea7310fc88c90b7177",
+      "rust_sha256": "0dae3e03b03ef9878d82279a98f76c6fafecac34163d0e4cc306860450ca6a62",
+      "production_rust_sha256": "168105191e575c24222956902497af33accc20ddda3cf0a3db5e43501880e59d",
       "raw_sha256": {
         "macos": "1858ba05964044712294fe1823761e241358fd7741b45395109fb8495b14778f",
         "linux": "82d903caafafb7b061a909a28012c7bf83721c2e65f7d3de1cb2ea458b6f0df0"
@@ -2809,8 +2809,8 @@
     {
       "source": "upstream/aom/av1/decoder/detokenize.c",
       "rust": "crates/aom/src/libaom/av1/decoder/detokenize.rs",
-      "rust_sha256": "6ee3f0f2853a11403cfa9a6f4742134a58d4d18ae7ce8a2a5eed98b73f1d2b53",
-      "production_rust_sha256": "6ee3f0f2853a11403cfa9a6f4742134a58d4d18ae7ce8a2a5eed98b73f1d2b53",
+      "rust_sha256": "86a21e8fecaa1f991f19350a8bf021c99d339129fe2f90ae4ffe3eec5659f211",
+      "production_rust_sha256": "86a21e8fecaa1f991f19350a8bf021c99d339129fe2f90ae4ffe3eec5659f211",
       "raw_sha256": {
         "macos": "9eeea5e5de25bfce8f939bb56ea88673553268db9969fa962aa268968375b8f6",
         "linux": "8e7734bd92fa4bb0269f15432abdf3e6901b172453283b9a8ef46cd08ec21fcc"
@@ -2875,8 +2875,8 @@
     {
       "source": "upstream/aom/av1/decoder/obu.c",
       "rust": "crates/aom/src/libaom/av1/decoder/obu.rs",
-      "rust_sha256": "ad0bb938c0fd021dc0e0c8d5a9b0f3282d909611b6ecd0a134471fedbb4fb4af",
-      "production_rust_sha256": "ad0bb938c0fd021dc0e0c8d5a9b0f3282d909611b6ecd0a134471fedbb4fb4af",
+      "rust_sha256": "f2316cff529151f909ac723a19f322437bb43ebc59653e8fdb01e217b7c6bf08",
+      "production_rust_sha256": "f2316cff529151f909ac723a19f322437bb43ebc59653e8fdb01e217b7c6bf08",
       "raw_sha256": {
         "macos": "0f9a3477e3536052c268bf1bc7158eba11d3a2892cc2180f744d8dbc05e7d960",
         "linux": "52c8837b67d5aa869140bf39de994ccf09652615b7a9ab0e988bbc47b33bf911"
@@ -2913,8 +2913,8 @@
     {
       "source": "upstream/aom/av1/av1_cx_iface.c",
       "rust": "crates/aom/src/libaom/av1/av1_cx_iface.rs",
-      "rust_sha256": "0191b7cdc20dae3f732b7fa9b9b9bda60c2a872d54b5e02894f2241bd11b7886",
-      "production_rust_sha256": "0191b7cdc20dae3f732b7fa9b9b9bda60c2a872d54b5e02894f2241bd11b7886",
+      "rust_sha256": "9917720ccaa33d7d135112ac99c32cb9d32cb0c7b81cb50f582797664a255cb6",
+      "production_rust_sha256": "9917720ccaa33d7d135112ac99c32cb9d32cb0c7b81cb50f582797664a255cb6",
       "raw_sha256": {
         "macos": "034524d695282a6bf4f79d2836f176277d2542b17fd4c67489834ae79e971b0b",
         "linux": "9898da8ada54365bdba49fa89c2b1a27eed485b95c395bb586f8cc959586e816"
@@ -2968,8 +2968,8 @@
     {
       "source": "upstream/aom/av1/encoder/aq_complexity.c",
       "rust": "crates/aom/src/libaom/av1/encoder/aq_complexity.rs",
-      "rust_sha256": "ce6cc377f8bcd9967d298876904d676e1090d7df14f5e677ccd276e889a29efc",
-      "production_rust_sha256": "ce6cc377f8bcd9967d298876904d676e1090d7df14f5e677ccd276e889a29efc",
+      "rust_sha256": "20444dd7b0cad8fc359e72d6f535ab234a1cc9ad1c725a51d4f36c8391d81cfb",
+      "production_rust_sha256": "20444dd7b0cad8fc359e72d6f535ab234a1cc9ad1c725a51d4f36c8391d81cfb",
       "raw_sha256": {
         "macos": "d4c6f94588f1676c2dbda7b8a5d7ec20b3f190a791d7b4cc0d1679f3379f2dd5",
         "linux": "77a806bb7094395f5d0e1fabc422927bd98a77d1382fb3b01c4dea8e2bea04fd"
@@ -3004,8 +3004,8 @@
     {
       "source": "upstream/aom/av1/encoder/aq_cyclicrefresh.c",
       "rust": "crates/aom/src/libaom/av1/encoder/aq_cyclicrefresh.rs",
-      "rust_sha256": "b0914e7e75b89145d103d1c1f8c829366ceb29efb23cd03a4352406be246b834",
-      "production_rust_sha256": "b0914e7e75b89145d103d1c1f8c829366ceb29efb23cd03a4352406be246b834",
+      "rust_sha256": "1d122dc6db6d9b1e778fe613de15de6eb72a1f6908a86b3ac22584b8946638d4",
+      "production_rust_sha256": "1d122dc6db6d9b1e778fe613de15de6eb72a1f6908a86b3ac22584b8946638d4",
       "raw_sha256": {
         "macos": "696c96f8f267bcd5bb6d504feaf99393c71cfc1c9ede482c7ee9c90a2da13bcc",
         "linux": "b2fc80a3fc93b367797e4206c7432bc25eec9c6beda2a29ee5ad733c810bedee"
@@ -3046,8 +3046,8 @@
     {
       "source": "upstream/aom/av1/encoder/aq_variance.c",
       "rust": "crates/aom/src/libaom/av1/encoder/aq_variance.rs",
-      "rust_sha256": "6e927b3e976bfdc5d5607b1884cddff4db63e456d6faba9449ab45804fc59dba",
-      "production_rust_sha256": "6e927b3e976bfdc5d5607b1884cddff4db63e456d6faba9449ab45804fc59dba",
+      "rust_sha256": "62c2a7aafc585512f2f8a20cef1e5fe13af66c033f707e3696340a2cde2edcb5",
+      "production_rust_sha256": "62c2a7aafc585512f2f8a20cef1e5fe13af66c033f707e3696340a2cde2edcb5",
       "raw_sha256": {
         "macos": "9819581c4575bb78a211d33574f707912bd5b46fd7516da23fdc447acee9b7ce",
         "linux": "66e04d9a3258d26c18facc81a44976ef50372956fc2c7cb535158eaccf3d51f9"
@@ -3090,8 +3090,8 @@
     {
       "source": "upstream/aom/av1/encoder/allintra_vis.c",
       "rust": "crates/aom/src/libaom/av1/encoder/allintra_vis.rs",
-      "rust_sha256": "e634d83d174c3dc04c5e0e743a82d8e35218bc9de6c61b77a7b7f44341f1f834",
-      "production_rust_sha256": "e634d83d174c3dc04c5e0e743a82d8e35218bc9de6c61b77a7b7f44341f1f834",
+      "rust_sha256": "7469f7f17f721854ca9b55c9fe24b71ce0c58328eef36606323b88020508140f",
+      "production_rust_sha256": "7469f7f17f721854ca9b55c9fe24b71ce0c58328eef36606323b88020508140f",
       "raw_sha256": {
         "macos": "73d939dde120e8c03d4f11efc88bb44a30c10b2cc6c0221db8308a90b00e41f1",
         "linux": "e327e495b2e6a18369123f761afde5b927a2c852ac304a97ddb9210d74a33b89"
@@ -3216,8 +3216,8 @@
     {
       "source": "upstream/aom/av1/encoder/av1_quantize.c",
       "rust": "crates/aom/src/libaom/av1/encoder/av1_quantize.rs",
-      "rust_sha256": "ec30111f3f09c2017642a6099719c488a1fe5eb9fab31a40959f942ebcc7f185",
-      "production_rust_sha256": "40d83fa906154f25258387b262229dc06de3583f1bfb2fbe78d3f4249b33d0b7",
+      "rust_sha256": "fb01991ea8f37aa826be86eb561bb85096f02355603798489ddeccc9a7f399fd",
+      "production_rust_sha256": "e65f0fb34fd684f8c003e4e2c20446953c5b3ce11c0f4ceeccb1593f782a1a31",
       "raw_sha256": {
         "macos": "6ecb76d5f1aefe6adb2021e338e1f79f2234fa4d377fca43e2cc2b435d182387",
         "linux": "8293be6ad235a07665d428d5dc784e394859ac69ac386ebdb0c5eb86aba35e64"
@@ -3256,8 +3256,8 @@
     {
       "source": "upstream/aom/av1/encoder/bitstream.c",
       "rust": "crates/aom/src/libaom/av1/encoder/bitstream.rs",
-      "rust_sha256": "dd609b398349dc748449f731375e7cbe0f199bac15c70fd1f43e0de70c230c93",
-      "production_rust_sha256": "dd609b398349dc748449f731375e7cbe0f199bac15c70fd1f43e0de70c230c93",
+      "rust_sha256": "4223f4d10c2dcd170557db72277446c19802b620c47fcf4d32469e212de4f3f0",
+      "production_rust_sha256": "4223f4d10c2dcd170557db72277446c19802b620c47fcf4d32469e212de4f3f0",
       "raw_sha256": {
         "macos": "a0417ca044dd6db606d9d18e0f2e6e9a9f9f82576ec3cfe7fd8ce83adb84428d",
         "linux": "186c372107b14af1b3c49e7db3fd2936df49392449a488b42e40e0a62f01fc62"
@@ -3330,8 +3330,8 @@
     {
       "source": "upstream/aom/av1/encoder/compound_type.c",
       "rust": "crates/aom/src/libaom/av1/encoder/compound_type.rs",
-      "rust_sha256": "631d33efd9d29f776dc9745a42ded99143a8407495ed5bef671f3e9e550a1223",
-      "production_rust_sha256": "631d33efd9d29f776dc9745a42ded99143a8407495ed5bef671f3e9e550a1223",
+      "rust_sha256": "a49817b6326a53fe32a5cb2d68cf0a7027da81454cc4d319254023da24d98c49",
+      "production_rust_sha256": "a49817b6326a53fe32a5cb2d68cf0a7027da81454cc4d319254023da24d98c49",
       "raw_sha256": {
         "macos": "5d4dd05c183e72168dfe1ab3a6847fd4c738e0ef2807a93e3788727ba5790cc8",
         "linux": "b32fbbb869a63f66a75070d1664f6410b7b1f59fc9ea002ec0abf19ea9fa062c"
@@ -3374,8 +3374,8 @@
     {
       "source": "upstream/aom/av1/encoder/context_tree.c",
       "rust": "crates/aom/src/libaom/av1/encoder/context_tree.rs",
-      "rust_sha256": "76278a72e265e465340ace9217275228b3684d8ce937f1c6608184fef797bc08",
-      "production_rust_sha256": "76278a72e265e465340ace9217275228b3684d8ce937f1c6608184fef797bc08",
+      "rust_sha256": "ae90b1960c4f01c571089e37f527b00fd8666b1bb2ab021f55444baefe43a5d3",
+      "production_rust_sha256": "ae90b1960c4f01c571089e37f527b00fd8666b1bb2ab021f55444baefe43a5d3",
       "raw_sha256": {
         "macos": "c104df076e2175e49fbbb69a33f9eccb73376720a9c83797c339c8b2281db384",
         "linux": "171e03efcc4b380ada7ec51752b50f8143743982d37343062c291601ddd6004f"
@@ -3444,8 +3444,8 @@
     {
       "source": "upstream/aom/av1/encoder/encodeframe.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encodeframe.rs",
-      "rust_sha256": "f346e3711499def1eb88f61a2afc423f6647136f100c6325ae78e8bb285bb6d6",
-      "production_rust_sha256": "f346e3711499def1eb88f61a2afc423f6647136f100c6325ae78e8bb285bb6d6",
+      "rust_sha256": "3fcbe593e21e1d8fe1b7f63a775272a2f5965569be744386115f464f13db9140",
+      "production_rust_sha256": "3fcbe593e21e1d8fe1b7f63a775272a2f5965569be744386115f464f13db9140",
       "raw_sha256": {
         "macos": "b3efe7d7c7c1bbb4f1c128441d60dcfa9d5880ce41c71cd80cdc7cb556b6b171",
         "linux": "856a6b845ac8d2b24e7d22108217a18bebbc048ec21ff96b529c15dba2ffda4d"
@@ -3492,8 +3492,8 @@
     {
       "source": "upstream/aom/av1/encoder/encodeframe_utils.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encodeframe_utils.rs",
-      "rust_sha256": "9dc82bc3e244b7ffa9365765f3cdefe2ddbed0eec8a3ddc6fc0bb2bd3bf5654e",
-      "production_rust_sha256": "9dc82bc3e244b7ffa9365765f3cdefe2ddbed0eec8a3ddc6fc0bb2bd3bf5654e",
+      "rust_sha256": "c49982537e9a83c0e5bd5722052a8035bc6e574e2bc79af54f5ab36483c1d690",
+      "production_rust_sha256": "c49982537e9a83c0e5bd5722052a8035bc6e574e2bc79af54f5ab36483c1d690",
       "raw_sha256": {
         "macos": "ed827e897013aebcb6edb4eb76df7b2750f9b6de55a2d462be6250ca11b5d638",
         "linux": "3a4bec927410147ae3857ccc7370bba7269befcbc21f2f7e12985ad95a41eff1"
@@ -3538,8 +3538,8 @@
     {
       "source": "upstream/aom/av1/encoder/encodemb.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encodemb.rs",
-      "rust_sha256": "323d3ed77d6269f6acc94a9842b60f11f9ed2d711f9d63ef765113a113585164",
-      "production_rust_sha256": "323d3ed77d6269f6acc94a9842b60f11f9ed2d711f9d63ef765113a113585164",
+      "rust_sha256": "9aca93aa5cf5a638b5a9c3c493c94eb20aba097497fd9024b1b5c96cf8b9f8c9",
+      "production_rust_sha256": "9aca93aa5cf5a638b5a9c3c493c94eb20aba097497fd9024b1b5c96cf8b9f8c9",
       "raw_sha256": {
         "macos": "a416833a024c8166afb6167f8452eeeb6af50ba8dd5cb430ba2a81503dadc235",
         "linux": "0f02861f5805faa587c411f80f1368481ff564baa06981ecbd29920f4a40a17e"
@@ -3578,8 +3578,8 @@
     {
       "source": "upstream/aom/av1/encoder/encodemv.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encodemv.rs",
-      "rust_sha256": "b9f850114fb06a8d0092696832188bf2b4224490b1c10fae68811dd064c8f9ee",
-      "production_rust_sha256": "b9f850114fb06a8d0092696832188bf2b4224490b1c10fae68811dd064c8f9ee",
+      "rust_sha256": "16187a538077d553a341f82f950e034d0752cbbc92ddcd54f876624743443bc0",
+      "production_rust_sha256": "16187a538077d553a341f82f950e034d0752cbbc92ddcd54f876624743443bc0",
       "raw_sha256": {
         "macos": "8afb854e6bf5613fa0566bb3f77f92a9f1f85d717dd318e13f2dc65b6f3d8641",
         "linux": "0b2163ad013da03135f8c5998b4757b9748950a4d10da6c1268e4e6d57ad0385"
@@ -3620,8 +3620,8 @@
     {
       "source": "upstream/aom/av1/encoder/encode_strategy.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encode_strategy.rs",
-      "rust_sha256": "103d90f19ccbe7ca60d4bef8d3c26beb8d1b4cb4a87d3bc4c52f813e616ae514",
-      "production_rust_sha256": "103d90f19ccbe7ca60d4bef8d3c26beb8d1b4cb4a87d3bc4c52f813e616ae514",
+      "rust_sha256": "9ec494e5574e4ca1a376bfef9a4a56981f714f2f5a4990ea717e66229e8c0144",
+      "production_rust_sha256": "9ec494e5574e4ca1a376bfef9a4a56981f714f2f5a4990ea717e66229e8c0144",
       "raw_sha256": {
         "macos": "9bcc40508236aad1ce6e6e2e6b85d717afe43af84372736405860eb7bdc2ac8a",
         "linux": "2ba439f3c349dc1480d71075ac524676f9f0366a1a06be85c4f25fa89e86b30c"
@@ -3664,8 +3664,8 @@
     {
       "source": "upstream/aom/av1/encoder/encoder.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encoder.rs",
-      "rust_sha256": "26757852691874739d6f1db714b5107da1645026f62953fefef871f4f68642c6",
-      "production_rust_sha256": "26757852691874739d6f1db714b5107da1645026f62953fefef871f4f68642c6",
+      "rust_sha256": "520b52b75bf2b7a4bc1099cf2930fd9b18240dc2e5b41726d30df11591156513",
+      "production_rust_sha256": "520b52b75bf2b7a4bc1099cf2930fd9b18240dc2e5b41726d30df11591156513",
       "raw_sha256": {
         "macos": "2fa48005ac3b3f5d3600d80dc7ec5790a2439d79fa98310ad66e651525c2af81",
         "linux": "d6ff16dd0590fac1b239f21e55021833a08ebc9ca284856a7758f69ddfba2374"
@@ -3712,8 +3712,8 @@
     {
       "source": "upstream/aom/av1/encoder/encoder_utils.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encoder_utils.rs",
-      "rust_sha256": "908c5da04122eb05c497532294a235c41305527edc9dc4438182570037818e5f",
-      "production_rust_sha256": "908c5da04122eb05c497532294a235c41305527edc9dc4438182570037818e5f",
+      "rust_sha256": "97fb33dedb018072f3d202322bbbb5fab464c847bcfa7ee172fcba6f332635ac",
+      "production_rust_sha256": "97fb33dedb018072f3d202322bbbb5fab464c847bcfa7ee172fcba6f332635ac",
       "raw_sha256": {
         "macos": "c17439702e00a8b6c79c0653a551a7e2b9b9a16c407cf75becb2feb1aa7fb938",
         "linux": "d84906ba85abbd4aa3edfadf2de4cf09e6e3a9becc7a4a4d65de2db0c6397be3"
@@ -3754,8 +3754,8 @@
     {
       "source": "upstream/aom/av1/encoder/encodetxb.c",
       "rust": "crates/aom/src/libaom/av1/encoder/encodetxb.rs",
-      "rust_sha256": "0e22d05e65a404429f613b83414cd71af043fdd6c4549e0764e6b9b1e75c36ad",
-      "production_rust_sha256": "0e22d05e65a404429f613b83414cd71af043fdd6c4549e0764e6b9b1e75c36ad",
+      "rust_sha256": "8c15cd595809f8bdd0cffde186a414a79394dc689830419f1c64cecb755d4628",
+      "production_rust_sha256": "8c15cd595809f8bdd0cffde186a414a79394dc689830419f1c64cecb755d4628",
       "raw_sha256": {
         "macos": "1f1b9b6adc1841f1c72dac8749709835723cc212ffc783ed1591e72464dee318",
         "linux": "fbc6ff179230b7acce252b02642b3977595d2e0dce7ad9dfc82339ed8d70d210"
@@ -3798,8 +3798,8 @@
     {
       "source": "upstream/aom/av1/encoder/ethread.c",
       "rust": "crates/aom/src/libaom/av1/encoder/ethread.rs",
-      "rust_sha256": "3d3b758523a65416ac8937aa4f0fbbb01d43c6011c7de1264b563b238680adf0",
-      "production_rust_sha256": "3d3b758523a65416ac8937aa4f0fbbb01d43c6011c7de1264b563b238680adf0",
+      "rust_sha256": "46f9d3990764ef9437b43d24fab2e193bd72b963bb989538ae0e53caaea59802",
+      "production_rust_sha256": "46f9d3990764ef9437b43d24fab2e193bd72b963bb989538ae0e53caaea59802",
       "raw_sha256": {
         "macos": "44f8399c0631b0c7a936413d8ad07954f1f8e1cbbb0fd5ed1e8c877e1a835108",
         "linux": "cb27121efeb0de8732bb179a27ceb4aea7dbf0d98367beac84d5f8a8f60fc053"
@@ -3896,8 +3896,8 @@
     {
       "source": "upstream/aom/av1/encoder/firstpass.c",
       "rust": "crates/aom/src/libaom/av1/encoder/firstpass.rs",
-      "rust_sha256": "c39bbfeb7c973c44c56a62735f2a6fd346ca26d6169671c14f6862d512f06b19",
-      "production_rust_sha256": "c39bbfeb7c973c44c56a62735f2a6fd346ca26d6169671c14f6862d512f06b19",
+      "rust_sha256": "fb6c5ac19c4e92ac5b67f419ceb1c1c553bc9baeda242356b88f5566d0ddc83a",
+      "production_rust_sha256": "fb6c5ac19c4e92ac5b67f419ceb1c1c553bc9baeda242356b88f5566d0ddc83a",
       "raw_sha256": {
         "macos": "530b7ac7bfee073fe16d88776c1db929f052d9d13a2a2ae808899af9c8766c4e",
         "linux": "4ce7782e2e40d33ad481c2cdfcfac825c6883700e7f82a008d9bd6aececc8cc1"
@@ -3972,8 +3972,8 @@
     {
       "source": "upstream/aom/av1/encoder/global_motion_facade.c",
       "rust": "crates/aom/src/libaom/av1/encoder/global_motion_facade.rs",
-      "rust_sha256": "926dd18190cadb1f6bc3bf32cdb1b4cfc02ec6cc050c0388eaade7a9a5bf3e87",
-      "production_rust_sha256": "926dd18190cadb1f6bc3bf32cdb1b4cfc02ec6cc050c0388eaade7a9a5bf3e87",
+      "rust_sha256": "aaddb910eeb712875a2d435a0d9500ff98cb7df31c2a14a0c2350d9c25ffc237",
+      "production_rust_sha256": "aaddb910eeb712875a2d435a0d9500ff98cb7df31c2a14a0c2350d9c25ffc237",
       "raw_sha256": {
         "macos": "983d75afada90a07e6fcfe1dd591f9f79b6a2da85fc9950cfb2bd2ec470f24cb",
         "linux": "5c69c969f589029f69799cded0af930dec54e12cb090c962501acd5e8ea36b70"
@@ -4018,8 +4018,8 @@
     {
       "source": "upstream/aom/av1/encoder/gop_structure.c",
       "rust": "crates/aom/src/libaom/av1/encoder/gop_structure.rs",
-      "rust_sha256": "f6d86858b4a5067185ccae55ad9bbdb77fdabe0171c92a36b2d76f0cb4114d83",
-      "production_rust_sha256": "f6d86858b4a5067185ccae55ad9bbdb77fdabe0171c92a36b2d76f0cb4114d83",
+      "rust_sha256": "f11cb5489daa981c8bddb265d02824e209725ce5e4f1f63503c04b12c270f7ef",
+      "production_rust_sha256": "f11cb5489daa981c8bddb265d02824e209725ce5e4f1f63503c04b12c270f7ef",
       "raw_sha256": {
         "macos": "0a0603795e55be6133b205a7396d9e6553836c255786e67d5d5a9721c8e1e0b3",
         "linux": "82e8db1d7ab5653559988def3e3d446bb4daad27019dd047f0e395b82709cf15"
@@ -4136,8 +4136,8 @@
     {
       "source": "upstream/aom/av1/encoder/interp_search.c",
       "rust": "crates/aom/src/libaom/av1/encoder/interp_search.rs",
-      "rust_sha256": "4be83de8aa390313098b7f9bc4bfeb12fcfd0bba509fe6ab31ad9f325357c189",
-      "production_rust_sha256": "4be83de8aa390313098b7f9bc4bfeb12fcfd0bba509fe6ab31ad9f325357c189",
+      "rust_sha256": "73fbc07b9eeb323c602768a2089eb25f0ff8c2cc8067b9342ea349bcec29edb4",
+      "production_rust_sha256": "73fbc07b9eeb323c602768a2089eb25f0ff8c2cc8067b9342ea349bcec29edb4",
       "raw_sha256": {
         "macos": "aae4733bb82809951f09622b0a50126beb84ad14509ba638620aebbe56afdf09",
         "linux": "174618bc0af54a7b48050606f9141509fa2722934d8ff7574aae4073f7071fbc"
@@ -4178,8 +4178,8 @@
     {
       "source": "upstream/aom/av1/encoder/level.c",
       "rust": "crates/aom/src/libaom/av1/encoder/level.rs",
-      "rust_sha256": "853dd5724e0175dff9a9cecd4eb46dc1594341cff7dc63f0925d43a3fd30d98d",
-      "production_rust_sha256": "853dd5724e0175dff9a9cecd4eb46dc1594341cff7dc63f0925d43a3fd30d98d",
+      "rust_sha256": "30034a18c68ffed1bdcec2ffa901cb02c9f64bf2357a0e0fbc3ebc9c5529e04c",
+      "production_rust_sha256": "30034a18c68ffed1bdcec2ffa901cb02c9f64bf2357a0e0fbc3ebc9c5529e04c",
       "raw_sha256": {
         "macos": "e7ee6896bab27679e5870bcf4df629210c5f6ca4809123d0c2582995dce3da0a",
         "linux": "4b3556b84a7c6a7613cffcb127aeba0e084fe8bc81b40f7027fb496a919a175f"
@@ -4254,8 +4254,8 @@
     {
       "source": "upstream/aom/av1/encoder/mcomp.c",
       "rust": "crates/aom/src/libaom/av1/encoder/mcomp.rs",
-      "rust_sha256": "72f64414821f8b365e528050619f9053a567c64e7ad3564e21fb436dea99c0c9",
-      "production_rust_sha256": "72f64414821f8b365e528050619f9053a567c64e7ad3564e21fb436dea99c0c9",
+      "rust_sha256": "69d1a0a8b1d038a7e17b5049b21ac71e12763c831579701e73b1efe82cb106a5",
+      "production_rust_sha256": "69d1a0a8b1d038a7e17b5049b21ac71e12763c831579701e73b1efe82cb106a5",
       "raw_sha256": {
         "macos": "a2a37a4371292192b0cdf7d868fcc0517ce79c2ac8e51312e88f6231d61aed73",
         "linux": "fadbfecd9247913c5f74fb4b663e7374998a63d34d19de7cad02d9ea763bb72d"
@@ -4326,8 +4326,8 @@
     {
       "source": "upstream/aom/av1/encoder/motion_search_facade.c",
       "rust": "crates/aom/src/libaom/av1/encoder/motion_search_facade.rs",
-      "rust_sha256": "06aca1aa563426642dcef14967ccfdafbcc2508cc65843a56e0b7a05f61762cf",
-      "production_rust_sha256": "06aca1aa563426642dcef14967ccfdafbcc2508cc65843a56e0b7a05f61762cf",
+      "rust_sha256": "57369288e844fa4752d8204b3ad5af22721f0a92df1508d7b229b9fe454c0db3",
+      "production_rust_sha256": "57369288e844fa4752d8204b3ad5af22721f0a92df1508d7b229b9fe454c0db3",
       "raw_sha256": {
         "macos": "1cfda559f9f2970672ccbea2c105d6c408ee7da01da32ec524a62a6eed2648f9",
         "linux": "4ff52f3d8d0f23a3fdedce95664de4d96301e94571d848ff80560e2a12c8d7e7"
@@ -4374,8 +4374,8 @@
     {
       "source": "upstream/aom/av1/encoder/mv_prec.c",
       "rust": "crates/aom/src/libaom/av1/encoder/mv_prec.rs",
-      "rust_sha256": "f45fe16bf20feb88c2f58c2693ee995ba56dee0f0b6a36f2b434584f13ea67f7",
-      "production_rust_sha256": "f45fe16bf20feb88c2f58c2693ee995ba56dee0f0b6a36f2b434584f13ea67f7",
+      "rust_sha256": "9c973ebab6206bc12f6edad2f9ee2194e92a96fe6656a5ffedae4c56df2f58a6",
+      "production_rust_sha256": "9c973ebab6206bc12f6edad2f9ee2194e92a96fe6656a5ffedae4c56df2f58a6",
       "raw_sha256": {
         "macos": "5badb3b89f80b26bf006cbe12ffb65781b341f25117d0922840452f2528183fe",
         "linux": "35fb2a27f0db4a149bbd9e50b720a29702a2b6a6f0fb331ede2f16c1d3c1de59"
@@ -4420,8 +4420,8 @@
     {
       "source": "upstream/aom/av1/encoder/palette.c",
       "rust": "crates/aom/src/libaom/av1/encoder/palette.rs",
-      "rust_sha256": "e55c056e0eaf4b7cb3bd1d5612ba3544b0c81c60171e52ebfcd065910ad47c63",
-      "production_rust_sha256": "e55c056e0eaf4b7cb3bd1d5612ba3544b0c81c60171e52ebfcd065910ad47c63",
+      "rust_sha256": "98abaf97eef6e1445cdcf336de8932856edbb02876bf67a746d65a930916156d",
+      "production_rust_sha256": "98abaf97eef6e1445cdcf336de8932856edbb02876bf67a746d65a930916156d",
       "raw_sha256": {
         "macos": "b50a097d22df064fa8f3b023a6cb0f789d54f0f9083d25d9dfca393c86d7bbfa",
         "linux": "41c808b035eeb2d16dc468f7f29325d522a4e6277c2949c119e31d28edb484d6"
@@ -4462,8 +4462,8 @@
     {
       "source": "upstream/aom/av1/encoder/partition_search.c",
       "rust": "crates/aom/src/libaom/av1/encoder/partition_search.rs",
-      "rust_sha256": "2b93e86e28d6d308fa3758a182bd844d4c41aa7a1dabecf436b973002a32135f",
-      "production_rust_sha256": "2b93e86e28d6d308fa3758a182bd844d4c41aa7a1dabecf436b973002a32135f",
+      "rust_sha256": "c9e44c43b290e45e23c9dbcf62d31884f4ec4c49d5960385ac2258194b4246c0",
+      "production_rust_sha256": "c9e44c43b290e45e23c9dbcf62d31884f4ec4c49d5960385ac2258194b4246c0",
       "raw_sha256": {
         "macos": "56767f3f1ceb381ccfe818da6d418c040a1679137c33fbe8b63003e9dafa5647",
         "linux": "913dae617efe47542389e23b92e9511c3a766a7e6d33a877800941bb56dc1b43"
@@ -4512,8 +4512,8 @@
     {
       "source": "upstream/aom/av1/encoder/partition_strategy.c",
       "rust": "crates/aom/src/libaom/av1/encoder/partition_strategy.rs",
-      "rust_sha256": "0a501453593ede8638e0fcef80180b5be72403f1fc1fb11654da4a558e0d0ab8",
-      "production_rust_sha256": "0a501453593ede8638e0fcef80180b5be72403f1fc1fb11654da4a558e0d0ab8",
+      "rust_sha256": "33b21acc4e32b4cbe1a748d223bc33349c73aa44aa38afe7ab27d2423973355a",
+      "production_rust_sha256": "33b21acc4e32b4cbe1a748d223bc33349c73aa44aa38afe7ab27d2423973355a",
       "raw_sha256": {
         "macos": "b73c4b104250b7e5c2ac812844cc2469672e6840a8e95a0467910ea44a280ace",
         "linux": "d31157263dd39c21bca65f47d85b457e174e33351782279f83f38cb3d2812b73"
@@ -4560,8 +4560,8 @@
     {
       "source": "upstream/aom/av1/encoder/pass2_strategy.c",
       "rust": "crates/aom/src/libaom/av1/encoder/pass2_strategy.rs",
-      "rust_sha256": "c069c9eaed4847c810263e17fda98f4c4beba41a873651cb6f66ed992d5c9fd4",
-      "production_rust_sha256": "c069c9eaed4847c810263e17fda98f4c4beba41a873651cb6f66ed992d5c9fd4",
+      "rust_sha256": "4418aa32764b531cdbf86c1e3c1f2d241b335b00fdd3c02a61a96e1393459975",
+      "production_rust_sha256": "4418aa32764b531cdbf86c1e3c1f2d241b335b00fdd3c02a61a96e1393459975",
       "raw_sha256": {
         "macos": "738cc1aab576d3c96207521593bf764440ff7ad258b55b2db8d55a1afd3c5c43",
         "linux": "d1343a29ff0815591d3dad895587c95874937bf6ab373dbe4028ea3722517cbc"
@@ -4602,8 +4602,8 @@
     {
       "source": "upstream/aom/av1/encoder/pickcdef.c",
       "rust": "crates/aom/src/libaom/av1/encoder/pickcdef.rs",
-      "rust_sha256": "f0e12f9007e5b46ff8d09b577eaaa0f50ce92e14177f00858ace247f39f5013b",
-      "production_rust_sha256": "f0e12f9007e5b46ff8d09b577eaaa0f50ce92e14177f00858ace247f39f5013b",
+      "rust_sha256": "351cbcde5955a4686d0e9ec53d5e26beb13d43f5abdde800f6413904022993e4",
+      "production_rust_sha256": "351cbcde5955a4686d0e9ec53d5e26beb13d43f5abdde800f6413904022993e4",
       "raw_sha256": {
         "macos": "c4a1f74fea0e6dcf796f41ec47f0c99a60035240b3b44f2691d190054d4a1c44",
         "linux": "80fd01b28aac7c2f712fbdf248fe89936aced085871b7e96dd3ccfdde64c2b90"
@@ -4646,8 +4646,8 @@
     {
       "source": "upstream/aom/av1/encoder/picklpf.c",
       "rust": "crates/aom/src/libaom/av1/encoder/picklpf.rs",
-      "rust_sha256": "6773198f50fd813512e5487b77c208032c61f1fd8f1c3769ae0319f6c5401ab8",
-      "production_rust_sha256": "6773198f50fd813512e5487b77c208032c61f1fd8f1c3769ae0319f6c5401ab8",
+      "rust_sha256": "df4d7518a9cb52702bd50238e9a47d00a24665862ebae95cfd09ae69ef2d07d9",
+      "production_rust_sha256": "df4d7518a9cb52702bd50238e9a47d00a24665862ebae95cfd09ae69ef2d07d9",
       "raw_sha256": {
         "macos": "08e8d79df8328332b63af70d4caef0c8717e12fff30c713edb4e723bc38ea4f2",
         "linux": "152a9f0f5b7120875aff0d6df0188a821e50b84dfc1957285417587a243dfb1d"
@@ -4688,8 +4688,8 @@
     {
       "source": "upstream/aom/av1/encoder/pickrst.c",
       "rust": "crates/aom/src/libaom/av1/encoder/pickrst.rs",
-      "rust_sha256": "2984bef51d308970c85691c3a76d77aba894a04d0c48776432fcb3d3377db742",
-      "production_rust_sha256": "2984bef51d308970c85691c3a76d77aba894a04d0c48776432fcb3d3377db742",
+      "rust_sha256": "584dfb53abecb1eb810a22e1111e58e6d674900f84a98743ba57865e658c0f50",
+      "production_rust_sha256": "584dfb53abecb1eb810a22e1111e58e6d674900f84a98743ba57865e658c0f50",
       "raw_sha256": {
         "macos": "a1764a3ced433571f224e582ac74d81cae1a10b6f275f72f64ea5624cd57b5f0",
         "linux": "389cf4fe97c48fa5401ec17877405ed88726dc0a148ca7da404ef44f20671a95"
@@ -4732,8 +4732,8 @@
     {
       "source": "upstream/aom/av1/encoder/ratectrl.c",
       "rust": "crates/aom/src/libaom/av1/encoder/ratectrl.rs",
-      "rust_sha256": "2389028e0d83bfc8d7a577b08f1e46a4108854f83e21a98ee7798a1aa98f2b69",
-      "production_rust_sha256": "2389028e0d83bfc8d7a577b08f1e46a4108854f83e21a98ee7798a1aa98f2b69",
+      "rust_sha256": "4c76e7ad60d74466b9fa13501f36d41255ebfe32c38d6413f15cbf1a4410a69d",
+      "production_rust_sha256": "4c76e7ad60d74466b9fa13501f36d41255ebfe32c38d6413f15cbf1a4410a69d",
       "raw_sha256": {
         "macos": "fff747a79bcecdf88fe30c977c8ab71be41177cdbde6f5e121986348817069ab",
         "linux": "8294ee7adfb6097fe59e1753d0083e37579396e5b29d4a0558099bcad0b675f8"
@@ -4776,8 +4776,8 @@
     {
       "source": "upstream/aom/av1/encoder/rd.c",
       "rust": "crates/aom/src/libaom/av1/encoder/rd.rs",
-      "rust_sha256": "dc184f9d4e7c2a5232bdcbde28850b6dabf06b7d5849f106cf306af8b8375e41",
-      "production_rust_sha256": "dc184f9d4e7c2a5232bdcbde28850b6dabf06b7d5849f106cf306af8b8375e41",
+      "rust_sha256": "15ad975bed03f58d1bdeda6645736aebb472345c1a6e65a3b29046809ee9c7cb",
+      "production_rust_sha256": "15ad975bed03f58d1bdeda6645736aebb472345c1a6e65a3b29046809ee9c7cb",
       "raw_sha256": {
         "macos": "5a85e0dc05328f0b1a530e23d531d2da21d8ef762ab4ba7803bee173a0278715",
         "linux": "89db9c332bc43803ee855aa798bad59d1b1bca93f092abce6232f54e6ef60f38"
@@ -4822,8 +4822,8 @@
     {
       "source": "upstream/aom/av1/encoder/rdopt.c",
       "rust": "crates/aom/src/libaom/av1/encoder/rdopt.rs",
-      "rust_sha256": "d65986096127b2e77a071fbfcc3085900287440eefe2fb0e40fee97dd1197a11",
-      "production_rust_sha256": "d65986096127b2e77a071fbfcc3085900287440eefe2fb0e40fee97dd1197a11",
+      "rust_sha256": "ae9f961d2f4c4938129de48ce3161a8d7fe0fdbee9002a6d793a82c2ab8f3b3b",
+      "production_rust_sha256": "ae9f961d2f4c4938129de48ce3161a8d7fe0fdbee9002a6d793a82c2ab8f3b3b",
       "raw_sha256": {
         "macos": "a953f7914934d34dd06a96fcb3adfc99c05a6cff55ec7dea6f30718580e5533b",
         "linux": "9352ebc812af11ed248db694053e60465ea98720b0d59cfb29e772cfe5b93ab9"
@@ -4870,8 +4870,8 @@
     {
       "source": "upstream/aom/av1/encoder/nonrd_pickmode.c",
       "rust": "crates/aom/src/libaom/av1/encoder/nonrd_pickmode.rs",
-      "rust_sha256": "4a6a0dd820cfa7a7e827ee4baba87da17e08ef8c102b70ed9d8f5a7a08673243",
-      "production_rust_sha256": "4a6a0dd820cfa7a7e827ee4baba87da17e08ef8c102b70ed9d8f5a7a08673243",
+      "rust_sha256": "82968fbe7fa50b848834b998ed1e114f4189383db34ff849e9a6a8e75bf5552c",
+      "production_rust_sha256": "82968fbe7fa50b848834b998ed1e114f4189383db34ff849e9a6a8e75bf5552c",
       "raw_sha256": {
         "macos": "e3fff110e647bef3a51e9bd88aa55dad6fe92d1602134755062c579f5804e30c",
         "linux": "56e4c8f37f9cb42a5be399bf8671b0fefd7351f84e8d7f1eb66819b7b5fbf2a7"
@@ -4922,8 +4922,8 @@
     {
       "source": "upstream/aom/av1/encoder/nonrd_opt.c",
       "rust": "crates/aom/src/libaom/av1/encoder/nonrd_opt.rs",
-      "rust_sha256": "017fca94ff729d2897735876bc0d925bf7c4b4dfb81061a72b7e0e8868113b08",
-      "production_rust_sha256": "017fca94ff729d2897735876bc0d925bf7c4b4dfb81061a72b7e0e8868113b08",
+      "rust_sha256": "b4cf4a93ad35245e1f480e77858f653883c78bcedb2e6b8e2fd55db983e98c0c",
+      "production_rust_sha256": "b4cf4a93ad35245e1f480e77858f653883c78bcedb2e6b8e2fd55db983e98c0c",
       "raw_sha256": {
         "macos": "63af0a82104d7eaf15ec0598a2a6a8a25eb2fd5d7fff14cc303f80ac2a7b539b",
         "linux": "d5e8538ef7bab7feac622680531c7029b864450a82c07a6ad748ef00e032f88e"
@@ -4970,8 +4970,8 @@
     {
       "source": "upstream/aom/av1/encoder/reconinter_enc.c",
       "rust": "crates/aom/src/libaom/av1/encoder/reconinter_enc.rs",
-      "rust_sha256": "43dc1a387f15e734ac157bd5dec8dcf0d682cf024b4ac11782b249488cbbf0f7",
-      "production_rust_sha256": "43dc1a387f15e734ac157bd5dec8dcf0d682cf024b4ac11782b249488cbbf0f7",
+      "rust_sha256": "85dfcc7591be52c8658698b71cfe90dd1a0a9fe57be9bcc7ae13e7febfe7239e",
+      "production_rust_sha256": "85dfcc7591be52c8658698b71cfe90dd1a0a9fe57be9bcc7ae13e7febfe7239e",
       "raw_sha256": {
         "macos": "a6e5d83b9d7748b0a0aad59d55b402a0a4b2cbedb892ab04132ac64ca2f32aa1",
         "linux": "8ee1a4bbf7df0033cc45db61357b29b2c0679ef5808de0727a711e0c921d6de3"
@@ -5012,8 +5012,8 @@
     {
       "source": "upstream/aom/av1/encoder/segmentation.c",
       "rust": "crates/aom/src/libaom/av1/encoder/segmentation.rs",
-      "rust_sha256": "6bcd6f3ce4635159ac8093ecccdd8dee465cb92fe07573386356c6817b7b2fb9",
-      "production_rust_sha256": "6bcd6f3ce4635159ac8093ecccdd8dee465cb92fe07573386356c6817b7b2fb9",
+      "rust_sha256": "499e8d17ed80548a7cf74d501ce04b27bb687d0e54394780490ee12a973468ce",
+      "production_rust_sha256": "499e8d17ed80548a7cf74d501ce04b27bb687d0e54394780490ee12a973468ce",
       "raw_sha256": {
         "macos": "e4ba7795f868afac9942e9bc15f931a74ded1d133212898a9b285d454e556d7d",
         "linux": "6ac7bf63bc388151aa59be7144dd228c7fe2919d87df396aebc3dfc9eb7b3cf9"
@@ -5040,8 +5040,8 @@
     {
       "source": "upstream/aom/av1/encoder/speed_features.c",
       "rust": "crates/aom/src/libaom/av1/encoder/speed_features.rs",
-      "rust_sha256": "acdc0987b745d9d50235a534a6ca1331b6aa2435af16bb83f9c6c757a28a4ce3",
-      "production_rust_sha256": "acdc0987b745d9d50235a534a6ca1331b6aa2435af16bb83f9c6c757a28a4ce3",
+      "rust_sha256": "4f0959b530c3eef8d68313fdc9bb84c37c80c10ded2e802950397985759037e4",
+      "production_rust_sha256": "4f0959b530c3eef8d68313fdc9bb84c37c80c10ded2e802950397985759037e4",
       "raw_sha256": {
         "macos": "ab0ac2d7087ea055d0c90d413134f2ed9aceda3bf0efcb14cb528271d94fc6fa",
         "linux": "d41f833269887ed2c56d0fa4052410b8a6fe3179e7509ef1b88e6862c6a667e3"
@@ -5084,8 +5084,8 @@
     {
       "source": "upstream/aom/av1/encoder/superres_scale.c",
       "rust": "crates/aom/src/libaom/av1/encoder/superres_scale.rs",
-      "rust_sha256": "22588895015d6be85ea37650e5117161afa89ebe99b70a5a9d6fcc069b3dca94",
-      "production_rust_sha256": "22588895015d6be85ea37650e5117161afa89ebe99b70a5a9d6fcc069b3dca94",
+      "rust_sha256": "1c840cbe4b3182d511a0be97d92243e76134ce16c2a373c8faff256ccd0afdb6",
+      "production_rust_sha256": "1c840cbe4b3182d511a0be97d92243e76134ce16c2a373c8faff256ccd0afdb6",
       "raw_sha256": {
         "macos": "2438c5eda42d13735db4b92c1db216a9f4abcb3269b14ad6e4d1b2d6660b5f80",
         "linux": "2321718bfb4c8cba3d2499402cd9ccd3758c4d7460017a27adf166f1ff2fb650"
@@ -5126,8 +5126,8 @@
     {
       "source": "upstream/aom/av1/encoder/svc_layercontext.c",
       "rust": "crates/aom/src/libaom/av1/encoder/svc_layercontext.rs",
-      "rust_sha256": "d4a4f7ba5b6b6cff15770d2d00199e31dc0709ba697b34f899f6512e75653b03",
-      "production_rust_sha256": "d4a4f7ba5b6b6cff15770d2d00199e31dc0709ba697b34f899f6512e75653b03",
+      "rust_sha256": "d3f85eb1b10494f18f63782f435abc8118604e2f82b694c86681ee48585fcf85",
+      "production_rust_sha256": "d3f85eb1b10494f18f63782f435abc8118604e2f82b694c86681ee48585fcf85",
       "raw_sha256": {
         "macos": "ed620c9bf0ba517d9a5f6c8973b0c5c485cbf64f1ab7dd23eb52ab4243f637ce",
         "linux": "d1fe73420e5315624d0d0661c44be622273c840509b663ef73a9182ed13319c2"
@@ -5166,8 +5166,8 @@
     {
       "source": "upstream/aom/av1/encoder/temporal_filter.c",
       "rust": "crates/aom/src/libaom/av1/encoder/temporal_filter.rs",
-      "rust_sha256": "7d658b24b8ce840af1f8fc4e382b4b7e177681ec8f18a2f46fbf6e2934b5df23",
-      "production_rust_sha256": "7d658b24b8ce840af1f8fc4e382b4b7e177681ec8f18a2f46fbf6e2934b5df23",
+      "rust_sha256": "972324ff35ae3986832f87211dc70b7b3dc35440fc0015c272332ed664f55186",
+      "production_rust_sha256": "972324ff35ae3986832f87211dc70b7b3dc35440fc0015c272332ed664f55186",
       "raw_sha256": {
         "macos": "ece0cadd9a4c43c362a9cee46d23dd7d15ca8ef04cd5104084d3f990d3c2337e",
         "linux": "2a242efce3ae4c5a22849457a4786cba29259b67c29c4b754166b7ccac5fbd8c"
@@ -5214,8 +5214,8 @@
     {
       "source": "upstream/aom/av1/encoder/tokenize.c",
       "rust": "crates/aom/src/libaom/av1/encoder/tokenize.rs",
-      "rust_sha256": "1de97da25cb90168818f164067d2a94a6a3aba420246dd88855ed5fc161ceac0",
-      "production_rust_sha256": "1de97da25cb90168818f164067d2a94a6a3aba420246dd88855ed5fc161ceac0",
+      "rust_sha256": "e753ff46d4a7626f562637716bc1d24e3aa92baeb0b73f57b5c481a89ff7c843",
+      "production_rust_sha256": "e753ff46d4a7626f562637716bc1d24e3aa92baeb0b73f57b5c481a89ff7c843",
       "raw_sha256": {
         "macos": "17911e6c58535e977a881e1fdcc10b77528cb2272adf5f301f90372c2ead90d2",
         "linux": "bb07ef442ae343b308e97e8ab3a959c77dc05bc58399d65d6089a5097ddf3cde"
@@ -5256,8 +5256,8 @@
     {
       "source": "upstream/aom/av1/encoder/tpl_model.c",
       "rust": "crates/aom/src/libaom/av1/encoder/tpl_model.rs",
-      "rust_sha256": "28202920cd8464060af4b0a4b2ad8462cf0d260dce76f416195e73663dce27c4",
-      "production_rust_sha256": "28202920cd8464060af4b0a4b2ad8462cf0d260dce76f416195e73663dce27c4",
+      "rust_sha256": "fb7f583734d98757941278b06fa4015225621f1c88ed7f9470808cb3e40125af",
+      "production_rust_sha256": "fb7f583734d98757941278b06fa4015225621f1c88ed7f9470808cb3e40125af",
       "raw_sha256": {
         "macos": "db52b59e58addbfabdbff9c52ff525541015454b91d7410cf33ef3527989e187",
         "linux": "3daee80866762d379823dd4ececd73f80f44aa5197e75f74d59f2e3fe3208aa1"
@@ -5304,8 +5304,8 @@
     {
       "source": "upstream/aom/av1/encoder/tx_search.c",
       "rust": "crates/aom/src/libaom/av1/encoder/tx_search.rs",
-      "rust_sha256": "692c205af87a008d20800273e0f899308b4c43dcc19d2f8dca3b791608c8d376",
-      "production_rust_sha256": "692c205af87a008d20800273e0f899308b4c43dcc19d2f8dca3b791608c8d376",
+      "rust_sha256": "624673a843c3c866b64ecd71eac42f4b40fd4a58cc5d081efd03304f2c59404a",
+      "production_rust_sha256": "624673a843c3c866b64ecd71eac42f4b40fd4a58cc5d081efd03304f2c59404a",
       "raw_sha256": {
         "macos": "a9a73c56b7e4ee63876b1fba8d6468c0c7b87a3cbea3c3a37cdad67a9b1477c0",
         "linux": "dbd3a2f5c05fd3941060286c8a338de9ed91fa5cc7fa92bddee3bb5d1336966f"
@@ -5354,8 +5354,8 @@
     {
       "source": "upstream/aom/av1/encoder/txb_rdopt.c",
       "rust": "crates/aom/src/libaom/av1/encoder/txb_rdopt.rs",
-      "rust_sha256": "419356e0e886a98f3b1fb0469e13bfbc8d6304c0df6bcc324f10f89b8e371013",
-      "production_rust_sha256": "419356e0e886a98f3b1fb0469e13bfbc8d6304c0df6bcc324f10f89b8e371013",
+      "rust_sha256": "5ae6b4f06d6ce138b87be7cfbd3c67c437a484a9b481adc8b3bb72c444f2955c",
+      "production_rust_sha256": "5ae6b4f06d6ce138b87be7cfbd3c67c437a484a9b481adc8b3bb72c444f2955c",
       "raw_sha256": {
         "macos": "3a71bde534e1222c9477704d48b642ccbe777186dc7f23087c726bf5f2d5a04e",
         "linux": "1d080a62e0eda94b136a4425abb432b289eb2c8e45e1898158bc8184ceb759d7"
@@ -5398,8 +5398,8 @@
     {
       "source": "upstream/aom/av1/encoder/intra_mode_search.c",
       "rust": "crates/aom/src/libaom/av1/encoder/intra_mode_search.rs",
-      "rust_sha256": "72671e4d7448aba330357cd33618f7dd99b081d11ce919bae9abcb40a29b4f56",
-      "production_rust_sha256": "72671e4d7448aba330357cd33618f7dd99b081d11ce919bae9abcb40a29b4f56",
+      "rust_sha256": "7024c0c9d70f12f21a05d0961d6a5ef169abb41a094407d9c1d2471c615ffe16",
+      "production_rust_sha256": "7024c0c9d70f12f21a05d0961d6a5ef169abb41a094407d9c1d2471c615ffe16",
       "raw_sha256": {
         "macos": "bb4ee6d7c507e57c4f90b12762bbddb082f008be9ba5f7ff434cbb24b20d15a9",
         "linux": "4ac450bee59d680f51cce3477fa4acd66d9d9210011893533084edab5c894532"
@@ -5466,8 +5466,8 @@
     {
       "source": "upstream/aom/av1/encoder/var_based_part.c",
       "rust": "crates/aom/src/libaom/av1/encoder/var_based_part.rs",
-      "rust_sha256": "59d7cb6819e8ee013696575766090b7c2bcc3728fd25a9ebb756b5b6143a3bd0",
-      "production_rust_sha256": "59d7cb6819e8ee013696575766090b7c2bcc3728fd25a9ebb756b5b6143a3bd0",
+      "rust_sha256": "c55b8aa86352b5b9349d0b31c68554c30f37c6e286b1f8bd5bbeb2b85ee11905",
+      "production_rust_sha256": "c55b8aa86352b5b9349d0b31c68554c30f37c6e286b1f8bd5bbeb2b85ee11905",
       "raw_sha256": {
         "macos": "ab5990cbf876f6f1e2b559dee6bee10b8c06215c96ee13b51bdf059f44fa0a8a",
         "linux": "93658a4825eb1b8e24757b7d9c10fa72f2ff8ddd4cf6b7aed8096c647943ad6e"
@@ -5510,8 +5510,8 @@
     {
       "source": "upstream/aom/av1/encoder/av1_noise_estimate.c",
       "rust": "crates/aom/src/libaom/av1/encoder/av1_noise_estimate.rs",
-      "rust_sha256": "99136816648f6e041cf104526e76dbbdbf3e56e1c862ecb235a1cd8727aaf5e1",
-      "production_rust_sha256": "99136816648f6e041cf104526e76dbbdbf3e56e1c862ecb235a1cd8727aaf5e1",
+      "rust_sha256": "eabf9adf35790e8c4c3122a3e977f0c3a8e1c12045cd07e85640686c29fe9938",
+      "production_rust_sha256": "eabf9adf35790e8c4c3122a3e977f0c3a8e1c12045cd07e85640686c29fe9938",
       "raw_sha256": {
         "macos": "1e077ba9182244434eaee0c96c0c75cb907b4fcb563bcc978cda8f2a6fb2bee3",
         "linux": "e3137a2a7595038c33eca1e8d3ea07826f8cbfd26315e35c511fd479dbbf01d3"
