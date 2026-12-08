@@ -55,14 +55,9 @@ impl MetadataCallbacksHandle {
         // or reading any other partially initialized member. Exactly these
         // three source assignments execute in their declaration's API order.
         unsafe {
-            addr_of_mut!((*state).metadata_start_func).write(MaybeUninit::new(
-                start.map_or(0, |function| function as usize),
-            ));
-            addr_of_mut!((*state).metadata_chunk_func).write(MaybeUninit::new(
-                chunk.map_or(0, |function| function as usize),
-            ));
-            addr_of_mut!((*state).metadata_callback_opaque)
-                .write(MaybeUninit::new(opaque as usize));
+            addr_of_mut!((*state).metadata_start_func).write(MaybeUninit::new(start));
+            addr_of_mut!((*state).metadata_chunk_func).write(MaybeUninit::new(chunk));
+            addr_of_mut!((*state).metadata_callback_opaque).write(MaybeUninit::new(opaque));
         }
     }
 }
@@ -120,10 +115,10 @@ impl<'a> DecoderInstance<'a> {
             allocation,
             allocator,
             shared_allocator,
-            allocate as usize,
-            free as usize,
-            state_opaque as usize,
-            opaque as usize,
+            Some(allocate),
+            Some(free),
+            state_opaque,
+            opaque,
         )?;
         Some(Self { state })
     }

@@ -173,11 +173,13 @@ jobs:
     name: 'JXL: Miri (ubuntu-latest, unsafe-boundary subset)'
     # Miri over the subset of libjxl-rs's tests that it runs cleanly and in a
     # few minutes (issue #94, docs/fuzzing.md "JPEG XL port: Miri"): the
-    # thread runner's unit tests, the memory-manager-backed owners and
-    # frame buffers, the public decoder's state and API tests and the CMS
-    # tests, on the scalar dispatch path. The suites with open Miri findings
-    # (brotli_stream*, decoder_input) and the ones too slow under Miri
-    # (thread_runners) are not in it.
+    # thread runner's unit tests, the memory-manager-backed owners, frame
+    # buffers and decoder input cursor, the public decoder's state and API
+    # tests, the CMS tests, and the Brotli streaming/callback/header/ringbuffer
+    # suites, on the scalar dispatch path. Suites that are too slow under Miri
+    # (thread_runners, full brotli_stream and brotli_stream_api_retention) stay
+    # out of the nightly job; brotli_stream's metadata callback test runs
+    # directly.
     if: inputs.tier != 'deep'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -200,9 +202,14 @@ jobs:
         nightly="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
         cargo +"$nightly" miri test --locked -p ferrisma-libjxl --lib
         cargo +"$nightly" miri test --locked -p ferrisma-libjxl \
-          --test brotli_bit_reader --test brotli_memory --test decoder_state --test decoder_api \
+          --test brotli_bit_reader --test brotli_memory --test brotli_instance \
+          --test brotli_compound_dictionary --test brotli_context_map --test brotli_tree_group \
+          --test brotli_ringbuffer --test brotli_stream_blocks --test brotli_stream_api \
+          --test decoder_input --test decoder_state --test decoder_api \
           --test frame_owners --test retained_frame_owners --test frame_buffers --test image \
           --test external_image --test cms
+        cargo +"$nightly" miri test --locked -p ferrisma-libjxl --test brotli_stream \
+          original_metadata_callback_replacement_and_reload
         cargo +"$nightly" miri test --locked -p ferrisma-libjxl --test brotli_registered \
           registered_one_shot_small_reference_cases_match_original
   parity:

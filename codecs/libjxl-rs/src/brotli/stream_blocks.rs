@@ -5,13 +5,12 @@
 //! Reader/storage loans end before callbacks; callback replacement is read
 //! from the same actual native fields at every original call checkpoint.
 use super::bitfield::BitfieldWord;
-use super::instance::{DecoderInstance, MetadataChunkFunc};
+use super::instance::DecoderInstance;
 use super::layout::{BitReaderStorage, DecoderStateStorage};
 use super::reader_copy::copy_reader_bytes;
 use super::running::*;
 use super::status::*;
 use super::stream_input::SourceInput;
-use std::ffi::c_void;
 use std::mem::MaybeUninit;
 
 macro_rules! read {
@@ -58,12 +57,8 @@ impl DecoderInstance<'_> {
     /// has the MetadataChunkFunc ABI, and satisfies its lifetime/no-unwind
     /// contract. The produced data extent is initialized for size bytes.
     unsafe fn metadata_chunk_call(&mut self, data: impl FnOnce(&Self) -> *const u8, size: usize) {
-        if read!(self, metadata_chunk_func) != 0 {
-            // SAFETY: The source callback setter stored this exact callable
-            // function address/signature; no alternative owner/token is used.
-            let address = read!(self, metadata_chunk_func);
-            let callback: MetadataChunkFunc = unsafe { std::mem::transmute(address) };
-            let opaque = read!(self, metadata_callback_opaque) as *mut c_void;
+        if let Some(callback) = read!(self, metadata_chunk_func) {
+            let opaque = read!(self, metadata_callback_opaque);
             let data = data(self);
             // SAFETY: All field/input/reader loans have ended. The callback
             // may replace these same three native callback fields through the

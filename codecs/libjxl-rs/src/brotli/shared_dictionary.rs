@@ -8,8 +8,9 @@
 //! in the pinned reference configuration and are not admitted here.
 
 use super::layout::SharedDictionaryStorage;
-use super::memory::{Allocation, Allocator};
+use super::memory::{AllocFunc, Allocation, Allocator, FreeFunc};
 use super::static_descriptors::{DICTIONARY, TRANSFORMS};
+use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, align_of, size_of};
 use std::ops::Range;
@@ -127,9 +128,9 @@ impl<'a> SharedDictionary<'a> {
     /// pointer fields are observations, never reconstructed allocation owners.
     pub fn create(
         allocator: Allocator,
-        alloc_address: usize,
-        free_address: usize,
-        opaque: usize,
+        alloc_func: Option<AllocFunc>,
+        free_func: Option<FreeFunc>,
+        opaque: *mut c_void,
     ) -> Option<Self> {
         let mut allocation = allocator.allocate(size_of::<SharedDictionaryStorage>())?;
         assert_eq!(
@@ -158,8 +159,8 @@ impl<'a> SharedDictionary<'a> {
             result.storage_mut().transforms.assume_init_mut()[0] =
                 (&TRANSFORMS as *const _ as *const ()) as usize;
         }
-        result.storage_mut().alloc_func.write(alloc_address);
-        result.storage_mut().free_func.write(free_address);
+        result.storage_mut().alloc_func.write(alloc_func);
+        result.storage_mut().free_func.write(free_func);
         result.storage_mut().memory_manager_opaque.write(opaque);
         Some(result)
     }

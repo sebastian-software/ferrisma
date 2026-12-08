@@ -11,7 +11,7 @@ use super::compound_dictionary::CompoundDictionaryBindings;
 use super::constants::*;
 use super::distance::calculate_distance_lut;
 use super::huffman::{BROTLI_HUFFMAN_MAX_SIZE_26, BROTLI_HUFFMAN_MAX_SIZE_258, HuffmanCode};
-use super::instance::{DecoderInstance, MetadataStartFunc};
+use super::instance::DecoderInstance;
 use super::layout::{
     BodyArenaStorage, CompoundDictionaryStorage, DecoderStateStorage, HeaderArenaStorage,
 };
@@ -22,7 +22,6 @@ use super::running::*;
 use super::status::*;
 use super::stream_input::SourceInput;
 use super::stream_tables::{NativeTable, pointer_at};
-use std::ffi::c_void;
 use std::mem::{MaybeUninit, size_of};
 macro_rules! read {
     ($p:expr,$f:ident) => {{
@@ -315,13 +314,11 @@ impl<'a> DecoderInstance<'a> {
                     }
                     if unsafe { self.stream_flag(2, 1) } != 0 {
                         write!(native, state, BROTLI_STATE_METADATA);
-                        let token = read!(native, metadata_start_func);
-                        if token != 0 {
-                            let opaque = read!(native, metadata_callback_opaque) as *mut c_void;
+                        if let Some(callback) = read!(native, metadata_start_func) {
+                            let opaque = read!(native, metadata_callback_opaque);
                             let count = read!(native, meta_block_remaining_len) as usize;
                             // SAFETY: Same actual stored callable field; all
                             // native/input/reader loans end before callback.
-                            let callback: MetadataStartFunc = unsafe { std::mem::transmute(token) };
                             unsafe {
                                 callback(opaque, count);
                             }

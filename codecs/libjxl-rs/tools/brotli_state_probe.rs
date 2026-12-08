@@ -242,7 +242,8 @@ pub fn observe(line: &str) -> String {
                 blocks: Vec::new(),
                 trace: String::new(),
             };
-            let opaque = (&mut c as *mut Context).cast();
+            let c_ptr = std::ptr::addr_of_mut!(c);
+            let opaque = c_ptr.cast();
             // SAFETY: Pair returns actual exclusive source-aligned blocks,
             // retains opaque until all owners drop, accepts null, does not
             // unwind/reenter, and inspects only at borrow-ended checkpoints.
@@ -255,26 +256,31 @@ pub fn observe(line: &str) -> String {
                     allocation,
                     allocator,
                     allocator,
-                    allocate as memory::AllocFunc as usize,
-                    free as memory::FreeFunc as usize,
-                    opaque as usize,
-                    opaque as usize,
+                    Some(allocate),
+                    Some(free),
+                    opaque,
+                    opaque,
                 )
             });
-            write!(c.trace, " C{}", u8::from(owner.is_some())).unwrap();
+            write!(
+                unsafe { &mut (*c_ptr).trace },
+                " C{}",
+                u8::from(owner.is_some())
+            )
+            .unwrap();
             if let Some(s) = &mut owner {
-                snapshot(&mut c);
+                snapshot(unsafe { &mut *c_ptr });
                 match action {
                     0 => (),
                     1 => s.metablock_begin(),
                     2 => {
                         let success = s.huffman_group_init(group, maximum, limit, ntrees);
-                        write!(c.trace, " H{}", u8::from(success)).unwrap();
+                        write!(unsafe { &mut (*c_ptr).trace }, " H{}", u8::from(success)).unwrap();
                     }
                     3 => s.cleanup_after_metablock(),
                     _ => panic!("source fixture action"),
                 }
-                snapshot(&mut c);
+                snapshot(unsafe { &mut *c_ptr });
             }
             drop(owner);
             assert!(c.blocks.iter().all(|block| !block.live));
@@ -375,10 +381,10 @@ pub fn observe(line: &str) -> String {
                     allocation,
                     allocator,
                     default_memory::allocator_with_opaque(opaque),
-                    allocate as usize,
-                    free as usize,
-                    0,
-                    opaque as usize,
+                    Some(allocate),
+                    Some(free),
+                    std::ptr::null_mut(),
+                    opaque,
                 );
                 let s = owner.as_ref().unwrap();
                 // SAFETY: These fields were initialized by StateInit and
@@ -411,19 +417,16 @@ pub fn observe(line: &str) -> String {
                 write!(
                     text,
                     "{}:{}:{}:{}:{}:{} ",
-                    u8::from(a == allocate as usize),
-                    u8::from(f == free as usize),
-                    u8::from(o == 0),
-                    u8::from(da == allocate as usize),
-                    u8::from(df == free as usize),
-                    u8::from(d_o == opaque as usize)
+                    u8::from(a.is_some_and(|func| std::ptr::fn_addr_eq(func, allocate))),
+                    u8::from(f.is_some_and(|func| std::ptr::fn_addr_eq(func, free))),
+                    u8::from(o.is_null()),
+                    u8::from(da.is_some_and(|func| std::ptr::fn_addr_eq(func, allocate))),
+                    u8::from(df.is_some_and(|func| std::ptr::fn_addr_eq(func, free))),
+                    u8::from(d_o == opaque)
                 )
                 .unwrap();
-                // SAFETY: The stored addresses are the exact supplied,
-                // callable source-signature default pair, not tokens.
-                allocate = unsafe { std::mem::transmute::<usize, memory::AllocFunc>(a) };
-                // SAFETY: Same exact field initialization/function type.
-                free = unsafe { std::mem::transmute::<usize, memory::FreeFunc>(f) };
+                allocate = a.expect("stored default alloc callback");
+                free = f.expect("stored default free callback");
             }
             // SAFETY: This exact callable default pair returns the actual
             // allocation, accepts the same opaque (ignored), and is freed

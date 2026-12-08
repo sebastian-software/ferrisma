@@ -70,7 +70,7 @@ unsafe extern "C" fn free(opaque: *mut c_void, pointer: *mut c_void) {
     unsafe { std::alloc::dealloc(pointer.cast(), layout) };
     context.frees += 1;
 }
-fn allocation(context: &mut Context, size: usize) -> Allocation {
+fn allocator(context: &mut Context) -> Allocator {
     // SAFETY: context remains stable/live until all returned owners drop;
     // matched callbacks provide exclusive source-compatible actual storage.
     unsafe {
@@ -80,8 +80,6 @@ fn allocation(context: &mut Context, size: usize) -> Allocation {
             std::ptr::from_mut(context).cast(),
         )
     }
-    .unwrap()
-    .allocate(size)
     .unwrap()
 }
 fn state_fields(owner: &mut Allocation) -> (&mut HeaderArenaStorage, &mut HuffmanTreeGroupStorage) {
@@ -152,8 +150,9 @@ unsafe fn read(
 fn loop_complete_does_not_read_unknown_next_descriptor_or_output_slots() {
     for (ntrees, index) in [(0, 0), (0, i32::MAX), (2, 2), (2, i32::MAX)] {
         let mut context = Context::default();
-        let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-        let mut output = allocation(&mut context, group_size(16, ntrees));
+        let alloc = allocator(&mut context);
+        let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+        let mut output = alloc.allocate(group_size(16, ntrees)).unwrap();
         let (h, g) = state_fields(&mut state);
         h.substate_tree_group.write(BROTLI_STATE_TREE_GROUP_LOOP);
         h.htree_index.write(index);
@@ -176,8 +175,9 @@ fn loop_complete_does_not_read_unknown_next_descriptor_or_output_slots() {
 #[test]
 fn nonloop_zero_tree_retains_actual_zero_size_callback_address() {
     let mut context = Context::default();
-    let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-    let mut output = allocation(&mut context, 0);
+    let alloc = allocator(&mut context);
+    let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+    let mut output = alloc.allocate(0).unwrap();
     let actual = output.as_ptr() as usize;
     let (h, g) = state_fields(&mut state);
     h.substate_tree_group.write(u32::MAX);
@@ -201,8 +201,9 @@ fn nonloop_zero_tree_retains_actual_zero_size_callback_address() {
 #[test]
 fn header_error_does_not_read_unknown_pointer_table_or_publish_a_tree() {
     let mut context = Context::default();
-    let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-    let mut output = allocation(&mut context, group_size(16, 1));
+    let alloc = allocator(&mut context);
+    let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+    let mut output = alloc.allocate(group_size(16, 1)).unwrap();
     let code = output.as_ptr().wrapping_add(size_of::<usize>()) as usize;
     let (h, g) = state_fields(&mut state);
     h.substate_tree_group.write(BROTLI_STATE_TREE_GROUP_NONE);
@@ -232,8 +233,9 @@ fn header_error_does_not_read_unknown_pointer_table_or_publish_a_tree() {
 #[test]
 fn successful_tree_pointers_are_written_only_after_each_complete_header() {
     let mut context = Context::default();
-    let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-    let mut output = allocation(&mut context, group_size(16, 2));
+    let alloc = allocator(&mut context);
+    let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+    let mut output = alloc.allocate(group_size(16, 2)).unwrap();
     let pointer_base = output.as_ptr() as usize;
     let code_base = pointer_base + 2 * size_of::<usize>();
     let (h, g) = state_fields(&mut state);
@@ -286,8 +288,9 @@ fn successful_tree_pointers_are_written_only_after_each_complete_header() {
 #[test]
 fn failed_negative_index_iteration_does_not_eagerly_index_pointer_table() {
     let mut context = Context::default();
-    let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-    let mut output = allocation(&mut context, group_size(16, 1));
+    let alloc = allocator(&mut context);
+    let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+    let mut output = alloc.allocate(group_size(16, 1)).unwrap();
     let (h, g) = state_fields(&mut state);
     h.substate_tree_group.write(BROTLI_STATE_TREE_GROUP_LOOP);
     h.htree_index.write(-1);
@@ -632,8 +635,9 @@ mod parity {
             seed: Some(seed),
             ..Context::default()
         };
-        let mut state = allocation(&mut context, size_of::<DecoderStateStorage>());
-        let mut output = allocation(&mut context, group_size(case.limit, case.ntrees));
+        let alloc = allocator(&mut context);
+        let mut state = alloc.allocate(size_of::<DecoderStateStorage>()).unwrap();
+        let mut output = alloc.allocate(group_size(case.limit, case.ntrees)).unwrap();
         let allocation_size = output.len();
         let code_offset = case.ntrees * size_of::<usize>();
         let code_base = output.as_ptr().wrapping_add(code_offset) as usize;

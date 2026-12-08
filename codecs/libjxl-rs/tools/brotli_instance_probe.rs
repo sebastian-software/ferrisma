@@ -97,6 +97,7 @@ unsafe extern "C" fn chunk(_: *mut c_void, _: *const u8, _: usize) {}
 
 struct Replacement {
     handle: instance::MetadataCallbacksHandle,
+    chunk: instance::MetadataChunkFunc,
     target: *mut c_void,
 }
 unsafe extern "C" fn replace_from_callback(opaque: *mut c_void, _: usize) {
@@ -106,7 +107,7 @@ unsafe extern "C" fn replace_from_callback(opaque: *mut c_void, _: usize) {
     let r = unsafe { &*opaque.cast::<Replacement>() };
     // SAFETY: Only the three unborrowed callback fields are replaced. The new
     // callable function and its initialized counter context remain live.
-    unsafe { r.handle.set(None, Some(replaced_chunk), r.target) };
+    unsafe { r.handle.set(None, Some(r.chunk), r.target) };
 }
 unsafe extern "C" fn replaced_chunk(opaque: *mut c_void, _: *const u8, size: usize) {
     // SAFETY: The fixture supplies its live uniquely accessed usize counter.
@@ -123,10 +124,16 @@ pub fn callback_handle_keeps_the_actual_allocation_after_owner_move() {
     let handle = decoder.metadata_callbacks_handle();
     let mut counter = 0usize;
     let target = (&mut counter as *mut usize).cast::<c_void>();
-    let mut replacement = Replacement { handle, target };
+    let start_cb: instance::MetadataStartFunc = replace_from_callback;
+    let chunk_cb: instance::MetadataChunkFunc = replaced_chunk;
+    let mut replacement = Replacement {
+        handle,
+        chunk: chunk_cb,
+        target,
+    };
     let opaque = (&mut replacement as *mut Replacement).cast::<c_void>();
     // SAFETY: These fixture callbacks/contexts remain live until destruction.
-    unsafe { decoder.set_metadata_callbacks(Some(replace_from_callback), None, opaque) };
+    unsafe { decoder.set_metadata_callbacks(Some(start_cb), None, opaque) };
     // Move only the ownership sidecar. The callback handle addresses the real
     // stable source block, not any prior Rust stack address or copied state.
     let mut owners = vec![decoder];
@@ -141,11 +148,11 @@ pub fn callback_handle_keeps_the_actual_allocation_after_owner_move() {
             storage.metadata_callback_opaque.assume_init(),
         )
     };
-    assert_eq!(callback, replace_from_callback as *const () as usize);
+    let callback = callback.expect("stored start callback");
+    assert!(std::ptr::fn_addr_eq(callback, start_cb));
     // SAFETY: The address came from this exact typed function stored above;
     // function ABI, live opaque, owner lifetime and no field aliases hold.
-    let callback = unsafe { std::mem::transmute::<usize, instance::MetadataStartFunc>(callback) };
-    unsafe { callback(opaque as *mut c_void, 3) };
+    unsafe { callback(opaque, 3) };
     // SAFETY: Replacement initialized exactly these native source fields.
     let (start, callback, opaque) = unsafe {
         let storage = decoder.state.storage();
@@ -155,13 +162,13 @@ pub fn callback_handle_keeps_the_actual_allocation_after_owner_move() {
             storage.metadata_callback_opaque.assume_init(),
         )
     };
-    assert_eq!(start, 0);
-    assert_eq!(callback, replaced_chunk as *const () as usize);
-    assert_eq!(opaque, target as usize);
+    assert!(start.is_none());
+    let callback = callback.expect("replaced chunk callback");
+    assert!(std::ptr::fn_addr_eq(callback, chunk_cb));
+    assert_eq!(opaque, target);
     // SAFETY: Same actual typed-function origin and live unique counter; the
     // initialized advertised two-byte chunk lives throughout the callback.
-    let callback = unsafe { std::mem::transmute::<usize, instance::MetadataChunkFunc>(callback) };
-    unsafe { callback(opaque as *mut c_void, b"xy".as_ptr(), 2) };
+    unsafe { callback(opaque, b"xy".as_ptr(), 2) };
     assert_eq!(counter, 2);
 }
 
@@ -180,7 +187,8 @@ pub fn observe(line: &str) -> String {
         blocks: Vec::new(),
         trace: String::new(),
     };
-    let opaque = (&mut c as *mut Context).cast::<c_void>();
+    let c_ptr = std::ptr::addr_of_mut!(c);
+    let opaque = c_ptr.cast::<c_void>();
     // SAFETY: Both fixture callbacks retain stable exclusive payloads and the
     // live context through destruction; mixed pairs cannot be called.
     let mut decoder = unsafe {
@@ -190,7 +198,12 @@ pub fn observe(line: &str) -> String {
             opaque,
         )
     };
-    write!(c.trace, " R{}", u8::from(decoder.is_some())).unwrap();
+    write!(
+        unsafe { &mut (*c_ptr).trace },
+        " R{}",
+        u8::from(decoder.is_some())
+    )
+    .unwrap();
     if let Some(d) = &mut decoder {
         for i in 0..count {
             let accepted = d.set_parameter(values[5 + 2 * i] as u32, values[6 + 2 * i] as u32);
@@ -204,13 +217,22 @@ pub fn observe(line: &str) -> String {
             // assignment, so all four bytes are initialized.
             let word = unsafe { bitfield::BitfieldWord::new(bytes.try_into().unwrap()) };
             let (canny, large) = (word.read(4, 1), word.read(5, 1));
-            write!(c.trace, " P{}:{canny}:{large}", u8::from(accepted)).unwrap();
+            write!(
+                unsafe { &mut (*c_ptr).trace },
+                " P{}:{canny}:{large}",
+                u8::from(accepted)
+            )
+            .unwrap();
         }
         // SAFETY: StateInit initializes opaque and all metadata fields.
         let right_opaque = unsafe { d.state.storage().memory_manager_opaque.assume_init() }
-            == if pair == 3 { opaque as usize } else { 0 };
+            == if pair == 3 {
+                opaque
+            } else {
+                std::ptr::null_mut()
+            };
         write!(
-            c.trace,
+            unsafe { &mut (*c_ptr).trace },
             " O{}:{}:{}",
             u8::from(d.is_used()),
             d.get_error_code(),
@@ -226,15 +248,30 @@ pub fn observe(line: &str) -> String {
         unsafe { d.set_metadata_callbacks(start_fn, chunk_fn, opaque) };
         // SAFETY: The setter just initialized these exact fields in order.
         let (a, b, o) = unsafe {
+            let stored_start = d.state.storage().metadata_start_func.assume_init();
+            let stored_chunk = d.state.storage().metadata_chunk_func.assume_init();
             (
-                d.state.storage().metadata_start_func.assume_init()
-                    == start_fn.map_or(0, |f| f as usize),
-                d.state.storage().metadata_chunk_func.assume_init()
-                    == chunk_fn.map_or(0, |f| f as usize),
-                d.state.storage().metadata_callback_opaque.assume_init() == opaque as usize,
+                match (stored_start, start_fn) {
+                    (Some(x), Some(y)) => std::ptr::fn_addr_eq(x, y),
+                    (None, None) => true,
+                    _ => false,
+                },
+                match (stored_chunk, chunk_fn) {
+                    (Some(x), Some(y)) => std::ptr::fn_addr_eq(x, y),
+                    (None, None) => true,
+                    _ => false,
+                },
+                d.state.storage().metadata_callback_opaque.assume_init() == opaque,
             )
         };
-        write!(c.trace, " M{}:{}:{}", u8::from(a), u8::from(b), u8::from(o)).unwrap();
+        write!(
+            unsafe { &mut (*c_ptr).trace },
+            " M{}:{}:{}",
+            u8::from(a),
+            u8::from(b),
+            u8::from(o)
+        )
+        .unwrap();
     }
     instance::destroy_instance(decoder);
     c.trace.push('\n');

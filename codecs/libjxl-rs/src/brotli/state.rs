@@ -9,9 +9,10 @@
 use super::bit_reader::Reg;
 use super::bitfield::BitfieldWord;
 use super::layout::{DecoderStateStorage, HuffmanCodeStorage, HuffmanTreeGroupStorage};
-use super::memory::{Allocation, Allocator};
+use super::memory::{AllocFunc, Allocation, Allocator, FreeFunc};
 use super::running::*;
 use super::shared_dictionary::SharedDictionary;
+use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
 
 pub const BROTLI_BLOCK_SIZE_CAP: Reg = 1 << 24;
@@ -67,10 +68,10 @@ impl<'a> StateOwner<'a> {
         allocation: Allocation,
         allocator: Allocator,
         shared_allocator: Allocator,
-        alloc_address: usize,
-        free_address: usize,
-        state_opaque: usize,
-        shared_opaque: usize,
+        alloc_func: Option<AllocFunc>,
+        free_func: Option<FreeFunc>,
+        state_opaque: *mut c_void,
+        shared_opaque: *mut c_void,
     ) -> Option<Self> {
         assert_eq!(allocation.len(), size_of::<DecoderStateStorage>());
         assert_eq!(
@@ -90,8 +91,8 @@ impl<'a> StateOwner<'a> {
             hgroups: [None, None, None],
             initialized: false,
         };
-        write!(result, alloc_func, alloc_address);
-        write!(result, free_func, free_address);
+        write!(result, alloc_func, alloc_func);
+        write!(result, free_func, free_func);
         write!(result, memory_manager_opaque, state_opaque);
         write!(result, error_code, 0);
         // BrotliInitBitReader initializes only these two scalar fields. Its
@@ -169,7 +170,7 @@ impl<'a> StateOwner<'a> {
         // unknown/seeded bytes. All field borrows above have ended, allowing
         // the custom allocator to observe the actual outer block now.
         result.dictionary =
-            SharedDictionary::create(shared_allocator, alloc_address, free_address, shared_opaque);
+            SharedDictionary::create(shared_allocator, alloc_func, free_func, shared_opaque);
         let dictionary_address = result
             .dictionary
             .as_ref()
@@ -180,9 +181,9 @@ impl<'a> StateOwner<'a> {
             // Init failure; Cleanup's null-free callbacks must not be added.
             return None;
         }
-        write!(result, metadata_start_func, 0);
-        write!(result, metadata_chunk_func, 0);
-        write!(result, metadata_callback_opaque, 0);
+        write!(result, metadata_start_func, None);
+        write!(result, metadata_chunk_func, None);
+        write!(result, metadata_callback_opaque, std::ptr::null_mut());
         result.initialized = true;
         Some(result)
     }
