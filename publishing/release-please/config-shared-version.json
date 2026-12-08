@@ -100,6 +100,26 @@
           "type": "toml",
           "path": "codecs/libwebp-rs/fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "codecs/libjxl-rs/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libjxl' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-dav1d' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-dav1d-kernels' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libjxl' && !@.source)].version"
         }
       ]
     }

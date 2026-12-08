@@ -217,7 +217,7 @@ function exactPinRequirements(files) {
 
 // Every first-party requirement must name the version its target now carries,
 // whether the dependency is keyed by the package name or renamed.
-function audit(files, packages, expected) {
+function audit(files, packages, expected, baseline) {
   const findings = [];
   const versions = new Map();
   for (const [name, path] of packages) {
@@ -230,7 +230,10 @@ function audit(files, packages, expected) {
   for (const [name, path] of packages) {
     const file = path === "." ? "Cargo.toml" : `${path}/Cargo.toml`;
     const parsed = TOML.parse(files.get(file));
-    if (parsed.package.publish !== false) findings.push(`${name}: publish flag changed`);
+    const beforePublish = TOML.parse(baseline.get(file)).package.publish;
+    if (JSON.stringify(parsed.package.publish) !== JSON.stringify(beforePublish)) {
+      findings.push(`${name}: publish flag changed`);
+    }
     for (const kind of ["dependencies", "dev-dependencies", "build-dependencies"]) {
       for (const [key, dep] of Object.entries(parsed[kind] ?? {})) {
         if (typeof dep !== "object" || dep.path === undefined) continue;
@@ -280,7 +283,7 @@ const everyPublished = [...published];
 let failed = false;
 
 function report(label, result, expected, allow = []) {
-  const { findings, versions } = audit(result.files, packages, expected);
+  const { findings, versions } = audit(result.files, packages, expected, base);
   const unexpected = findings.filter((f) => !allow.some((a) => f.includes(a)));
   console.log(`\n## ${label}\n${result.title}`);
   console.log([...versions].map(([n, v]) => `  ${n} ${v}`).join("\n"));
