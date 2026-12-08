@@ -1,6 +1,335 @@
 // Handwritten consumer seam included after the generated read translation.
 // The generated read.rs bytes and their provenance hashes remain unchanged.
 
+/// ISO/IEC 23091-2 `nclx` color signaling from the primary item's `colr` box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvifNclx {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+/// Container content that a successful read does not carry into the output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvifContainerFindings {
+    pub gain_map: bool,
+    pub exif: bool,
+    pub xmp: bool,
+    pub other_metadata: bool,
+    pub unknown_properties: bool,
+}
+
+/// Container metadata extracted from a retained parsed `avifDecoder` without
+/// re-parsing the ISOBMFF container.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvifContainerMetadata {
+    /// Explicit container `colr` `nclx` property on the primary item, if any.
+    pub nclx: Option<AvifNclx>,
+    /// Byte range `(offset, size)` of the primary item's `colr` ICC payload
+    /// in the input buffer, before any copy.
+    pub icc_range: Option<(u64, usize)>,
+    /// Duplicate `colr` (`nclx` or ICC) or duplicate `ispe` on the primary item.
+    pub duplicate_property: bool,
+    /// Rendered spatial extent (`ispe`) of the primary item, if present.
+    pub extent: Option<(u32, u32)>,
+    /// Anticlockwise rotation in quarter turns (`irot`).
+    pub rotation: u8,
+    /// Mirror axis (`imir`): 0 exchanges top and bottom, 1 exchanges left and right.
+    pub mirror: Option<u8>,
+    /// Clean-aperture crop (`clap`) associated with the primary item.
+    pub clean_aperture: bool,
+    /// `imir` associated before `irot` on the primary item.
+    pub mirror_before_rotation: bool,
+    /// First unsupported essential property on any consumed item (primary,
+    /// grid cells, alpha auxiliary items, and alpha grid cells).
+    pub unsupported_essential_property: Option<[u8; 4]>,
+    /// Metadata items, gain maps, and uninterpreted properties on consumed items.
+    pub findings: AvifContainerFindings,
+}
+
+const UNDERSTOOD_PROPERTIES: [&[u8; 4]; 8] = [
+    b"av1C", b"ispe", b"colr", b"pixi", b"irot", b"imir", b"clap", b"auxC",
+];
+
+const DECODER_PROPERTIES: [&[u8; 4]; 3] = [b"a1op", b"lsel", b"a1lx"];
+
+unsafe fn item_properties<'a>(item: &'a avifDecoderItem) -> &'a [avifProperty] {
+    if item.properties.count == 0 || item.properties.prop.is_null() {
+        &[]
+    } else {
+        // SAFETY: The parser owns the initialized property array while the
+        // decoder is live and immutably borrowed.
+        unsafe { std::slice::from_raw_parts(item.properties.prop, item.properties.count as usize) }
+    }
+}
+
+unsafe fn item_dimg_inputs<'a>(item: &'a avifDecoderItem) -> &'a [uint32_t] {
+    if item.dimgInputs.count == 0 || item.dimgInputs.id.is_null() {
+        &[]
+    } else {
+        // SAFETY: The parser owns the initialized dimg input ID array while
+        // the decoder is live and immutably borrowed.
+        unsafe { std::slice::from_raw_parts(item.dimgInputs.id, item.dimgInputs.count as usize) }
+    }
+}
+
+unsafe fn item_references<'a>(item: &'a avifDecoderItem) -> &'a [avifItemReference] {
+    if item.references.count == 0 || item.references.ref_0.is_null() {
+        &[]
+    } else {
+        // SAFETY: The parser owns the initialized item reference array while
+        // the decoder is live and immutably borrowed.
+        unsafe {
+            std::slice::from_raw_parts(item.references.ref_0, item.references.count as usize)
+        }
+    }
+}
+
+fn c_str_eq(buf: &[core::ffi::c_char], expected: &[u8]) -> bool {
+    let mut iter = buf.iter().take_while(|&&ch| ch != 0).map(|&ch| ch as u8);
+    expected.iter().all(|&b| iter.next() == Some(b)) && iter.next().is_none()
+}
+
+fn non_essential_clap_item_id(diag: &avifDiagnostics) -> Option<u32> {
+    let mut bytes = [0_u8; 256];
+    let mut len = 0;
+    for &ch in &diag.error {
+        if ch == 0 {
+            break;
+        }
+        bytes[len] = ch as u8;
+        len += 1;
+    }
+    let rest = bytes[..len].strip_prefix(b"Item ID [")?;
+    let end = rest.iter().position(|&b| b == b']')?;
+    let id = core::str::from_utf8(&rest[..end]).ok()?.parse::<u32>().ok()?;
+    if rest[end..]
+        .starts_with(b"] has a clap property association which must be marked essential, but is not")
+    {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+/// Inspect container metadata already parsed by `avifDecoderParse` without
+/// re-parsing the input bytes.
+///
+/// # Safety
+/// `decoder` must be a live, exclusively accessed decoder after
+/// `avifDecoderParse` has returned (with `OK` or an error).
+pub unsafe fn avif_decoder_container_metadata(
+    decoder: *const avifDecoder,
+) -> Option<AvifContainerMetadata> {
+    if decoder.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `decoder` is live and exclusively accessed.
+    let data = unsafe { (*decoder).data };
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: Non-null `data` is owned by the live decoder.
+    let meta = unsafe { (*data).meta };
+    if meta.is_null() {
+        return None;
+    }
+    // SAFETY: Non-null `meta` is owned by `data` until cleanup/destroy.
+    let meta = unsafe { &*meta };
+    let items: &[*mut avifDecoderItem] = if meta.items.count == 0 || meta.items.item.is_null() {
+        &[]
+    } else {
+        // SAFETY: `meta.items` owns `count` initialized item pointers.
+        unsafe { std::slice::from_raw_parts(meta.items.item, meta.items.count as usize) }
+    };
+
+    let find_item = |id: u32| -> Option<&avifDecoderItem> {
+        items.iter().find_map(|&ptr| {
+            if ptr.is_null() {
+                None
+            } else {
+                // SAFETY: Non-null entries in `meta.items` point to live items.
+                let item = unsafe { &*ptr };
+                (item.id == id).then_some(item)
+            }
+        })
+    };
+
+    let mut result = AvifContainerMetadata::default();
+    let primary_id = meta.primaryItemID;
+
+    // libavif's `ipma` parser rejects a non-essential `clap` before associating
+    // it with the item; preserve the engine's geometric-transform refusal.
+    // SAFETY: `diag` is an inline field of the live `decoder`.
+    if let Some(clap_item) = non_essential_clap_item_id(unsafe { &(*decoder).diag }) {
+        if primary_id == 0 || clap_item == primary_id {
+            result.clean_aperture = true;
+        }
+    }
+
+    if primary_id != 0 {
+        if let Some(primary) = find_item(primary_id) {
+            // SAFETY: `primary` is a live parser-owned item.
+            for prop in unsafe { item_properties(primary) } {
+                if prop.isOpaque != 0 {
+                    continue;
+                }
+                match &prop.type_0 {
+                    b"colr" => {
+                        // SAFETY: Non-opaque `colr` initializes `prop.u.colr`.
+                        let colr = unsafe { &prop.u.colr };
+                        if colr.hasNCLX != 0 {
+                            if result.nclx.is_some() {
+                                result.duplicate_property = true;
+                            } else {
+                                result.nclx = Some(AvifNclx {
+                                    primaries: colr.colorPrimaries,
+                                    transfer: colr.transferCharacteristics,
+                                    matrix: colr.matrixCoefficients,
+                                    full_range: colr.range == AVIF_RANGE_FULL,
+                                });
+                            }
+                        }
+                        if colr.hasICC != 0 {
+                            if result.icc_range.is_some() {
+                                result.duplicate_property = true;
+                            } else {
+                                result.icc_range =
+                                    Some((colr.iccOffset, colr.iccSize as usize));
+                            }
+                        }
+                    }
+                    b"ispe" => {
+                        // SAFETY: Non-opaque `ispe` initializes `prop.u.ispe`.
+                        let ispe = unsafe { &prop.u.ispe };
+                        if result.extent.is_some() {
+                            result.duplicate_property = true;
+                        } else {
+                            result.extent = Some((ispe.width, ispe.height));
+                        }
+                    }
+                    b"irot" => {
+                        // SAFETY: Non-opaque `irot` initializes `prop.u.irot`.
+                        let irot = unsafe { &prop.u.irot };
+                        result.mirror_before_rotation |= result.mirror.is_some();
+                        result.rotation = irot.angle & 0b11;
+                    }
+                    b"imir" => {
+                        // SAFETY: Non-opaque `imir` initializes `prop.u.imir`.
+                        let imir = unsafe { &prop.u.imir };
+                        result.mirror = Some(imir.axis & 1);
+                    }
+                    b"clap" => {
+                        result.clean_aperture = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Collect every item the reader consumes: primary, its `dimg` grid
+        // cells, alpha auxiliary items referencing a consumed color item
+        // (including those libavif would skip for an unsupported essential
+        // property), and their `dimg` cells.
+        let mut consumed = vec![primary_id];
+        let expand_dimg = |consumed: &mut Vec<u32>, start: usize| {
+            let mut at = start;
+            while at < consumed.len() {
+                let id = consumed[at];
+                if let Some(item) = find_item(id) {
+                    // SAFETY: `item` is a live parser-owned item.
+                    for &target in unsafe { item_dimg_inputs(item) } {
+                        if !consumed.contains(&target) {
+                            consumed.push(target);
+                        }
+                    }
+                }
+                at += 1;
+            }
+        };
+        expand_dimg(&mut consumed, 0);
+        let color_count = consumed.len();
+        for &ptr in items {
+            if ptr.is_null() {
+                continue;
+            }
+            // SAFETY: Non-null entry points to a live parser-owned item.
+            let item = unsafe { &*ptr };
+            let references_color = unsafe { item_references(item) }.iter().any(|reference| {
+                &reference.type_0 == b"auxl" && consumed[..color_count].contains(&reference.toID)
+            });
+            if !references_color {
+                continue;
+            }
+            let is_alpha = unsafe { item_properties(item) }.iter().any(|prop| {
+                prop.isOpaque == 0
+                    && &prop.type_0 == b"auxC"
+                    // SAFETY: Non-opaque `auxC` initializes `prop.u.auxC.auxType`
+                    // as a NUL-terminated C string.
+                    && unsafe { isAlphaURN(prop.u.auxC.auxType.as_ptr()) != 0 }
+            });
+            if is_alpha && !consumed.contains(&item.id) {
+                consumed.push(item.id);
+            }
+        }
+        expand_dimg(&mut consumed, color_count);
+
+        for &id in &consumed {
+            let Some(item) = find_item(id) else {
+                continue;
+            };
+            // SAFETY: `item` is a live parser-owned item.
+            let props = unsafe { item_properties(item) };
+            if item.hasUnsupportedEssentialProperty != 0
+                && result.unsupported_essential_property.is_none()
+            {
+                let kind = props
+                    .iter()
+                    .find(|prop| prop.isOpaque != 0)
+                    .map_or(*b"????", |prop| prop.type_0);
+                result.unsupported_essential_property = Some(kind);
+            }
+            for prop in props {
+                let understood = UNDERSTOOD_PROPERTIES.contains(&&prop.type_0);
+                if !understood && !DECODER_PROPERTIES.contains(&&prop.type_0) {
+                    result.findings.unknown_properties = true;
+                }
+                if &prop.type_0 == b"colr" && prop.isOpaque == 0 {
+                    // SAFETY: Non-opaque `colr` initializes `prop.u.colr`.
+                    let colr = unsafe { &prop.u.colr };
+                    if colr.hasICC == 0 && colr.hasNCLX == 0 {
+                        result.findings.unknown_properties = true;
+                    }
+                }
+            }
+        }
+    }
+
+    for &ptr in items {
+        if ptr.is_null() {
+            continue;
+        }
+        // SAFETY: Non-null entry points to a live parser-owned item.
+        let item = unsafe { &*ptr };
+        match &item.type_0 {
+            b"tmap" => result.findings.gain_map = true,
+            b"Exif" => result.findings.exif = true,
+            b"mime" => {
+                if c_str_eq(&item.contentType.contentType, b"application/rdf+xml") {
+                    result.findings.xmp = true;
+                } else {
+                    result.findings.other_metadata = true;
+                }
+            }
+            b"uri " => result.findings.other_metadata = true,
+            _ => {}
+        }
+    }
+
+    Some(result)
+}
+
 /// Check the primary item against its selected alpha auxiliary image item.
 ///
 /// # Safety

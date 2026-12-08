@@ -10,14 +10,30 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use avif::{avif as api, read, reformat};
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
+
+const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
+
+thread_local! {
+    static CONTAINER_PARSES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Number of ISOBMFF container parses (`avifDecoderParse`) performed on the
+/// current thread.
+#[must_use]
+pub fn thread_container_parse_count() -> u64 {
+    CONTAINER_PARSES.with(Cell::get)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
     Allocation,
     InvalidInput,
     Unsupported,
+    /// An embedded ICC profile exceeded the reader's 16 MiB cap before copy.
+    ProfileTooLarge,
     /// An image sequence (`avis` tracks or several images); only still
     /// images are decoded.
     Animation,
@@ -32,6 +48,45 @@ pub enum ReadError {
 pub enum StrictReadError {
     Read(ReadError),
     AlphaOrientationMismatch,
+    UnsupportedImageTransform,
+    UnsupportedEssentialProperty([u8; 4]),
+}
+
+/// ISO/IEC 23091-2 `nclx` color information from a primary-item `colr` box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nclx {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+/// Container content that a successful read does not carry into the output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent findings, one flag each.
+pub struct ContainerFindings {
+    pub gain_map: bool,
+    pub exif: bool,
+    pub xmp: bool,
+    pub other_metadata: bool,
+    pub unknown_properties: bool,
+}
+
+/// Container-level metadata extracted from the single retained `avifDecoderParse`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContainerInfo {
+    /// Explicit container `colr` `nclx` property on the primary item, if present.
+    pub nclx: Option<Nclx>,
+    /// Anticlockwise rotation in quarter turns (`irot`).
+    pub rotation: u8,
+    /// Mirror axis (`imir`): 0 exchanges top and bottom, 1 exchanges left and right.
+    pub mirror: Option<u8>,
+    /// A clean-aperture crop (`clap`) is associated with the primary item.
+    pub clean_aperture: bool,
+    /// `imir` is associated before `irot` on the primary item.
+    pub mirror_before_rotation: bool,
+    /// Metadata items, gain maps, and uninterpreted properties on consumed items.
+    pub findings: ContainerFindings,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +104,7 @@ pub struct ImageInfo {
     pub icc: Option<Vec<u8>>,
     pub image_count: i32,
     pub sequence: SequenceInfo,
+    pub container: ContainerInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +205,8 @@ pub struct Decoder<'a> {
     codec: Codec,
     /// Row jobs of the YUV-to-RGB conversion, and dav1d's worker threads.
     threads: u32,
+    /// Number of times `avifDecoderParse` ran for this decoder instance.
+    parse_count: u32,
     _input: PhantomData<&'a [u8]>,
 }
 
@@ -160,6 +218,13 @@ impl Drop for Decoder<'_> {
 }
 
 impl<'a> Decoder<'a> {
+    /// Number of ISOBMFF container parses performed for this retained decoder
+    /// (always 1 across preflight, metadata inspection, and pixel decode).
+    #[must_use]
+    pub fn container_parse_count(&self) -> u32 {
+        self.parse_count
+    }
+
     /// [`Self::parse_with`] with the default decoder, [`Codec::Dav1d`].
     pub fn parse(bytes: &'a [u8], max_pixels: u64) -> Result<(Self, ImageInfo), ReadError> {
         Self::parse_with(bytes, max_pixels, Codec::default())
@@ -173,17 +238,55 @@ impl<'a> Decoder<'a> {
         codec: Codec,
     ) -> Result<(Self, ImageInfo), ReadError> {
         let (owner, result) = Self::parse_container(bytes, codec)?;
-        Self::finish_parse(owner, result, max_pixels)
+        // SAFETY: `parse_container` finished `avifDecoderParse`; `owner`
+        // exclusively holds the live decoder.
+        let meta = unsafe { read::avif_decoder_container_metadata(owner.raw.as_ptr()) };
+        Self::finish_parse(owner, result, bytes, max_pixels, meta)
     }
 
-    /// Parse a still image and require the selected alpha auxiliary item to
-    /// share the primary item's rotation and mirroring properties.
-    pub fn parse_with_matching_alpha_orientation(
+    /// Parse a still image once into a retained decoder and apply all engine
+    /// preflight checks (unknown essential properties on consumed items,
+    /// duplicate primary properties, `clap` and `imir`-before-`irot`, rendered
+    /// pixel limits, ICC size cap, and matching alpha orientation) directly
+    /// against the retained parsed metadata without re-parsing the container.
+    pub fn parse_strict(
         bytes: &'a [u8],
         max_pixels: u64,
         codec: Codec,
     ) -> Result<(Self, ImageInfo), StrictReadError> {
         let (owner, result) = Self::parse_container(bytes, codec).map_err(StrictReadError::Read)?;
+        // SAFETY: `parse_container` finished `avifDecoderParse`; `owner`
+        // exclusively holds the live decoder (including on non-OK parse results,
+        // where `data.meta` and `diag` retain parsed box state until drop).
+        let meta = unsafe { read::avif_decoder_container_metadata(owner.raw.as_ptr()) };
+        if let Some(meta) = meta {
+            if let Some(kind) = meta.unsupported_essential_property {
+                return Err(StrictReadError::UnsupportedEssentialProperty(kind));
+            }
+            if meta.duplicate_property {
+                return Err(StrictReadError::Read(ReadError::InvalidInput));
+            }
+            if meta.clean_aperture || meta.mirror_before_rotation {
+                return Err(StrictReadError::UnsupportedImageTransform);
+            }
+            if let Some((width, height)) = meta.extent {
+                let rendered = u64::from(width) * u64::from(height);
+                if rendered == 0 {
+                    return Err(StrictReadError::Read(ReadError::InvalidInput));
+                }
+                if rendered > max_pixels {
+                    return Err(StrictReadError::Read(ReadError::PixelLimit {
+                        pixels: rendered,
+                        limit: max_pixels,
+                    }));
+                }
+            }
+            if let Some((_, icc_size)) = meta.icc_range
+                && icc_size > MAX_ICC_BYTES
+            {
+                return Err(StrictReadError::Read(ReadError::ProfileTooLarge));
+            }
+        }
         // libavif accepts legacy missing associations and may already refuse
         // certain explicit mismatches. Neither path has decoded pixels yet.
         let alpha_orientation_mismatch = matches!(
@@ -197,7 +300,7 @@ impl<'a> Decoder<'a> {
         if alpha_orientation_mismatch {
             return Err(StrictReadError::AlphaOrientationMismatch);
         }
-        Self::finish_parse(owner, result, max_pixels).map_err(StrictReadError::Read)
+        Self::finish_parse(owner, result, bytes, max_pixels, meta).map_err(StrictReadError::Read)
     }
 
     fn parse_container(
@@ -207,10 +310,11 @@ impl<'a> Decoder<'a> {
         // SAFETY: The returned pointer is checked and guarded immediately.
         let raw =
             NonNull::new(unsafe { read::avifDecoderCreate() }).ok_or(ReadError::Allocation)?;
-        let owner = Self {
+        let mut owner = Self {
             raw,
             codec,
             threads: 1,
+            parse_count: 0,
             _input: PhantomData,
         };
         // SAFETY: The decoder is live; `bytes` outlives owner, and libavif's
@@ -220,10 +324,14 @@ impl<'a> Decoder<'a> {
             decoder.codecChoice = codec.choice();
             decoder.requestedSource = read::AVIF_DECODER_SOURCE_PRIMARY_ITEM;
             // Parse does not allocate pixel surfaces. Use libavif's largest
-            // representable parser limit so the exact coded size reaches our
-            // typed caller limit below; the engine preflights rendered ispe.
+            // representable parser limits so exact rendered and coded sizes
+            // reach our typed caller limit checks below.
             decoder.imageSizeLimit = u32::MAX;
+            decoder.imageDimensionLimit = u32::MAX;
             decoder.imageCountLimit = 1;
+            // Skip libavif's eager ICC copy during parse so we enforce
+            // MAX_ICC_BYTES on `colr.iccSize` before copying a single byte.
+            decoder.ignoreICC = 1;
             read::avifDecoderSetIOMemory(owner.raw.as_ptr(), bytes.as_ptr(), bytes.len())
         };
         if result != api::AVIF_RESULT_OK {
@@ -235,34 +343,138 @@ impl<'a> Decoder<'a> {
         }
         // SAFETY: The live decoder has a persistent memory reader.
         let result = unsafe { read::avifDecoderParse(owner.raw.as_ptr()) };
+        owner.parse_count += 1;
+        CONTAINER_PARSES.with(|count| count.set(count.get() + 1));
         Ok((owner, result))
+    }
+
+    fn extract_icc(
+        bytes: &[u8],
+        icc_range: Option<(u64, usize)>,
+    ) -> Result<Option<Vec<u8>>, ReadError> {
+        let Some((offset, size)) = icc_range else {
+            return Ok(None);
+        };
+        if size == 0 {
+            return Err(ReadError::InvalidInput);
+        }
+        if size > MAX_ICC_BYTES {
+            return Err(ReadError::ProfileTooLarge);
+        }
+        let start = usize::try_from(offset).map_err(|_| ReadError::InvalidInput)?;
+        let end = start.checked_add(size).ok_or(ReadError::InvalidInput)?;
+        let slice = bytes.get(start..end).ok_or(ReadError::InvalidInput)?;
+        let mut profile = Vec::new();
+        profile
+            .try_reserve_exact(size)
+            .map_err(|_| ReadError::Allocation)?;
+        profile.extend_from_slice(slice);
+        Ok(Some(profile))
+    }
+
+    fn container_info(meta: Option<read::AvifContainerMetadata>) -> ContainerInfo {
+        let Some(meta) = meta else {
+            return ContainerInfo::default();
+        };
+        ContainerInfo {
+            nclx: meta.nclx.map(|nclx| Nclx {
+                primaries: nclx.primaries,
+                transfer: nclx.transfer,
+                matrix: nclx.matrix,
+                full_range: nclx.full_range,
+            }),
+            rotation: meta.rotation,
+            mirror: meta.mirror,
+            clean_aperture: meta.clean_aperture,
+            mirror_before_rotation: meta.mirror_before_rotation,
+            findings: ContainerFindings {
+                gain_map: meta.findings.gain_map,
+                exif: meta.findings.exif,
+                xmp: meta.findings.xmp,
+                other_metadata: meta.findings.other_metadata,
+                unknown_properties: meta.findings.unknown_properties,
+            },
+        }
     }
 
     fn finish_parse(
         owner: Self,
         result: api::avifResult,
+        bytes: &[u8],
         max_pixels: u64,
+        meta: Option<read::AvifContainerMetadata>,
     ) -> Result<(Self, ImageInfo), ReadError> {
-        if result != api::AVIF_RESULT_OK {
-            return Err(if result == api::AVIF_RESULT_OUT_OF_MEMORY {
-                ReadError::Allocation
-            } else {
-                ReadError::InvalidInput
-            });
+        if result == api::AVIF_RESULT_OUT_OF_MEMORY {
+            return Err(ReadError::Allocation);
         }
-        // SAFETY: Parse initialized decoder data. The engine describes the
-        // primary item, so a file carrying tracks is outside its still-image
-        // contract even when the primary item itself has only one frame.
+        // SAFETY: Parse may have initialized decoder data even when no primary
+        // item is present (e.g. a track-only `avis` sequence). A file carrying
+        // tracks is outside the still-image contract.
         let has_tracks = unsafe {
             let data = owner.raw.as_ref().data;
-            if data.is_null() {
-                return Err(ReadError::InvalidInput);
-            }
-            (*data).tracks.count != 0
+            !data.is_null() && (*data).tracks.count != 0
         };
-        if has_tracks {
+        if has_tracks
+            && matches!(
+                result,
+                api::AVIF_RESULT_OK | api::AVIF_RESULT_MISSING_IMAGE_ITEM
+            )
+        {
             return Err(ReadError::Animation);
         }
+        if result != api::AVIF_RESULT_OK {
+            return Err(ReadError::InvalidInput);
+        }
+        // SAFETY: Parse succeeded and owns `image` until decoder destruction.
+        let (
+            width,
+            height,
+            depth,
+            alpha,
+            alpha_premultiplied,
+            primaries,
+            transfer,
+            matrix,
+            full_range,
+            transform_flags,
+            image_count,
+        ) = unsafe {
+            let decoder = owner.raw.as_ref();
+            if decoder.codecChoice != owner.codec.choice() || decoder.image.is_null() {
+                return Err(ReadError::InvalidInput);
+            }
+            let image = &*decoder.image;
+            let pixels = u64::from(image.width) * u64::from(image.height);
+            if pixels == 0 {
+                return Err(ReadError::InvalidInput);
+            }
+            if pixels > max_pixels {
+                return Err(ReadError::PixelLimit {
+                    pixels,
+                    limit: max_pixels,
+                });
+            }
+            if decoder.imageCount > 1 {
+                return Err(ReadError::Animation);
+            }
+            if decoder.imageCount != 1 || image.depth != 8 && image.depth != 10 && image.depth != 12
+            {
+                return Err(ReadError::Unsupported);
+            }
+            (
+                image.width,
+                image.height,
+                image.depth,
+                decoder.alphaPresent != 0,
+                image.alphaPremultiplied != 0,
+                image.colorPrimaries,
+                image.transferCharacteristics,
+                image.matrixCoefficients,
+                image.yuvRange == read::AVIF_RANGE_FULL,
+                image.transformFlags,
+                decoder.imageCount,
+            )
+        };
         // SAFETY: Parse succeeded; owner exclusively holds the decoder and
         // keeps the input memory reader alive for sample preparation.
         let headers = unsafe { read::avif_decoder_color_sequence_headers(owner.raw.as_ptr()) }
@@ -307,59 +519,22 @@ impl<'a> Decoder<'a> {
                 limit: max_pixels,
             });
         }
-        // SAFETY: Parse succeeded and owns the image until decoder destruction.
-        let info = unsafe {
-            let decoder = owner.raw.as_ref();
-            if decoder.codecChoice != owner.codec.choice() || decoder.image.is_null() {
-                return Err(ReadError::InvalidInput);
-            }
-            let image = &*decoder.image;
-            let pixels = u64::from(image.width) * u64::from(image.height);
-            if pixels == 0 {
-                return Err(ReadError::InvalidInput);
-            }
-            if pixels > max_pixels {
-                return Err(ReadError::PixelLimit {
-                    pixels,
-                    limit: max_pixels,
-                });
-            }
-            if decoder.imageCount > 1 {
-                return Err(ReadError::Animation);
-            }
-            if decoder.imageCount != 1 || image.depth != 8 && image.depth != 10 && image.depth != 12
-            {
-                return Err(ReadError::Unsupported);
-            }
-            let icc = if image.icc.size == 0 {
-                None
-            } else {
-                if image.icc.data.is_null() || image.icc.size > 16 * 1024 * 1024 {
-                    return Err(ReadError::Unsupported);
-                }
-                let mut profile = Vec::new();
-                profile
-                    .try_reserve_exact(image.icc.size)
-                    .map_err(|_| ReadError::Allocation)?;
-                profile
-                    .extend_from_slice(std::slice::from_raw_parts(image.icc.data, image.icc.size));
-                Some(profile)
-            };
-            ImageInfo {
-                width: image.width,
-                height: image.height,
-                depth: image.depth,
-                alpha: decoder.alphaPresent != 0,
-                alpha_premultiplied: image.alphaPremultiplied != 0,
-                primaries: image.colorPrimaries,
-                transfer: image.transferCharacteristics,
-                matrix: image.matrixCoefficients,
-                full_range: image.yuvRange == read::AVIF_RANGE_FULL,
-                transform_flags: image.transformFlags,
-                icc,
-                image_count: decoder.imageCount,
-                sequence,
-            }
+        let icc = Self::extract_icc(bytes, meta.and_then(|m| m.icc_range))?;
+        let info = ImageInfo {
+            width,
+            height,
+            depth,
+            alpha,
+            alpha_premultiplied,
+            primaries,
+            transfer,
+            matrix,
+            full_range,
+            transform_flags,
+            icc,
+            image_count,
+            sequence,
+            container: Self::container_info(meta),
         };
         Ok((owner, info))
     }
@@ -724,5 +899,81 @@ mod tests {
                 assert_eq!(*pixel, [*value; 3], "{name}");
             }
         }
+    }
+
+    #[test]
+    fn container_header_is_parsed_once_across_preflight_and_decode() {
+        use super::{Codec, MAX_ICC_BYTES, StrictReadError, thread_container_parse_count};
+
+        const DATA: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../codecs/libavif-rs/upstream/libavif/tests/data/"
+        );
+        const ANDROID: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../codecs/libavif-rs/upstream/libavif/android_jni/avifandroidjni/src/androidTest/assets/avif/"
+        );
+
+        let fixtures = [
+            format!("{DATA}paris_icc_exif_xmp.avif"),
+            format!("{DATA}sofa_grid1x5_420.avif"),
+            format!("{DATA}abc_color_irot_alpha_irot.avif"),
+            format!("{DATA}seine_sdr_gainmap_srgb.avif"),
+            format!("{ANDROID}fox.profile2.12bpc.yuv444.avif"),
+        ];
+
+        for path in &fixtures {
+            let bytes = std::fs::read(path).unwrap();
+            for codec in [Codec::Dav1d, Codec::Libaom] {
+                let before = thread_container_parse_count();
+                let (mut decoder, info) = Decoder::parse_strict(&bytes, 100_000_000, codec)
+                    .unwrap_or_else(|err| panic!("{path} ({codec:?}): {err:?}"));
+                assert_eq!(decoder.container_parse_count(), 1, "{path}");
+                assert_eq!(thread_container_parse_count() - before, 1, "{path}");
+
+                let channels = if info.alpha { 4 } else { 3 };
+                let samples = info.width as usize * info.height as usize * channels;
+                if info.depth == 8 {
+                    let mut pixels = vec![0_u8; samples];
+                    decoder
+                        .decode_u8(&mut pixels, info.width, info.height, info.alpha)
+                        .unwrap();
+                    // A second decode from the retained decoder still never re-parses.
+                    decoder
+                        .decode_u8(&mut pixels, info.width, info.height, info.alpha)
+                        .unwrap();
+                } else {
+                    let mut pixels = vec![0_u16; samples];
+                    decoder
+                        .decode_u16(&mut pixels, info.width, info.height, info.alpha)
+                        .unwrap();
+                }
+                assert_eq!(decoder.container_parse_count(), 1, "{path}");
+                assert_eq!(thread_container_parse_count() - before, 1, "{path}");
+            }
+        }
+
+        // Strict preflight refusals also perform exactly one container parse.
+        let clap = std::fs::read(format!("{DATA}clap_irot_imir_non_essential.avif")).unwrap();
+        let before = thread_container_parse_count();
+        assert_eq!(
+            Decoder::parse_strict(&clap, 100_000_000, Codec::Dav1d).err(),
+            Some(StrictReadError::UnsupportedImageTransform)
+        );
+        assert_eq!(thread_container_parse_count() - before, 1);
+
+        let mismatch = std::fs::read(format!("{DATA}abc_color_irot_alpha_NOirot.avif")).unwrap();
+        let before = thread_container_parse_count();
+        assert_eq!(
+            Decoder::parse_strict(&mismatch, 100_000_000, Codec::Dav1d).err(),
+            Some(StrictReadError::AlphaOrientationMismatch)
+        );
+        assert_eq!(thread_container_parse_count() - before, 1);
+
+        // ICC size cap fails closed before any copy.
+        assert_eq!(
+            Decoder::extract_icc(&[], Some((0, MAX_ICC_BYTES + 1))),
+            Err(ReadError::ProfileTooLarge)
+        );
     }
 }

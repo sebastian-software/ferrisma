@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-30
+- **Last reviewed:** 2026-12-08
 - **Partially supersedes:** [0018](0018-optional-codec-and-cms-dependencies.md), the interim AVIF reader and its toolchain contract; [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) and [0026](0026-codecs-in-one-repository-and-workspace.md), the AVIF reader/encoder link exclusion. [0025](0025-codec-selection-reference-conformance-and-image-scope.md)'s final selection gates remain in force.
 - **Related:** [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [issue 54](https://github.com/sebastian-software/ferrisma/issues/54)
 
@@ -326,3 +326,20 @@ an AVIF feature needs another platform.
   behavior. Callers handling existing files may now receive a refusal
   where those files were previously decoded. The underlying libavif port
   retains its compatibility behavior for callers of its existing entry points.
+
+- 2026-12-08 — **Parse the AVIF container header once**
+  ([#21](https://github.com/sebastian-software/ferrisma/issues/21)).
+  Previously, opening an AVIF parsed the ISOBMFF container twice: first in
+  `src/codecs/avif_meta.rs` (`primary_properties`) for preflight, `colr`,
+  orientation, `clap`, essential properties, and discarded-item findings, and a
+  second time in `ferrisma-avif-read` via `avifDecoderParse`. The owned seam in
+  `codecs/libavif-rs/src/read_sample_access.rs` now reads those container
+  properties directly from the single retained `avifDecoder` (`data.meta` and
+  `diag`), with `ignoreICC` set during parse so `ferrisma-avif-read` enforces
+  the 16 MiB ICC cap before copying the profile once from the input slice.
+  `AvifSource::new_bounded` uses `Decoder::parse_strict` and reuses the same
+  retained `Decoder<'a>` handle for pixel decoding without re-parsing the
+  container. `avif_meta::primary_properties` remains under `#[cfg(test)]` as an
+  independent test oracle cross-checked against the retained-header metadata
+  across the committed AVIF corpus. All ADR-0042 and ADR-0043 refusal kinds,
+  reasons, and discarded-item reports are unchanged.
