@@ -15,9 +15,9 @@
 
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
-    Crop, DecoderWork, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat,
-    InputProfilePolicy, Output, OutputFormat, ResizeFilter, RowEncoder, SourceAccess,
-    TransformOptions, WorkCount, transcode_with,
+    AvifDecoder, CodecMemoryEstimate, Crop, DecodeScaling, DecoderWork, EncodeError, EncodeRequest,
+    EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy, Output, OutputFormat,
+    ResizeFilter, RowEncoder, SourceAccess, TransformOptions, WorkCount, transcode_with,
 };
 use ferrisma::pipeline::{OutputGeometry, OutputSettings};
 
@@ -523,4 +523,285 @@ fn multigroup_lossy_jxl_oriented_crop_records_honest_full_frame_fallback() {
             "upright row {src_y} must match full-frame slice"
         );
     }
+}
+
+/// Full-frame JPEG downscale vs opt-in `DecodeScaling::JpegHalf` (#19,
+/// ADR-0023): half-scale IDCT quarters reconstructed pixels and the
+/// orientation buffer while still entropy-decoding all original stored rows,
+/// and both paths report the `jpeg-baseline-imcu-strip` internal estimate.
+#[cfg(feature = "jpeg-read")]
+#[test]
+fn jpeg_downscale_and_shrink_on_load_report_scaling_and_internal_estimate() {
+    let jpeg = include_bytes!("fixtures/orientation/jpeg-6.jpg");
+    // Stored 24×16, EXIF orientation 6 -> upright 16×24; downscale 4× to 4×6
+    // so at least a 2× linear-light resize remains after half-scale IDCT.
+    let run_scale = |scaling: DecodeScaling| {
+        transcode_with(
+            jpeg,
+            ImageFormat::Jpeg,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 4,
+                height: 6,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+            .with_filter(ResizeFilter::Lanczos3)
+            .with_decode_scaling(scaling)
+            .with_transform_threads(Threads::ONE),
+            &RowCapture,
+        )
+        .unwrap()
+    };
+
+    let full = run_scale(DecodeScaling::FullResolution);
+    assert_eq!(full.report.input_access, SourceAccess::CodecRegionRequest);
+    assert_eq!(full.report.decoder_requests, 1);
+    assert_eq!(full.report.decoder_full_frame_buffers, 0);
+    assert_eq!(full.report.orientation_buffer_bytes, 24 * 16 * 3);
+    assert!(full.report.opaque_decoder_memory);
+    assert_eq!(
+        full.report.decoder_work.decode_scaling_requested,
+        DecodeScaling::FullResolution
+    );
+    assert_eq!(
+        full.report.decoder_work.decode_scaling_achieved,
+        DecodeScaling::FullResolution
+    );
+    assert_eq!(full.report.decoder_work.crop, rect(0, 0, 16, 24));
+    assert_eq!(full.report.decoder_work.requested, rect(0, 0, 16, 24));
+    assert_eq!(full.report.decoder_work.delivered_rows, 24);
+    assert_work(
+        &full.report.decoder_work,
+        rect(0, 0, 24, 16),
+        rect(0, 0, 24, 16),
+        WorkCount::AtLeast(24 * 16),
+        WorkCount::Exact(16),
+        2 * 24 * 16 * 3,
+    );
+    assert_eq!(
+        full.report.decoder_internal_memory.basis(),
+        Some("jpeg-baseline-imcu-strip")
+    );
+
+    let half = run_scale(DecodeScaling::JpegHalf);
+    assert_eq!(half.report.input_access, SourceAccess::CodecRegionRequest);
+    assert_eq!(half.report.decoder_requests, 1);
+    assert_eq!(half.report.decoder_full_frame_buffers, 0);
+    assert_eq!(half.report.orientation_buffer_bytes, 12 * 8 * 3);
+    assert!(half.report.opaque_decoder_memory);
+    assert_eq!(
+        half.report.decoder_work.decode_scaling_requested,
+        DecodeScaling::JpegHalf
+    );
+    assert_eq!(
+        half.report.decoder_work.decode_scaling_achieved,
+        DecodeScaling::JpegHalf
+    );
+    assert_eq!(half.report.decoder_work.crop, rect(0, 0, 16, 24));
+    assert_eq!(half.report.decoder_work.requested, rect(0, 0, 8, 12));
+    assert_eq!(half.report.decoder_work.delivered_rows, 12);
+    assert_work(
+        &half.report.decoder_work,
+        rect(0, 0, 12, 8),
+        rect(0, 0, 12, 8),
+        WorkCount::AtLeast(12 * 8),
+        WorkCount::Exact(16),
+        2 * 12 * 8 * 3,
+    );
+    assert_eq!(
+        half.report.decoder_internal_memory.basis(),
+        Some("jpeg-baseline-imcu-strip")
+    );
+    assert!(
+        half.report.decoder_internal_memory.estimated_bytes()
+            <= full.report.decoder_internal_memory.estimated_bytes()
+    );
+}
+
+/// Lossy WebP packed-row callback (ADR-0029, 2026-11-30; #19): an interior
+/// lower crop still reconstructs full-width rows from row 0 through
+/// `bottom + 8`, yet bounds engine-managed memory well below a full-frame
+/// decode and reports `webp-lossy-vp8-strip` internal working memory.
+#[cfg(feature = "webp-read")]
+#[test]
+fn lossy_webp_packed_row_crop_bounds_managed_peak_while_reporting_top_to_bottom_work() {
+    use webp::api::encode::{PixelLayout, PixelRows, encode_lossy};
+
+    let (w, h) = (256_u32, 256_u32);
+    let mut rgb = vec![0_u8; w as usize * h as usize * 3];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 3;
+            rgb[at] = u8::try_from(x).unwrap();
+            rgb[at + 1] = u8::try_from(y).unwrap();
+            rgb[at + 2] = u8::try_from((x ^ y) & 0xff).unwrap();
+        }
+    }
+    let encoded = encode_lossy(
+        PixelRows {
+            layout: PixelLayout::Rgb,
+            data: &rgb,
+            width: w,
+            height: h,
+            stride: w as usize * 3,
+        },
+        80.0,
+    )
+    .unwrap();
+
+    let full = run(&encoded, ImageFormat::WebP, rect(0, 0, w, h), srgb());
+    assert_eq!(full.report.input_access, SourceAccess::CodecRegionRequest);
+    assert_eq!(full.report.decoder_full_frame_buffers, 1);
+    assert_eq!(full.report.decoder_work.overfetch_pixels, 0);
+    assert!(full.report.opaque_decoder_memory);
+    assert_eq!(
+        full.report.decoder_internal_memory.basis(),
+        Some("webp-lossy-vp8-strip")
+    );
+
+    let crop = rect(64, 128, 128, 96);
+    let cropped = run(&encoded, ImageFormat::WebP, crop, srgb());
+    assert_eq!(
+        cropped.report.input_access,
+        SourceAccess::CodecRegionRequest
+    );
+    assert_eq!(cropped.report.decoder_full_frame_buffers, 0);
+    assert!(cropped.report.opaque_decoder_memory);
+    assert_eq!(
+        cropped.report.decoder_internal_memory.basis(),
+        Some("webp-lossy-vp8-strip")
+    );
+    // VP8 decodes rows 0..min(128 + 96 + 8, 256) = 232 at full width 256.
+    assert_work(
+        &cropped.report.decoder_work,
+        crop,
+        rect(0, 0, w, 232),
+        WorkCount::AtLeast(u64::from(w) * 232),
+        WorkCount::AtLeast(232),
+        0,
+    );
+    // Packed-row callback retains only the 128×96 crop plus the 26-row scratch
+    // instead of the full 256×256 (or 256×232) RGB buffer.
+    let full_buf = w as usize * h as usize * 3;
+    let packed_buf = 128 * 96 * 3 + 26 * w as usize * 3;
+    assert!(
+        full.report.peak_managed_bytes - cropped.report.peak_managed_bytes >= full_buf - packed_buf,
+        "full peak {} crop peak {}",
+        full.report.peak_managed_bytes,
+        cropped.report.peak_managed_bytes
+    );
+}
+
+/// Lossless WebP (VP8L) full vs even-aligned crop (#19, ADR-0029): an even
+/// crop has zero codec-output overfetch and zero full-frame engine buffer,
+/// yet reports `FullFrameFallback`, full-width reconstruction through the
+/// crop bottom, and the same full-frame `webp-lossless-vp8l-frame` internal
+/// estimate as a full decode.
+#[cfg(feature = "webp-read")]
+#[test]
+fn lossless_webp_full_and_crop_report_full_frame_fallback_and_vp8l_estimate() {
+    use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
+
+    let (w, h) = (160_u32, 120_u32);
+    let mut rgb = vec![0_u8; w as usize * h as usize * 3];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 3;
+            rgb[at] = u8::try_from((x * 3) % 256).unwrap();
+            rgb[at + 1] = u8::try_from((y * 5) % 256).unwrap();
+            rgb[at + 2] = u8::try_from((x + y) % 256).unwrap();
+        }
+    }
+    let encoded = encode_lossless(PixelRows {
+        layout: PixelLayout::Rgb,
+        data: &rgb,
+        width: w,
+        height: h,
+        stride: w as usize * 3,
+    })
+    .unwrap();
+
+    let full = run(&encoded, ImageFormat::WebP, rect(0, 0, w, h), srgb());
+    assert_eq!(full.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(full.report.decoder_full_frame_buffers, 1);
+    assert!(full.report.opaque_decoder_memory);
+    assert_eq!(
+        full.report.decoder_internal_memory.basis(),
+        Some("webp-lossless-vp8l-frame")
+    );
+
+    let crop = rect(40, 40, 80, 60);
+    let cropped = run(&encoded, ImageFormat::WebP, crop, srgb());
+    assert_eq!(cropped.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(cropped.report.decoder_full_frame_buffers, 0);
+    assert!(cropped.report.opaque_decoder_memory);
+    assert_work(
+        &cropped.report.decoder_work,
+        crop,
+        crop,
+        WorkCount::AtLeast(u64::from(w) * 100),
+        WorkCount::AtLeast(100),
+        0,
+    );
+    assert_eq!(cropped.report.decoder_work.overfetch_pixels, 0);
+    // VP8L builds a full-frame internal ARGB canvas regardless of crop.
+    assert_eq!(
+        cropped.report.decoder_internal_memory,
+        full.report.decoder_internal_memory
+    );
+}
+
+/// Both workspace AVIF decoders (`dav1d` default and `libaom` reference)
+/// report identical full-frame fallback work counts and identical pixels,
+/// while reporting distinct unenforced codec-internal memory estimates (#19,
+/// ADR-0031, issue #48).
+#[cfg(feature = "avif-read")]
+#[test]
+fn avif_dav1d_and_libaom_report_identical_work_and_distinct_internal_estimates() {
+    let avif = include_bytes!("fixtures/orientation/avif-6.avif");
+    let crop = rect(2, 5, 12, 15);
+    let dav1d = run(
+        avif,
+        ImageFormat::Avif,
+        crop,
+        srgb().with_avif_decoder(AvifDecoder::Dav1d),
+    );
+    let libaom = run(
+        avif,
+        ImageFormat::Avif,
+        crop,
+        srgb().with_avif_decoder(AvifDecoder::Libaom),
+    );
+
+    assert_eq!(dav1d.bytes, libaom.bytes);
+    assert_eq!(dav1d.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(libaom.report.input_access, SourceAccess::FullFrameFallback);
+    assert_eq!(dav1d.report.decoder_full_frame_buffers, 1);
+    assert_eq!(libaom.report.decoder_full_frame_buffers, 1);
+    assert_eq!(dav1d.report.decoder_work, libaom.report.decoder_work);
+    assert_eq!(dav1d.report.decoder_backend, "libavif/dav1d");
+    assert_eq!(libaom.report.decoder_backend, "libavif/aom");
+    assert!(dav1d.report.opaque_decoder_memory);
+    assert!(libaom.report.opaque_decoder_memory);
+
+    let CodecMemoryEstimate::Estimated {
+        bytes: dav1d_bytes,
+        basis: dav1d_basis,
+    } = dav1d.report.decoder_internal_memory
+    else {
+        panic!("expected estimated dav1d internal memory");
+    };
+    let CodecMemoryEstimate::Estimated {
+        bytes: libaom_bytes,
+        basis: libaom_basis,
+    } = libaom.report.decoder_internal_memory
+    else {
+        panic!("expected estimated libaom internal memory");
+    };
+    assert_eq!(dav1d_basis, "avif-dav1d-frame-buffers");
+    assert_eq!(libaom_basis, "avif-libaom-frame-and-mi-grid");
+    assert!(
+        libaom_bytes > dav1d_bytes,
+        "libaom estimate {libaom_bytes} should exceed dav1d {dav1d_bytes}"
+    );
 }

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-12-03
+- **Last reviewed:** 2026-12-09
 - **Supersedes:** The unimplemented `webp-read` target in [0018](0018-optional-codec-and-cms-dependencies.md); no prior implemented behavior
 - **Related:** [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [WebP port plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-libwebp-port-plan.md) (removed 2026-12-03, last commit)
 
@@ -53,6 +53,7 @@ Review if the port changes crop memory or row-work behavior, its color conversio
 - 2026-11-30 — Adopted the packed-row callback for RGB and RGBA. The callback
   replaces the intermediate opaque-only output window.
 - 2026-12-03 — Reworded the first sentence of the Context, which still said in the present tense that Ferrisma has no WebP input. The port plan is removed (issue #52); the Related line links its last commit. Why WebP comes from this port, and the correction that lossy WebP is limited-range BT.601, are in [ADR-0018](0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes). No decision changes.
+- 2026-12-09 — Recorded end-to-end 12.19 MP per-stage costs and managed-versus-opaque process peak RSS boundaries for lossy VP8 and lossless VP8L across full, crop, crop+downscale, and downscale workloads ([decoder-work-measurement-2026-12-09.md](../benchmarks/decoder-work-measurement-2026-12-09.md), closing issue #19); confirms the 2026-11-30 packed-row callback bounds real process RSS on low/interior lossy crops while lossless crops retain VP8L's opaque full-frame ARGB canvas. See [the 2026-12-09 section](#2026-12-09-stage-costs-and-managed-vs-opaque-rss-boundaries-issue-19).
 
 
 ## 2026-11-12: measured crop row work
@@ -198,3 +199,32 @@ baseline for these two requests. The callback also matched all 72,000,000
 RGB and 7,680,000 RGBA full-frame output bytes against the independent C
 libwebp 1.6.0 decoder used by Pillow. The engine includes callback scratch
 in its budget and reports the separate opaque codec allocations as before.
+
+## 2026-12-09: stage costs and managed vs opaque RSS boundaries (issue #19)
+
+The closing remark in the [2026-11-12 section](#2026-11-12-measured-crop-row-work)
+("A row-callback decode that keeps only the requested rows would remove most of
+that buffer; it is not implemented") was resolved by the 2026-11-30 packed-row
+callback above. The [2026-12-09 measurement record](../benchmarks/decoder-work-measurement-2026-12-09.md)
+adds per-stage timings and `/usr/bin/time -l` process peak RSS boundaries on a
+native Apple M1 Ultra (`ferrisma-libwebp 0.2.0` / `libwebp v1.6.0`, 12.19 MP
+`3024×4032` lossy VP8 and lossless VP8L inputs; timings indicative under host
+1-minute load `30.1–32.3`):
+
+| Workload (`3024×4032` → `756×1008`, `t=1`) | Decode ms | Managed peak | Decoder internal est. (`basis`) | Process peak RSS med (max) | `RSS − managed` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lossy VP8 downscale (full decode) | 102.32 | 52.37 MiB | 0.25 MiB (`webp-lossy-vp8-strip`) | 48.02 MiB (48.89) | −4.35 MiB |
+| Lossy VP8 crop+downscale (`1512×2016` at `+756+1008`) | 79.60 | 20.21 MiB | 0.25 MiB (`webp-lossy-vp8-strip`) | 22.23 MiB (22.58) | +2.02 MiB |
+| Lossless VP8L downscale (full decode) | 213.57 | 52.37 MiB | 58.39 MiB (`webp-lossless-vp8l-frame`) | 104.39 MiB (104.69) | +52.03 MiB |
+| Lossless VP8L crop+downscale (`1512×2016` at `+756+1008`) | 162.13 | 19.98 MiB | 58.39 MiB (`webp-lossless-vp8l-frame`) | 76.81 MiB (76.89) | +56.83 MiB |
+
+On the interior crop reaching row 3,024 of 4,032, lossy VP8 decodes rows
+`0..3032` at full width (`>=9,168,768` reconstructed pixels, `6,120,576` pixels
+of codec-output overfetch), yet the packed-row callback cuts managed peak by
+61% and real process peak RSS by 54% (`48.02 → 22.23 MiB`). Lossless VP8L
+reports an almost identical managed peak (`19.98 MiB`) on the same crop but
+retains a `76.81 MiB` process peak RSS (3.45× the lossy crop RSS), confirming
+that `FullFrameFallback` and the `webp-lossless-vp8l-frame` internal estimate
+accurately reflect VP8L's opaque full-frame ARGB canvas. At `t=4`, lossy
+downscale drops decode from `102.32` to `65.32 ms` at `51.80 MiB` RSS; lossless
+VP8L remains single-threaded (`218.84 ms`, `106.69 MiB` RSS).
