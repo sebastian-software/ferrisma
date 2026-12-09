@@ -2,7 +2,7 @@
 
 **Status:** work package 0 of [M2](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md): the first comparison that matches output quality. It covers Sharp on one machine (Apple M1 Ultra) and four real photographs of at most 12 megapixels. libvips was not measured on its own, and no 24 or 48 megapixel photograph was available. Read every number as "this corpus, this machine". Ferrisma was measured at `0612ccf`; the first decode step of work package 5 (`7651d1c`, decoder SIMD, linear ICC output, cheaper orientation) landed on `main` during this run and is not included, so the dog photo's decode time here is the older one.
 
-**rav1e-only.** Ferrisma's side of every table here encoded with rav1e 0.8.1 at speed 6 (2026-11-06), before rav1e left the engine on 2026-11-15. The numbers stay as recorded; they do not describe the current AVIF writer (the workspace libavif/AOM port).
+**rav1e-only.** Ferrisma's side of every table here encoded with rav1e 0.8.1 at speed 6 (2026-11-06), before rav1e left the engine on 2026-11-15. The numbers stay as recorded; they do not describe the current AVIF writer (the workspace libavif/AOM port). For the completed 4-tool comparison (current Ferrisma workspace libavif/AOM, Sharp 0.35.6, standalone libvips 8.19.0, and upstream `avifenc` 1.4.2) with Butteraugli, Display P3 / Adobe RGB ICC, high-MP 24 / 42.2 / 60.2 MP originals, per-stage breakdowns, preset-sweep / equal-bytes timings, and 100-image batch throughput, see [quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md).
 
 ## Short answer
 

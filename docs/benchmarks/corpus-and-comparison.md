@@ -1,11 +1,13 @@
 # Corpus and reproducible comparison inputs
 
 This inventory extends the historical [M2 comparison](M2-sharp-comparison.md);
-it does not replace or update its measurements. The latest quality-matched
-comparison record with **Butteraugli** as the second quality opinion,
-non-sRGB ICC verification, completed per-stage and preset-sweep tables, and
-batch throughput is in
-[quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md).
+it does not replace or update its measurements. The complete 4-tool
+(`ferrisma`, `sharp 0.35.6`, standalone `vips 8.19.0`, upstream `avifenc 1.4.2`)
+quality-matched comparison record with **Butteraugli** as the second quality
+opinion, non-sRGB ICC verification (Display P3 & Adobe RGB), high-MP real-photo
+lanes (24.0 / 42.2 / 60.2 MP originals + 48 MP derived crop), completed
+per-stage and preset-sweep/equal-bytes tables, and 100-image batch throughput
+is in [quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md).
 The indicative, loaded-host
 [v1.0 baseline of 2026-11-12](v1.0-baseline-2026-11-12.md) uses this corpus
 for interleaved encoder, decoder and Sharp timings. The question for a new run is
@@ -50,9 +52,11 @@ Three independent photographs are listed in
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg),
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
-All three original JPEGs have orientation 1. Mountain and deer have sRGB
-IEC61966-2.1 ICC profiles. Elcito has no embedded ICC profile and its EXIF
-ColorSpace is sRGB; the lane explicitly assumes sRGB for its emitted samples.
+All three original JPEGs have orientation 1, EXIF ColorSpace sRGB, and no
+embedded APP2 `ICC_PROFILE` marker (verified by byte inspection on the pinned
+SHA-256 files; earlier prose erroneously listed an sRGB ICC profile for
+`mountain` and `deer`). All three lanes therefore use `--assume-srgb` for their
+emitted samples.
 Their pinned SHA-256 hashes are verified before preparation and again from the
 working copy. The retained reference images are decoded and resized to 1600×1067;
 the benchmark AVIF outputs are resized and re-encoded derivatives of the
@@ -152,10 +156,13 @@ the all-core 4:4:4 pair and target A, set `COMPARE_CONFIGS=all-444` and
 `COMPARE_TARGETS=A` on both `match` and `time`. Use a distinct output directory
 for each selection. The large lanes request a 2 GiB Ferrisma memory budget and
 the independent reference construction can require substantially more process
-memory; they are not yet measured. Both comparators receive the same crop and
-output geometry. The tagged sources use an sRGB ICC: the historical Sharp ignore-profile
-workaround applies to these specific profiles, not arbitrary ICC. Elcito has
-no ICC and both reference and engine use the explicit sRGB assumption.
+memory; they are measured across `ferrisma`, `sharp 0.35.6`, and `vips 8.19.0`
+in [quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md#8-high-mp-real-photo-corpus-240--422--602-mp-originals--48-mp-crop-lane).
+Both comparators receive the same crop and
+output geometry. `beach` carries an embedded sRGB ICC profile (where Sharp's
+historical `ignoreIcc` workaround applies only to this verified sRGB profile,
+not arbitrary ICC); `mountain`, `deer`, and `elcito` have no embedded ICC
+profile and use the explicit sRGB assumption.
 The independent reference decodes and crops before its own linear-light resize.
 
 Run timing only on a quiet machine, record power and background-load conditions,

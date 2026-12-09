@@ -125,20 +125,20 @@ IMAGE_META = {
     },
     "mountain": {
         "scene_id": "wikimedia-mountain-he-huan",
-        "input_id": "mountain-24mp-jpeg-srgb-icc",
+        "input_id": "mountain-24mp-jpeg-untagged",
         "crop_id": "full",
         "crop_rect": None,
-        "color_profile": "srgb-icc",
+        "color_profile": "none-assume-srgb",
         "independent_input_photo": True,
         "derived_from_full_input": False,
         "proves_partial_decode": False,
     },
     "deer": {
         "scene_id": "wikimedia-deer-koneswaram",
-        "input_id": "deer-24mp-jpeg-srgb-icc",
+        "input_id": "deer-24mp-jpeg-untagged",
         "crop_id": "full",
         "crop_rect": None,
-        "color_profile": "srgb-icc",
+        "color_profile": "none-assume-srgb",
         "independent_input_photo": True,
         "derived_from_full_input": False,
         "proves_partial_decode": False,
@@ -188,8 +188,9 @@ IMAGE_META = {
 if IMAGE_SET in ("dog", "flower", "kodim03", "kodim23"):
     IMAGES = [image for image in IMAGES if image[0] == IMAGE_SET]
 elif IMAGE_SET in ("mountain", "deer", "elcito"):
-    flag = "--assume-srgb" if IMAGE_SET == "elcito" else "--use-rendered-icc"
-    IMAGES = [(IMAGE_SET, f"{IMAGE_SET}.jpg", flag, "ignore", 1600, 1067, 1)]
+    # Verified bytes for mountain, deer, and elcito carry EXIF ColorSpace sRGB
+    # with no embedded APP2 ICC_PROFILE marker; all three use --assume-srgb.
+    IMAGES = [(IMAGE_SET, f"{IMAGE_SET}.jpg", "--assume-srgb", "convert", 1600, 1067, 1)]
 elif IMAGE_SET != "default":
     if IMAGE_SET not in ("beach", *LARGE_CROPS):
         sys.exit(f"unknown COMPARE_IMAGE_SET: {IMAGE_SET}")
@@ -1376,12 +1377,77 @@ def icc_check(out):
                      f"{'refused-as-expected' if refused.returncode != 0 else 'unexpected-accept'}\t"
                      f"exit={refused.returncode}")
 
-        # 5. Record unavailable third-party comparators honestly.
-        for third_party, flag in (("sharp-convert-two-step", sharp_available()), ("vips-icc-convert", bool(shutil.which("vips")))):
-            if not flag:
-                results.append({"profile": label, "candidate": third_party, "status": "unavailable",
-                                "note": "comparator not installed on this host"})
-                lines.append(f"{label}\t{third_party}\t-\t-\t-\t-\tunavailable\tnot installed on host")
+        # 5. Run Sharp and standalone vips when available, or record unavailable honestly.
+        if sharp_available():
+            senv = node_env()
+            for mode, cand_name, note in (
+                ("convert-two-step", "sharp-convert-two-step-q80", "Sharp 2-step ICC->sRGB then linear scRGB resize"),
+                ("convert", "sharp-convert-1step-q80", "Sharp 1-step pipelineColourspace(scrgb) + embedded ICC"),
+            ):
+                s_out = work / f"flower-{label}-{cand_name}.avif"
+                run(sharp_cmd(tagged_jpg, s_out, w, h, mode, 80, 0, extra=("non_srgb_icc=1",)), env=senv)
+                (_, sb, ss2, sbm, sb3), = score_both(ref_path, [s_out])
+                results.append({"profile": label, "input_sha256": sha256(tagged_jpg), "reference_sha256": sha256(ref_path),
+                                "candidate": cand_name, "bytes": sb, "ssimulacra2": ss2,
+                                "butteraugli_max": sbm, "butteraugli_3norm": sb3, "status": "ok",
+                                "semantics": inspect_avif_semantics(s_out), "note": note})
+                lines.append(f"{label}\t{cand_name}\t{sb}\t{ss2:.3f}\t{sbm:.4f}\t{sb3:.4f}\tok\t{note}")
+
+            # Negative control: Sharp ignoreIcc on non-sRGB ICC (proves why the
+            # historical sRGB-only workaround fails on Display P3 / Adobe RGB).
+            s_ign = work / f"flower-{label}-sharp-ignore-icc-q80.avif"
+            run(sharp_cmd(tagged_jpg, s_ign, w, h, "ignore", 80, 0), env=senv)
+            (_, sib, sis2, sibm, sib3), = score_both(ref_path, [s_ign])
+            results.append({"profile": label, "input_sha256": sha256(tagged_jpg), "reference_sha256": sha256(ref_path),
+                            "candidate": "sharp-ignore-icc-negative-control", "bytes": sib, "ssimulacra2": sis2,
+                            "butteraugli_max": sibm, "butteraugli_3norm": sib3, "status": "rejected-workaround",
+                            "semantics": inspect_avif_semantics(s_ign),
+                            "note": "Sharp ignoreIcc causes severe gamut/color shift on non-sRGB ICC; refused by harness"})
+            lines.append(f"{label}\tsharp-ignore-icc-negative-control\t{sib}\t{sis2:.3f}\t{sibm:.4f}\t{sib3:.4f}\t"
+                         "rejected-workaround\tSharp ignoreIcc gamut shift")
+
+            s_ref = subprocess.run(
+                [str(x) for x in sharp_cmd(tagged_jpg, work / f"flower-{label}-sharp-refused.avif",
+                                           w, h, "ignore", 80, 1, extra=("non_srgb_icc=1",))],
+                env=dict(os.environ, **senv), capture_output=True, text=True,
+            )
+            results.append({"profile": label, "candidate": "sharp-ignore-icc-refusal",
+                            "status": "refused-as-expected" if s_ref.returncode == 2 else "unexpected-accept",
+                            "exit_code": s_ref.returncode, "stderr": s_ref.stderr.strip()})
+            lines.append(f"{label}\tsharp-ignore-icc-refusal\t0\t-\t-\t-\t"
+                         f"{'refused-as-expected' if s_ref.returncode == 2 else 'unexpected-accept'}\t"
+                         f"exit={s_ref.returncode}")
+        else:
+            results.append({"profile": label, "candidate": "sharp-convert-two-step", "status": "unavailable",
+                            "note": "comparator not installed on this host"})
+            lines.append(f"{label}\tsharp-convert-two-step\t-\t-\t-\t-\tunavailable\tnot installed on host")
+
+        if shutil.which("vips"):
+            v_out = work / f"flower-{label}-vips-convert-q80.avif"
+            run(vips_cmd(tagged_jpg, v_out, w, h, "convert", 80, 0, non_srgb_icc=True))
+            (_, vb, vs2, vbm, vb3), = score_both(ref_path, [v_out])
+            results.append({"profile": label, "input_sha256": sha256(tagged_jpg), "reference_sha256": sha256(ref_path),
+                            "candidate": "vips-icc-convert-q80", "bytes": vb, "ssimulacra2": vs2,
+                            "butteraugli_max": vbm, "butteraugli_3norm": vb3, "status": "ok",
+                            "semantics": inspect_avif_semantics(v_out),
+                            "note": "standalone vips icc_import(--pcs xyz)->scrgb resize"})
+            lines.append(f"{label}\tvips-icc-convert-q80\t{vb}\t{vs2:.3f}\t{vbm:.4f}\t{vb3:.4f}\tok\tvips icc_import->scrgb")
+
+            v_ref = subprocess.run(
+                [str(x) for x in vips_cmd(tagged_jpg, work / f"flower-{label}-vips-refused.avif",
+                                          w, h, "ignore", 80, 1, non_srgb_icc=True)],
+                capture_output=True, text=True,
+            )
+            results.append({"profile": label, "candidate": "vips-ignore-icc-refusal",
+                            "status": "refused-as-expected" if v_ref.returncode == 2 else "unexpected-accept",
+                            "exit_code": v_ref.returncode, "stderr": v_ref.stderr.strip()})
+            lines.append(f"{label}\tvips-ignore-icc-refusal\t0\t-\t-\t-\t"
+                         f"{'refused-as-expected' if v_ref.returncode == 2 else 'unexpected-accept'}\t"
+                         f"exit={v_ref.returncode}")
+        else:
+            results.append({"profile": label, "candidate": "vips-icc-convert", "status": "unavailable",
+                            "note": "comparator not installed on this host"})
+            lines.append(f"{label}\tvips-icc-convert\t-\t-\t-\t-\tunavailable\tnot installed on host")
 
     (out / "icc-check.tsv").write_text("\n".join(lines) + "\n")
     (out / "icc-check.json").write_text(json.dumps(results, indent=2) + "\n")

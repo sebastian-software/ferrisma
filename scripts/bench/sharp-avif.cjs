@@ -15,7 +15,7 @@
 //                   resize on gamma-encoded values; gamma22: Sharp's
 //                   .gamma(2.2) approximation
 //   icc=convert     convert: Sharp's default, apply an embedded ICC profile;
-//                   convert-two-step: convert embedded ICC to 16-bit sRGB in a
+//                   convert-two-step: convert embedded ICC to sRGB in a
 //                   separate first pass before linear scRGB resize (required
 //                   for non-sRGB ICC inputs such as Display P3 / Adobe RGB to
 //                   avoid Sharp 0.34.5's all-black bug without ignoring the
@@ -64,12 +64,12 @@ async function pipeline() {
   let image;
   if (options.icc === "convert-two-step") {
     // Two-step ICC transform: apply embedded ICC to sRGB first, then re-enter
-    // linear scRGB for Lanczos3 resampling (avoids Sharp 0.34.5 all-black bug
+    // linear scRGB for Lanczos3 resampling (avoids Sharp 0.34.5's all-black bug
     // without silently discarding a non-sRGB profile).
     const converted = await sharp(input, { failOn: "error" })
       .autoOrient()
       .toColourspace("srgb")
-      .raw({ depth: "ushort" })
+      .raw()
       .toBuffer({ resolveWithObject: true });
     image = sharp(converted.data, {
       raw: {
