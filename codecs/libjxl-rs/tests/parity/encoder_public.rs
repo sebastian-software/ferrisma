@@ -3137,3 +3137,8 @@ mod encoder_lossless;
 #[path = "encoder_modular.rs"]
 mod encoder_modular;
 // end encoder general modular
+
+// encoder step 4 alpha and extra channels (issue #115)
+#[path = "encoder_alpha_extra.rs"]
+mod encoder_alpha_extra;
+// end encoder step 4 alpha and extra channels

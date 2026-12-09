@@ -50,6 +50,7 @@
 //   frame header: duration, is_last, have_crop, crop_x0, crop_y0, xsize,
 //   ysize, blendmode, source, alpha, clamp, save_as_reference. Prints
 //   EncodeImageJXL's result and bytes.
+#include <jxl/cms.h>
 #include <jxl/color_encoding.h>
 #include <jxl/encode.h>
 #include <jxl/memory_manager.h>
@@ -73,6 +74,7 @@
 #include "lib/extras/enc/jxl.h"
 #include "lib/extras/packed_image.h"
 #include "lib/jxl/ac_strategy.h"
+#include "lib/jxl/alpha.h"
 #include "lib/jxl/base/random.h"
 #include "lib/jxl/base/span.h"
 #include "lib/jxl/base/status.h"
@@ -242,6 +244,90 @@ void EncodeHalf(size_t xsize, size_t ysize, const JxlPixelFormat& input_pixel_fo
   Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
 }
 
+std::string UnhexString(const std::string& hex) {
+  if (hex == "-") return {};
+  if (hex.size() % 2 != 0) throw std::runtime_error("odd hex length");
+  std::string out;
+  out.reserve(hex.size() / 2);
+  for (size_t i = 0; i < hex.size(); i += 2) {
+    out.push_back(static_cast<char>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+  }
+  return out;
+}
+
+// VerifyRoundtripCompression's encoder half with arbitrary extra channels and
+// names (FloatFrameRoundtripTest, Uint16FrameRoundtripTest,
+// Uint8FrameRoundtripTest of roundtrip_test.cc).
+template <typename T>
+void EncodeHalfExtraChannels(
+    size_t xsize, size_t ysize, const JxlPixelFormat& input_pixel_format,
+    bool lossless, bool use_container,
+    const std::vector<std::pair<JxlExtraChannelType, std::string>>& extra_channels) {
+  JxlPixelFormat extra_channel_pixel_format = input_pixel_format;
+  extra_channel_pixel_format.num_channels = 1;
+  const std::vector<uint8_t> extra_channel_bytes =
+      GetTestImage<T>(xsize, ysize, extra_channel_pixel_format);
+  const std::vector<uint8_t> original_bytes =
+      GetTestImage<T>(xsize, ysize, input_pixel_format);
+  JxlEncoder* enc = JxlEncoderCreate(nullptr);
+  bool ok = enc != nullptr;
+  ok &= JxlEncoderSetCodestreamLevel(enc, 10) == JXL_ENC_SUCCESS;
+  ok &= JxlEncoderUseContainer(enc, use_container) == JXL_ENC_SUCCESS;
+  JxlBasicInfo basic_info;
+  JxlBasicInfoSetFromPixelFormat(&basic_info, &input_pixel_format);
+  basic_info.xsize = xsize;
+  basic_info.ysize = ysize;
+  basic_info.uses_original_profile = lossless;
+  uint32_t num_channels = input_pixel_format.num_channels;
+  size_t has_interleaved_alpha = num_channels == 2 || num_channels == 4;
+  basic_info.num_extra_channels = extra_channels.size() + has_interleaved_alpha;
+  ok &= JxlEncoderSetBasicInfo(enc, &basic_info) == JXL_ENC_SUCCESS;
+  const uint32_t actual_num_ec = enc->metadata.m.num_extra_channels;
+  JxlColorEncoding color_encoding;
+  if (input_pixel_format.data_type == JXL_TYPE_FLOAT) {
+    JxlColorEncodingSetToLinearSRGB(&color_encoding,
+                                    /*is_gray=*/input_pixel_format.num_channels < 3);
+  } else {
+    JxlColorEncodingSetToSRGB(&color_encoding,
+                              /*is_gray=*/input_pixel_format.num_channels < 3);
+  }
+  for (size_t index = 0; index < extra_channels.size(); ++index) {
+    JxlExtraChannelInfo channel_info;
+    JxlEncoderInitExtraChannelInfo(extra_channels[index].first, &channel_info);
+    channel_info.bits_per_sample = (lossless ? basic_info.bits_per_sample : 8);
+    channel_info.exponent_bits_per_sample =
+        (lossless ? basic_info.exponent_bits_per_sample : 0);
+    ok &= JxlEncoderSetExtraChannelInfo(enc, index + has_interleaved_alpha,
+                                        &channel_info) == JXL_ENC_SUCCESS;
+    const std::string& name = extra_channels[index].second;
+    ok &= JxlEncoderSetExtraChannelName(enc, index + has_interleaved_alpha,
+                                        name.c_str(), name.length()) == JXL_ENC_SUCCESS;
+  }
+  ok &= JxlEncoderSetColorEncoding(enc, &color_encoding) == JXL_ENC_SUCCESS;
+  ok &= JxlEncoderSetUpsamplingMode(enc, 1, -1) == JXL_ENC_SUCCESS;
+  JxlEncoderFrameSettings* frame_settings = JxlEncoderFrameSettingsCreate(enc, nullptr);
+  ok &= frame_settings != nullptr;
+  ok &= JxlEncoderSetFrameLossless(frame_settings, lossless) == JXL_ENC_SUCCESS;
+  ok &= JxlEncoderAddImageFrame(frame_settings, &input_pixel_format,
+                                static_cast<const void*>(original_bytes.data()),
+                                original_bytes.size()) == JXL_ENC_SUCCESS;
+  ok &= !frame_settings->enc->input_queue.empty();
+  for (size_t index = 0; index < extra_channels.size(); ++index) {
+    ok &= JxlEncoderSetExtraChannelBuffer(
+              frame_settings, &extra_channel_pixel_format,
+              static_cast<const void*>(extra_channel_bytes.data()),
+              extra_channel_bytes.size(),
+              index + has_interleaved_alpha) == JXL_ENC_SUCCESS;
+  }
+  JxlEncoderCloseInput(enc);
+  std::vector<uint8_t> compressed;
+  expectations_held = true;
+  EncodeWithEncoder(enc, &compressed);
+  JxlEncoderDestroy(enc);
+  std::cout << "RE " << (ok && expectations_held) << ' ' << actual_num_ec;
+  Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
+}
+
 }  // namespace es1_rt
 namespace es1_rt {
 std::vector<uint8_t> ReadFile(const std::string& path) {
@@ -323,6 +409,97 @@ void EncodeImageJxlCase(std::istringstream& in) {
   std::vector<uint8_t> compressed;
   const bool ok = jxl::extras::EncodeImageJXL(cparams, ppf, /*jpeg_bytes=*/nullptr, &compressed);
   std::cout << "J " << ok;
+  Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
+}
+
+void EncodeImageJxlAlphaCase(std::istringstream& in) {
+  jxl::extras::JXLCompressParams cparams;
+  unsigned expert; size_t nopt; in >> expert;
+  cparams.distance = Es1Float(in);
+  cparams.alpha_distance = Es1Float(in);
+  cparams.allow_expert_options = expert != 0;
+  in >> nopt;
+  for (size_t i = 0; i < nopt; ++i) {
+    unsigned id; int64_t value; in >> id >> value;
+    cparams.AddOption(static_cast<JxlEncoderFrameSettingId>(id), value);
+  }
+  jxl::extras::PackedPixelFile ppf;
+  size_t xsize, ysize; unsigned channels, bits, type, endianness;
+  in >> xsize >> ysize >> channels >> bits >> type >> endianness;
+  const bool has_alpha = channels == 2 || channels == 4;
+  ppf.info.xsize = xsize;
+  ppf.info.ysize = ysize;
+  ppf.info.num_color_channels = has_alpha ? (channels - 1) : channels;
+  ppf.info.num_extra_channels = has_alpha ? 1 : 0;
+  ppf.info.bits_per_sample = bits;
+  ppf.info.exponent_bits_per_sample = 0;
+  ppf.info.alpha_bits = has_alpha ? bits : 0;
+  ppf.info.alpha_exponent_bits = 0;
+  ppf.info.orientation = JXL_ORIENT_IDENTITY;
+  ppf.info.intensity_target = Es1Float(in);
+  std::string color; in >> color;
+  if (color == "e") {
+    unsigned cs, wp, prim, tf, ri; in >> cs >> wp >> prim >> tf >> ri;
+    ppf.color_encoding.color_space = JxlColorSpace(cs);
+    ppf.color_encoding.white_point = JxlWhitePoint(wp);
+    ppf.color_encoding.primaries = JxlPrimaries(prim);
+    ppf.color_encoding.transfer_function = JxlTransferFunction(tf);
+    ppf.color_encoding.rendering_intent = JxlRenderingIntent(ri);
+  } else {
+    std::string path; in >> path;
+    ppf.icc = ReadFile(path);
+    ppf.primary_color_representation = jxl::extras::PackedPixelFile::kIccIsPrimary;
+  }
+  const JxlPixelFormat format = {channels, JxlDataType(type), JxlEndianness(endianness), 0};
+  auto frame_or = jxl::extras::PackedFrame::Create(xsize, ysize, format);
+  if (!frame_or.ok()) throw std::runtime_error("es1-ejxl-alpha frame");
+  jxl::extras::PackedFrame frame = std::move(frame_or).value_();
+  std::string pixels; in >> pixels;
+  uint8_t* dst = static_cast<uint8_t*>(frame.color.pixels());
+  if (pixels == "z") {
+    std::memset(dst, 0, frame.color.pixels_size);
+  } else if (pixels == "r16") {
+    // jxl_test.cc RoundtripAlpha16 synthetic 16-bit RGBA pattern (little-endian).
+    for (size_t y = 0; y < ysize; ++y) {
+      uint8_t* row = dst + y * frame.color.stride;
+      for (size_t x = 0; x < xsize; ++x) {
+        uint16_t r = static_cast<uint16_t>(y * 65535 / ysize);
+        uint16_t g = static_cast<uint16_t>(x * 65535 / xsize);
+        uint16_t b = static_cast<uint16_t>((y + x) * 65535 / (xsize + ysize));
+        uint16_t vals[4] = {r, g, b, g};
+        for (size_t c = 0; c < 4; ++c) {
+          row[(x * 4 + c) * 2] = static_cast<uint8_t>(vals[c] & 0xFF);
+          row[(x * 4 + c) * 2 + 1] = static_cast<uint8_t>(vals[c] >> 8);
+        }
+      }
+    }
+  } else {
+    std::string path; size_t source_xsize; in >> path >> source_xsize;
+    const std::vector<uint8_t> source = ReadFile(path);
+    const size_t row = xsize * channels;
+    for (size_t y = 0; y < ysize; ++y) {
+      std::memcpy(dst + y * frame.color.stride, source.data() + y * source_xsize * channels, row);
+    }
+  }
+  JxlFrameHeader& h = frame.frame_info;
+  int64_t f[12];
+  for (int64_t& v : f) in >> v;
+  h.duration = f[0];
+  h.is_last = f[1];
+  h.layer_info.have_crop = f[2];
+  h.layer_info.crop_x0 = f[3];
+  h.layer_info.crop_y0 = f[4];
+  h.layer_info.xsize = f[5];
+  h.layer_info.ysize = f[6];
+  h.layer_info.blend_info.blendmode = JxlBlendMode(f[7]);
+  h.layer_info.blend_info.source = f[8];
+  h.layer_info.blend_info.alpha = f[9];
+  h.layer_info.blend_info.clamp = f[10];
+  h.layer_info.save_as_reference = f[11];
+  ppf.frames.emplace_back(std::move(frame));
+  std::vector<uint8_t> compressed;
+  const bool ok = jxl::extras::EncodeImageJXL(cparams, ppf, /*jpeg_bytes=*/nullptr, &compressed);
+  std::cout << "JA " << ok;
   Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
 }
 }  // namespace es1_rt
@@ -552,6 +729,80 @@ bool EncoderStep1Command(const std::string& command, std::istringstream& in,
   }
   if (command == "es1-ejxl") {
     es1_rt::EncodeImageJxlCase(in);
+    return true;
+  }
+  if (command == "es1-ejxl-alpha") {
+    es1_rt::EncodeImageJxlAlphaCase(in);
+    return true;
+  }
+  if (command == "es1-rt-ec") {
+    unsigned type, channels, lossless, container;
+    size_t num_ec;
+    in >> type >> channels >> lossless >> container >> num_ec;
+    std::vector<std::pair<JxlExtraChannelType, std::string>> ecs;
+    ecs.reserve(num_ec);
+    for (size_t i = 0; i < num_ec; ++i) {
+      unsigned ec_type;
+      std::string name_hex;
+      in >> ec_type >> name_hex;
+      ecs.emplace_back(static_cast<JxlExtraChannelType>(ec_type),
+                       es1_rt::UnhexString(name_hex));
+    }
+    const JxlPixelFormat format = {channels, JxlDataType(type), JXL_NATIVE_ENDIAN, 0};
+    if (type == JXL_TYPE_FLOAT) {
+      es1_rt::EncodeHalfExtraChannels<float>(63, 129, format, lossless != 0, container != 0, ecs);
+    } else if (type == JXL_TYPE_UINT16) {
+      es1_rt::EncodeHalfExtraChannels<uint16_t>(63, 129, format, lossless != 0, container != 0,
+                                                ecs);
+    } else {
+      es1_rt::EncodeHalfExtraChannels<uint8_t>(63, 129, format, lossless != 0, container != 0, ecs);
+    }
+    return true;
+  }
+  if (command == "es1-alpha-ef") {
+    // jxl_test.cc RoundtripAlpha and RoundtripAlphaPremultiplied through
+    // test::EncodeFile (ImageBundle overload of EncodeFrame) on an 8-bit RGBA
+    // raw fixture.
+    std::string path;
+    size_t source_xsize, xsize, ysize;
+    unsigned premul;
+    in >> path >> source_xsize >> xsize >> ysize >> premul;
+    const float distance = Es1Float(in);
+    const std::vector<uint8_t> source = es1_rt::ReadFile(path);
+    std::vector<uint8_t> cropped(xsize * ysize * 4);
+    for (size_t y = 0; y < ysize; ++y) {
+      std::memcpy(cropped.data() + y * xsize * 4,
+                  source.data() + y * source_xsize * 4, xsize * 4);
+    }
+    auto io = jxl::make_unique<jxl::CodecInOut>(mm);
+    if (!io->SetSize(xsize, ysize)) throw std::runtime_error("es1-alpha-ef SetSize");
+    io->metadata.m.SetUintSamples(8);
+    io->metadata.m.SetAlphaBits(8);
+    io->metadata.m.color_encoding = jxl::ColorEncoding::SRGB(/*is_gray=*/false);
+    io->metadata.m.xyb_encoded = true;
+    const JxlPixelFormat format = {4, JXL_TYPE_UINT8, JXL_BIG_ENDIAN, 0};
+    if (!jxl::ConvertFromExternal(jxl::Bytes(cropped.data(), cropped.size()), xsize, ysize,
+                                  io->metadata.m.color_encoding, 8, format, nullptr, &io->Main(),
+                                  /*set_alpha=*/true)) {
+      throw std::runtime_error("es1-alpha-ef ConvertFromExternal");
+    }
+    if (premul != 0) {
+      jxl::Image3F* color = io->Main().color();
+      const jxl::ImageF* alpha = io->Main().alpha();
+      for (size_t y = 0; y < color->ysize(); ++y) {
+        jxl::PremultiplyAlpha(color->PlaneRow(0, y), color->PlaneRow(1, y),
+                              color->PlaneRow(2, y), alpha->Row(y), color->xsize());
+      }
+      jxl::ExtraChannelInfo* eci = io->metadata.m.Find(jxl::ExtraChannel::kAlpha);
+      eci->alpha_associated = true;
+    }
+    jxl::CompressParams cparams;
+    cparams.butteraugli_distance = distance;
+    cparams.SetCms(*JxlGetDefaultCms());
+    std::vector<uint8_t> compressed;
+    const jxl::Status st = jxl::test::EncodeFile(cparams, io.get(), &compressed);
+    std::cout << "A " << int(st.code());
+    Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
     return true;
   }
   throw std::runtime_error("unknown encoder step 1 command");

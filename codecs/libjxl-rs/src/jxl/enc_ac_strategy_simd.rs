@@ -181,7 +181,9 @@ pub fn estimate_entropy_d<D: SimdF32>(
                                     + ix * BLOCK_DIM
                                     + dx..],
                             );
-                            if x + ix * 8 + dx + D::LANES <= config.mask1x1_xsize {
+                            if x + ix * 8 + dx + D::LANES <= config.mask1x1_xsize
+                                && y + iy * 8 + dy < config.mask1x1_ysize
+                            {
                                 let masku = d.add(
                                     d.load(config.masking_ptr1x1(x + ix * 8 + dx, y + iy * 8 + dy)),
                                     masku_off,

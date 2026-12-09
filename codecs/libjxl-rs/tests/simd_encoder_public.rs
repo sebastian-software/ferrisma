@@ -3194,6 +3194,7 @@ mod step1_upstream {
         fn params(&self) -> JxlCompressParams {
             JxlCompressParams {
                 distance: self.distance,
+                alpha_distance: 0.0,
                 allow_expert_options: self.allow_expert_options,
                 options: self.options.clone(),
             }
@@ -3769,6 +3770,892 @@ mod step1_upstream {
             rt_specs.len(),
             gray_dists.len(),
             some_specs.len()
+        );
+    }
+}
+
+/// Encoder step 4 (issue #115): alpha and extra channels with VarDCT on the
+/// SIMD targets (NEON and AVX2): subsampled extra channels (`dim_shift` 0..=3,
+/// `ec_resampling`), VarDCT + alpha across efforts 1..=10, black / CMYK +
+/// alpha + extra channels (XYB, original-profile, streaming), upstream
+/// `encode_test` step-4 histories, `jxl_test` alpha cases, and `roundtrip_test`
+/// extra-channel cases.
+mod step4 {
+    use super::driver;
+    use super::encoder_step1_helpers::{
+        Encoded, JxlCompressParams, PackedColor, PackedPixelFile, encode_image_jxl,
+    };
+    use super::simd_common::{self, target};
+    use super::{ALPHA_SITES, LOSSY_SITES, alpha_history, bits, lossy_gate, output_schedule, run};
+    use jxl::jxl::alpha::premultiply_alpha;
+    use jxl::jxl::base::status::{Status, status_code};
+    use jxl::jxl::cms::jxl_cms::get_default_cms;
+    use jxl::jxl::codestream_header::{
+        JxlBasicInfo, JxlBlendMode, JxlExtraChannelInfo, JxlExtraChannelType, JxlFrameHeader,
+    };
+    use jxl::jxl::color_encoding::{
+        ColorSpace, JxlColorEncoding, Primaries, RenderingIntent, TransferFunction, WhitePoint,
+    };
+    use jxl::jxl::color_encoding_internal::ColorEncoding;
+    use jxl::jxl::enc_aux_out::LayerType;
+    use jxl::jxl::enc_bit_writer::BitWriter;
+    use jxl::jxl::enc_fields::write_codestream_headers;
+    use jxl::jxl::enc_frame::{FrameInfo, params_post_init};
+    use jxl::jxl::enc_frame_vardct::encode_frame_image_bundle;
+    use jxl::jxl::enc_icc_codec::write_icc;
+    use jxl::jxl::enc_params::CompressParams;
+    use jxl::jxl::encode::{self as api, JxlEncoderStatus};
+    use jxl::jxl::hwy;
+    use jxl::jxl::image::{Image3F, ImageF};
+    use jxl::jxl::image_bundle::ImageBundle;
+    use jxl::jxl::image_metadata::CodecMetadata;
+    use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/encoder-step1")
+            .join(name)
+    }
+
+    fn read_data_hex(rel: &str) -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(rel);
+        driver::hex(&std::fs::read(&path).unwrap())
+    }
+
+    fn str_hex(s: &str) -> String {
+        driver::hex(s.as_bytes())
+    }
+
+    #[test]
+    fn enc_public_step4_dim_shift_efforts_black_and_encode_test_match_the_original_target() {
+        let mut requests = Vec::new();
+        let spot = [bits(0.75), bits(0.25), bits(0.5), bits(1.0)];
+
+        // 1. Subsampled extra channels (dim_shift 1..=3) & ec_resampling (2, 4, 8, -1,
+        //    already_downsampled), mixed dim_shift, and multi-group 257x255.
+        for (idx, &(w, h, gray, dim_shift, res, ec_res, ec_type, extra_s)) in [
+            (32usize, 32usize, false, 1u32, 1i32, 2i32, 0u32, ""),
+            (32, 32, false, 2, 1, 4, 0, ""),
+            (32, 32, false, 3, 1, 8, 0, ""),
+            (33, 29, false, 1, 2, -1, 0, ""),
+            (33, 29, true, 1, 1, 2, 0, ""),
+            (33, 29, false, 1, 1, 4, 1, ""),
+            (33, 29, false, 2, 1, 4, 6, ""),
+            (33, 29, false, 1, 1, 2, 2, ""),
+            (33, 29, false, 1, 1, 2, 0, " D0,0,1065353216"),
+            (257, 255, false, 1, 1, 2, 0, ""),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ch = if gray { 1 } else { 3 };
+            let premul = u32::from(idx == 8);
+            let mut script = format!("Bw:{w},h:{h},ec:1");
+            if ec_type == 0 {
+                script.push_str(",ab:8");
+            }
+            if gray {
+                script.push_str(",c:1");
+            }
+            script.push_str(&format!(
+                " G{} K0,{ec_type},8,0,{dim_shift},{premul},0,{},{},{},{} s- d0,{}",
+                u8::from(gray),
+                spot[0],
+                spot[1],
+                spot[2],
+                spot[3],
+                bits(1.0),
+            ));
+            if res != 1 {
+                script.push_str(&format!(" o0,2,{res}"));
+            }
+            if ec_res != -1 {
+                script.push_str(&format!(" o0,3,{ec_res}"));
+            }
+            script.push_str(extra_s);
+            let ec_w = w.div_ceil(1usize << dim_shift);
+            let ec_h = h.div_ceil(1usize << dim_shift);
+            script.push_str(&format!(
+                " a0,{ch},2,0,0,{},{},{w},{h} E0,1,2,0,0,{},0,{},{ec_w},{ec_h} Z {}",
+                w * h * ch,
+                1 + idx % 4,
+                ec_w * ec_h,
+                33 + (idx % 4),
+                output_schedule(w * h * (ch + 1) * 8 + 4096)
+            ));
+            requests.push(run(0, 0, &script));
+        }
+
+        // Mixed dim_shift (ec0=0 alpha, ec1=1 depth, ec2=1 thermal) + already_downsampled.
+        {
+            let (w, h) = (35usize, 27usize);
+            let (ew, eh) = (w.div_ceil(2), h.div_ceil(2));
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{w},h:{h},ec:3,ab:8 G0 \
+                     K0,0,8,0,0,0,0,0,0,0,0 K1,1,8,0,1,0,0,0,0,0,0 K2,6,8,0,1,0,0,0,0,0,0 \
+                     s- d0,{} o0,3,2 \
+                     a0,4,2,0,0,{},36,{w},{h} \
+                     E0,1,2,0,0,{},1,35,{ew},{eh} \
+                     E0,1,2,0,0,{},2,34,{ew},{eh} Z {}",
+                    bits(1.0),
+                    w * h * 4,
+                    ew * eh,
+                    ew * eh,
+                    output_schedule(w * h * 24 + 4096)
+                ),
+            ));
+            let (dw, dh) = (32usize, 24usize);
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{dw},h:{dh},ec:1,ab:8 G0 K0,0,8,0,1,0,0,0,0,0,0 \
+                     s- d0,{} o0,2,2 o0,3,2 o0,4,1 \
+                     a0,3,2,0,0,{},4,{},{} E0,1,2,0,0,{},0,36,{},{} Z {}",
+                    bits(1.0),
+                    (dw / 2) * (dh / 2) * 3,
+                    dw / 2,
+                    dh / 2,
+                    (dw / 2) * (dh / 2),
+                    dw / 2,
+                    dh / 2,
+                    output_schedule(dw * dh * 8 + 4096)
+                ),
+            ));
+        }
+
+        // 2. VarDCT + alpha across efforts 1..=10 (straight/premul, lossless/lossy/inherited,
+        //    responsive=1, lossy_palette=1, disable_perceptual_optimizations=1 on 37x32).
+        for effort in 1..=10 {
+            let prefix = if effort == 10 { "X " } else { "" };
+            let ec_dist = if effort % 2 == 0 { -1.0f32 } else { 0.0f32 };
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "{prefix}{}",
+                    alpha_history(
+                        37,
+                        29,
+                        effort % 3 == 0,
+                        effort % 2,
+                        4,
+                        2,
+                        1.0,
+                        effort,
+                        false,
+                        "",
+                        &format!(" o0,0,{effort} D0,0,{}", bits(ec_dist)),
+                    )
+                ),
+            ));
+        }
+        for &(w, h, extra_info, extra_settings) in &[
+            (37, 29, "", " o0,16,1"),
+            (37, 29, "", " o0,23,1 o0,22,1024"),
+            (37, 32, ",orig:1", " o0,39,1"),
+            (37, 29, "", " o0,27,6 o0,29,2 f0,28,1112014848"),
+            (37, 29, "", " o0,12,1 D0,0,3212836864"),
+        ] {
+            requests.push(run(
+                0,
+                0,
+                &alpha_history(
+                    w,
+                    h,
+                    false,
+                    0,
+                    4,
+                    2,
+                    1.0,
+                    1,
+                    false,
+                    extra_info,
+                    extra_settings,
+                ),
+            ));
+        }
+
+        // 3. Black / CMYK + alpha + depth extra channels (XYB & original-profile, one-shot &
+        //    streaming 768x768).
+        let cmyk_icc = read_data_hex("encoder-color/CGATS001Compat-v2-micro.icc");
+        for orig in [0u8, 1] {
+            let (w, h) = (33usize, 29usize);
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{w},h:{h},ec:3,ab:8,apre:{orig},orig:{orig} \
+                     K0,0,8,0,0,{orig},0,0,0,0,0 n0,{} \
+                     K1,4,8,0,0,0,0,0,0,0,0 n1,{} \
+                     K2,1,8,0,0,0,0,0,0,0,0 n2,{} \
+                     M Q{cmyk_icc} s- d0,{} D0,1,{} \
+                     a0,4,2,0,0,{},36,{w},{h} \
+                     E0,1,2,0,0,{},1,35,{w},{h} \
+                     E0,1,2,0,0,{},2,34,{w},{h} Z {}",
+                    str_hex("alpha"),
+                    str_hex("black"),
+                    str_hex("depth"),
+                    bits(1.0),
+                    bits(0.5),
+                    w * h * 4,
+                    w * h,
+                    w * h,
+                    output_schedule(w * h * 24 + cmyk_icc.len() + 8192)
+                ),
+            ));
+        }
+        {
+            let (w, h) = (768usize, 768usize);
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "Bw:{w},h:{h},ec:2,ab:8,orig:0 K1,4,8,0,0,0,0,0,0,0,0 n1,{} \
+                     M Q{cmyk_icc} s- d0,{} \
+                     a0,4,2,0,0,{},36,{w},{h} \
+                     E0,1,2,0,0,{},1,35,{w},{h} Z {}",
+                    str_hex("k_channel"),
+                    bits(1.5),
+                    w * h * 4,
+                    w * h,
+                    output_schedule(w * h * 20 + cmyk_icc.len() + 16384)
+                ),
+            ));
+        }
+
+        // 4. Upstream encode_test StripAlphaSetting (opaque vs transparent, float32 exactness,
+        //    container box, animation flag) & BasicInfoTest (have_animation + intrinsic + orientation).
+        let mut opaque_rgba = vec![0u8; 16 * 16 * 4];
+        for px in opaque_rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[120, 130, 140, 255]);
+        }
+        let mut trans_rgba = opaque_rgba.clone();
+        trans_rgba[3] = 128;
+        let opaque_hex = driver::hex(&opaque_rgba);
+        let trans_hex = driver::hex(&trans_rgba);
+        for &(opaque, strip_alpha, with_box, anim) in &[
+            (true, -1, false, false),
+            (true, 2, false, false),
+            (true, 1, true, false),
+            (true, 2, false, true),
+            (false, 2, false, false),
+        ] {
+            let px = if opaque { &opaque_hex } else { &trans_hex };
+            let strip_op = if strip_alpha == -1 {
+                String::new()
+            } else {
+                format!(" o0,41,{strip_alpha}")
+            };
+            let box_op = if with_box {
+                " X O45786966,4,0,01020304 Y"
+            } else {
+                ""
+            };
+            let anim_f = if anim { ",anim:1" } else { "" };
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "s- d0,{} Bw:16,h:16,bits:8,ec:1,ab:8,orig:0{anim_f} G0 \
+                     K0,0,8,0,0,0,0,0,0,0,0{strip_op}{box_op} \
+                     a0,4,2,0,0,1024,x{px} F P64",
+                    bits(1.0)
+                ),
+            ));
+        }
+        for alpha_val in [1.0f32, 0.999_995f32] {
+            let mut bytes = Vec::with_capacity(16 * 16 * 16);
+            for _ in 0..(16 * 16) {
+                for v in [0.5f32, 0.5, 0.5, alpha_val] {
+                    bytes.extend_from_slice(&v.to_ne_bytes());
+                }
+            }
+            requests.push(run(
+                0,
+                0,
+                &format!(
+                    "s- d0,{} Bw:16,h:16,bits:32,exp:8,ec:1,ab:32,aexp:8 G0 \
+                     K0,0,32,8,0,0,0,0,0,0,0 o0,41,2 a0,4,0,0,0,4096,x{} F P64",
+                    bits(1.0),
+                    driver::hex(&bytes)
+                ),
+            ));
+        }
+
+        let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
+        lossy_gate("step4-alpha-extra", requests, &expected);
+    }
+
+    fn encode_file_rgba(
+        path: &Path,
+        source_xsize: usize,
+        xsize: usize,
+        ysize: usize,
+        premul: bool,
+        distance: f32,
+    ) -> String {
+        let source = std::fs::read(path).unwrap();
+        let mut cropped = Vec::with_capacity(xsize * ysize * 4);
+        for y in 0..ysize {
+            let start = y * source_xsize * 4;
+            cropped.extend_from_slice(&source[start..start + xsize * 4]);
+        }
+        let mut metadata = CodecMetadata::default();
+        metadata.size.set(xsize, ysize).unwrap();
+        metadata.m.set_uint_samples(8);
+        metadata.m.set_alpha_bits(8, false);
+        metadata.m.color_encoding = ColorEncoding::srgb(false).clone();
+        metadata.m.xyb_encoded = true;
+
+        let mut color = Image3F::create(xsize, ysize).unwrap();
+        let mut alpha = ImageF::create(xsize, ysize).unwrap();
+        let scale = 1.0f32 / 255.0f32;
+        for y in 0..ysize {
+            for x in 0..xsize {
+                let p = (y * xsize + x) * 4;
+                color.plane_row_mut(0, y)[x] = f32::from(cropped[p]) * scale;
+                color.plane_row_mut(1, y)[x] = f32::from(cropped[p + 1]) * scale;
+                color.plane_row_mut(2, y)[x] = f32::from(cropped[p + 2]) * scale;
+                alpha.row_mut(y)[x] = f32::from(cropped[p + 3]) * scale;
+            }
+        }
+        if premul {
+            metadata.m.set_alpha_bits(8, true);
+            for y in 0..ysize {
+                let mut r = color.plane_row(0, y)[..xsize].to_vec();
+                let mut g = color.plane_row(1, y)[..xsize].to_vec();
+                let mut b = color.plane_row(2, y)[..xsize].to_vec();
+                let mut rgb = [r.as_mut_slice(), g.as_mut_slice(), b.as_mut_slice()];
+                premultiply_alpha(&mut rgb, &alpha.row(y)[..xsize], xsize);
+                color.plane_row_mut(0, y)[..xsize].copy_from_slice(&r);
+                color.plane_row_mut(1, y)[..xsize].copy_from_slice(&g);
+                color.plane_row_mut(2, y)[..xsize].copy_from_slice(&b);
+            }
+        }
+        let mut cparams = CompressParams {
+            butteraugli_distance: distance,
+            ..CompressParams::default()
+        };
+        params_post_init(&mut cparams).unwrap();
+        let cms = get_default_cms();
+        let mut writer = BitWriter::new();
+        let st = (|| -> Status {
+            write_codestream_headers(&mut metadata, &mut writer, None)?;
+            if metadata.m.color_encoding.want_icc() {
+                write_icc(
+                    metadata.m.color_encoding.icc(),
+                    &mut writer,
+                    LayerType::Header,
+                    None,
+                )?;
+            }
+            writer.with_max_bits(
+                8,
+                LayerType::Header,
+                None,
+                |writer, _| {
+                    writer.zero_pad_to_byte();
+                    Ok(())
+                },
+                false,
+            )?;
+            let mut ib = ImageBundle::new(Some(&metadata.m));
+            let mut color_opt = Some(color);
+            ib.set_from_image(&mut color_opt, ColorEncoding::srgb(false))?;
+            ib.set_extra_channels(vec![alpha])?;
+            let frame_info = FrameInfo {
+                is_last: true,
+                ..FrameInfo::default()
+            };
+            // SAFETY: `cms` is the default CMS.
+            unsafe {
+                encode_frame_image_bundle(
+                    &cparams,
+                    &frame_info,
+                    &metadata,
+                    &mut ib,
+                    cms,
+                    None,
+                    &mut writer,
+                    None,
+                )
+            }
+            .map_err(|e| match e {
+                jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
+                jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
+                    panic!("unexpected admission in RoundtripAlpha SIMD: {a:?}")
+                }
+            })?;
+            Ok(())
+        })();
+        format!("A {} {}", status_code(&st), driver::hex(writer.get_span()))
+    }
+
+    fn roundtrip_extra_encode(
+        data_type: u32,
+        channels: u32,
+        lossless: bool,
+        container: bool,
+        extra_channels: &[(u32, &str)],
+    ) -> String {
+        let (xsize, ysize) = (63usize, 129usize);
+        let format = JxlPixelFormat {
+            num_channels: channels,
+            data_type: JxlDataType(data_type),
+            endianness: JxlEndianness::NATIVE,
+            align: 0,
+        };
+        let mut ec_format = format;
+        ec_format.num_channels = 1;
+        let make_buf = |num_ch: usize| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for y in 0..ysize {
+                for x in 0..xsize {
+                    for chan in 0..num_ch {
+                        let val = match chan % 4 {
+                            0 => y as f32 / ysize as f32,
+                            1 => x as f32 / xsize as f32,
+                            2 => (x + y) as f32 / (xsize + ysize) as f32,
+                            _ => (x * y) as f32 / (xsize * ysize) as f32,
+                        };
+                        match data_type {
+                            0 => bytes.extend_from_slice(&val.to_ne_bytes()),
+                            3 => bytes.extend_from_slice(
+                                &((val * f32::from(u16::MAX)) as u16).to_ne_bytes(),
+                            ),
+                            _ => bytes.push((val * f32::from(u8::MAX)) as u8),
+                        }
+                    }
+                }
+            }
+            bytes
+        };
+        let original_bytes = make_buf(channels as usize);
+        let ec_bytes = make_buf(1);
+        let has_alpha = usize::from(channels == 2 || channels == 4);
+        api::take_admissions();
+        // SAFETY: Default memory manager.
+        let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
+        let mut ok = !enc_ptr.is_null();
+        // SAFETY: Live encoder.
+        let enc = unsafe { &mut *enc_ptr };
+        ok &= api::jxl_encoder_set_codestream_level(enc, 10) == JxlEncoderStatus::SUCCESS;
+        ok &=
+            api::jxl_encoder_use_container(enc, i32::from(container)) == JxlEncoderStatus::SUCCESS;
+        let mut basic_info = JxlBasicInfo::zeroed();
+        api::jxl_encoder_init_basic_info(&mut basic_info);
+        (
+            basic_info.bits_per_sample,
+            basic_info.exponent_bits_per_sample,
+        ) = match data_type {
+            0 => (32, 8),
+            2 => (8, 0),
+            _ => (16, 0),
+        };
+        basic_info.num_color_channels = if channels < 3 { 1 } else { 3 };
+        if has_alpha != 0 {
+            basic_info.alpha_exponent_bits = basic_info.exponent_bits_per_sample;
+            basic_info.alpha_bits = basic_info.bits_per_sample;
+        } else {
+            basic_info.alpha_exponent_bits = 0;
+            basic_info.alpha_bits = 0;
+        }
+        basic_info.xsize = xsize as u32;
+        basic_info.ysize = ysize as u32;
+        basic_info.uses_original_profile = i32::from(lossless);
+        basic_info.num_extra_channels = (extra_channels.len() + has_alpha) as u32;
+        ok &= api::jxl_encoder_set_basic_info(enc, &basic_info) == JxlEncoderStatus::SUCCESS;
+        let actual_num_ec = enc.metadata().m.num_extra_channels;
+        for (idx, &(ec_type, name)) in extra_channels.iter().enumerate() {
+            let mut info = JxlExtraChannelInfo::default();
+            api::jxl_encoder_init_extra_channel_info(JxlExtraChannelType(ec_type), &mut info);
+            info.bits_per_sample = if lossless {
+                basic_info.bits_per_sample
+            } else {
+                8
+            };
+            info.exponent_bits_per_sample = if lossless {
+                basic_info.exponent_bits_per_sample
+            } else {
+                0
+            };
+            ok &= api::jxl_encoder_set_extra_channel_info(enc, idx + has_alpha, &info)
+                == JxlEncoderStatus::SUCCESS;
+            ok &= api::jxl_encoder_set_extra_channel_name(enc, idx + has_alpha, name.as_bytes())
+                == JxlEncoderStatus::SUCCESS;
+        }
+        let mut color_encoding = JxlColorEncoding::default();
+        if data_type == 0 {
+            api::jxl_color_encoding_set_to_linear_srgb(
+                &mut color_encoding,
+                i32::from(channels < 3),
+            );
+        } else {
+            api::jxl_color_encoding_set_to_srgb(&mut color_encoding, i32::from(channels < 3));
+        }
+        ok &=
+            api::jxl_encoder_set_color_encoding(enc, &color_encoding) == JxlEncoderStatus::SUCCESS;
+        ok &= api::jxl_encoder_set_upsampling_mode(enc, 1, -1) == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Live encoder.
+        let settings = unsafe { api::jxl_encoder_frame_settings_create(enc_ptr, std::ptr::null()) };
+        ok &= !settings.is_null();
+        // SAFETY: Live settings.
+        ok &= unsafe { api::jxl_encoder_set_frame_lossless(settings, i32::from(lossless)) }
+            == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Live settings and buffer.
+        ok &= unsafe { api::jxl_encoder_add_image_frame(settings, &format, Some(&original_bytes)) }
+            == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Settings calls have returned.
+        let enc_ref = unsafe { &*enc_ptr };
+        ok &= !enc_ref.input_queue().is_empty();
+        for idx in 0..extra_channels.len() {
+            // SAFETY: Live settings and buffer.
+            ok &= unsafe {
+                api::jxl_encoder_set_extra_channel_buffer(
+                    settings,
+                    &ec_format,
+                    Some(&ec_bytes),
+                    (idx + has_alpha) as u32,
+                )
+            } == JxlEncoderStatus::SUCCESS;
+        }
+        // SAFETY: Settings calls have returned.
+        let enc = unsafe { &mut *enc_ptr };
+        api::jxl_encoder_close_input(enc);
+        let mut compressed = vec![0u8; 64];
+        let mut next_out = compressed.as_mut_ptr();
+        let mut avail_out = compressed.len();
+        let mut process_result = JxlEncoderStatus::NEED_MORE_OUTPUT;
+        while process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+            // SAFETY: next_out points into `compressed`.
+            process_result =
+                unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
+            assert!(api::take_admissions().is_empty());
+            if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+                // SAFETY: next_out points into `compressed`.
+                let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+                compressed.resize(compressed.len() * 2, 0);
+                // SAFETY: Within resized buffer.
+                next_out = unsafe { compressed.as_mut_ptr().add(offset) };
+                avail_out = compressed.len() - offset;
+            }
+        }
+        // SAFETY: next_out points into `compressed`.
+        let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+        compressed.truncate(written);
+        ok &= process_result == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Not used again.
+        unsafe { api::jxl_encoder_destroy(enc_ptr) };
+        format!(
+            "RE {} {} {}",
+            u8::from(ok),
+            actual_num_ec,
+            driver::hex(&compressed)
+        )
+    }
+
+    #[test]
+    fn enc_public_step4_upstream_alpha_and_roundtrip_extra_channels_match_the_original_target() {
+        let _guard = super::lock();
+        hwy::set_encoder_simd_for_test(Some(true));
+
+        let ria_path = fixture("riaphotographs_alpha.u8");
+        let ria_icc = std::fs::read(fixture("riaphotographs_alpha.icc")).unwrap();
+        let ria_raw = std::fs::read(&ria_path).unwrap();
+
+        // 1. jxl_test: RoundtripAlpha & RoundtripAlphaPremultiplied (500x500).
+        let ef_cases = [(500usize, 500usize, false, 1.0f32), (500, 500, true, 1.0)];
+        let ef_reqs: Vec<String> = ef_cases
+            .iter()
+            .map(|&(w, h, premul, dist)| {
+                format!(
+                    "es1-alpha-ef {} 500 {w} {h} {} {}",
+                    ria_path.display(),
+                    u8::from(premul),
+                    dist.to_bits()
+                )
+            })
+            .collect();
+        let ef_cpp = simd_common::oracle(&ef_reqs);
+        for ((&(w, h, premul, dist), req), cpp) in ef_cases.iter().zip(&ef_reqs).zip(&ef_cpp) {
+            assert_eq!(
+                encode_file_rgba(&ria_path, 500, w, h, premul, dist),
+                *cpp,
+                "SIMD ({}) jxl_test alpha-ef mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 2. jxl_test: RoundtripSinglePixelWithAlpha, RoundtripAlphaNonMultipleOf8,
+        //    RoundtripAlpha16 (1200x160), RoundtripAlphaResampling, RoundtripAlphaResamplingOnlyAlpha.
+        let srgb_encoding = JxlColorEncoding {
+            color_space: ColorSpace(0),
+            white_point: WhitePoint(1),
+            primaries: Primaries(1),
+            transfer_function: TransferFunction(13),
+            rendering_intent: RenderingIntent(1),
+            ..JxlColorEncoding::default()
+        };
+        let png_frame_header = |xsize: usize, ysize: usize| -> JxlFrameHeader {
+            let mut h = JxlFrameHeader {
+                duration: 100,
+                is_last: 1,
+                ..JxlFrameHeader::default()
+            };
+            h.layer_info.xsize = xsize as u32;
+            h.layer_info.ysize = ysize as u32;
+            h.layer_info.blend_info.blendmode = JxlBlendMode(0);
+            h.layer_info.blend_info.source = 1;
+            h.layer_info.save_as_reference = 1;
+            h
+        };
+        let header_tokens = |h: &JxlFrameHeader| -> String {
+            let l = &h.layer_info;
+            format!(
+                "{} {} {} {} {} {} {} {} {} {} {} {}",
+                h.duration,
+                h.is_last,
+                l.have_crop,
+                l.crop_x0,
+                l.crop_y0,
+                l.xsize,
+                l.ysize,
+                l.blend_info.blendmode.0,
+                l.blend_info.source,
+                l.blend_info.alpha,
+                l.blend_info.clamp,
+                l.save_as_reference
+            )
+        };
+        let mut ejxl_reqs = Vec::new();
+        let mut ejxl_cases: Vec<(JxlCompressParams, PackedPixelFile)> = Vec::new();
+        // 2a. RoundtripSinglePixelWithAlpha (1x1 RGBA8).
+        {
+            let h = JxlFrameHeader::default();
+            ejxl_reqs.push(format!(
+                "es1-ejxl-alpha 0 {} {} 0 1 1 4 8 2 1 {} e 0 1 1 13 1 z {}",
+                bits(1.0),
+                bits(0.0),
+                bits(0.0),
+                header_tokens(&h)
+            ));
+            let mut ppf = PackedPixelFile::new(
+                JxlPixelFormat {
+                    num_channels: 4,
+                    data_type: JxlDataType::UINT8,
+                    endianness: JxlEndianness(1),
+                    align: 0,
+                },
+                vec![0u8; 4],
+                PackedColor::Encoding(srgb_encoding.clone()),
+            );
+            ppf.info.xsize = 1;
+            ppf.info.ysize = 1;
+            ppf.info.num_color_channels = 3;
+            ppf.info.num_extra_channels = 1;
+            ppf.info.bits_per_sample = 8;
+            ppf.info.alpha_bits = 8;
+            ppf.frame_info = h;
+            ejxl_cases.push((
+                JxlCompressParams {
+                    distance: 1.0,
+                    alpha_distance: 0.0,
+                    allow_expert_options: false,
+                    options: Vec::new(),
+                },
+                ppf,
+            ));
+        }
+        // 2b. RoundtripAlphaNonMultipleOf8 (12x12) + Resampling (500x500) + ResamplingOnlyAlpha.
+        for (w, h, alpha_dist, opts) in [
+            (12usize, 12usize, 0.0f32, vec![]),
+            (500, 500, 1.0, vec![(0u32, 5i64), (2, 2), (3, 2)]),
+            (500, 500, 1.0, vec![(0u32, 3i64), (3, 2)]),
+        ] {
+            let fh = png_frame_header(w, h);
+            let mut opt_str = format!("{}", opts.len());
+            for &(id, val) in &opts {
+                write!(opt_str, " {id} {val}").unwrap();
+            }
+            let ria_icc_path = fixture("riaphotographs_alpha.icc");
+            ejxl_reqs.push(format!(
+                "es1-ejxl-alpha 0 {} {} {opt_str} {w} {h} 4 8 2 2 {} i {} f {} 500 {}",
+                bits(1.0),
+                bits(alpha_dist),
+                bits(0.0),
+                ria_icc_path.display(),
+                ria_path.display(),
+                header_tokens(&fh)
+            ));
+            let mut pixels = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                let start = y * 500 * 4;
+                pixels.extend_from_slice(&ria_raw[start..start + w * 4]);
+            }
+            let mut ppf = PackedPixelFile::new(
+                JxlPixelFormat {
+                    num_channels: 4,
+                    data_type: JxlDataType::UINT8,
+                    endianness: JxlEndianness(2),
+                    align: 0,
+                },
+                pixels,
+                PackedColor::Icc(ria_icc.clone()),
+            );
+            ppf.info.xsize = w as u32;
+            ppf.info.ysize = h as u32;
+            ppf.info.num_color_channels = 3;
+            ppf.info.num_extra_channels = 1;
+            ppf.info.bits_per_sample = 8;
+            ppf.info.alpha_bits = 8;
+            ppf.frame_info = fh;
+            ejxl_cases.push((
+                JxlCompressParams {
+                    distance: 1.0,
+                    alpha_distance: alpha_dist,
+                    allow_expert_options: false,
+                    options: opts,
+                },
+                ppf,
+            ));
+        }
+        // 2c. RoundtripAlpha16 (1200x160 16-bit RGBA, effort 6, d0.5, alpha_distance 0.5).
+        {
+            let (w, h) = (1200usize, 160usize);
+            let fh = JxlFrameHeader::default();
+            ejxl_reqs.push(format!(
+                "es1-ejxl-alpha 0 {} {} 1 0 6 {w} {h} 4 16 3 1 {} e 0 1 1 13 1 r16 {}",
+                bits(0.5),
+                bits(0.5),
+                bits(0.0),
+                header_tokens(&fh)
+            ));
+            let mut pixels = Vec::with_capacity(w * h * 8);
+            for y in 0..h {
+                for x in 0..w {
+                    let r = ((y * 65535) / h) as u16;
+                    let g = ((x * 65535) / w) as u16;
+                    let b = (((y + x) * 65535) / (w + h)) as u16;
+                    for sample in [r, g, b, g] {
+                        pixels.extend_from_slice(&sample.to_le_bytes());
+                    }
+                }
+            }
+            let mut ppf = PackedPixelFile::new(
+                JxlPixelFormat {
+                    num_channels: 4,
+                    data_type: JxlDataType::UINT16,
+                    endianness: JxlEndianness(1),
+                    align: 0,
+                },
+                pixels,
+                PackedColor::Encoding(srgb_encoding),
+            );
+            ppf.info.xsize = w as u32;
+            ppf.info.ysize = h as u32;
+            ppf.info.num_color_channels = 3;
+            ppf.info.num_extra_channels = 1;
+            ppf.info.bits_per_sample = 16;
+            ppf.info.alpha_bits = 16;
+            ppf.frame_info = fh;
+            ejxl_cases.push((
+                JxlCompressParams {
+                    distance: 0.5,
+                    alpha_distance: 0.5,
+                    allow_expert_options: false,
+                    options: vec![(0, 6)],
+                },
+                ppf,
+            ));
+        }
+
+        let ejxl_cpp = simd_common::oracle(&ejxl_reqs);
+        for (((params, ppf), req), cpp) in ejxl_cases.iter().zip(&ejxl_reqs).zip(&ejxl_cpp) {
+            let Encoded::Bytes(bytes) = encode_image_jxl(params, ppf) else {
+                panic!("SIMD ({}) step4 ejxl failed: {req}", target().name());
+            };
+            assert_eq!(
+                format!("JA 1 {}", driver::hex(&bytes)),
+                *cpp,
+                "SIMD ({}) step4 ejxl mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 3. roundtrip_test extra-channel matrix across Float/Uint16/Uint8, 1..=4 channels,
+        //    extra channels with names, lossless/lossy, container on/off.
+        let ec_depth: &[(u32, &str)] = &[(1, "depth_ec")];
+        let ec_two: &[(u32, &str)] = &[(1, "depth"), (6, "thermal")];
+        let ec_five: &[(u32, &str)] = &[
+            (1, "depth"),
+            (2, "spot"),
+            (6, "thermal"),
+            (16, "optional"),
+            (1, "depth2"),
+        ];
+        type RoundtripSpec<'a> = (u32, u32, bool, bool, &'a [(u32, &'a str)]);
+        let rt_specs: Vec<RoundtripSpec<'_>> = vec![
+            (0, 2, false, false, &[]),
+            (0, 4, false, true, &[]),
+            (0, 3, false, false, ec_two),
+            (0, 4, false, true, ec_five),
+            (0, 2, true, false, ec_depth),
+            (3, 2, false, false, &[]),
+            (3, 4, false, true, &[]),
+            (3, 1, false, false, ec_two),
+            (3, 4, false, true, ec_five),
+            (3, 4, true, true, ec_two),
+            (2, 2, false, false, &[]),
+            (2, 4, false, true, &[]),
+            (2, 3, false, false, ec_two),
+            (2, 4, false, true, ec_five),
+            (2, 4, true, false, ec_two),
+        ];
+        let rt_reqs: Vec<String> = rt_specs
+            .iter()
+            .map(|&(dt, ch, ll, cont, ecs)| {
+                let mut req = format!(
+                    "es1-rt-ec {dt} {ch} {} {} {}",
+                    u8::from(ll),
+                    u8::from(cont),
+                    ecs.len()
+                );
+                for &(ec_type, name) in ecs {
+                    let name_hex = if name.is_empty() {
+                        "-".to_string()
+                    } else {
+                        str_hex(name)
+                    };
+                    write!(req, " {ec_type} {name_hex}").unwrap();
+                }
+                req
+            })
+            .collect();
+        let rt_cpp = simd_common::oracle(&rt_reqs);
+        for ((&(dt, ch, ll, cont, ecs), req), cpp) in rt_specs.iter().zip(&rt_reqs).zip(&rt_cpp) {
+            assert_eq!(
+                roundtrip_extra_encode(dt, ch, ll, cont, ecs),
+                *cpp,
+                "SIMD ({}) step4 roundtrip_test mismatch: {req}",
+                target().name()
+            );
+        }
+
+        hwy::set_encoder_simd_for_test(None);
+        println!(
+            "step4-upstream on {}: {} alpha-ef + {} ejxl-alpha + {} roundtrip-ec matched byte-for-byte",
+            target().name(),
+            ef_cases.len(),
+            ejxl_cases.len(),
+            rt_specs.len()
         );
     }
 }

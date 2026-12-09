@@ -8,7 +8,9 @@
 // in the same order with the same arguments and implements no encoder
 // algorithm.
 #![allow(dead_code)]
-use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader};
+use jxl::jxl::codestream_header::{
+    JxlBasicInfo, JxlExtraChannelInfo, JxlExtraChannelType, JxlFrameHeader,
+};
 use jxl::jxl::color_encoding::JxlColorEncoding;
 use jxl::jxl::encode::{
     self as api, JxlEncoder, JxlEncoderAdmission, JxlEncoderFrameSettingId, JxlEncoderStatus,
@@ -60,6 +62,7 @@ impl PackedPixelFile {
 /// -1, intensity target 0, upsampling 1/-1, no stats or debug image).
 pub struct JxlCompressParams {
     pub distance: f32,
+    pub alpha_distance: f32,
     pub allow_expert_options: bool,
     /// (id, value) integer options of frame index 0 (AddOption).
     pub options: Vec<(u32, i64)>,
@@ -178,8 +181,8 @@ pub fn encode_image_jxl(params: &JxlCompressParams, ppf: &PackedPixelFile) -> En
             api::jxl_encoder_use_container(enc, 0),
         )?;
         let mut basic_info = ppf.info;
-        // already_downsampled is 1; alpha_bits is 0, so no alpha channel.
-        let num_alpha_channels = 0u32;
+        // already_downsampled is 1.
+        let num_alpha_channels = u32::from(basic_info.alpha_bits > 0);
         // params.intensity_target is 0: keep the file's.
         basic_info.num_extra_channels = num_alpha_channels.max(ppf.info.num_extra_channels);
         basic_info.num_color_channels = ppf.info.num_color_channels;
@@ -206,6 +209,13 @@ pub fn encode_image_jxl(params: &JxlCompressParams, ppf: &PackedPixelFile) -> En
         // SAFETY: The live settings of the live encoder.
         let status = unsafe { api::jxl_encoder_set_frame_bit_depth(settings, &ppf.input_bitdepth) };
         admitted("JxlEncoderSetFrameBitDepth", status)?;
+        if num_alpha_channels != 0 {
+            // SAFETY: As above.
+            let status = unsafe {
+                api::jxl_encoder_set_extra_channel_distance(settings, 0, params.alpha_distance)
+            };
+            admitted("JxlEncoderSetExtraChannelDistance", status)?;
+        }
         if lossless {
             // SAFETY: As above.
             let status = unsafe { api::jxl_encoder_set_frame_lossless(settings, 1) };
@@ -225,10 +235,31 @@ pub fn encode_image_jxl(params: &JxlCompressParams, ppf: &PackedPixelFile) -> En
         }
         // SetupFrame for frame 0: the frame header, the options of frame
         // index 0 (already consumed: option_idx is past them), strip_alpha
-        // -1, no frame name, no alpha or extra channels.
+        // -1, no frame name, optional interleaved alpha channel.
         // SAFETY: The live settings of the live encoder.
         let status = unsafe { api::jxl_encoder_set_frame_header(settings, &ppf.frame_info) };
         admitted("JxlEncoderSetFrameHeader", status)?;
+        if num_alpha_channels > 0 {
+            // SAFETY: The settings call above has returned; no other reference.
+            let enc = unsafe { &mut *enc_ptr };
+            let mut extra_channel_info = JxlExtraChannelInfo::default();
+            api::jxl_encoder_init_extra_channel_info(
+                JxlExtraChannelType::ALPHA,
+                &mut extra_channel_info,
+            );
+            extra_channel_info.bits_per_sample = ppf.info.alpha_bits;
+            extra_channel_info.exponent_bits_per_sample = ppf.info.alpha_exponent_bits;
+            extra_channel_info.alpha_premultiplied = ppf.info.alpha_premultiplied;
+            admitted(
+                "JxlEncoderSetExtraChannelInfo",
+                api::jxl_encoder_set_extra_channel_info(enc, 0, &extra_channel_info),
+            )?;
+            let mut ec_blend = ppf.frame_info.layer_info.blend_info;
+            ec_blend.clamp = 0;
+            // SAFETY: The live settings of the live encoder.
+            let _ =
+                unsafe { api::jxl_encoder_set_extra_channel_blend_info(settings, 0, &ec_blend) };
+        }
         // SAFETY: As above; the buffer holds pixels_size bytes.
         let status =
             unsafe { api::jxl_encoder_add_image_frame(settings, &ppf.format, Some(&ppf.pixels)) };

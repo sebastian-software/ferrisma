@@ -535,7 +535,7 @@ fn upstream_roundtrip_test_frame_roundtrips_match_original() {
 // jxl_test.cc and speed_tier_test.cc: test::Roundtrip's EncodeImageJXL.
 
 #[path = "../support/encoder_step1.rs"]
-mod helpers;
+pub(crate) mod helpers;
 
 use helpers::{Encoded, JxlCompressParams, PackedColor, PackedPixelFile, encode_image_jxl};
 use jxl::jxl::codestream_header::{JxlBlendMode, JxlFrameHeader};
@@ -744,6 +744,7 @@ impl EjxlCase {
     fn params(&self) -> JxlCompressParams {
         JxlCompressParams {
             distance: self.distance,
+            alpha_distance: 0.0,
             allow_expert_options: self.allow_expert_options,
             options: self.options.clone(),
         }

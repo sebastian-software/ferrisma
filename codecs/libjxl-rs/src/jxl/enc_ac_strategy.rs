@@ -51,6 +51,7 @@ pub struct AcsConfigScalars {
     pub masking_field_stride: usize,
     pub masking1x1_field_stride: usize,
     pub mask1x1_xsize: usize,
+    pub mask1x1_ysize: usize,
     pub src_stride: usize,
     pub info_loss_multiplier: f32,
     pub cost_delta: f32,
@@ -79,6 +80,7 @@ pub struct AcsConfig<'a> {
     pub masking1x1_field_row: Option<&'a [f32]>,
     pub masking1x1_field_stride: usize,
     pub mask1x1_xsize: usize,
+    pub mask1x1_ysize: usize,
     pub src_rows: [&'a [f32]; 3],
     pub src_stride: usize,
     pub info_loss_multiplier: f32,
@@ -108,6 +110,7 @@ impl<'a> AcsConfig<'a> {
             masking1x1_field_row: rows_from(planes.mask1x1, 0, 0),
             masking1x1_field_stride: scalars.masking1x1_field_stride,
             mask1x1_xsize: scalars.mask1x1_xsize,
+            mask1x1_ysize: scalars.mask1x1_ysize,
             src_rows: [src_row(0), src_row(1), src_row(2)],
             src_stride: scalars.src_stride,
             info_loss_multiplier: scalars.info_loss_multiplier,
@@ -324,7 +327,9 @@ pub fn estimate_entropy(
                                 * (acs.covered_blocks_x() * BLOCK_DIM)
                                 + ix * BLOCK_DIM
                                 + dx];
-                            if x + ix * 8 + dx + 1 <= config.mask1x1_xsize {
+                            if x + ix * 8 + dx + 1 <= config.mask1x1_xsize
+                                && y + iy * 8 + dy < config.mask1x1_ysize
+                            {
                                 let masku = config.masking_ptr1x1(x + ix * 8 + dx, y + iy * 8 + dy)
                                     [0]
                                     + masku_off;
@@ -1277,6 +1282,7 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
             self.config.masking_field_stride = mask.pixels_per_row() as usize;
         }
         self.config.mask1x1_xsize = mask1x1.xsize();
+        self.config.mask1x1_ysize = mask1x1.ysize();
         if mask1x1.xsize() > 0 && mask1x1.ysize() > 0 {
             self.config.masking1x1_field_stride = mask1x1.pixels_per_row() as usize;
         }

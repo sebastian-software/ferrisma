@@ -149,6 +149,7 @@ impl Inputs {
             cost_delta: float(args),
             zeros_mul: float(args),
             mask1x1_xsize: number(args),
+            mask1x1_ysize: mask1x1.ysize(),
         };
         Self {
             src,

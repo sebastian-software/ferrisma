@@ -37,6 +37,15 @@ FIXTURES = [
         128,
         128,
     ),
+    # jxl_test RoundtripAlpha, RoundtripAlphaPremultiplied (300x300),
+    # RoundtripAlphaNonMultipleOf8 (12x12), RoundtripAlphaResampling (500x500)
+    # (issue #115, 8-bit RGBA).
+    (
+        "riaphotographs_alpha",
+        "external/wesaturate/500px/tmshre_riaphotographs_alpha.png",
+        500,
+        500,
+    ),
 ]
 
 
@@ -73,9 +82,9 @@ def decode(data):
             if payload[name_end + 1] != 0:
                 raise SystemExit("unknown iCCP compression")
             icc = zlib.decompress(payload[name_end + 2 :])
-    if depth != 8 or color not in (0, 2) or compression or filtering or interlace:
-        raise SystemExit("only non-interlaced 8-bit gray or RGB is needed")
-    channels = 1 if color == 0 else 3
+    if depth != 8 or color not in (0, 2, 6) or compression or filtering or interlace:
+        raise SystemExit("only non-interlaced 8-bit gray, RGB, or RGBA is needed")
+    channels = {0: 1, 2: 3, 6: 4}[color]
     stride = width * channels
     raw = zlib.decompress(idat)
     rows = []
