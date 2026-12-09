@@ -1424,6 +1424,150 @@ fn enc_public_lossy_alpha_matches_the_original_target() {
 }
 
 #[test]
+fn enc_public_progressive_matches_the_original_target() {
+    let mut requests = Vec::new();
+    // 1. Progressive AC and QProgressive AC across efforts e3, e7, e9 and d1.0, d3.0.
+    for (m_idx, mode) in [" o0,17,1", " o0,18,1", " o0,17,1 o0,18,1"]
+        .iter()
+        .enumerate()
+    {
+        for (e_idx, &effort) in [3i64, 7, 9].iter().enumerate() {
+            for (d_idx, &dist) in [1.0f32, 3.0].iter().enumerate() {
+                let gray = (m_idx + e_idx + d_idx) % 2 == 1;
+                let (w, h) = if m_idx < 2 && d_idx == 0 && e_idx == 1 {
+                    (300, 280)
+                } else if gray {
+                    (64, 64)
+                } else {
+                    (47, 39)
+                };
+                requests.push(run(
+                    0,
+                    0,
+                    &lossy_history(
+                        w,
+                        h,
+                        gray,
+                        0,
+                        4,
+                        dist,
+                        m_idx + e_idx + d_idx,
+                        "",
+                        &format!(" o0,0,{effort}{mode}"),
+                    ),
+                ));
+            }
+        }
+    }
+    // 2. Progressive DC levels 1 and 2 across e3, e7, e9 and d1.0, d3.0, plus multi-DC-group.
+    for (idx, &(w, h, gray, effort, dist, pdc, ac)) in [
+        (96usize, 80usize, false, 3i64, 1.0f32, 1i64, " o0,17,1"),
+        (96, 80, true, 7, 1.0, 1, " o0,18,1 o0,16,1"),
+        (96, 80, false, 9, 3.0, 1, " o0,17,1"),
+        (130, 110, false, 3, 1.0, 2, " o0,17,1"),
+        (130, 110, false, 7, 1.0, 2, " o0,18,1 o0,16,1"),
+        (130, 110, false, 9, 3.0, 2, " o0,17,1 o0,16,1"),
+        (300, 280, false, 7, 1.0, 2, " o0,17,1 o0,16,1"),
+        (2100, 64, true, 7, 1.0, 1, " o0,18,1 o0,16,1"),
+        (2100, 64, false, 7, 1.0, 2, " o0,17,1 o0,16,1"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        requests.push(run(
+            0,
+            0,
+            &lossy_history(
+                w,
+                h,
+                gray,
+                0,
+                4,
+                dist,
+                idx,
+                "",
+                &format!(" o0,0,{effort} o0,19,{pdc}{ac}"),
+            ),
+        ));
+    }
+    // 3. Center-first group order with progressive AC, QProgressive AC, and progressive DC 1-2.
+    for (idx, &(w, h, cx, cy, effort, dist, prog)) in [
+        (512usize, 512usize, -1i64, -1i64, 7i64, 1.0f32, " o0,17,1"),
+        (512, 512, 400, 100, 3, 3.0, " o0,18,1"),
+        (513, 513, 0, 0, 7, 1.0, " o0,19,1 o0,17,1"),
+        (512, 512, 260, 200, 7, 1.0, " o0,19,2 o0,17,1"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut settings = format!(" o0,0,{effort} o0,13,1{prog}");
+        if cx >= 0 {
+            settings.push_str(&format!(" o0,14,{cx}"));
+        }
+        if cy >= 0 {
+            settings.push_str(&format!(" o0,15,{cy}"));
+        }
+        requests.push(run(
+            0,
+            0,
+            &lossy_history(w, h, false, 0, 4, dist, idx, "", &settings),
+        ));
+    }
+    // 4. Responsive VarDCT extra channels (alpha + depth/thermal) with progressive AC/QProgressive.
+    for (idx, &(effort, dist, prog, separate)) in [
+        (3i64, 1.0f32, " o0,16,1 o0,17,1", false),
+        (7, 1.0, " o0,16,1 o0,17,1", false),
+        (7, 3.0, " o0,16,1 o0,18,1", true),
+        (9, 1.0, " o0,16,1 o0,17,1", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        requests.push(run(
+            0,
+            0,
+            &alpha_history(
+                72,
+                64,
+                idx == 1,
+                0,
+                4,
+                2,
+                dist,
+                idx,
+                separate,
+                "",
+                &format!(" o0,0,{effort}{prog}"),
+            ),
+        ));
+    }
+    requests.push(run(
+        0,
+        0,
+        &extra_channels_history(
+            80,
+            72,
+            false,
+            true,
+            &[(1, 8), (6, 8)],
+            1.0,
+            0,
+            " o0,0,7 o0,16,1 o0,17,1",
+        ),
+    ));
+
+    let expected: Vec<&str> = LOSSY_SITES
+        .iter()
+        .chain(&[
+            "src/jxl/modular/encoding/enc_ma.rs",
+            "src/jxl/modular/transform/squeeze.rs",
+        ])
+        .copied()
+        .collect();
+    lossy_gate("progressive", requests, &expected);
+}
+
+#[test]
 fn enc_public_lossy_patches_off_and_extra_channels_match_the_original_target() {
     let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
     lossy_gate(

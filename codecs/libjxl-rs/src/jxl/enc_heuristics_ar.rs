@@ -30,7 +30,7 @@
 use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
 use super::base::float::{max_f32, min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
-use super::base::status::{Status, StatusCode, StatusOr};
+use super::base::status::{Status, StatusOr};
 use super::base::sync_cell::SyncRefCell;
 use super::color_encoding_internal::ColorEncoding;
 use super::common::SpeedTier;
@@ -91,10 +91,6 @@ pub fn reconstruct_image<'a>(
     frame_header.color_transform = ColorTransform::NONE;
     frame_header.nonserialized_metadata = Some(&metadata);
     frame_header.extra_channel_upsampling.clear();
-    if frame_header.dc_level != 0 {
-        // Admission result; see the module documentation.
-        return Err(StatusCode::Unsupported);
-    }
 
     let is_gray = shared_metadata.m.color_encoding.is_gray();
     // The decoded bundle precedes the decoder state so that the state's
@@ -110,7 +106,12 @@ pub fn reconstruct_image<'a>(
     dec_state
         .output_encoding_info
         .maybe_set_color_encoding(ColorEncoding::linear_srgb(is_gray))?;
-    // dec_state->shared = &shared.
+    // dec_state->shared = &shared, keeping dec_state's own dc_frames storage
+    // isolated if frame_header.dc_level != 0.
+    let saved_dc_frames = std::mem::replace(
+        &mut shared.dc_frames,
+        dec_state.shared_storage.dc_frames.clone(),
+    );
     std::mem::swap(&mut dec_state.shared_storage, shared);
     let result = reconstruct_with_state(
         &frame_header,
@@ -122,6 +123,7 @@ pub fn reconstruct_image<'a>(
     );
     dec_state.render_pipeline = None;
     std::mem::swap(&mut dec_state.shared_storage, shared);
+    shared.dc_frames = saved_dc_frames;
     drop(dec_state);
     result?;
     let mut decoded = decoded.into_inner();
