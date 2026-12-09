@@ -656,11 +656,13 @@ def execute_target(
         cwd=ROOT,
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
     )
     if list_proc.returncode != 0:
         log_path = logs_dir / f"{target_name}.log"
-        log_path.write_text(list_proc.stdout + list_proc.stderr)
+        log_path.write_text(list_proc.stdout + list_proc.stderr, encoding="utf-8")
         return {
             "name": target_name,
             "status": "failed",
@@ -694,6 +696,8 @@ def execute_target(
             cwd=ROOT,
             env=env,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
@@ -714,7 +718,7 @@ def execute_target(
 
     total_elapsed = round(time.monotonic() - started, 3)
     log_path = logs_dir / f"{target_name}.log"
-    log_path.write_text("\n".join(combined_log))
+    log_path.write_text("\n".join(combined_log), encoding="utf-8")
 
     record: dict[str, object] = {
         "name": target_name,
