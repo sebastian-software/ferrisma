@@ -414,33 +414,24 @@ pub fn jsimd_idct_islow_avx2(
                 break 'columnDCT;
             }
 
-            let mut xmm0 = _mm_loadu_si128(r11[1 * DCTSIZE..].first_chunk::<8>().expect(ROW));
-            let mut xmm1 = _mm_loadu_si128(r11[2 * DCTSIZE..].first_chunk::<8>().expect(ROW));
-            xmm0 = _mm_or_si128(
-                xmm0,
-                _mm_loadu_si128(r11[3 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
+            let mut ymm0_z = _mm256_loadu_si256(r11[2 * DCTSIZE..].first_chunk::<16>().expect(ROW));
+            ymm0_z = _mm256_or_si256(
+                ymm0_z,
+                _mm256_loadu_si256(r11[4 * DCTSIZE..].first_chunk::<16>().expect(ROW)),
             );
-            xmm1 = _mm_or_si128(
-                xmm1,
-                _mm_loadu_si128(r11[4 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
+            ymm0_z = _mm256_or_si256(
+                ymm0_z,
+                _mm256_loadu_si256(r11[6 * DCTSIZE..].first_chunk::<16>().expect(ROW)),
             );
-            xmm0 = _mm_or_si128(
-                xmm0,
-                _mm_loadu_si128(r11[5 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
-            );
-            xmm1 = _mm_or_si128(
-                xmm1,
-                _mm_loadu_si128(r11[6 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
+            let mut xmm0 = _mm_or_si128(
+                _mm256_castsi256_si128(ymm0_z),
+                _mm256_extracti128_si256::<1>(ymm0_z),
             );
             xmm0 = _mm_or_si128(
                 xmm0,
-                _mm_loadu_si128(r11[7 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
+                _mm_loadu_si128(r11[1 * DCTSIZE..].first_chunk::<8>().expect(ROW)),
             );
-            xmm1 = _mm_or_si128(xmm1, xmm0);
-            xmm1 = _mm_packs_epi16(xmm1, xmm1);
-            xmm1 = _mm_packs_epi16(xmm1, xmm1);
-            let eax = _mm_cvtsi128_si32(xmm1);
-            if eax != 0 {
+            if _mm_testz_si128(xmm0, xmm0) == 0 {
                 break 'columnDCT;
             }
 

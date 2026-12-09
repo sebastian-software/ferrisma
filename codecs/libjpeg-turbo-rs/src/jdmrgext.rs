@@ -24,11 +24,11 @@
 //! `cinfo`, and the output rows as separate slices, because the second row of
 //! the 2:1 vertical case may be the upsampler's spare row.
 
-use crate::jdcolext::{TABLE, table};
+use crate::jdcolext::{RANGE_LIMIT_MASK, TABLE, range_limit_array, table};
 use crate::jdmerge::{SCALEBITS, my_merged_upsampler};
 use crate::jmorecfg::{JDIMENSION, JSAMPLE, MAXJSAMPLE};
 use crate::jpegint::{JLONG, RIGHT_SHIFT};
-use crate::jpeglib::{JSAMPROWS_AT, jpeg_decompress_struct};
+use crate::jpeglib::{JSAMPROWS_AT, SAMPLE_RANGE_LIMIT_OFFSET, jpeg_decompress_struct};
 
 // upstream: src/jdmrgext.c h2v1_merged_upsample
 /// Upsamples and color converts for the case of 2:1 horizontal and 1:1
@@ -59,7 +59,8 @@ pub fn h2v1_merged_upsample<
     output_buf: &mut [&mut [JSAMPLE]],
 ) {
     /* copy these pointers into registers if possible */
-    let range_limit = cinfo.sample_range_limit_signed();
+    let range_limit = range_limit_array(cinfo);
+    let base = SAMPLE_RANGE_LIMIT_OFFSET as i32;
     /* The tables as arrays, which a sample indexes without a bounds check. */
     let Crrtab: &[i32; TABLE] = table(upsample.Cr_r_tab.as_deref(), "Cr_r_tab is NULL");
     let Cbbtab: &[i32; TABLE] = table(upsample.Cb_b_tab.as_deref(), "Cb_b_tab is NULL");
@@ -74,8 +75,9 @@ pub fn h2v1_merged_upsample<
     /* Loop for each pair of output pixels, over the rows split off once, as
      * C's pointers need no bounds checks */
     let col = (cinfo.output_width >> 1) as usize;
-    let pixel_pair = 2 * RGB_PIXELSIZE as usize;
-    for (((outpair, ys), &cb), &cr) in outptr[..col * pixel_pair]
+    let px = RGB_PIXELSIZE as usize;
+    let pixel_pair = 2 * px;
+    for (((outpair, &[y0, y1]), &cb), &cr) in outptr[..col * pixel_pair]
         .chunks_exact_mut(pixel_pair)
         .zip(inptr0[..2 * col].as_chunks::<2>().0)
         .zip(&inptr1[..col])
@@ -83,18 +85,24 @@ pub fn h2v1_merged_upsample<
     {
         /* Do the chroma part of the calculation */
         let (cb, cr) = (usize::from(cb), usize::from(cr));
-        let cred = Crrtab[cr];
-        let cgreen = RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
-        let cblue = Cbbtab[cb];
+        let cred = base + Crrtab[cr];
+        let cgreen = base + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
+        let cblue = base + Cbbtab[cb];
         /* Fetch 2 Y values and emit 2 pixels */
-        for (pixel, &y) in outpair.chunks_exact_mut(RGB_PIXELSIZE as usize).zip(ys) {
-            let y = i32::from(y);
-            pixel[RGB_RED as usize] = range_limit.at(y + cred);
-            pixel[RGB_GREEN as usize] = range_limit.at(y + cgreen);
-            pixel[RGB_BLUE as usize] = range_limit.at(y + cblue);
-            if RGB_ALPHA >= 0 {
-                pixel[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
-            }
+        let (p0, p1) = outpair.split_at_mut(px);
+        let y0 = i32::from(y0);
+        p0[RGB_RED as usize] = range_limit[((y0 + cred) as usize) & RANGE_LIMIT_MASK];
+        p0[RGB_GREEN as usize] = range_limit[((y0 + cgreen) as usize) & RANGE_LIMIT_MASK];
+        p0[RGB_BLUE as usize] = range_limit[((y0 + cblue) as usize) & RANGE_LIMIT_MASK];
+        if RGB_ALPHA >= 0 {
+            p0[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
+        }
+        let y1 = i32::from(y1);
+        p1[RGB_RED as usize] = range_limit[((y1 + cred) as usize) & RANGE_LIMIT_MASK];
+        p1[RGB_GREEN as usize] = range_limit[((y1 + cgreen) as usize) & RANGE_LIMIT_MASK];
+        p1[RGB_BLUE as usize] = range_limit[((y1 + cblue) as usize) & RANGE_LIMIT_MASK];
+        if RGB_ALPHA >= 0 {
+            p1[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
         }
     }
     let (in0, in12, out) = (2 * col, col, col * pixel_pair);
@@ -102,13 +110,13 @@ pub fn h2v1_merged_upsample<
     if cinfo.output_width & 1 != 0 {
         let cb = usize::from(inptr1[in12]);
         let cr = usize::from(inptr2[in12]);
-        let cred = Crrtab[cr];
-        let cgreen = RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
-        let cblue = Cbbtab[cb];
+        let cred = base + Crrtab[cr];
+        let cgreen = base + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
+        let cblue = base + Cbbtab[cb];
         let y = i32::from(inptr0[in0]);
-        outptr[out + RGB_RED as usize] = range_limit.at(y + cred);
-        outptr[out + RGB_GREEN as usize] = range_limit.at(y + cgreen);
-        outptr[out + RGB_BLUE as usize] = range_limit.at(y + cblue);
+        outptr[out + RGB_RED as usize] = range_limit[((y + cred) as usize) & RANGE_LIMIT_MASK];
+        outptr[out + RGB_GREEN as usize] = range_limit[((y + cgreen) as usize) & RANGE_LIMIT_MASK];
+        outptr[out + RGB_BLUE as usize] = range_limit[((y + cblue) as usize) & RANGE_LIMIT_MASK];
         if RGB_ALPHA >= 0 {
             outptr[out + RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
         }
@@ -147,7 +155,8 @@ pub fn h2v2_merged_upsample<
     output_buf: &mut [&mut [JSAMPLE]],
 ) {
     /* copy these pointers into registers if possible */
-    let range_limit = cinfo.sample_range_limit_signed();
+    let range_limit = range_limit_array(cinfo);
+    let base = SAMPLE_RANGE_LIMIT_OFFSET as i32;
     /* The tables as arrays, which a sample indexes without a bounds check. */
     let Crrtab: &[i32; TABLE] = table(upsample.Cr_r_tab.as_deref(), "Cr_r_tab is NULL");
     let Cbbtab: &[i32; TABLE] = table(upsample.Cb_b_tab.as_deref(), "Cb_b_tab is NULL");
@@ -165,8 +174,10 @@ pub fn h2v2_merged_upsample<
     /* Loop for each group of output pixels, over the rows split off once, as
      * C's pointers need no bounds checks */
     let col = (cinfo.output_width >> 1) as usize;
-    let pixel_pair = 2 * RGB_PIXELSIZE as usize;
-    for (((((outpair0, outpair1), ys0), ys1), &cb), &cr) in outptr0[..col * pixel_pair]
+    let px = RGB_PIXELSIZE as usize;
+    let pixel_pair = 2 * px;
+    for (((((outpair0, outpair1), &[y00, y01]), &[y10, y11]), &cb), &cr) in outptr0
+        [..col * pixel_pair]
         .chunks_exact_mut(pixel_pair)
         .zip(outptr1[..col * pixel_pair].chunks_exact_mut(pixel_pair))
         .zip(inptr00[..2 * col].as_chunks::<2>().0)
@@ -176,19 +187,25 @@ pub fn h2v2_merged_upsample<
     {
         /* Do the chroma part of the calculation */
         let (cb, cr) = (usize::from(cb), usize::from(cr));
-        let cred = Crrtab[cr];
-        let cgreen = RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
-        let cblue = Cbbtab[cb];
+        let cred = base + Crrtab[cr];
+        let cgreen = base + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
+        let cblue = base + Cbbtab[cb];
         /* Fetch 4 Y values and emit 4 pixels */
-        for (ys, outpair) in [(ys0, outpair0), (ys1, outpair1)] {
-            for (pixel, &y) in outpair.chunks_exact_mut(RGB_PIXELSIZE as usize).zip(ys) {
-                let y = i32::from(y);
-                pixel[RGB_RED as usize] = range_limit.at(y + cred);
-                pixel[RGB_GREEN as usize] = range_limit.at(y + cgreen);
-                pixel[RGB_BLUE as usize] = range_limit.at(y + cblue);
-                if RGB_ALPHA >= 0 {
-                    pixel[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
-                }
+        for (ys, outpair) in [([y00, y01], outpair0), ([y10, y11], outpair1)] {
+            let (p0, p1) = outpair.split_at_mut(px);
+            let y0 = i32::from(ys[0]);
+            p0[RGB_RED as usize] = range_limit[((y0 + cred) as usize) & RANGE_LIMIT_MASK];
+            p0[RGB_GREEN as usize] = range_limit[((y0 + cgreen) as usize) & RANGE_LIMIT_MASK];
+            p0[RGB_BLUE as usize] = range_limit[((y0 + cblue) as usize) & RANGE_LIMIT_MASK];
+            if RGB_ALPHA >= 0 {
+                p0[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
+            }
+            let y1 = i32::from(ys[1]);
+            p1[RGB_RED as usize] = range_limit[((y1 + cred) as usize) & RANGE_LIMIT_MASK];
+            p1[RGB_GREEN as usize] = range_limit[((y1 + cgreen) as usize) & RANGE_LIMIT_MASK];
+            p1[RGB_BLUE as usize] = range_limit[((y1 + cblue) as usize) & RANGE_LIMIT_MASK];
+            if RGB_ALPHA >= 0 {
+                p1[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
             }
         }
     }
@@ -197,20 +214,20 @@ pub fn h2v2_merged_upsample<
     if cinfo.output_width & 1 != 0 {
         let cb = usize::from(inptr1[in12]);
         let cr = usize::from(inptr2[in12]);
-        let cred = Crrtab[cr];
-        let cgreen = RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
-        let cblue = Cbbtab[cb];
+        let cred = base + Crrtab[cr];
+        let cgreen = base + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32;
+        let cblue = base + Cbbtab[cb];
         let y = i32::from(inptr00[in0]);
-        outptr0[out + RGB_RED as usize] = range_limit.at(y + cred);
-        outptr0[out + RGB_GREEN as usize] = range_limit.at(y + cgreen);
-        outptr0[out + RGB_BLUE as usize] = range_limit.at(y + cblue);
+        outptr0[out + RGB_RED as usize] = range_limit[((y + cred) as usize) & RANGE_LIMIT_MASK];
+        outptr0[out + RGB_GREEN as usize] = range_limit[((y + cgreen) as usize) & RANGE_LIMIT_MASK];
+        outptr0[out + RGB_BLUE as usize] = range_limit[((y + cblue) as usize) & RANGE_LIMIT_MASK];
         if RGB_ALPHA >= 0 {
             outptr0[out + RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
         }
         let y = i32::from(inptr01[in0]);
-        outptr1[out + RGB_RED as usize] = range_limit.at(y + cred);
-        outptr1[out + RGB_GREEN as usize] = range_limit.at(y + cgreen);
-        outptr1[out + RGB_BLUE as usize] = range_limit.at(y + cblue);
+        outptr1[out + RGB_RED as usize] = range_limit[((y + cred) as usize) & RANGE_LIMIT_MASK];
+        outptr1[out + RGB_GREEN as usize] = range_limit[((y + cgreen) as usize) & RANGE_LIMIT_MASK];
+        outptr1[out + RGB_BLUE as usize] = range_limit[((y + cblue) as usize) & RANGE_LIMIT_MASK];
         if RGB_ALPHA >= 0 {
             outptr1[out + RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
         }

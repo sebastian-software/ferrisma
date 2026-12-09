@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-08
-- Updated: 2026-12-08
+- Updated: 2026-12-09
 
 ## Context
 
@@ -301,3 +301,89 @@ bounds checks, with inner-loop instruction counts at or below upstream NASM.
   wall-clock AVX2-vs-SSE2 speedup cannot be measured under Rosetta 2 and
   remain to be confirmed with `tools/bench.py` on a native Linux x86-64 host
   before closing issue #74.
+
+## Amendment (2026-12-09): Native Linux x86-64 validation and follow-up AVX2 refinements (issues #74, #76)
+
+### Follow-up AVX2 kernel refinements
+
+Two additional safe-intrinsic refinements were applied on top of the 2026-12-08
+overhaul without adding any `unsafe` blocks or assembly:
+
+- **`jidctint_avx2` 256-bit zero-column test**: replaced the 7-step 128-bit
+  `vpor` + `vpacksswb`×2 + `vmovd` all-zero AC column check with three 256-bit
+  `_mm256_or_si256` reductions over rows 2–7, one 128-bit `_mm_or_si128` fold
+  with row 1, and `_mm_testz_si128` (`vptest`). LLVM reuses the three loaded
+  YMM registers directly in `vpmullw` on the full-AC path while keeping zero
+  callee-saved pushes (`1 pushq %rbp`, 0-byte frame).
+- **`jdcolext_avx2` constant hoisting (`black_box`)**: passing
+  `&jconst_ycc_rgb_convert_avx2` and `neg_128` through `core::hint::black_box`
+  outside `.rowloop` prevents LLVM from folding constant-table loads into
+  in-loop `vpbroadcastw` instructions and reassociating `G - (Cr - 128) + Y`
+  into two extra `vpaddw` additions per 32-pixel iteration. Every inner vector
+  loop emits **0** `vpbroadcastw`, **0** YMM spills, **0** stack accesses, and
+  **0** bounds checks (107 instructions including loop control for 3 B/px RGB
+  vs 119 in upstream NASM; 97 instructions for 4 B/px RGBX vs 113 in upstream
+  NASM).
+
+### Native Linux x86-64 benchmark results (`ubuntu-latest`)
+
+Measured with `tools/bench.py` (`--repeats 10 --runs 5`) on native Linux x86-64
+(`ubuntu-latest`, `Linux-7.0.0-1020-azure-x86_64`) against upstream
+`libjpeg-turbo 3.2.1` (NASM AVX2/SSE2). The full before-vs-after x86-64 and
+ARM64 tables are recorded in
+[benchmark-2026-12-09-issues-74-76.md](../benchmark-2026-12-09-issues-74-76.md)
+(baseline `main` run `48349500092`, branch run `48357065080`).
+
+1. **Overall x86-64 speed**: The Rust port beats upstream C `libjpeg-turbo 3.2.1`
+   on **16/16** workloads in **AVX2** mode (`0.859x`–`0.966x` C) and **16/16**
+   workloads in **SSE2** mode (`0.848x`–`0.955x` C). On `baseline 4:4:4, RGB`
+   (the canonical issue #74 workload), Rust AVX2 decodes in `27.91 ms` vs C AVX2
+   `31.68 ms` (`0.881x`, 11.9% faster than C); on `baseline 4:2:0, RGB`,
+   `19.64 ms` vs `21.98 ms` (`0.894x`, 10.6% faster than C); on
+   `arithmetic 4:2:0, RGB`, `196.75 ms` vs `220.73 ms` (`0.891x`, 10.9% faster
+   than C).
+2. **AVX2 gain over SSE2 (closing issue #74)**: In the initial PR #12
+   measurement that opened issue #74, Rust gained only `2.0 ms` (+3.7%) going
+   from SSE2 to AVX2 on `4:4:4 RGB` compared to C's `5.9 ms` (+11.2%). On
+   current native Linux x86-64 (`48357065080`), `tools/bench.py` isolates the
+   SSE2 → AVX2 savings directly:
+
+| Scope (native Linux x86-64, 3632x2384 photo) | C SSE2 | C AVX2 | C AVX2 gain | Rust SSE2 | Rust AVX2 | Rust AVX2 gain | Rust / C (AVX2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline 4:2:0, RGB` | 25.33 ms | 21.98 ms | +3.35 ms (+13.2%) | 22.66 ms | 19.64 ms | +3.02 ms (+13.3%) | **0.894x** |
+| `baseline 4:4:4, RGB` (total) | 36.61 ms | 31.68 ms | +4.93 ms (+13.5%) | 32.06 ms | 27.91 ms | +4.16 ms (+13.0%) | **0.881x** |
+| `baseline 4:4:4, RGBX` (total) | 36.72 ms | 31.36 ms | +5.36 ms (+14.6%) | 31.15 ms | 27.15 ms | +4.01 ms (+12.9%) | **0.866x** |
+| `idct_islow` (`4:4:4 YCbCr`, IDCT only) | 36.57 ms | 33.19 ms | +3.38 ms (+9.2%) | 31.83 ms | 29.07 ms | +2.76 ms (+8.7%) | **0.876x** |
+| `ycc_rgb_convert` (isolated Δ: RGB − YCbCr) | — | — | +1.55 ms | — | — | +1.40 ms (90% of C) | — |
+| `ycc_extrgbx_convert` (isolated Δ: RGBX − YCbCr) | — | — | +1.98 ms | — | — | +1.25 ms (63% of C) | — |
+
+Note: `4:4:4 YCbCr` uses scalar `null_convert`, which is invariant across SSE2
+and AVX2, so `(RGB − YCbCr)_SSE2 − (RGB − YCbCr)_AVX2` cancels `null_convert`
+and isolates the exact SSE2-to-AVX2 savings of the color converter alone.
+
+### Remaining structural Rust/intrinsics cost
+
+The remaining small difference in raw AVX2-over-SSE2 milliseconds (0.62 ms on
+`idct_islow`, 0.15 ms on `ycc_rgb_convert`, 0.73 ms on `ycc_extrgbx_convert`)
+reflects three intentional, documented trade-offs rather than avoidable codegen
+bugs:
+
+1. **Safe row-slice bounds checks in `jsimd_idct_islow_avx2`**: keeping
+   `#![forbid(unsafe_code)]` requires `RowListMut::Shared`/`Separate` dispatch
+   and 8 per-row `cmpq`/`ja` bounds checks before writing the 8×8 output rows
+   (attempts to collapse them into a single `max_off` check caused LLVM to spill
+   4 callee-saved registers and emit worse per-row checks).
+2. **Regular `vmovdqu` vs non-temporal `vmovntdq` in `jdcolext_avx2`**: per
+   Decision 4, Rust emits regular `vmovdqu` stores instead of branching on
+   32-byte alignment to emit `vmovntdq + sfence`. On full-frame 34.6 MB RGBX
+   buffers (where every row is 32-byte aligned at width 3632), `vmovntdq` avoids
+   read-for-ownership (RFO) cache traffic in C's AVX2 RGBX path while regular
+   stores keep streaming row sinks hot in L1. Even without `vmovntdq`, Rust AVX2
+   RGBX finishes 13.4% faster than C AVX2 (`27.15 ms` vs `31.36 ms`).
+3. **Saturating `f32 as i32` in portable x86-64 `jidctflt`**: on x86-64 without
+   SIMD (`--no-default-features`), Rust's safe `f32 as i32` emits saturating
+   NaN/overflow guards (`ucomiss` + branch + `cmovp`) 64 times per block whereas
+   C's `(int)x` compiles to a single `cvttss2si` (and AArch64's `fcvtzs`
+   saturates in one instruction). This explains the `1.096x` portable x86-64
+   float IDCT ratio; the SIMD x86-64 float IDCT uses SSE intrinsics and beats C
+   at `0.902x`.

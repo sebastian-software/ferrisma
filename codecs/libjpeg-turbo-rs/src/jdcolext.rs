@@ -27,7 +27,27 @@
 use crate::jdcolor::{SCALEBITS, my_color_deconverter};
 use crate::jmorecfg::{JDIMENSION, JSAMPLE, MAXJSAMPLE};
 use crate::jpegint::{JLONG, RIGHT_SHIFT};
-use crate::jpeglib::{JSAMPROWS, JSAMPROWS_MUT, jpeg_decompress_struct};
+use crate::jpeglib::{JSAMPROWS, JSAMPROWS_MUT, SAMPLE_RANGE_LIMIT_OFFSET, jpeg_decompress_struct};
+
+/// Power-of-two prefix of `sample_range_limit` (`0..1024`) covering every
+/// YCbCr-to-RGB intermediate (`256 + y + delta` lies in `29..=738`). Indexing
+/// with `& RANGE_LIMIT_MASK` is bit-identical to `SampleRangeLimit::at` with
+/// zero per-channel bounds checks. Not an upstream item.
+pub(crate) const RANGE_LIMIT_LEN: usize = 1024;
+pub(crate) const RANGE_LIMIT_MASK: usize = RANGE_LIMIT_LEN - 1;
+
+/// Borrows the 1024-byte prefix of `sample_range_limit` once outside a hot
+/// pixel loop. Not an upstream item.
+#[inline]
+pub(crate) fn range_limit_array<'a>(
+    cinfo: &'a jpeg_decompress_struct<'_>,
+) -> &'a [JSAMPLE; RANGE_LIMIT_LEN] {
+    cinfo
+        .sample_range_limit_signed()
+        .table
+        .first_chunk::<RANGE_LIMIT_LEN>()
+        .expect("sample_range_limit holds at least 1024 entries")
+}
 
 /// The number of entries of a conversion table, `MAXJSAMPLE + 1`, one per
 /// sample value. Not an upstream item.
@@ -67,6 +87,7 @@ fn cconvert<'a>(cinfo: &'a jpeg_decompress_struct<'_>) -> &'a my_color_deconvert
 /// is shorter than C reads or writes.
 #[expect(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     reason = "C's conversions of samples, table values and layout indexes"
 )]
@@ -88,7 +109,7 @@ pub fn ycc_rgb_convert<
     let cconvert = cconvert(cinfo);
     let num_cols: JDIMENSION = cinfo.output_width;
     /* copy these pointers into registers if possible */
-    let range_limit = cinfo.sample_range_limit_signed();
+    let range_limit = range_limit_array(cinfo);
     /* The tables as arrays of their MAXJSAMPLE + 1 entries, which a sample
      * indexes without a bounds check, as in C. */
     let Crrtab: &[i32; TABLE] = table(cconvert.Cr_r_tab.as_deref(), "Cr_r_tab is NULL");
@@ -97,6 +118,7 @@ pub fn ycc_rgb_convert<
     let Cbgtab: &[JLONG; TABLE] = table(cconvert.Cb_g_tab.as_deref(), "Cb_g_tab is NULL");
 
     let mut out_row = 0;
+    let base = SAMPLE_RANGE_LIMIT_OFFSET as i32;
     loop {
         num_rows -= 1;
         if num_rows < 0 {
@@ -112,14 +134,16 @@ pub fn ycc_rgb_convert<
         let outptr = &mut output_buf.row_mut(out_row)[..n * RGB_PIXELSIZE as usize];
         out_row += 1;
         for (col, pixel) in outptr.chunks_exact_mut(RGB_PIXELSIZE as usize).enumerate() {
-            let y = i32::from(inptr0[col]);
+            let y = base + i32::from(inptr0[col]);
             let cb = usize::from(inptr1[col]);
             let cr = usize::from(inptr2[col]);
             /* Range-limiting is essential due to noise introduced by DCT losses. */
-            pixel[RGB_RED as usize] = range_limit.at(y + Crrtab[cr]);
+            pixel[RGB_RED as usize] = range_limit[((y + Crrtab[cr]) as usize) & RANGE_LIMIT_MASK];
             pixel[RGB_GREEN as usize] =
-                range_limit.at(y + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32);
-            pixel[RGB_BLUE as usize] = range_limit.at(y + Cbbtab[cb]);
+                range_limit[((y + RIGHT_SHIFT(Cbgtab[cb] + Crgtab[cr], SCALEBITS) as i32)
+                    as usize)
+                    & RANGE_LIMIT_MASK];
+            pixel[RGB_BLUE as usize] = range_limit[((y + Cbbtab[cb]) as usize) & RANGE_LIMIT_MASK];
             /* Set unused byte to _MAXJSAMPLE so it can be interpreted as an */
             /* opaque alpha channel value */
             if RGB_ALPHA >= 0 {
@@ -140,14 +164,13 @@ pub fn ycc_rgb_convert<
     clippy::cast_sign_loss,
     reason = "C's conversions of layout indexes"
 )]
-#[expect(clippy::needless_range_loop, reason = "C's loop")]
 #[inline]
 pub fn gray_rgb_convert<
     const RGB_RED: i32,
     const RGB_GREEN: i32,
     const RGB_BLUE: i32,
-    #[expect(clippy::needless_range_loop, reason = "C's loop")] const RGB_ALPHA: i32,
-    #[expect(clippy::needless_range_loop, reason = "C's loop")] const RGB_PIXELSIZE: i32,
+    const RGB_ALPHA: i32,
+    const RGB_PIXELSIZE: i32,
 >(
     cinfo: &jpeg_decompress_struct<'_>,
     input_buf: &[JSAMPROWS<'_>],
@@ -158,26 +181,26 @@ pub fn gray_rgb_convert<
     let num_cols: JDIMENSION = cinfo.output_width;
 
     let mut out_row = 0;
+    let n = num_cols as usize;
+    let px = RGB_PIXELSIZE as usize;
     loop {
         num_rows -= 1;
         if num_rows < 0 {
             break;
         }
-        let inptr = input_buf[0].row(input_row as usize);
+        let inptr = &input_buf[0].row(input_row as usize)[..n];
         input_row += 1;
-        let outptr = output_buf.row_mut(out_row);
+        let outptr = &mut output_buf.row_mut(out_row)[..n * px];
         out_row += 1;
-        let mut out = 0;
-        for col in 0..num_cols as usize {
-            outptr[out + RGB_BLUE as usize] = inptr[col];
-            outptr[out + RGB_GREEN as usize] = outptr[out + RGB_BLUE as usize];
-            outptr[out + RGB_RED as usize] = outptr[out + RGB_GREEN as usize];
+        for (pixel, &val) in outptr.chunks_exact_mut(px).zip(inptr) {
+            pixel[RGB_BLUE as usize] = val;
+            pixel[RGB_GREEN as usize] = val;
+            pixel[RGB_RED as usize] = val;
             /* Set unused byte to _MAXJSAMPLE so it can be interpreted as an */
             /* opaque alpha channel value */
             if RGB_ALPHA >= 0 {
-                outptr[out + RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
+                pixel[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
             }
-            out += RGB_PIXELSIZE as usize;
         }
     }
 }
@@ -210,28 +233,31 @@ pub fn rgb_rgb_convert<
     let num_cols: JDIMENSION = cinfo.output_width;
 
     let mut out_row = 0;
+    let n = num_cols as usize;
+    let px = RGB_PIXELSIZE as usize;
     loop {
         num_rows -= 1;
         if num_rows < 0 {
             break;
         }
-        let inptr0 = input_buf[0].row(input_row as usize);
-        let inptr1 = input_buf[1].row(input_row as usize);
-        let inptr2 = input_buf[2].row(input_row as usize);
+        let inptr0 = &input_buf[0].row(input_row as usize)[..n];
+        let inptr1 = &input_buf[1].row(input_row as usize)[..n];
+        let inptr2 = &input_buf[2].row(input_row as usize)[..n];
         input_row += 1;
-        let outptr = output_buf.row_mut(out_row);
+        let outptr = &mut output_buf.row_mut(out_row)[..n * px];
         out_row += 1;
-        let mut out = 0;
-        for col in 0..num_cols as usize {
-            outptr[out + RGB_RED as usize] = inptr0[col];
-            outptr[out + RGB_GREEN as usize] = inptr1[col];
-            outptr[out + RGB_BLUE as usize] = inptr2[col];
+        for (pixel, ((&r, &g), &b)) in outptr
+            .chunks_exact_mut(px)
+            .zip(inptr0.iter().zip(inptr1).zip(inptr2))
+        {
+            pixel[RGB_RED as usize] = r;
+            pixel[RGB_GREEN as usize] = g;
+            pixel[RGB_BLUE as usize] = b;
             /* Set unused byte to _MAXJSAMPLE so it can be interpreted as an */
             /* opaque alpha channel value */
             if RGB_ALPHA >= 0 {
-                outptr[out + RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
+                pixel[RGB_ALPHA as usize] = MAXJSAMPLE as JSAMPLE;
             }
-            out += RGB_PIXELSIZE as usize;
         }
     }
 }
