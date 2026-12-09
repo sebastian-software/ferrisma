@@ -81,8 +81,9 @@ use arch::{
     _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_andnot_si256, _mm256_avg_epu8,
     _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cmpgt_epi16, _mm256_cmpgt_epi32,
     _mm256_extracti128_si256, _mm256_madd_epi16, _mm256_movemask_epi8, _mm256_mulhi_epi16,
-    _mm256_mullo_epi16, _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_sad_epu8,
-    _mm256_set_epi8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8,
+    _mm256_mullo_epi16, _mm256_or_si256, _mm256_packs_epi16, _mm256_packs_epi32,
+    _mm256_packus_epi16, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8,
+    _mm256_set_epi32, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8,
     _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi64,
     _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_epi32, _mm256_sub_epi8, _mm256_sub_epi16,
     _mm256_unpackhi_epi8, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8,
@@ -405,6 +406,15 @@ pub(crate) fn add_vector_eq_avx2(a: &[u32], out: &mut [u32], size: i32) {
     }
 }
 
+/// Packs four 8-lane 32-bit comparison masks (`0` / `-1`) into a 32-bit lane bitmask.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn movemask_epi32x8(m0: __m256i, m1: __m256i, m2: __m256i, m3: __m256i, perm: __m256i) -> u32 {
+    let packed = _mm256_packs_epi16(_mm256_packs_epi32(m0, m1), _mm256_packs_epi32(m2, m3));
+    let ordered = _mm256_permutevar8x32_epi32(packed, perm);
+    _mm256_movemask_epi8(ordered).cast_unsigned()
+}
+
 /// Horizontal bitwise OR of eight `u32` lanes.
 #[target_feature(enable = "avx2")]
 #[inline]
@@ -432,6 +442,7 @@ pub(crate) fn combined_shannon_entropy_avx2(X: &[u32], Y: &[u32]) -> u64 {
     let mut ret_x: u64 = 0;
     let mut ret_xy: u64 = 0;
     let zero = _mm256_setzero_si256();
+    let perm = _mm256_set_epi32(7, 3, 6, 2, 5, 1, 4, 0);
     let mut x_total = zero;
     let mut comb_total = zero;
 
@@ -472,17 +483,45 @@ pub(crate) fn combined_shannon_entropy_avx2(X: &[u32], Y: &[u32]) -> u64 {
                 ret_x = ret_x.wrapping_add(S_LOG2_TABLE[(xv & 0xff) as usize]);
                 ret_xy = ret_xy.wrapping_add(S_LOG2_TABLE[(xy & 0xff) as usize]);
             }
-        } else if bits < 65_536 {
-            for (&xv, &yv) in xc.iter().zip(yc) {
-                let xy = xv.wrapping_add(yv);
-                ret_x = ret_x.wrapping_add(fast_s_log2_u16_branchless(xv));
+            continue;
+        }
+        let mut x_nz = !movemask_epi32x8(
+            _mm256_cmpeq_epi32(x0, zero),
+            _mm256_cmpeq_epi32(x1, zero),
+            _mm256_cmpeq_epi32(x2, zero),
+            _mm256_cmpeq_epi32(x3, zero),
+            perm,
+        );
+        let mut comb_nz = !movemask_epi32x8(
+            _mm256_cmpeq_epi32(xy0, zero),
+            _mm256_cmpeq_epi32(xy1, zero),
+            _mm256_cmpeq_epi32(xy2, zero),
+            _mm256_cmpeq_epi32(xy3, zero),
+            perm,
+        );
+        if bits < 65_536 {
+            while x_nz != 0 {
+                let j = (x_nz.trailing_zeros() as usize) & 31;
+                ret_x = ret_x.wrapping_add(fast_s_log2_u16_branchless(xc[j]));
+                x_nz &= x_nz - 1;
+            }
+            while comb_nz != 0 {
+                let j = (comb_nz.trailing_zeros() as usize) & 31;
+                let xy = xc[j].wrapping_add(yc[j]);
                 ret_xy = ret_xy.wrapping_add(fast_s_log2_u16_branchless(xy));
+                comb_nz &= comb_nz - 1;
             }
         } else {
-            for (&xv, &yv) in xc.iter().zip(yc) {
-                let xy = xv.wrapping_add(yv);
-                ret_x = ret_x.wrapping_add(vp8l_fast_s_log2(xv));
+            while x_nz != 0 {
+                let j = (x_nz.trailing_zeros() as usize) & 31;
+                ret_x = ret_x.wrapping_add(vp8l_fast_s_log2(xc[j]));
+                x_nz &= x_nz - 1;
+            }
+            while comb_nz != 0 {
+                let j = (comb_nz.trailing_zeros() as usize) & 31;
+                let xy = xc[j].wrapping_add(yc[j]);
                 ret_xy = ret_xy.wrapping_add(vp8l_fast_s_log2(xy));
+                comb_nz &= comb_nz - 1;
             }
         }
     }
