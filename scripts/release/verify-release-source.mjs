@@ -38,6 +38,7 @@ export const SECONDARY_LOCKFILES = [
   "codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock",
   "experiments/gpu-resample/Cargo.lock",
   "scripts/bench/ci-perf/jxl_decode_bench/Cargo.lock",
+  "scripts/bench/quality-match/Cargo.lock",
 ];
 
 const TAG_PATTERN = /^ferrisma-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
