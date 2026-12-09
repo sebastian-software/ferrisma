@@ -9,18 +9,34 @@
 // Butteraugli and distance expectations (port ADR 0002, "What an encoder
 // gate compares"). Every expected value comes from the original.
 use super::*;
+use jxl::jxl::ac_strategy::{AcStrategyType, NUM_VALID_STRATEGIES};
 use jxl::jxl::base::random::Rng;
+use jxl::jxl::cms::jxl_cms::get_default_cms;
 use jxl::jxl::codestream_header::JxlBasicInfo;
 use jxl::jxl::coeff_order::decode_permutation;
 use jxl::jxl::coeff_order_fwd::CoeffOrder;
 use jxl::jxl::color_encoding::JxlColorEncoding;
+use jxl::jxl::color_encoding_internal::ColorEncoding;
 use jxl::jxl::enc_coeff_order::encode_permutation;
+use jxl::jxl::enc_fields::write_codestream_headers;
+use jxl::jxl::enc_frame::{FrameInfo, params_post_init};
+use jxl::jxl::enc_frame_vardct::encode_frame_image_bundle;
+use jxl::jxl::enc_icc_codec::write_icc;
+use jxl::jxl::enc_modular::ModularFrameEncoder;
+use jxl::jxl::enc_params::CompressParams;
 use jxl::jxl::enc_quant_weights::{
-    dequant_matrices_encode_default, dequant_matrices_set_custom_dc,
+    dequant_matrices_encode, dequant_matrices_set_custom, dequant_matrices_set_custom_dc,
 };
 use jxl::jxl::encode::{self as api, JxlEncoderAdmission, JxlEncoderStatus};
+use jxl::jxl::frame_header::FrameHeader;
+use jxl::jxl::image::Image3F;
+use jxl::jxl::image_bundle::ImageBundle;
+use jxl::jxl::image_metadata::CodecMetadata;
 use jxl::jxl::memory_manager_internal::MemoryManagerPtr;
-use jxl::jxl::quant_weights::{DequantMatrices, NUM_QUANT_TABLES, QuantEncoding};
+use jxl::jxl::quant_weights::{
+    AC_STRATEGY_TO_QUANT_TABLE_MAP, DctQuantWeightParams, DequantMatrices, NUM_QUANT_TABLES,
+    QuantEncoding, QuantEncodingData,
+};
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 
 /// Compares the port's observations with the original's, request by request.
@@ -123,87 +139,188 @@ fn upstream_coeff_order_test_encode_halves_match_original() {
 // ---------------------------------------------------------------------------
 // quant_weights_test.cc, encode halves.
 
-fn quant_weights(request: &str) -> String {
-    match request {
-        "es1-qw-dc" => {
-            let mut mat = DequantMatrices::default();
-            let dc_quant = [1e+5f32, 1e+3, 1e+1];
-            let status = dequant_matrices_set_custom_dc(&mut mat, &dc_quant);
-            let mut out = format!("D {}", status_code(&status));
-            for (c, &expected) in dc_quant.iter().enumerate() {
-                let inv = mat.inv_dc_quant(c);
-                write!(out, " {} {}", inv.to_bits(), mat.dc_quant(c).to_bits()).unwrap();
-                // The upstream property (CheckSimilar): 10 bits of precision.
-                let m = inv.abs().max(expected.abs());
-                assert!(
-                    (inv - expected).abs() <= m / 1024.0,
-                    "DC {c}: {inv} {expected}"
-                );
-            }
-            out
-        }
-        "es1-qw-default" => {
-            // DequantMatricesSetCustom with all-default encodings: SetEncodings,
-            // no RAW table for the modular encoder, then DequantMatricesRoundtrip
-            // (DequantMatricesEncode, ZeroPadToByte, Decode, Close).
-            let encodings = vec![QuantEncoding::library::<0>(); NUM_QUANT_TABLES as usize];
-            let mut mat = DequantMatrices::default();
-            mat.set_encodings(&encodings);
-            let mut status = (|| {
-                let mut writer = BitWriter::new();
-                dequant_matrices_encode_default(&mat, &mut writer, LayerType::Header, None)?;
-                pad(&mut writer);
-                let bytes = writer.get_span().to_vec();
-                let mut reader = BitReader::new(&bytes);
-                mat.decode(&mut reader, None)?;
-                reader.close()
-            })();
-            let mut out = format!("S {} {}", status_code(&status), mat.encodings().len());
-            for (e, d) in encodings.iter().zip(mat.encodings()) {
-                write!(
-                    out,
-                    " {},{},{}",
-                    d.mode() as i32,
-                    d.predefined,
-                    d.dct_params.num_distance_bands
-                )
-                .unwrap();
-                // The upstream properties of RoundtripMatrices.
-                assert_eq!(e.mode() as i32, d.mode() as i32);
-                assert_eq!(e.predefined, d.predefined);
-                assert_eq!(
-                    e.dct_params.num_distance_bands,
-                    d.dct_params.num_distance_bands
-                );
-            }
-            let mut writer = BitWriter::new();
-            status = dequant_matrices_encode_default(&mat, &mut writer, LayerType::Header, None);
-            pad(&mut writer);
-            write!(
-                out,
-                " W {} {}",
-                status_code(&status),
-                hex(writer.get_span())
-            )
-            .unwrap();
-            out
-        }
-        _ => panic!("quant weights request"),
+fn roundtrip_quant_matrices(encodings: &[QuantEncoding]) -> (DequantMatrices, String) {
+    let mut mat = DequantMatrices::default();
+    let metadata = CodecMetadata::default();
+    let frame_header = FrameHeader::new(Some(&metadata));
+    let mut encoder =
+        ModularFrameEncoder::create(&frame_header, &CompressParams::default(), false).unwrap();
+    let status = dequant_matrices_set_custom(&mut mat, encodings, &mut encoder);
+    let mut out = format!("S {} {}", status_code(&status), mat.encodings().len());
+    for (e, d) in encodings.iter().zip(mat.encodings()) {
+        write!(
+            out,
+            " {},{},{}",
+            d.mode() as i32,
+            d.predefined,
+            d.dct_params.num_distance_bands
+        )
+        .unwrap();
+        // The upstream properties of RoundtripMatrices.
+        assert_eq!(e.mode() as i32, d.mode() as i32);
+        assert_eq!(e.predefined, d.predefined);
+        assert_eq!(
+            e.dct_params.num_distance_bands,
+            d.dct_params.num_distance_bands
+        );
     }
+    (mat, out)
 }
 
-/// The admitted encode halves of quant_weights_test.cc: DC and AllDefault.
-/// Not admitted (custom AC matrices are outside the step 1 profile, whose
-/// encoder writes only the default matrices; issue #118, step 1 "Closes":
-/// "AC DequantMatricesEncode for default matrices"): the
-/// single-table cases DCT to AFV0 (parametric library encodings), RAW
-/// (ModularFrameEncoder::AddQuantTable) and DCTUniform (a custom DCT
-/// encoding). Invariant has no encode half.
+fn quant_weights(request: &str) -> String {
+    if request == "es1-qw-dc" {
+        let mut mat = DequantMatrices::default();
+        let dc_quant = [1e+5f32, 1e+3, 1e+1];
+        let status = dequant_matrices_set_custom_dc(&mut mat, &dc_quant);
+        let mut out = format!("D {}", status_code(&status));
+        for (c, &expected) in dc_quant.iter().enumerate() {
+            let inv = mat.inv_dc_quant(c);
+            write!(out, " {} {}", inv.to_bits(), mat.dc_quant(c).to_bits()).unwrap();
+            // The upstream property (CheckSimilar): 10 bits of precision.
+            let m = inv.abs().max(expected.abs());
+            assert!(
+                (inv - expected).abs() <= m / 1024.0,
+                "DC {c}: {inv} {expected}"
+            );
+        }
+        return out;
+    }
+    if request == "es1-qw-default" {
+        let encodings = vec![QuantEncoding::library::<0>(); NUM_QUANT_TABLES as usize];
+        let (mat, mut out) = roundtrip_quant_matrices(&encodings);
+        let mut writer = BitWriter::new();
+        let status = dequant_matrices_encode(&mat, &mut writer, LayerType::Header, None, None);
+        pad(&mut writer);
+        write!(
+            out,
+            " W {} {}",
+            status_code(&status),
+            hex(writer.get_span())
+        )
+        .unwrap();
+        return out;
+    }
+    if let Some(rest) = request.strip_prefix("es1-qw-single ") {
+        let table_idx: usize = rest.trim().parse().unwrap();
+        let mut encodings = vec![QuantEncoding::library::<0>(); NUM_QUANT_TABLES as usize];
+        encodings[table_idx] = DequantMatrices::library()[table_idx].clone();
+        let (mat, mut out) = roundtrip_quant_matrices(&encodings);
+        let mut writer = BitWriter::new();
+        let status = dequant_matrices_encode(&mat, &mut writer, LayerType::Header, None, None);
+        pad(&mut writer);
+        write!(
+            out,
+            " W {} {}",
+            status_code(&status),
+            hex(writer.get_span())
+        )
+        .unwrap();
+        return out;
+    }
+    if request == "es1-qw-raw" {
+        let mut encodings = vec![QuantEncoding::library::<0>(); NUM_QUANT_TABLES as usize];
+        let mut matrix = vec![0i32; 3 * 32 * 32];
+        let mut rng = Rng::new(0);
+        for v in &mut matrix {
+            *v = rng.uniform_i(1, 256) as i32;
+        }
+        let qt_idx = AC_STRATEGY_TO_QUANT_TABLE_MAP[AcStrategyType::DCT32X32.0 as usize] as usize;
+        encodings[qt_idx] = QuantEncoding::raw(&matrix, 2);
+        let (mat, mut out) = roundtrip_quant_matrices(&encodings);
+        let QuantEncodingData::Raw {
+            qtable: Some(ref dec_qtable),
+            qtable_den,
+        } = *mat.encodings()[qt_idx].data()
+        else {
+            panic!("decoded RAW quant table");
+        };
+        assert_eq!(dec_qtable, &matrix, "RAW qtable roundtrips exactly");
+        write!(out, " Q {} {}", dec_qtable.len(), qtable_den.to_bits()).unwrap();
+        let mut writer = BitWriter::new();
+        let status = dequant_matrices_encode(&mat, &mut writer, LayerType::Header, None, None);
+        pad(&mut writer);
+        write!(
+            out,
+            " W {} {}",
+            status_code(&status),
+            hex(writer.get_span())
+        )
+        .unwrap();
+        return out;
+    }
+    if request == "es1-qw-uniform" {
+        const UNIFORM_QUANT: f32 = 4.0;
+        let weights = [
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+        ];
+        let dct_params = DctQuantWeightParams::from_bands(&weights);
+        let encodings = vec![QuantEncoding::dct(&dct_params); NUM_QUANT_TABLES as usize];
+        let mut mat = DequantMatrices::default();
+        let metadata = CodecMetadata::default();
+        let frame_header = FrameHeader::new(Some(&metadata));
+        let mut encoder =
+            ModularFrameEncoder::create(&frame_header, &CompressParams::default(), false).unwrap();
+        let st_custom = dequant_matrices_set_custom(&mut mat, &encodings, &mut encoder);
+        let st_comp = mat.ensure_computed(!0u32);
+        let dc_quant = [1.0f32 / UNIFORM_QUANT; 3];
+        let st_dc = dequant_matrices_set_custom_dc(&mut mat, &dc_quant);
+        let mut writer = BitWriter::new();
+        let st_enc = dequant_matrices_encode(&mat, &mut writer, LayerType::Header, None, None);
+        pad(&mut writer);
+        let mut out = format!(
+            "U {} {} {} {}",
+            status_code(&st_custom),
+            status_code(&st_comp),
+            status_code(&st_dc),
+            status_code(&st_enc),
+        );
+        for c in 0..3 {
+            write!(
+                out,
+                " {} {}",
+                mat.inv_dc_quant(c).to_bits(),
+                mat.dc_quant(c).to_bits()
+            )
+            .unwrap();
+        }
+        for i in 0..NUM_VALID_STRATEGIES {
+            let kind = AcStrategyType(u32::from(i));
+            let m0 = mat.matrix(kind, 0)[0];
+            assert!(
+                (m0 - UNIFORM_QUANT).abs() <= 1e-6,
+                "uniform DC quant {i}: {m0}"
+            );
+            write!(out, " {}", m0.to_bits()).unwrap();
+        }
+        for &v in &mat.matrix(AcStrategyType::DCT, 0)[..64] {
+            write!(out, " {}", v.to_bits()).unwrap();
+        }
+        for &v in &mat.matrix(AcStrategyType::DCT16X16, 0)[..256] {
+            write!(out, " {}", v.to_bits()).unwrap();
+        }
+        write!(out, " {}", hex(writer.get_span())).unwrap();
+        return out;
+    }
+    panic!("quant weights request: {request}");
+}
+
+/// All encode halves of quant_weights_test.cc: DC, AllDefault, all eleven
+/// single-table library cases (DCT through AFV0), RAW (via ModularFrameEncoder),
+/// and DCTUniform. Invariant has no encode half.
 #[test]
 fn upstream_quant_weights_test_encode_halves_match_original() {
-    let requests = vec!["es1-qw-dc".to_string(), "es1-qw-default".to_string()];
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let mut requests = vec!["es1-qw-dc".to_string(), "es1-qw-default".to_string()];
+    for table_idx in 0..=10 {
+        requests.push(format!("es1-qw-single {table_idx}"));
+    }
+    requests.push("es1-qw-raw".to_string());
+    requests.push("es1-qw-uniform".to_string());
     let count = compare_step1("es1-quant-weights", &requests, quant_weights);
-    assert_eq!(count, 2);
+    assert_eq!(count, 15);
 }
 
 // ---------------------------------------------------------------------------
@@ -781,10 +898,10 @@ fn upstream_jxl_test_lossless_lightning_gradient_matches_original() {
     );
 }
 
-/// speed_tier_test.cc, the lossless kLightning instance (effort 10 - 9 = 1,
-/// distance 0.0) on bliznaca (62x62 shrink8 and 500x500 full, both sRGB and
-/// embedded ICC), issue #111 & #113. The lossy effort-1 VarDCT cases
-/// (distance 1.0) remain outside effort-1 fast lossless.
+/// speed_tier_test.cc, the kLightning instances (effort 10 - 9 = 1) on
+/// bliznaca (62x62 shrink8 and 500x500 full, both sRGB and embedded ICC,
+/// lossless distance 0.0 and lossy VarDCT distance 1.0), issues #111, #112,
+/// and #113.
 #[test]
 fn upstream_speed_tier_test_lightning_matches_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
@@ -801,21 +918,10 @@ fn upstream_speed_tier_test_lightning_matches_original() {
         lightning(bliznaca_srgb, 500 / 8, 500 / 8, 0.0),
         lightning(bliznaca_srgb, 500, 500, 0.0),
         lightning(bliznaca_icc, 500 / 8, 500 / 8, 0.0),
+        lightning(bliznaca_icc, 500 / 8, 500 / 8, 1.0),
+        lightning(bliznaca_icc, 500, 500, 1.0),
     ];
-    let not_admitted = [
-        NotAdmitted {
-            case: lightning(bliznaca_icc, 500 / 8, 500 / 8, 1.0),
-            reason: "lossy VarDCT effort 1 (distance 1.0), outside effort-1 fast lossless",
-        },
-        NotAdmitted {
-            case: lightning(bliznaca_icc, 500, 500, 1.0),
-            reason: "lossy VarDCT effort 1 (distance 1.0), outside effort-1 fast lossless",
-        },
-    ];
-    assert_eq!(
-        compare_ejxl("es1-speed-tier-lightning", &cases, &not_admitted),
-        3
-    );
+    assert_eq!(compare_ejxl("es1-speed-tier-lightning", &cases, &[]), 5);
 }
 
 /// modular_test.cc real-image cases (encoder step 5, issue #114):
@@ -896,4 +1002,343 @@ fn upstream_speed_tier_test_modular_all_tiers_match_original() {
         cases.push(c);
     }
     assert_eq!(compare_ejxl("es5-speed-tier-modular", &cases, &[]), 10);
+}
+
+// ---------------------------------------------------------------------------
+// jxl_test.cc RoundtripGrayscale (through test::EncodeFile / ImageBundle).
+
+/// Mirrors lib/jxl/test_utils.cc `EncodeFile` for an 8-bit grayscale sRGB
+/// raw fixture using `encode_frame_image_bundle`.
+fn encode_file_grayscale(
+    path: &std::path::Path,
+    xsize: usize,
+    ysize: usize,
+    distance: f32,
+) -> String {
+    let raw = std::fs::read(path).unwrap();
+    assert_eq!(raw.len(), xsize * ysize);
+    let mut metadata = CodecMetadata::default();
+    metadata.size.set(xsize, ysize).unwrap();
+    metadata.m.set_uint_samples(8);
+    metadata.m.color_encoding = ColorEncoding::srgb(true).clone();
+    metadata.m.xyb_encoded = true;
+
+    let mut color = Image3F::create(xsize, ysize).unwrap();
+    let scale = 1.0f32 / 255.0f32;
+    for y in 0..ysize {
+        let r0 = color.plane_row_mut(0, y);
+        for (x, slot) in r0.iter_mut().enumerate().take(xsize) {
+            *slot = f32::from(raw[y * xsize + x]) * scale;
+        }
+        let src: Vec<f32> = color.plane_row(0, y)[..xsize].to_vec();
+        color.plane_row_mut(1, y)[..xsize].copy_from_slice(&src);
+        color.plane_row_mut(2, y)[..xsize].copy_from_slice(&src);
+    }
+
+    let mut cparams = CompressParams {
+        butteraugli_distance: distance,
+        ..CompressParams::default()
+    };
+    params_post_init(&mut cparams).unwrap();
+    let cms = get_default_cms();
+    let mut writer = BitWriter::new();
+    let st = (|| -> jxl::jxl::base::status::Status {
+        write_codestream_headers(&mut metadata, &mut writer, None)?;
+        if metadata.m.color_encoding.want_icc() {
+            write_icc(
+                metadata.m.color_encoding.icc(),
+                &mut writer,
+                LayerType::Header,
+                None,
+            )?;
+        }
+        writer.with_max_bits(
+            8,
+            LayerType::Header,
+            None,
+            |writer, _| {
+                writer.zero_pad_to_byte();
+                Ok(())
+            },
+            false,
+        )?;
+        let mut ib = ImageBundle::new(Some(&metadata.m));
+        let mut color_opt = Some(color);
+        ib.set_from_image(&mut color_opt, ColorEncoding::srgb(true))?;
+        let frame_info = FrameInfo {
+            is_last: true,
+            ..FrameInfo::default()
+        };
+        // SAFETY: `cms` is the default CMS.
+        unsafe {
+            encode_frame_image_bundle(
+                &cparams,
+                &frame_info,
+                &metadata,
+                &mut ib,
+                cms,
+                None,
+                &mut writer,
+                None,
+            )
+        }
+        .map_err(|e| match e {
+            jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
+            jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
+                panic!("unexpected admission in RoundtripGrayscale: {a:?}")
+            }
+        })?;
+        Ok(())
+    })();
+    format!("G {} {}", status_code(&st), hex(writer.get_span()))
+}
+
+/// jxl_test.cc RoundtripGrayscale: cvo9xd_keong_macan_grayscale.png (128x128
+/// 8-bit sRGB grayscale) through the internal test::EncodeFile / ImageBundle
+/// path at d1.0 (step 1 gate) and d8.0, compared byte-for-byte with the
+/// scalar oracle and decoded back in both grayscale and RGB through both
+/// public decoders.
+#[test]
+fn upstream_jxl_test_roundtrip_grayscale_matches_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    let path = fixture("keong_macan_gray.u8");
+    let distances = [1.0f32, 8.0];
+    let requests: Vec<String> = distances
+        .iter()
+        .map(|d| format!("es1-gray-ef {} 128 128 {}", path.display(), d.to_bits()))
+        .collect();
+    let originals = super::original_observations(&requests);
+    let mut decodes = Vec::new();
+    for ((request, &distance), cpp) in requests.iter().zip(&distances).zip(&originals) {
+        let rust = encode_file_grayscale(&path, 128, 128, distance);
+        assert_eq!(rust, *cpp, "es1-grayscale: {request}");
+        let parts: Vec<&str> = cpp.split(' ').collect();
+        assert_eq!(parts[0], "G");
+        assert_eq!(parts[1], "0", "EncodeFile succeeds: {request}");
+        let file = parts[2];
+        // Decode as grayscale (1-channel float) and as RGB (3-channel float,
+        // matching RoundtripGrayscale's third block with RGB_D65_SRG_Rel_SRG).
+        decodes.push(format!(
+            "dpub-run 0 0 {file} s5184 F1.0.0.0.0 L1,1000000,0,1000,1"
+        ));
+        decodes.push(format!(
+            "dpub-run 0 0 {file} s5184 F3.0.0.0.0 L1,1000000,0,1000,1"
+        ));
+    }
+    println!(
+        "es1-grayscale: {} C++/Rust EncodeFile observations matched exactly",
+        requests.len()
+    );
+    super::decoder_public::compare("es1-grayscale-decode", decodes);
+}
+
+// ---------------------------------------------------------------------------
+// Step 1 gate: GetSomeTestImage content across all gate sizes.
+
+/// Mirrors lib/jxl/test_image.cc `GetSomeTestImage`: 16-bit big-endian
+/// interleaved samples generated with `jxl::Rng(seed)`.
+pub(crate) fn get_some_test_image(
+    xsize: usize,
+    ysize: usize,
+    num_channels: usize,
+    seed: u16,
+) -> Vec<u8> {
+    let mut generator = Rng::new(u64::from(seed));
+    let mut rng = |max_value: usize| -> usize { generator.uniform_u(0, max_value as u64) as usize };
+
+    let r0 = rng(32768);
+    let g0 = rng(32768);
+    let b0 = rng(32768);
+    let a0 = rng(32768);
+    let r1 = rng(32768);
+    let g1 = rng(32768);
+    let b1 = rng(32768);
+    let a1 = rng(32768);
+
+    let circle_x = rng(xsize);
+    let circle_y = rng(ysize);
+    let circle_r = rng(xsize.min(ysize));
+
+    let mut rect_x0 = rng(xsize);
+    let mut rect_y0 = rng(ysize);
+    let mut rect_x1 = rng(xsize);
+    let mut rect_y1 = rng(ysize);
+    if rect_x1 < rect_x0 {
+        std::mem::swap(&mut rect_x0, &mut rect_x1);
+    }
+    if rect_y1 < rect_y0 {
+        std::mem::swap(&mut rect_y0, &mut rect_y1);
+    }
+
+    let mut pixels = vec![0u8; xsize * ysize * num_channels * 2];
+    let seed_usize = usize::from(seed);
+    for y in 0..ysize {
+        for x in 0..xsize {
+            let mut r = (r0 * (ysize - y - 1) / ysize + r1 * y / ysize) as u16;
+            let mut g = (g0 * (ysize - y - 1) / ysize + g1 * y / ysize) as u16;
+            let mut b = (b0 * (ysize - y - 1) / ysize + b1 * y / ysize) as u16;
+            let mut a = (a0 * (ysize - y - 1) / ysize + a1 * y / ysize) as u16;
+            let dx = x.wrapping_sub(circle_x);
+            let dy = y.wrapping_sub(circle_y);
+            if dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) < circle_r * circle_r {
+                r = (65535usize.wrapping_sub(x.wrapping_mul(y)) ^ seed_usize) as u16;
+                g = ((x << 8).wrapping_add(y).wrapping_add(seed_usize)) as u16;
+                b = ((y << 8).wrapping_add(x.wrapping_mul(seed_usize))) as u16;
+                a = (32768usize.wrapping_add(x.wrapping_mul(256)).wrapping_sub(y)) as u16;
+            } else if x > rect_x0 && x < rect_x1 && y > rect_y0 && y < rect_y1 {
+                r = rng(65536) as u16;
+                g = rng(65536) as u16;
+                b = rng(65536) as u16;
+                a = rng(65536) as u16;
+            }
+            let i = (y * xsize + x) * 2 * num_channels;
+            pixels[i] = (r >> 8) as u8;
+            pixels[i + 1] = (r & 255) as u8;
+            if num_channels >= 2 {
+                pixels[i + 2] = (g >> 8) as u8;
+                pixels[i + 3] = (g & 255) as u8;
+            }
+            if num_channels >= 3 {
+                pixels[i + 4] = (b >> 8) as u8;
+                pixels[i + 5] = (b & 255) as u8;
+            }
+            if num_channels >= 4 {
+                pixels[i + 6] = (a >> 8) as u8;
+                pixels[i + 7] = (a & 255) as u8;
+            }
+        }
+    }
+    pixels
+}
+
+fn encode_some_test_image(
+    xsize: usize,
+    ysize: usize,
+    channels: u32,
+    seed: u16,
+    distance: f32,
+    intensity: f32,
+) -> String {
+    let pixels = get_some_test_image(xsize, ysize, channels as usize, seed);
+    api::take_admissions();
+    // SAFETY: The default manager.
+    let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
+    let mut ok = !enc_ptr.is_null();
+    // SAFETY: The live encoder; no other reference while these calls run.
+    let enc = unsafe { &mut *enc_ptr };
+    let mut info = JxlBasicInfo::zeroed();
+    api::jxl_encoder_init_basic_info(&mut info);
+    info.xsize = xsize as u32;
+    info.ysize = ysize as u32;
+    info.bits_per_sample = 16;
+    info.exponent_bits_per_sample = 0;
+    info.num_color_channels = channels;
+    info.num_extra_channels = 0;
+    info.alpha_bits = 0;
+    info.alpha_exponent_bits = 0;
+    info.intensity_target = intensity;
+    let mut color = JxlColorEncoding::default();
+    api::jxl_color_encoding_set_to_srgb(&mut color, i32::from(channels == 1));
+    ok &= api::jxl_encoder_set_basic_info(enc, &info) == JxlEncoderStatus::SUCCESS;
+    ok &= api::jxl_encoder_set_color_encoding(enc, &color) == JxlEncoderStatus::SUCCESS;
+    // SAFETY: The live encoder and a null source.
+    let settings = unsafe { api::jxl_encoder_frame_settings_create(enc_ptr, std::ptr::null()) };
+    ok &= !settings.is_null();
+    // SAFETY: The live settings of the live encoder.
+    ok &= unsafe { api::jxl_encoder_set_frame_distance(settings, distance) }
+        == JxlEncoderStatus::SUCCESS;
+    let format = JxlPixelFormat {
+        num_channels: channels,
+        data_type: JxlDataType::UINT16,
+        endianness: JxlEndianness::BIG,
+        align: 0,
+    };
+    // SAFETY: As above; `pixels` holds the generated image.
+    ok &= unsafe { api::jxl_encoder_add_image_frame(settings, &format, Some(&pixels)) }
+        == JxlEncoderStatus::SUCCESS;
+    // SAFETY: The settings calls have returned.
+    let enc = unsafe { &mut *enc_ptr };
+    api::jxl_encoder_close_input(enc);
+    let mut compressed = vec![0u8; 64];
+    let mut next_out = compressed.as_mut_ptr();
+    let mut avail_out = compressed.len();
+    let mut process_result = JxlEncoderStatus::NEED_MORE_OUTPUT;
+    while process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+        // SAFETY: next_out points into `compressed` with avail_out bytes.
+        process_result =
+            unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
+        assert!(
+            api::take_admissions().is_empty(),
+            "unexpected admission in es1-some"
+        );
+        if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+            // SAFETY: next_out points into `compressed`.
+            let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+            compressed.resize(compressed.len() * 2, 0);
+            // SAFETY: Within the resized buffer.
+            next_out = unsafe { compressed.as_mut_ptr().add(offset) };
+            avail_out = compressed.len() - offset;
+        }
+    }
+    // SAFETY: next_out points into `compressed`.
+    let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+    compressed.truncate(written);
+    ok &= process_result == JxlEncoderStatus::SUCCESS;
+    // SAFETY: Not used again.
+    unsafe { api::jxl_encoder_destroy(enc_ptr) };
+    format!("T {} {}", u8::from(ok), hex(&compressed))
+}
+
+/// Step 1 gate (#118): GetSomeTestImage content across all gate sizes
+/// (1x1, 7x7, 8x8, 9x17, 41..=48 x 15, 63x129, 256x256, 257x255, 512x1024),
+/// in gray (1 channel) and RGB (3 channels), across d1.0, d0.5, d1.5, d2.9
+/// and intensity targets 255 and 100.
+#[test]
+fn step1_gate_get_some_test_image_sizes_match_original() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    // Verify the Rust GetSomeTestImage generator matches the original byte-for-byte.
+    let ref_pixels = super::original_observations(&["ectr-pixels 43 15 3 0".into()]).remove(0);
+    assert_eq!(hex(&get_some_test_image(43, 15, 3, 0)), ref_pixels);
+
+    let mut sizes = vec![(1, 1), (7, 7), (8, 8), (9, 17)];
+    sizes.extend((41..=48).map(|x| (x, 15)));
+    sizes.extend([(63, 129), (256, 256), (257, 255), (512, 1024)]);
+    let distances = [1.0f32, 0.5, 1.5, 2.9];
+    let intensities = [255.0f32, 100.0];
+    let mut requests = Vec::new();
+    let mut variant = 0usize;
+    for &(xsize, ysize) in &sizes {
+        for channels in [1u32, 3] {
+            let distance = distances[variant % distances.len()];
+            let intensity = intensities[variant % intensities.len()];
+            let seed = (variant % 7) as u16;
+            requests.push(format!(
+                "es1-some {xsize} {ysize} {channels} {seed} {} {}",
+                distance.to_bits(),
+                intensity.to_bits()
+            ));
+            variant += 1;
+        }
+    }
+    let count = compare_step1("es1-some", &requests, |request| {
+        let mut args = request.split_whitespace();
+        args.next();
+        let xsize: usize = number(&mut args);
+        let ysize: usize = number(&mut args);
+        let channels: u32 = number(&mut args);
+        let seed: u16 = number(&mut args);
+        let dist_bits: u32 = number(&mut args);
+        let intensity_bits: u32 = number(&mut args);
+        encode_some_test_image(
+            xsize,
+            ysize,
+            channels,
+            seed,
+            f32::from_bits(dist_bits),
+            f32::from_bits(intensity_bits),
+        )
+    });
+    assert_eq!(count, sizes.len() * 2);
 }

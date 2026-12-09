@@ -328,12 +328,13 @@ encoder step 1 (#118) and effort-1 fast lossless (#111) that read PNG files:
 `jxl_test.cc` RoundtripSinglePixel needs none; RoundtripSmallD1,
 RoundtripUnalignedD2 and `speed_tier_test.cc` read
 `external/wesaturate/500px/u76c0g_bliznaca_srgb8.png`, `speed_tier_test.cc`
-also reads `external/wesaturate/500px/tmshre_riaphotographs_srgb8.png`, and
-RoundtripD2Consistent reads `jxl/flower/flower.png`, from the pinned testdata
+also reads `external/wesaturate/500px/tmshre_riaphotographs_srgb8.png`,
+RoundtripD2Consistent reads `jxl/flower/flower.png`, and RoundtripGrayscale
+reads `external/wesaturate/500px/cvo9xd_keong_macan_grayscale.png`, from the pinned testdata
 revision `73695d303670c90e4d506ea89d9901b081385089`. The oracle does not build
 the extras PNG decoder, so `tools/encoder_step1_fixtures.py` decodes each file
 once with the Python standard library and writes its 8-bit interleaved samples
-(`.u8`, the largest top-left crop a test reads: 500x500 and 48x15) and its
+(`.u8`, the largest top-left crop a test reads: 500x500, 48x15, and 128x128) and its
 decompressed iCCP profile (`.icc`). `fixtures.json` records the source paths,
 their SHA-256 values and the SHA-256 of every written file;
 `python3 tools/encoder_step1_fixtures.py upstream/libjxl/testdata

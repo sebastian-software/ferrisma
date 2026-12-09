@@ -30,6 +30,13 @@ FIXTURES = [
     ("riaphotographs", "external/wesaturate/500px/tmshre_riaphotographs_srgb8.png", 500, 500),
     # jxl_test RoundtripD2Consistent: SetDimensions(48..41, 15).
     ("flower", "jxl/flower/flower.png", 48, 15),
+    # jxl_test RoundtripGrayscale: ShrinkTo(128, 128) (8-bit grayscale sRGB).
+    (
+        "keong_macan_gray",
+        "external/wesaturate/500px/cvo9xd_keong_macan_grayscale.png",
+        128,
+        128,
+    ),
 ]
 
 

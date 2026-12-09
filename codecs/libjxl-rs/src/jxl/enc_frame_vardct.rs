@@ -98,8 +98,8 @@ use super::encode_internal::{LARGE_BOX_HEADER_SIZE, make_box_type, write_box_hea
 use super::fields::u32_coder::can_encode;
 use super::frame_dimensions::{BLOCK_DIM, FrameDimensions, GROUP_DIM_IN_BLOCKS};
 use super::frame_header::{
-    BlendMode, ColorTransform, FLAG_NOISE, FLAG_PATCHES, FLAG_SPLINES, FLAG_USE_DC_FRAME,
-    FrameEncoding, FrameHeader, FrameType, ORDER_ENC,
+    ColorTransform, FLAG_NOISE, FLAG_PATCHES, FLAG_SPLINES, FLAG_USE_DC_FRAME, FrameEncoding,
+    FrameHeader, FrameType, ORDER_ENC,
 };
 use super::image::{Image3, Image3F, Plane};
 use super::image_bundle::ImageBundle;
@@ -235,7 +235,6 @@ pub fn admitted_frame_profile(
         && frame_info.origin.x0 == 0
         && frame_info.origin.y0 == 0
         && !frame_info.blend
-        && frame_info.blendmode == BlendMode::REPLACE
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty()
@@ -294,7 +293,6 @@ fn admitted_modular_profile(
         && frame_info.origin.x0 == 0
         && frame_info.origin.y0 == 0
         && !frame_info.blend
-        && frame_info.blendmode == BlendMode::REPLACE
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty()

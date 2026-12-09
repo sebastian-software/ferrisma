@@ -39,6 +39,9 @@ mod simd_common;
 #[path = "support/encoder_public.rs"]
 mod driver;
 
+#[path = "support/encoder_step1.rs"]
+mod encoder_step1_helpers;
+
 use jxl::jxl::enc_frame::{LosslessSampleDepth, LosslessThunderConfig};
 use jxl::jxl::hwy;
 use simd_common::target;
@@ -2993,5 +2996,779 @@ mod step7_vardct_all {
             );
         }
         hwy::set_encoder_simd_for_test(None);
+    }
+}
+
+/// Step 1 (#118) upstream differential cases and GetSomeTestImage gate sizes
+/// under the encoder's SIMD target (NEON and Rosetta 2 AVX2), compared
+/// byte-for-byte with the SIMD oracle (`es1-ejxl`, `es1-rt`, `es1-gray-ef`,
+/// `es1-some`, and `es1-qw-uniform`).
+mod step1_upstream {
+    use super::encoder_step1_helpers::{
+        Encoded, JxlCompressParams, PackedColor, PackedPixelFile, encode_image_jxl,
+    };
+    use super::{driver, hwy, simd_common, target};
+    use jxl::jxl::ac_strategy::{AcStrategyType, NUM_VALID_STRATEGIES};
+    use jxl::jxl::base::random::Rng;
+    use jxl::jxl::base::status::status_code;
+    use jxl::jxl::cms::jxl_cms::get_default_cms;
+    use jxl::jxl::codestream_header::{JxlBasicInfo, JxlBlendMode, JxlFrameHeader};
+    use jxl::jxl::color_encoding::{
+        ColorSpace, JxlColorEncoding, Primaries, RenderingIntent, TransferFunction, WhitePoint,
+    };
+    use jxl::jxl::color_encoding_internal::ColorEncoding;
+    use jxl::jxl::enc_aux_out::LayerType;
+    use jxl::jxl::enc_bit_writer::BitWriter;
+    use jxl::jxl::enc_fields::write_codestream_headers;
+    use jxl::jxl::enc_frame::{FrameInfo, params_post_init};
+    use jxl::jxl::enc_frame_vardct::encode_frame_image_bundle;
+    use jxl::jxl::enc_icc_codec::write_icc;
+    use jxl::jxl::enc_modular::ModularFrameEncoder;
+    use jxl::jxl::enc_params::CompressParams;
+    use jxl::jxl::enc_quant_weights::{
+        dequant_matrices_encode, dequant_matrices_set_custom, dequant_matrices_set_custom_dc,
+    };
+    use jxl::jxl::encode::{self as api, JxlEncoderStatus};
+    use jxl::jxl::frame_header::FrameHeader;
+    use jxl::jxl::image::Image3F;
+    use jxl::jxl::image_bundle::ImageBundle;
+    use jxl::jxl::image_metadata::CodecMetadata;
+    use jxl::jxl::quant_weights::{
+        DctQuantWeightParams, DequantMatrices, NUM_QUANT_TABLES, QuantEncoding,
+    };
+    use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
+    use std::fmt::Write as _;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/encoder-step1")
+            .join(name)
+    }
+
+    #[derive(Clone, Copy)]
+    enum Source {
+        Zero,
+        Png(&'static str, usize),
+    }
+
+    #[derive(Clone)]
+    struct EjxlCase {
+        source: Source,
+        xsize: usize,
+        ysize: usize,
+        intensity_target: f32,
+        distance: f32,
+        allow_expert_options: bool,
+        options: Vec<(u32, i64)>,
+    }
+
+    impl EjxlCase {
+        fn new(source: Source, xsize: usize, ysize: usize, distance: f32) -> Self {
+            Self {
+                source,
+                xsize,
+                ysize,
+                intensity_target: 0.0,
+                distance,
+                allow_expert_options: false,
+                options: Vec::new(),
+            }
+        }
+
+        fn frame_info(&self) -> JxlFrameHeader {
+            let mut h = JxlFrameHeader::default();
+            if let Source::Png(..) = self.source {
+                h.duration = 100;
+                h.is_last = 1;
+                h.layer_info.xsize = self.xsize as u32;
+                h.layer_info.ysize = self.ysize as u32;
+                h.layer_info.blend_info.blendmode = JxlBlendMode(0);
+                h.layer_info.blend_info.source = 1;
+                h.layer_info.save_as_reference = 1;
+            }
+            h
+        }
+
+        fn request(&self) -> String {
+            let mut out = format!(
+                "es1-ejxl {} {} {}",
+                u8::from(self.allow_expert_options),
+                self.distance.to_bits(),
+                self.options.len()
+            );
+            for (id, value) in &self.options {
+                write!(out, " {id} {value}").unwrap();
+            }
+            let endianness = if matches!(self.source, Source::Zero) {
+                1
+            } else {
+                2
+            };
+            write!(
+                out,
+                " {} {} 3 8 2 {endianness} {}",
+                self.xsize,
+                self.ysize,
+                self.intensity_target.to_bits()
+            )
+            .unwrap();
+            match self.source {
+                Source::Zero => out.push_str(" e 0 1 1 13 1 z"),
+                Source::Png(name, source_xsize) => write!(
+                    out,
+                    " i {} f {} {source_xsize}",
+                    fixture(&format!("{name}.icc")).display(),
+                    fixture(&format!("{name}.u8")).display()
+                )
+                .unwrap(),
+            }
+            let h = self.frame_info();
+            let l = &h.layer_info;
+            write!(
+                out,
+                " {} {} {} {} {} {} {} {} {} {} {} {}",
+                h.duration,
+                h.is_last,
+                l.have_crop,
+                l.crop_x0,
+                l.crop_y0,
+                l.xsize,
+                l.ysize,
+                l.blend_info.blendmode.0,
+                l.blend_info.source,
+                l.blend_info.alpha,
+                l.blend_info.clamp,
+                l.save_as_reference
+            )
+            .unwrap();
+            out
+        }
+
+        fn ppf(&self) -> PackedPixelFile {
+            let channels = 3usize;
+            let (color, pixels, endianness) = match self.source {
+                Source::Zero => (
+                    PackedColor::Encoding(JxlColorEncoding {
+                        color_space: ColorSpace(0),
+                        white_point: WhitePoint(1),
+                        primaries: Primaries(1),
+                        transfer_function: TransferFunction(13),
+                        rendering_intent: RenderingIntent(1),
+                        ..JxlColorEncoding::default()
+                    }),
+                    vec![0u8; self.xsize * self.ysize * channels],
+                    JxlEndianness(1),
+                ),
+                Source::Png(name, source_xsize) => {
+                    let icc = std::fs::read(fixture(&format!("{name}.icc"))).unwrap();
+                    let source = std::fs::read(fixture(&format!("{name}.u8"))).unwrap();
+                    let row = self.xsize * channels;
+                    let mut pixels = Vec::with_capacity(row * self.ysize);
+                    for y in 0..self.ysize {
+                        let start = y * source_xsize * channels;
+                        pixels.extend_from_slice(&source[start..start + row]);
+                    }
+                    (PackedColor::Icc(icc), pixels, JxlEndianness(2))
+                }
+            };
+            let format = JxlPixelFormat {
+                num_channels: channels as u32,
+                data_type: JxlDataType::UINT8,
+                endianness,
+                align: 0,
+            };
+            let mut ppf = PackedPixelFile::new(format, pixels, color);
+            ppf.info.xsize = self.xsize as u32;
+            ppf.info.ysize = self.ysize as u32;
+            ppf.info.num_color_channels = 3;
+            ppf.info.num_extra_channels = 0;
+            ppf.info.bits_per_sample = 8;
+            ppf.info.exponent_bits_per_sample = 0;
+            ppf.info.alpha_bits = 0;
+            ppf.info.alpha_exponent_bits = 0;
+            ppf.info.intensity_target = self.intensity_target;
+            ppf.frame_info = self.frame_info();
+            ppf
+        }
+
+        fn params(&self) -> JxlCompressParams {
+            JxlCompressParams {
+                distance: self.distance,
+                allow_expert_options: self.allow_expert_options,
+                options: self.options.clone(),
+            }
+        }
+    }
+
+    fn roundtrip_test_image(
+        xsize: usize,
+        ysize: usize,
+        channels: usize,
+        data_type: u32,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for y in 0..ysize {
+            for x in 0..xsize {
+                for chan in 0..channels {
+                    let val = match chan % 4 {
+                        0 => y as f32 / ysize as f32,
+                        1 => x as f32 / xsize as f32,
+                        2 => (x + y) as f32 / (xsize + ysize) as f32,
+                        _ => (x * y) as f32 / (xsize * ysize) as f32,
+                    };
+                    match data_type {
+                        0 => bytes.extend_from_slice(&val.to_ne_bytes()),
+                        3 => bytes
+                            .extend_from_slice(&((val * f32::from(u16::MAX)) as u16).to_ne_bytes()),
+                        _ => bytes.push((val * f32::from(u8::MAX)) as u8),
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
+    fn roundtrip_encode_half(data_type: u32, channels: u32, container: i32) -> String {
+        let (xsize, ysize) = (63usize, 129usize);
+        let format = JxlPixelFormat {
+            num_channels: channels,
+            data_type: JxlDataType(data_type),
+            endianness: JxlEndianness::NATIVE,
+            align: 0,
+        };
+        let original_bytes = roundtrip_test_image(xsize, ysize, channels as usize, data_type);
+        api::take_admissions();
+        // SAFETY: The default manager.
+        let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
+        let mut out = format!("R {}", u8::from(!enc_ptr.is_null()));
+        // SAFETY: The live encoder.
+        let enc = unsafe { &mut *enc_ptr };
+        write!(out, " {}", api::jxl_encoder_set_codestream_level(enc, 10).0).unwrap();
+        write!(out, " {}", api::jxl_encoder_use_container(enc, container).0).unwrap();
+        let mut basic_info = JxlBasicInfo::zeroed();
+        api::jxl_encoder_init_basic_info(&mut basic_info);
+        (
+            basic_info.bits_per_sample,
+            basic_info.exponent_bits_per_sample,
+        ) = match data_type {
+            0 => (32, 8),
+            2 => (8, 0),
+            _ => (16, 0),
+        };
+        basic_info.num_color_channels = if channels < 3 { 1 } else { 3 };
+        basic_info.alpha_exponent_bits = 0;
+        basic_info.alpha_bits = 0;
+        basic_info.xsize = xsize as u32;
+        basic_info.ysize = ysize as u32;
+        basic_info.uses_original_profile = 0;
+        basic_info.num_extra_channels = 0;
+        write!(
+            out,
+            " {}",
+            api::jxl_encoder_set_basic_info(enc, &basic_info).0
+        )
+        .unwrap();
+        write!(out, " {}", enc.metadata().m.num_extra_channels).unwrap();
+        let mut color_encoding = JxlColorEncoding::default();
+        if data_type == 0 {
+            api::jxl_color_encoding_set_to_linear_srgb(
+                &mut color_encoding,
+                i32::from(channels < 3),
+            );
+        } else {
+            api::jxl_color_encoding_set_to_srgb(&mut color_encoding, i32::from(channels < 3));
+        }
+        write!(
+            out,
+            " {}",
+            api::jxl_encoder_set_color_encoding(enc, &color_encoding).0
+        )
+        .unwrap();
+        write!(
+            out,
+            " {}",
+            api::jxl_encoder_set_upsampling_mode(enc, 1, -1).0
+        )
+        .unwrap();
+        // SAFETY: The live encoder and null source.
+        let settings = unsafe { api::jxl_encoder_frame_settings_create(enc_ptr, std::ptr::null()) };
+        write!(out, " {}", u8::from(!settings.is_null())).unwrap();
+        // SAFETY: Live settings.
+        let status = unsafe { api::jxl_encoder_set_frame_lossless(settings, 0) };
+        write!(out, " {}", status.0).unwrap();
+        // SAFETY: Live settings and buffer.
+        let status =
+            unsafe { api::jxl_encoder_add_image_frame(settings, &format, Some(&original_bytes)) };
+        write!(out, " {}", status.0).unwrap();
+        // SAFETY: Settings calls have returned.
+        let enc = unsafe { &mut *enc_ptr };
+        write!(out, " {}", u8::from(enc.input_queue().is_empty())).unwrap();
+        api::jxl_encoder_close_input(enc);
+        let mut compressed = vec![0u8; 64];
+        let mut next_out = compressed.as_mut_ptr();
+        let mut avail_out = compressed.len();
+        let mut process_result = JxlEncoderStatus::NEED_MORE_OUTPUT;
+        while process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+            // SAFETY: next_out points into `compressed`.
+            process_result =
+                unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
+            assert!(api::take_admissions().is_empty());
+            if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+                // SAFETY: next_out points into `compressed`.
+                let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+                compressed.resize(compressed.len() * 2, 0);
+                // SAFETY: Within resized buffer.
+                next_out = unsafe { compressed.as_mut_ptr().add(offset) };
+                avail_out = compressed.len() - offset;
+            }
+        }
+        // SAFETY: next_out points into `compressed`.
+        let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+        compressed.truncate(written);
+        write!(
+            out,
+            " {} {}",
+            u8::from(process_result == JxlEncoderStatus::SUCCESS),
+            driver::hex(&compressed)
+        )
+        .unwrap();
+        // SAFETY: Not used again.
+        unsafe { api::jxl_encoder_destroy(enc_ptr) };
+        out
+    }
+
+    fn encode_file_grayscale(
+        path: &std::path::Path,
+        xsize: usize,
+        ysize: usize,
+        distance: f32,
+    ) -> String {
+        let raw = std::fs::read(path).unwrap();
+        let mut metadata = CodecMetadata::default();
+        metadata.size.set(xsize, ysize).unwrap();
+        metadata.m.set_uint_samples(8);
+        metadata.m.color_encoding = ColorEncoding::srgb(true).clone();
+        metadata.m.xyb_encoded = true;
+
+        let mut color = Image3F::create(xsize, ysize).unwrap();
+        let scale = 1.0f32 / 255.0f32;
+        for y in 0..ysize {
+            let r0 = color.plane_row_mut(0, y);
+            for (x, slot) in r0.iter_mut().enumerate().take(xsize) {
+                *slot = f32::from(raw[y * xsize + x]) * scale;
+            }
+            let src: Vec<f32> = color.plane_row(0, y)[..xsize].to_vec();
+            color.plane_row_mut(1, y)[..xsize].copy_from_slice(&src);
+            color.plane_row_mut(2, y)[..xsize].copy_from_slice(&src);
+        }
+
+        let mut cparams = CompressParams {
+            butteraugli_distance: distance,
+            ..CompressParams::default()
+        };
+        params_post_init(&mut cparams).unwrap();
+        let cms = get_default_cms();
+        let mut writer = BitWriter::new();
+        let st = (|| -> jxl::jxl::base::status::Status {
+            write_codestream_headers(&mut metadata, &mut writer, None)?;
+            if metadata.m.color_encoding.want_icc() {
+                write_icc(
+                    metadata.m.color_encoding.icc(),
+                    &mut writer,
+                    LayerType::Header,
+                    None,
+                )?;
+            }
+            writer.with_max_bits(
+                8,
+                LayerType::Header,
+                None,
+                |writer, _| {
+                    writer.zero_pad_to_byte();
+                    Ok(())
+                },
+                false,
+            )?;
+            let mut ib = ImageBundle::new(Some(&metadata.m));
+            let mut color_opt = Some(color);
+            ib.set_from_image(&mut color_opt, ColorEncoding::srgb(true))?;
+            let frame_info = FrameInfo {
+                is_last: true,
+                ..FrameInfo::default()
+            };
+            // SAFETY: `cms` is the default CMS.
+            unsafe {
+                encode_frame_image_bundle(
+                    &cparams,
+                    &frame_info,
+                    &metadata,
+                    &mut ib,
+                    cms,
+                    None,
+                    &mut writer,
+                    None,
+                )
+            }
+            .map_err(|e| match e {
+                jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
+                jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
+                    panic!("unexpected admission in RoundtripGrayscale SIMD: {a:?}")
+                }
+            })?;
+            Ok(())
+        })();
+        format!("G {} {}", status_code(&st), driver::hex(writer.get_span()))
+    }
+
+    fn get_some_test_image(xsize: usize, ysize: usize, num_channels: usize, seed: u16) -> Vec<u8> {
+        let mut generator = Rng::new(u64::from(seed));
+        let mut rng =
+            |max_value: usize| -> usize { generator.uniform_u(0, max_value as u64) as usize };
+        let r0 = rng(32768);
+        let g0 = rng(32768);
+        let b0 = rng(32768);
+        let a0 = rng(32768);
+        let r1 = rng(32768);
+        let g1 = rng(32768);
+        let b1 = rng(32768);
+        let a1 = rng(32768);
+        let circle_x = rng(xsize);
+        let circle_y = rng(ysize);
+        let circle_r = rng(xsize.min(ysize));
+        let mut rect_x0 = rng(xsize);
+        let mut rect_y0 = rng(ysize);
+        let mut rect_x1 = rng(xsize);
+        let mut rect_y1 = rng(ysize);
+        if rect_x1 < rect_x0 {
+            std::mem::swap(&mut rect_x0, &mut rect_x1);
+        }
+        if rect_y1 < rect_y0 {
+            std::mem::swap(&mut rect_y0, &mut rect_y1);
+        }
+        let mut pixels = vec![0u8; xsize * ysize * num_channels * 2];
+        let seed_usize = usize::from(seed);
+        for y in 0..ysize {
+            for x in 0..xsize {
+                let mut r = (r0 * (ysize - y - 1) / ysize + r1 * y / ysize) as u16;
+                let mut g = (g0 * (ysize - y - 1) / ysize + g1 * y / ysize) as u16;
+                let mut b = (b0 * (ysize - y - 1) / ysize + b1 * y / ysize) as u16;
+                let mut a = (a0 * (ysize - y - 1) / ysize + a1 * y / ysize) as u16;
+                let dx = x.wrapping_sub(circle_x);
+                let dy = y.wrapping_sub(circle_y);
+                if dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy)) < circle_r * circle_r {
+                    r = (65535usize.wrapping_sub(x.wrapping_mul(y)) ^ seed_usize) as u16;
+                    g = ((x << 8).wrapping_add(y).wrapping_add(seed_usize)) as u16;
+                    b = ((y << 8).wrapping_add(x.wrapping_mul(seed_usize))) as u16;
+                    a = (32768usize.wrapping_add(x.wrapping_mul(256)).wrapping_sub(y)) as u16;
+                } else if x > rect_x0 && x < rect_x1 && y > rect_y0 && y < rect_y1 {
+                    r = rng(65536) as u16;
+                    g = rng(65536) as u16;
+                    b = rng(65536) as u16;
+                    a = rng(65536) as u16;
+                }
+                let i = (y * xsize + x) * 2 * num_channels;
+                pixels[i] = (r >> 8) as u8;
+                pixels[i + 1] = (r & 255) as u8;
+                if num_channels >= 2 {
+                    pixels[i + 2] = (g >> 8) as u8;
+                    pixels[i + 3] = (g & 255) as u8;
+                }
+                if num_channels >= 3 {
+                    pixels[i + 4] = (b >> 8) as u8;
+                    pixels[i + 5] = (b & 255) as u8;
+                }
+                if num_channels >= 4 {
+                    pixels[i + 6] = (a >> 8) as u8;
+                    pixels[i + 7] = (a & 255) as u8;
+                }
+            }
+        }
+        pixels
+    }
+
+    fn encode_some_test_image(
+        xsize: usize,
+        ysize: usize,
+        channels: u32,
+        seed: u16,
+        distance: f32,
+        intensity: f32,
+    ) -> String {
+        let pixels = get_some_test_image(xsize, ysize, channels as usize, seed);
+        api::take_admissions();
+        // SAFETY: The default manager.
+        let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
+        let mut ok = !enc_ptr.is_null();
+        // SAFETY: The live encoder.
+        let enc = unsafe { &mut *enc_ptr };
+        let mut info = JxlBasicInfo::zeroed();
+        api::jxl_encoder_init_basic_info(&mut info);
+        info.xsize = xsize as u32;
+        info.ysize = ysize as u32;
+        info.bits_per_sample = 16;
+        info.exponent_bits_per_sample = 0;
+        info.num_color_channels = channels;
+        info.num_extra_channels = 0;
+        info.alpha_bits = 0;
+        info.alpha_exponent_bits = 0;
+        info.intensity_target = intensity;
+        let mut color = JxlColorEncoding::default();
+        api::jxl_color_encoding_set_to_srgb(&mut color, i32::from(channels == 1));
+        ok &= api::jxl_encoder_set_basic_info(enc, &info) == JxlEncoderStatus::SUCCESS;
+        ok &= api::jxl_encoder_set_color_encoding(enc, &color) == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Live encoder and null source.
+        let settings = unsafe { api::jxl_encoder_frame_settings_create(enc_ptr, std::ptr::null()) };
+        ok &= !settings.is_null();
+        // SAFETY: Live settings.
+        ok &= unsafe { api::jxl_encoder_set_frame_distance(settings, distance) }
+            == JxlEncoderStatus::SUCCESS;
+        let format = JxlPixelFormat {
+            num_channels: channels,
+            data_type: JxlDataType::UINT16,
+            endianness: JxlEndianness::BIG,
+            align: 0,
+        };
+        // SAFETY: Live settings and buffer.
+        ok &= unsafe { api::jxl_encoder_add_image_frame(settings, &format, Some(&pixels)) }
+            == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Settings calls have returned.
+        let enc = unsafe { &mut *enc_ptr };
+        api::jxl_encoder_close_input(enc);
+        let mut compressed = vec![0u8; 64];
+        let mut next_out = compressed.as_mut_ptr();
+        let mut avail_out = compressed.len();
+        let mut process_result = JxlEncoderStatus::NEED_MORE_OUTPUT;
+        while process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+            // SAFETY: next_out points into `compressed`.
+            process_result =
+                unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
+            assert!(api::take_admissions().is_empty());
+            if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
+                // SAFETY: next_out points into `compressed`.
+                let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+                compressed.resize(compressed.len() * 2, 0);
+                // SAFETY: Within resized buffer.
+                next_out = unsafe { compressed.as_mut_ptr().add(offset) };
+                avail_out = compressed.len() - offset;
+            }
+        }
+        // SAFETY: next_out points into `compressed`.
+        let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+        compressed.truncate(written);
+        ok &= process_result == JxlEncoderStatus::SUCCESS;
+        // SAFETY: Not used again.
+        unsafe { api::jxl_encoder_destroy(enc_ptr) };
+        format!("T {} {}", u8::from(ok), driver::hex(&compressed))
+    }
+
+    fn quant_weights_uniform() -> String {
+        const UNIFORM_QUANT: f32 = 4.0;
+        let weights = [
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+            [1.0f32 / UNIFORM_QUANT, 0.0],
+        ];
+        let dct_params = DctQuantWeightParams::from_bands(&weights);
+        let encodings = vec![QuantEncoding::dct(&dct_params); NUM_QUANT_TABLES as usize];
+        let mut mat = DequantMatrices::default();
+        let metadata = CodecMetadata::default();
+        let frame_header = FrameHeader::new(Some(&metadata));
+        let mut encoder =
+            ModularFrameEncoder::create(&frame_header, &CompressParams::default(), false).unwrap();
+        let st_custom = dequant_matrices_set_custom(&mut mat, &encodings, &mut encoder);
+        let st_comp = mat.ensure_computed_for_target(
+            jxl::jxl::memory_manager_internal::MemoryManagerPtr::NATIVE,
+            !0u32,
+            Some(target()),
+        );
+        let dc_quant = [1.0f32 / UNIFORM_QUANT; 3];
+        let st_dc = dequant_matrices_set_custom_dc(&mut mat, &dc_quant);
+        let mut writer = BitWriter::new();
+        let st_enc = dequant_matrices_encode(&mat, &mut writer, LayerType::Header, None, None);
+        writer
+            .with_max_bits(
+                8,
+                LayerType::Header,
+                None,
+                |writer, _| {
+                    writer.zero_pad_to_byte();
+                    Ok(())
+                },
+                false,
+            )
+            .unwrap();
+        let mut out = format!(
+            "U {} {} {} {}",
+            status_code(&st_custom),
+            status_code(&st_comp),
+            status_code(&st_dc),
+            status_code(&st_enc),
+        );
+        for c in 0..3 {
+            write!(
+                out,
+                " {} {}",
+                mat.inv_dc_quant(c).to_bits(),
+                mat.dc_quant(c).to_bits()
+            )
+            .unwrap();
+        }
+        for i in 0..NUM_VALID_STRATEGIES {
+            let kind = AcStrategyType(u32::from(i));
+            write!(out, " {}", mat.matrix(kind, 0)[0].to_bits()).unwrap();
+        }
+        for &v in &mat.matrix(AcStrategyType::DCT, 0)[..64] {
+            write!(out, " {}", v.to_bits()).unwrap();
+        }
+        for &v in &mat.matrix(AcStrategyType::DCT16X16, 0)[..256] {
+            write!(out, " {}", v.to_bits()).unwrap();
+        }
+        write!(out, " {}", driver::hex(writer.get_span())).unwrap();
+        out
+    }
+
+    #[test]
+    fn enc_public_step1_upstream_and_some_test_image_match_the_original_target() {
+        let _guard = super::lock();
+        hwy::set_encoder_simd_for_test(Some(true));
+
+        // 1. jxl_test (SinglePixel, SmallD1 255 & 100, UnalignedD2, D2Consistent)
+        //    and speed_tier_test (kSquirrel shrink8 & full, plus shrink8 lossless).
+        let bliznaca = Source::Png("bliznaca", 500);
+        let flower = Source::Png("flower", 48);
+        let mut small_d1_100 = EjxlCase::new(bliznaca, 500 / 8, 500 / 8, 1.0);
+        small_d1_100.intensity_target = 100.0;
+        let mut ejxl_cases = vec![
+            EjxlCase::new(Source::Zero, 1, 1, 1.0),
+            EjxlCase::new(bliznaca, 500 / 8, 500 / 8, 1.0),
+            small_d1_100,
+            EjxlCase::new(bliznaca, 500 / 12, 500 / 7, 2.0),
+        ];
+        for xsize in (41..=48).rev() {
+            let mut case = EjxlCase::new(flower, xsize, 15, 2.0);
+            case.options = vec![(0, 7)];
+            ejxl_cases.push(case);
+        }
+        for (w, h, d) in [
+            (500 / 8, 500 / 8, 1.0),
+            (500, 500, 1.0),
+            (500 / 8, 500 / 8, 0.0),
+        ] {
+            let mut case = EjxlCase::new(bliznaca, w, h, d);
+            case.allow_expert_options = true;
+            case.options = vec![(0, 7)];
+            ejxl_cases.push(case);
+        }
+        let ejxl_reqs: Vec<String> = ejxl_cases.iter().map(EjxlCase::request).collect();
+        let ejxl_cpp = simd_common::oracle(&ejxl_reqs);
+        for ((case, req), cpp) in ejxl_cases.iter().zip(&ejxl_reqs).zip(&ejxl_cpp) {
+            let Encoded::Bytes(bytes) = encode_image_jxl(&case.params(), &case.ppf()) else {
+                panic!("SIMD ({}) step1 ejxl failed: {req}", target().name());
+            };
+            assert_eq!(
+                format!("J 1 {}", driver::hex(&bytes)),
+                *cpp,
+                "SIMD ({}) step1 ejxl mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 2. roundtrip_test (lossy Float/Uint16/Uint8, 1 & 3 channels, with/without container).
+        let mut rt_specs = Vec::new();
+        let mut rt_reqs = Vec::new();
+        for data_type in [0u32, 3, 2] {
+            for channels in [1u32, 3] {
+                for container in 0..2 {
+                    rt_specs.push((data_type, channels, container));
+                    rt_reqs.push(format!("es1-rt {data_type} {channels} 0 {container}"));
+                }
+            }
+        }
+        let rt_cpp = simd_common::oracle(&rt_reqs);
+        for ((&(dt, ch, cont), req), cpp) in rt_specs.iter().zip(&rt_reqs).zip(&rt_cpp) {
+            assert_eq!(
+                roundtrip_encode_half(dt, ch, cont),
+                *cpp,
+                "SIMD ({}) step1 roundtrip mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 3. jxl_test::RoundtripGrayscale (test::EncodeFile / ImageBundle at d1.0 and d8.0).
+        let gray_path = fixture("keong_macan_gray.u8");
+        let gray_dists = [1.0f32, 8.0];
+        let gray_reqs: Vec<String> = gray_dists
+            .iter()
+            .map(|d| {
+                format!(
+                    "es1-gray-ef {} 128 128 {}",
+                    gray_path.display(),
+                    d.to_bits()
+                )
+            })
+            .collect();
+        let gray_cpp = simd_common::oracle(&gray_reqs);
+        for ((&dist, req), cpp) in gray_dists.iter().zip(&gray_reqs).zip(&gray_cpp) {
+            assert_eq!(
+                encode_file_grayscale(&gray_path, 128, 128, dist),
+                *cpp,
+                "SIMD ({}) RoundtripGrayscale mismatch: {req}",
+                target().name()
+            );
+        }
+
+        // 4. quant_weights_test::DCTUniform under Highway target.
+        let qw_cpp = simd_common::oracle(&["es1-qw-uniform".into()]);
+        assert_eq!(
+            quant_weights_uniform(),
+            qw_cpp[0],
+            "SIMD ({}) quant_weights DCTUniform mismatch",
+            target().name()
+        );
+
+        // 5. GetSomeTestImage across all Step 1 gate sizes in gray and RGB.
+        let mut sizes = vec![(1, 1), (7, 7), (8, 8), (9, 17)];
+        sizes.extend((41..=48).map(|x| (x, 15)));
+        sizes.extend([(63, 129), (256, 256), (257, 255), (512, 1024)]);
+        let distances = [1.0f32, 0.5, 1.5, 2.9];
+        let intensities = [255.0f32, 100.0];
+        let mut some_specs = Vec::new();
+        let mut some_reqs = Vec::new();
+        let mut variant = 0usize;
+        for &(xsize, ysize) in &sizes {
+            for channels in [1u32, 3] {
+                let distance = distances[variant % distances.len()];
+                let intensity = intensities[variant % intensities.len()];
+                let seed = (variant % 7) as u16;
+                some_specs.push((xsize, ysize, channels, seed, distance, intensity));
+                some_reqs.push(format!(
+                    "es1-some {xsize} {ysize} {channels} {seed} {} {}",
+                    distance.to_bits(),
+                    intensity.to_bits()
+                ));
+                variant += 1;
+            }
+        }
+        let some_cpp = simd_common::oracle(&some_reqs);
+        for ((&(xs, ys, ch, seed, dist, it), req), cpp) in
+            some_specs.iter().zip(&some_reqs).zip(&some_cpp)
+        {
+            assert_eq!(
+                encode_some_test_image(xs, ys, ch, seed, dist, it),
+                *cpp,
+                "SIMD ({}) GetSomeTestImage mismatch: {req}",
+                target().name()
+            );
+        }
+
+        hwy::set_encoder_simd_for_test(None);
+        println!(
+            "step1-upstream on {}: {} ejxl + {} roundtrip + {} grayscale + 1 quant_weights + {} GetSomeTestImage matched byte-for-byte",
+            target().name(),
+            ejxl_cases.len(),
+            rt_specs.len(),
+            gray_dists.len(),
+            some_specs.len()
+        );
     }
 }
