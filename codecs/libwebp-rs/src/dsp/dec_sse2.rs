@@ -1860,14 +1860,19 @@ fn dc16_sse2(buf: &mut [u8], dst: usize) {
     let sad8x2 = _mm_sad_epu8(top, zero);
     // sum the two sads: sad8x2[0:1] + sad8x2[8:9]
     let sum = _mm_add_epi16(sad8x2, _mm_shuffle_epi32::<2>(sad8x2));
-    let left_col = &buf[dst - 1..][..=15 * BPS_U];
-    let mut left = 0;
-    for j in 0..16 {
-        left += i32::from(left_col[j * BPS_U]);
+    let block = &mut buf[dst - 1..][..15 * BPS_U + 17];
+    let (mut s0, mut s1, mut s2, mut s3) = (0, 0, 0, 0);
+    for j in 0..4 {
+        let base = (j * 4) * BPS_U;
+        s0 += i32::from(block[base]);
+        s1 += i32::from(block[base + BPS_U]);
+        s2 += i32::from(block[base + 2 * BPS_U]);
+        s3 += i32::from(block[base + 3 * BPS_U]);
     }
-    {
-        let dc = _mm_cvtsi128_si32(sum) + left + 16;
-        put16_sse2(to_u8(dc >> 5), buf, dst);
+    let dc = _mm_cvtsi128_si32(sum) + (s0 + s1) + (s2 + s3) + 16;
+    let values = _mm_set1_epi8(to_u8(dc >> 5).cast_signed());
+    for j in 0..16 {
+        storeu_si128(&mut block[j * BPS_U + 1..], values);
     }
 }
 
@@ -1882,13 +1887,21 @@ pub(crate) fn dc16(buf: &mut [u8], dst: usize) {
 /// DC with top samples unavailable
 #[target_feature(enable = "sse2")]
 fn dc16_no_top_sse2(buf: &mut [u8], dst: usize) {
-    // The left column from `dst - 1`, checked once (deviation 5).
-    let left = &buf[dst - 1..][..=15 * BPS_U];
-    let mut dc = 8;
-    for j in 0..16 {
-        dc += i32::from(left[j * BPS_U]);
+    // The 16 rows of the block plus the left column, checked once (deviation 5).
+    let block = &mut buf[dst - 1..][..15 * BPS_U + 17];
+    let (mut s0, mut s1, mut s2, mut s3) = (8, 0, 0, 0);
+    for j in 0..4 {
+        let base = (j * 4) * BPS_U;
+        s0 += i32::from(block[base]);
+        s1 += i32::from(block[base + BPS_U]);
+        s2 += i32::from(block[base + 2 * BPS_U]);
+        s3 += i32::from(block[base + 3 * BPS_U]);
     }
-    put16_sse2(to_u8(dc >> 4), buf, dst);
+    let dc = (s0 + s1) + (s2 + s3);
+    let values = _mm_set1_epi8(to_u8(dc >> 4).cast_signed());
+    for j in 0..16 {
+        storeu_si128(&mut block[j * BPS_U + 1..], values);
+    }
 }
 
 /// Entry point of [`dc16_no_top_sse2`] for `vp8_pred_luma16` mode 4.

@@ -58,18 +58,23 @@
 //! 4. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
-//! 5. **One length check per row, exact-chunk iteration, and branchless
-//!    `CombinedShannonEntropy_SSE2` masks** (issue #77). All SSE2 loops in
-//!    this module slice their input, output, and 256-bin histogram ranges once
-//!    and iterate exact chunks (`as_chunks` / `as_chunks_mut`), eliminating
-//!    per-access bounds checks and checked conversions inside the vector loops.
-//!    `CombinedShannonEntropy_SSE2` accumulates `sum_x` and `sum_xy` in SSE2
-//!    lanes and splits each 16-entry chunk's non-zero bitmask into `1..256`
-//!    (`S_LOG2_TABLE`) and `>= 256` (`vp8l_fast_s_log2_slow`) bitmasks so the
-//!    inner loops have no data-dependent `x != 0` or `v < 256` branches.
-//!    `PredictorSub0_SSE2` processes 8-pixel (2×16-byte) chunks with two
-//!    independent XMM registers before the 4-pixel remainder. A short buffer
-//!    then panics before the row is written; the bytes are unchanged.
+//! 5. **One length check per row, exact-chunk iteration, packed GP histogram
+//!    indexing, and branchless `CombinedShannonEntropy_SSE2`** (issue #77). All
+//!    SSE2 loops in this module slice their input, output, and 256-bin
+//!    histogram ranges once and iterate exact chunks (`as_chunks` /
+//!    `as_chunks_mut`), eliminating per-access bounds checks and checked
+//!    conversions inside the vector loops. `CollectColorBlueTransforms_SSE2`
+//!    and `CollectColorRedTransforms_SSE2` pack the 8 bin bytes with
+//!    `_mm_packus_epi16` and transfer two `u32` words into GP registers instead
+//!    of storing 16 bytes to the stack and loading 8 narrow `u16`s (avoiding
+//!    store-to-load forwarding stalls). `CombinedShannonEntropy_SSE2` computes
+//!    `sum_x`, `sum_xy` and the bitwise OR of each 16-entry chunk in SSE2 lanes
+//!    to skip all-zero chunks, fast-path all-`<256` chunks through
+//!    `S_LOG2_TABLE`, and evaluate `<65536` chunks through branchless
+//!    `fast_s_log2_u16_branchless`. `PredictorSub0_SSE2` processes 8-pixel
+//!    (2×16-byte) chunks with two independent XMM registers before the 4-pixel
+//!    remainder. A short buffer then panics before the row is written; the
+//!    bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -92,11 +97,11 @@ use core::arch::x86_64 as arch;
 use arch::{
     __m128i, _mm_add_epi8, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_andnot_si128,
     _mm_avg_epu8, _mm_cmpeq_epi32, _mm_cmpgt_epi16, _mm_cmpgt_epi32, _mm_cvtsi128_si32,
-    _mm_movemask_epi8, _mm_mulhi_epi16, _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi16,
-    _mm_packs_epi32, _mm_packus_epi16, _mm_sad_epu8, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_movemask_epi8, _mm_mulhi_epi16, _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_sad_epu8, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
     _mm_setzero_si128, _mm_shufflehi_epi16, _mm_shufflelo_epi16, _mm_slli_epi16, _mm_slli_epi64,
-    _mm_srai_epi16, _mm_srli_epi16, _mm_srli_epi32, _mm_srli_si128, _mm_sub_epi8, _mm_sub_epi16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi8,
+    _mm_srai_epi16, _mm_srli_epi16, _mm_srli_epi32, _mm_srli_epi64, _mm_srli_si128, _mm_sub_epi8,
+    _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi8,
     _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_xor_si128,
 };
 
@@ -104,10 +109,11 @@ use crate::dsp::common_sse2::{loadl_epi64, loadu_si128, storel_epi64, storeu_si1
 use crate::dsp::lossless::VP8LMultipliers;
 use crate::dsp::lossless_common::vp8l_fast_s_log2;
 use crate::dsp::lossless_enc::{
-    S_LOG2_TABLE, vp8l_bundle_color_map_c, vp8l_collect_color_blue_transforms_c,
-    vp8l_collect_color_red_transforms_c, vp8l_fast_s_log2_slow, vp8l_predictors_sub_c,
-    vp8l_subtract_green_from_blue_and_red_c, vp8l_transform_color_c,
+    S_LOG2_TABLE, fast_s_log2_u16_branchless, vp8l_bundle_color_map_c,
+    vp8l_collect_color_blue_transforms_c, vp8l_collect_color_red_transforms_c,
+    vp8l_predictors_sub_c, vp8l_subtract_green_from_blue_and_red_c, vp8l_transform_color_c,
 };
+use crate::dsp::lossless_enc_sse41::count4;
 use crate::dsp::lossless_sse2::{at, idx, mm_shuffle, rem_i32};
 use crate::webp::format_constants::ARGB_BLACK;
 
@@ -221,7 +227,6 @@ pub(crate) fn collect_color_blue_transforms_sse2(
         for y in 0..tile_height {
             let src = row_start(y, stride);
             for chunk in argb[src..][..vec_w].as_chunks::<8>().0 {
-                let mut values = [0_u16; SPAN as usize];
                 let in0 = loadu_si128(&chunk[0..4]);
                 let in1 = loadu_si128(&chunk[4..8]);
                 let a0 = _mm_slli_epi16::<8>(in0); // r 0  | b 0
@@ -241,11 +246,12 @@ pub(crate) fn collect_color_blue_transforms_sse2(
                 let h0 = _mm_and_si128(g0, mask_b); // 0 0  | 0 b
                 let h1 = _mm_and_si128(g1, mask_b);
                 let i = _mm_packs_epi32(h0, h1); // 0 b' | 0 b'
-                storeu_si128(&mut values, i);
-                for &value in &values {
-                    let index = usize::from(value) & 0xff;
-                    histo_bins[index] = histo_bins[index].wrapping_add(1);
-                }
+                let packed = _mm_packus_epi16(i, i);
+                count4(histo_bins, _mm_cvtsi128_si32(packed).cast_unsigned());
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm_srli_epi64::<32>(packed)).cast_unsigned(),
+                );
             }
         }
     }
@@ -289,7 +295,6 @@ pub(crate) fn collect_color_red_transforms_sse2(
         for y in 0..tile_height {
             let src = row_start(y, stride);
             for chunk in argb[src..][..vec_w].as_chunks::<8>().0 {
-                let mut values = [0_u16; SPAN as usize];
                 let in0 = loadu_si128(&chunk[0..4]);
                 let in1 = loadu_si128(&chunk[4..8]);
                 let a0 = _mm_and_si128(in0, mask_g); // 0 0  | g 0
@@ -303,11 +308,12 @@ pub(crate) fn collect_color_red_transforms_sse2(
                 let f0 = _mm_and_si128(e0, mask); // 0 0  | 0 r'
                 let f1 = _mm_and_si128(e1, mask);
                 let i = _mm_packs_epi32(f0, f1);
-                storeu_si128(&mut values, i);
-                for &value in &values {
-                    let index = usize::from(value) & 0xff;
-                    histo_bins[index] = histo_bins[index].wrapping_add(1);
-                }
+                let packed = _mm_packus_epi16(i, i);
+                count4(histo_bins, _mm_cvtsi128_si32(packed).cast_unsigned());
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm_srli_epi64::<32>(packed)).cast_unsigned(),
+                );
             }
         }
     }
@@ -401,12 +407,13 @@ pub(crate) fn add_vector_eq_sse2(a: &[u32], out: &mut [u32], size: i32) {
     }
 }
 
-/// Packs four 32-bit comparison masks (`0` / `-1`) into a 16-bit lane bitmask.
+/// Horizontal bitwise OR of four `u32` lanes.
 #[target_feature(enable = "sse2")]
 #[inline]
-fn movemask_epi32x4(m0: __m128i, m1: __m128i, m2: __m128i, m3: __m128i) -> u32 {
-    let p = _mm_packs_epi16(_mm_packs_epi32(m0, m1), _mm_packs_epi32(m2, m3));
-    _mm_movemask_epi8(p).cast_unsigned()
+fn hor_epi32(v: __m128i) -> u32 {
+    let s = _mm_or_si128(v, _mm_srli_si128::<8>(v));
+    let s = _mm_or_si128(s, _mm_srli_si128::<4>(s));
+    _mm_cvtsi128_si32(s).cast_unsigned()
 }
 
 /// Horizontal wrapping sum of four `u32` lanes.
@@ -422,7 +429,8 @@ fn hsum_epi32(v: __m128i) -> u32 {
 #[target_feature(enable = "sse2")]
 #[expect(non_snake_case, reason = "the C parameter names X and Y")]
 pub(crate) fn combined_shannon_entropy_sse2(X: &[u32], Y: &[u32]) -> u64 {
-    let mut retval: u64 = 0;
+    let mut ret_x: u64 = 0;
+    let mut ret_xy: u64 = 0;
     let zero = _mm_setzero_si128();
     let mut x_total = zero;
     let mut comb_total = zero;
@@ -452,62 +460,35 @@ pub(crate) fn combined_shannon_entropy_sse2(X: &[u32], Y: &[u32]) -> u64 {
             _mm_add_epi32(_mm_add_epi32(xy0, xy1), _mm_add_epi32(xy2, xy3)),
         );
 
-        let x_zero = movemask_epi32x4(
-            _mm_cmpeq_epi32(x0, zero),
-            _mm_cmpeq_epi32(x1, zero),
-            _mm_cmpeq_epi32(x2, zero),
-            _mm_cmpeq_epi32(x3, zero),
-        );
-        let comb_zero = movemask_epi32x4(
-            _mm_cmpeq_epi32(xy0, zero),
-            _mm_cmpeq_epi32(xy1, zero),
-            _mm_cmpeq_epi32(xy2, zero),
-            _mm_cmpeq_epi32(xy3, zero),
-        );
-        if (x_zero & comb_zero) == 0xffff {
+        let or_x = _mm_or_si128(_mm_or_si128(x0, x1), _mm_or_si128(x2, x3));
+        let or_xy = _mm_or_si128(_mm_or_si128(xy0, xy1), _mm_or_si128(xy2, xy3));
+        let bits = hor_epi32(_mm_or_si128(or_x, or_xy));
+        if bits == 0 {
             continue;
         }
-        let x_lt256 = movemask_epi32x4(
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(x0), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(x1), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(x2), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(x3), zero),
-        );
-        let comb_lt256 = movemask_epi32x4(
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(xy0), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(xy1), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(xy2), zero),
-            _mm_cmpeq_epi32(_mm_srli_epi32::<8>(xy3), zero),
-        );
-        let mut x_small = x_lt256 & !x_zero;
-        let mut x_large = (!x_lt256) & 0xffff;
-        let mut comb_small = comb_lt256 & !comb_zero;
-        let mut comb_large = (!comb_lt256) & 0xffff;
-        while x_small != 0 {
-            let j = (x_small.trailing_zeros() as usize) & 15;
-            retval = retval.wrapping_add(S_LOG2_TABLE[(xc[j] & 0xff) as usize]);
-            x_small &= x_small - 1;
-        }
-        while x_large != 0 {
-            let j = (x_large.trailing_zeros() as usize) & 15;
-            retval = retval.wrapping_add(vp8l_fast_s_log2_slow(xc[j]));
-            x_large &= x_large - 1;
-        }
-        while comb_small != 0 {
-            let j = (comb_small.trailing_zeros() as usize) & 15;
-            let xy = xc[j].wrapping_add(yc[j]);
-            retval = retval.wrapping_add(S_LOG2_TABLE[(xy & 0xff) as usize]);
-            comb_small &= comb_small - 1;
-        }
-        while comb_large != 0 {
-            let j = (comb_large.trailing_zeros() as usize) & 15;
-            let xy = xc[j].wrapping_add(yc[j]);
-            retval = retval.wrapping_add(vp8l_fast_s_log2_slow(xy));
-            comb_large &= comb_large - 1;
+        if bits < 256 {
+            for (&xv, &yv) in xc.iter().zip(yc) {
+                let xy = xv.wrapping_add(yv);
+                ret_x = ret_x.wrapping_add(S_LOG2_TABLE[(xv & 0xff) as usize]);
+                ret_xy = ret_xy.wrapping_add(S_LOG2_TABLE[(xy & 0xff) as usize]);
+            }
+        } else if bits < 65_536 {
+            for (&xv, &yv) in xc.iter().zip(yc) {
+                let xy = xv.wrapping_add(yv);
+                ret_x = ret_x.wrapping_add(fast_s_log2_u16_branchless(xv));
+                ret_xy = ret_xy.wrapping_add(fast_s_log2_u16_branchless(xy));
+            }
+        } else {
+            for (&xv, &yv) in xc.iter().zip(yc) {
+                let xy = xv.wrapping_add(yv);
+                ret_x = ret_x.wrapping_add(vp8l_fast_s_log2(xv));
+                ret_xy = ret_xy.wrapping_add(vp8l_fast_s_log2(xy));
+            }
         }
     }
     let sum_x = hsum_epi32(x_total);
     let sum_xy = hsum_epi32(comb_total);
+    let retval = ret_x.wrapping_add(ret_xy);
     vp8l_fast_s_log2(sum_x)
         .wrapping_add(vp8l_fast_s_log2(sum_xy))
         .wrapping_sub(retval)

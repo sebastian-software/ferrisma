@@ -978,6 +978,26 @@ fn fast_s_log2_slow_c(mut v: u32) -> u64 {
     }
 }
 
+/// Branchless `v * log2(v)` fixed-point evaluation for `0 <= v < 65536`,
+/// bit-identical to [`vp8l_fast_s_log2`].
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[inline]
+pub(crate) fn fast_s_log2_u16_branchless(v: u32) -> u64 {
+    debug_assert!(v < APPROX_LOG_WITH_CORRECTION_MAX.cast_unsigned());
+    let orig_v = u64::from(v);
+    // For v >= 256, `v | 256` has the exact same leading zero count as `v`
+    // (16..=23), so `log_cnt = bits_log2_floor(v) - 7 = 24 - lz` is in 1..=8.
+    let log_cnt = u64::from(24 - (v | 256).leading_zeros());
+    let idx = ((v >> log_cnt) & 0xff) as usize;
+    let rem_mask = (1_u64 << log_cnt) - 1;
+    let correction = LOG_2_RECIPROCAL_FIXED.wrapping_mul(orig_v & rem_mask);
+    let slow = orig_v
+        .wrapping_mul(u64::from(LOG2_TABLE[idx]).wrapping_add(log_cnt << LOG_2_PRECISION_BITS))
+        .wrapping_add(correction);
+    let small = S_LOG2_TABLE[(v & 0xff) as usize];
+    if v < 256 { small } else { slow }
+}
+
 // upstream: src/dsp/lossless_enc.c FastLog2Slow_C
 /// `log2(v)` in fixed point for `v` of at least `LOG_LOOKUP_IDX_MAX`, with the
 /// `BitsLog2Floor` branch as in [`fast_s_log2_slow_c`].

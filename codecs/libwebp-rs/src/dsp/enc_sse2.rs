@@ -700,6 +700,31 @@ fn f_transform_wht_sse2(input: &[i16], out: &mut [i16]) {
 // Compute susceptibility based on DCT-coeff histograms:
 // the higher, the "easier" the macroblock is to compress.
 
+/// Increments 16 packed histogram bins (`0..=31`) in GP registers without
+/// storing the vector to the stack (avoiding store-to-load forwarding stalls).
+#[target_feature(enable = "sse2")]
+#[inline]
+pub(crate) fn accum_packed_bins16(
+    distribution: &mut [i32; MAX_COEFF_THRESH as usize + 1],
+    packed: __m128i,
+) {
+    #[inline]
+    fn accum4(distribution: &mut [i32; MAX_COEFF_THRESH as usize + 1], word: u32) {
+        distribution[(word & 31) as usize] += 1;
+        distribution[((word >> 8) & 31) as usize] += 1;
+        distribution[((word >> 16) & 31) as usize] += 1;
+        distribution[((word >> 24) & 31) as usize] += 1;
+    }
+    let w0 = _mm_cvtsi128_si32(packed).cast_unsigned();
+    let w1 = _mm_cvtsi128_si32(_mm_srli_si128::<4>(packed)).cast_unsigned();
+    let w2 = _mm_cvtsi128_si32(_mm_srli_si128::<8>(packed)).cast_unsigned();
+    let w3 = _mm_cvtsi128_si32(_mm_srli_si128::<12>(packed)).cast_unsigned();
+    accum4(distribution, w0);
+    accum4(distribution, w1);
+    accum4(distribution, w2);
+    accum4(distribution, w3);
+}
+
 // upstream: src/dsp/enc_sse2.c CollectHistogram_SSE2
 #[target_feature(enable = "sse2")]
 #[expect(
@@ -732,12 +757,7 @@ fn collect_histogram_sse2(
         // bin = min(v, MAX_COEFF_THRESH)
         let bin0 = _mm_min_epi16(v0, max_coeff_thresh);
         let bin1 = _mm_min_epi16(v1, max_coeff_thresh);
-        let mut packed_bins = [0_u8; 16];
-        storeu_si128(&mut packed_bins, _mm_packus_epi16(bin0, bin1));
-
-        for bin in packed_bins {
-            distribution[usize::from(bin) & 31] += 1;
-        }
+        accum_packed_bins16(&mut distribution, _mm_packus_epi16(bin0, bin1));
     }
     vp8_set_histogram_data(&distribution, histo);
 }
