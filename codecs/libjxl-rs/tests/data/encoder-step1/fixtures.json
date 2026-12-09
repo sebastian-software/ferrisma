@@ -71,6 +71,24 @@
       "files": {
         "keong_macan_gray.u8": "697dcfd34caa8d27e817b177a57e5e5985bdb8ff5b9cb490d957d39615232bc4"
       }
+    },
+    {
+      "name": "riaphotographs_alpha",
+      "source": "external/wesaturate/500px/tmshre_riaphotographs_alpha.png",
+      "source_sha256": "71139b97f4d1f76a8fa911cd191daa9434c43f9817f18fb2216d2a0b6a598df7",
+      "source_size": [
+        500,
+        500
+      ],
+      "channels": 4,
+      "crop": [
+        500,
+        500
+      ],
+      "files": {
+        "riaphotographs_alpha.u8": "a9e20d302dc81e6deeae5d3c3c8531b8409114ad6e77da36646f357bfcb27d3f",
+        "riaphotographs_alpha.icc": "1c0cff4852aa585811a336d05c8b8c99d8428f4b2160271ca45de1a7801a5884"
+      }
     }
   ]
 }

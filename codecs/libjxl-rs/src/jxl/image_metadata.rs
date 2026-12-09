@@ -158,7 +158,7 @@ impl Fields for ExtraChannelInfo {
             0,
             &mut self.dim_shift,
         )?;
-        if (1u32 << self.dim_shift) > 8 {
+        if self.dim_shift > 3 {
             return Err(StatusCode::GenericError);
         }
         visit_name_string(visitor, &mut self.name)?;

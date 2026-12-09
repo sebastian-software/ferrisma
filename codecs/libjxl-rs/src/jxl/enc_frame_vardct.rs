@@ -213,15 +213,13 @@ pub fn admitted_frame_profile(
         && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
-        && cparams.responsive < 1
-        && !cparams.centerfirst
-        && !cparams.lossy_palette
+        && (!cparams.centerfirst
+            || num_groups_for_frame(frame_data.xsize(), frame_data.ysize(), cparams) == 1)
         && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
         // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
-        && !m.have_animation
         && !m.have_preview
         && frame_info.is_last
         && !frame_info.is_preview
@@ -246,16 +244,17 @@ pub fn admitted_frame_profile(
 }
 
 /// The admitted extra channels: any number of extra channels of every type
-/// (including black / CMYK), each at full resolution (`dim_shift` 0). Alpha is
+/// (including black / CMYK), at any `dim_shift` (0–3; larger values are
+/// rejected by `ExtraChannelInfo::visit_fields`, and `ec_resampling` smaller
+/// than `1 << dim_shift` is rejected by `FrameHeader::visit_fields`). Alpha is
 /// straight or premultiplied; a channel is lossless (the default
-/// extra-channel distance 0) or lossy (JxlEncoderSetExtraChannelDistance),
+/// extra-channel distance 0) or lossy (`JxlEncoderSetExtraChannelDistance`),
 /// with any `keep_invisible`.
 fn admitted_extra_channels(m: &ImageMetadata) -> bool {
     if m.num_extra_channels == 0 {
         return true;
     }
     m.num_extra_channels as usize == m.extra_channel_info.len()
-        && m.extra_channel_info.iter().all(|eci| eci.dim_shift == 0)
 }
 
 /// The admitted general Modular profile (encoder step 5, issue #114):
@@ -316,11 +315,11 @@ fn admitted_modular_profile(
         && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
-        && !cparams.centerfirst
+        && (!cparams.centerfirst
+            || num_groups_for_frame(frame_data.xsize(), frame_data.ysize(), cparams) == 1)
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
-        && !m.have_animation
         && !m.have_preview
         && (is_regular_frame || is_patch_reference_frame)
         && frame_data.channels().len() > m.num_extra_channels as usize

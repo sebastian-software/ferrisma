@@ -719,6 +719,8 @@ RUNNER_GATE_FAMILIES = [
     "encoder_public::encoder_lossless::public_encoder_lossless_gate_9x4097_matches_original",
     "encoder_public::encoder_lossless::public_encoder_lossless_container_matches_original",
     "encoder_public::encoder_lossless::public_encoder_lossless_streaming_takes_the_original_streaming_path",
+    "encoder_public::encoder_alpha_extra::public_encoder_vardct_dim_shift_and_ec_resampling_match_original",
+    "encoder_public::encoder_alpha_extra::public_encoder_vardct_alpha_efforts_and_black_channel_match_original",
 ]
 
 
