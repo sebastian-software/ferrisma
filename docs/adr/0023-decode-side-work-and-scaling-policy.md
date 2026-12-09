@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (decisions 1–4 implemented; JPEG half-scale opt-in under decision 3, opt-in native AVIF YUV policy under decision 4 and [ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md))
 - **Date:** 2026-11-06
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-09
 - **Supersedes:** None
 - **Related:** [0011](0011-borrowed-planar-surface-contract.md), [0012](0012-codec-source-contract.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [codec capability audit](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/research/2026-11-05-decode-scaling-and-encoder-capabilities.md), [M2 milestone](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M2-performance-architecture.md) work package 5
 
@@ -143,6 +143,7 @@ The ICC adapter (`src/cms.rs`) now runs ADR-0015's bounded header check before m
 
 In 10-image `Engine::transcode_batch` runs sharing one ICC profile (`examples/icc_orientation_bench.rs`, byte-identical to single-image `transcode`, batch-scoped `MemoryBudget`-backed cache accounting for `Vec` capacity, `Arc` headers, profile keys and lookup tables — never `moxcms` executors or ineligible LUT profiles — bounded by `batch_icc_cache_allowance` defaulting to `min(512 KiB, smallest_item_budget / 16)` on multi-item batches, observable via `ProcessingReport::batch_icc_cache_peak_bytes`, and dropped before returning so `Engine` retains 0 bytes between calls): `paris-420` + Display P3 (`403×302`, `t=1`) dropped aggregate `open` time from 1.76 ms (10 uncached calls) to 0.36 ms (batch); `1600×1200` + Display P3 (`t=1`) dropped `open` from 1.87 ms to 0.42 ms; `gray-gray-icc` (`t=1`) dropped `open` from 3.27 ms to 0.47 ms, total batch time 4.48 → 1.57 ms. Orientation 24–48 MP results are recorded in [ADR-0019](0019-source-side-orientation.md).
 - 2026-11-27 — `JxlSource` now implements `DecodeSource::set_decode_threads`, wiring `ferrisma-jxl-decoder` to `libjxl-rs`'s `JxlThreadParallelRunner` when `threads > 1` (no runner is created for `threads <= 1`) with an atomic `RegionSink` for concurrent region callbacks, a ThreadSanitizer CI gate, and bit-identical output across thread counts (issue #100; benchmarks and RSS evidence in [ADR-0032](0032-jpeg-xl-workspace-decoder-input.md)).
+- 2026-12-09 — Measured per-stage costs, decoder versions, and managed-versus-opaque process peak RSS boundaries across JPEG, WebP (lossy and lossless), AVIF (`dav1d` default and `libaom` reference), and JPEG XL (`libjxl-rs` default plus standalone `jxl-oxide 0.12.6` comparison) on native Apple M1 Ultra ([decoder-work-measurement-2026-12-09.md](../benchmarks/decoder-work-measurement-2026-12-09.md), closing issue #19). Supersedes stale 2026-11-12 statements on lossy WebP crop memory, AVIF default-decoder RSS, JPEG XL reader status/performance vs `jxl-oxide`, and JPEG decode threading; see [the 2026-12-09 section](#2026-12-09-native-decoder-stage-costs-and-managed-vs-opaque-rss-boundaries-issue-19).
 
 ## 2026-12-04: JPEG half-scale policy
 
@@ -179,3 +180,62 @@ explicitly opt into `NativeYuvPolicy::GammaDomainStrict` or
 AVIF-to-AVIF crop-only passthrough and chroma-siting-aligned gamma-domain
 planar resize, with `ProcessingReport::{native_yuv_policy, execution_path,
 avoided_rgb_materialization_bytes}` reporting what actually ran.
+
+## 2026-12-09: native decoder stage costs and managed vs opaque RSS boundaries (issue #19)
+
+The [2026-12-09 decoder work and RSS record](../benchmarks/decoder-work-measurement-2026-12-09.md)
+measures all workspace decoders at `ferrisma 0.2.0` (`ff17c197`) on a native
+Apple M1 Ultra (`Mac13,2`, 20 cores, macOS 27.2.1 `arm64`, Rust
+`1.100.0-nightly 5a2be9f5f`) across 12.19 MP full-frame, interior-crop,
+crop+downscale, and downscale workloads derived from the committed camera
+photograph. Timings were taken under concurrent background host load (1-minute
+load `25.5–44.4`) and are indicative; work counts, managed peaks, and process
+peak RSS boundaries are load-insensitive.
+
+These measurements update four statements in the [2026-11-12 section](#2026-11-12-measured-decoder-work-issue-19)
+and historical notes while leaving the 2026-11-12 historical text intact:
+
+- **Lossy WebP crop memory (supersedes 2026-11-12 remark).** The 2026-11-12
+  section noted that a low lossy WebP crop "can hold most of the frame in
+  managed memory." Since 2026-11-30 ([ADR-0029](0029-webp-still-input.md)),
+  `WebpSource` uses `decode_lossy_rows` (packed-row callback): on a 12.19 MP
+  quarter-area interior crop (`y = 1008..3024` → `756×1008`), managed peak
+  drops from `52.37` to `20.21 MiB` and process peak RSS drops from `48.02` to
+  `22.23 MiB` (−54%), while `decoder_work` still honestly reports full-width
+  reconstruction (`0..3032`). Lossless VP8L crops still carry an opaque
+  full-frame ARGB canvas (`19.98 MiB` managed vs `76.81 MiB` RSS;
+  `webp-lossless-vp8l-frame` estimate `58.39 MiB`).
+- **AVIF default-decoder opaque RSS (supersedes 2026-11-12 `libaom`-only
+  note).** Since 2026-11-22 the default AVIF decoder is `ferrisma-dav1d 0.2.0`
+  (`dav1d 1.5.4`), with `ferrisma-libaom 0.2.0` (`libaom 3.15.2`) selectable
+  via `--avif-decoder=libaom`. Both report identical `FullFrameFallback` work
+  counts, byte-identical output, and flat RSS across full and crop, but `dav1d`
+  reduces 12.19 MP 8-bit 4:2:0 process RSS from `213.19 MiB` (`+160.83 MiB`
+  opaque gap) to `73.44 MiB` (`+21.08 MiB` opaque gap) and scales `286.9 →
+  128.0 ms` at `t=4`.
+- **JPEG XL reader status and `libjxl-rs` vs `jxl-oxide` (updates 2026-11-12
+  and issue #19 context).** `jxl-oxide 0.12.6` left the runtime on 2026-11-15
+  (dev-dependency only); workspace `libjxl-rs` (`ferrisma-jxl-decoder` /
+  `ferrisma-libjxl 0.2.0`) is the sole engine reader ([ADR-0032](0032-jpeg-xl-workspace-decoder-input.md),
+  [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md)).
+  With NEON SIMD dispatch, streaming region callbacks, and
+  `JxlThreadParallelRunner`, `libjxl-rs` is now faster and lower-RSS than
+  `jxl-oxide 0.12.6` on single-threaded full frames (`340.8 vs 559.2 ms` and
+  `172.5 vs 300.0 MiB` VarDCT; `697.4 vs 1,031.2 ms` and `159.4 vs 166.1 MiB`
+  lossless). Single-threaded `jxl-oxide` remains faster on quarter crops via
+  256×256 group skipping (`203.9 vs 317.4 ms` VarDCT; `276.7 vs 518.1 ms`
+  lossless), while `libjxl-rs` uses 54–68% less RSS (`69.4` / `53.2 MiB`) and
+  beats single-threaded `jxl-oxide` in both time and RSS at `t=4` (`146.1 ms /
+  72.6 MiB` VarDCT; `173.8 ms / 62.8 MiB` lossless). Through the CLI, crop
+  retention reduces process RSS by 57–61% (`183.5 → 78.9 MiB` VarDCT; `167.4 →
+  64.8 MiB` lossless) while still reporting full-frame reconstruction.
+- **JPEG opaque floor, shrink-on-load, and parallel decode.** Baseline
+  `ferrisma-libjpeg-turbo 0.2.0` (`libjpeg-turbo 3.2.1`) has near-zero opaque
+  decoder RSS (`17.61 MiB` managed and `17.61 MiB` RSS for 12.19 MP o1
+  downscale; `jpeg-baseline-imcu-strip` = `0.64 MiB`). EXIF o6 adds the exact
+  `34.88 MiB` orientation buffer (`52.50 MiB` managed, `52.30 MiB` RSS), which
+  both quarter-area crop and opt-in `--jpeg-shrink-on-load` quarter to
+  `8.72 MiB` (`26.50` / `26.31 MiB` RSS) while keeping `entropy_rows = 3024`.
+  Parallel JPEG decode (landed 2026-12-08, [jpeg-parallel-decode-2026-12-08.md](../benchmarks/jpeg-parallel-decode-2026-12-08.md))
+  reduced non-DRI 12.19 MP decode at `t=4` (`41.7 → 33.8 ms` o1; `56.2 →
+  48.2 ms` o6) at `+7.4–8.0 MiB` RSS for bounded iMCU-row slots.
