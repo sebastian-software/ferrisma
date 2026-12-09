@@ -15,9 +15,14 @@
 //                   resize on gamma-encoded values; gamma22: Sharp's
 //                   .gamma(2.2) approximation
 //   icc=convert     convert: Sharp's default, apply an embedded ICC profile;
-//                   ignore: ignoreIcc. Sharp 0.34.5 returns an all-black image
-//                   for an ICC-tagged JPEG with space=linear, so the
-//                   comparison uses ignore for its sRGB-tagged photo
+//                   convert-two-step: convert embedded ICC to 16-bit sRGB in a
+//                   separate first pass before linear scRGB resize (required
+//                   for non-sRGB ICC inputs such as Display P3 / Adobe RGB to
+//                   avoid Sharp 0.34.5's all-black bug without ignoring the
+//                   profile);
+//                   ignore: ignoreIcc (valid ONLY for verified sRGB-tagged
+//                   inputs; refused when non_srgb_icc=1)
+//   non_srgb_icc=0  set to 1 for non-sRGB ICC inputs so icc=ignore is refused
 //   fastshrink=1    Sharp's fastShrinkOnLoad (default true); 0 disables it.
 //                   Sharp skips shrink-on-load whenever it rotates before the
 //                   resize, applies gamma or sets a pipeline colourspace
@@ -36,7 +41,7 @@ if (!input || !output || !width || !height) {
 }
 const options = {
   quality: 50, effort: 4, chroma: "444", bitdepth: 8, space: "linear",
-  icc: "convert", fastshrink: 1, threads: 0, repeat: 1, crop: "",
+  icc: "convert", non_srgb_icc: 0, fastshrink: 1, threads: 0, repeat: 1, crop: "",
 };
 const strings = new Set(["chroma", "space", "icc", "crop"]);
 for (const arg of rest) {
@@ -47,12 +52,35 @@ for (const arg of rest) {
   }
   options[key] = strings.has(key) ? value : Number(value);
 }
+if (options.non_srgb_icc === 1 && options.icc === "ignore") {
+  process.stderr.write("refusing icc=ignore on non-sRGB ICC input: use icc=convert-two-step or icc=convert\n");
+  process.exit(2);
+}
 
 sharp.cache(false);
 if (options.threads > 0) sharp.concurrency(options.threads);
 
-function pipeline() {
-  let image = sharp(input, { failOn: "error", ignoreIcc: options.icc === "ignore" }).autoOrient();
+async function pipeline() {
+  let image;
+  if (options.icc === "convert-two-step") {
+    // Two-step ICC transform: apply embedded ICC to sRGB first, then re-enter
+    // linear scRGB for Lanczos3 resampling (avoids Sharp 0.34.5 all-black bug
+    // without silently discarding a non-sRGB profile).
+    const converted = await sharp(input, { failOn: "error" })
+      .autoOrient()
+      .toColourspace("srgb")
+      .raw({ depth: "ushort" })
+      .toBuffer({ resolveWithObject: true });
+    image = sharp(converted.data, {
+      raw: {
+        width: converted.info.width,
+        height: converted.info.height,
+        channels: converted.info.channels,
+      },
+    });
+  } else {
+    image = sharp(input, { failOn: "error", ignoreIcc: options.icc === "ignore" }).autoOrient();
+  }
   if (options.crop) {
     const parts = options.crop.split(",");
     if (parts.length !== 4 || parts.some((v) => !/^\d+$/.test(v)) || Number(parts[2]) === 0 || Number(parts[3]) === 0) {

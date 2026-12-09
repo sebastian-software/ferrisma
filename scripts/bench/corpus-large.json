@@ -3,12 +3,62 @@
   "images": [
     {
       "id": "beach-volleyball-sunset",
+      "scene_id": "wikimedia-beach-volleyball-sunset",
+      "input_id": "beach-60.2mp-jpeg-srgb-icc",
       "path": "ferrisma-beach-volleyball-53458847235.jpg",
       "sha256": "f3194042c19e9f76cdd6c5e3f32abaeb97822fd2f4eb368edc66a28e9ec732fe",
       "source": "https://commons.wikimedia.org/wiki/File:Beach_volleyball_sunset_(53458847235).jpg",
       "license": "CC BY-SA 2.0, Joseph Gage; https://creativecommons.org/licenses/by-sa/2.0/",
       "role": "photo",
-      "description": "9504x6336 JPEG, 60.2 MP, embedded ICC; photographed by Joseph Gage with a Sony A7R IV"
+      "width": 9504,
+      "height": 6336,
+      "upright_width": 9504,
+      "upright_height": 6336,
+      "megapixels": 60.22,
+      "orientation": 1,
+      "color_profile": "srgb-icc",
+      "description": "9504x6336 JPEG, 60.2 MP, embedded sRGB ICC; independent original photograph by Joseph Gage with a Sony A7R IV"
+    }
+  ],
+  "lanes": [
+    {
+      "lane_id": "beach",
+      "image_id": "beach-volleyball-sunset",
+      "scene_id": "wikimedia-beach-volleyball-sunset",
+      "input_id": "beach-60.2mp-jpeg-srgb-icc",
+      "crop_id": "full",
+      "crop_rect": null,
+      "output_size": [1600, 1067],
+      "derived_from_full_input": false,
+      "independent_input_photo": true,
+      "proves_partial_decode": false,
+      "note": "Full 60.2 MP original input photograph (no crop)."
+    },
+    {
+      "lane_id": "beach-24",
+      "image_id": "beach-volleyball-sunset",
+      "scene_id": "wikimedia-beach-volleyball-sunset",
+      "input_id": "beach-60.2mp-jpeg-srgb-icc",
+      "crop_id": "center-6000x4000-24mp",
+      "crop_rect": [1752, 1168, 6000, 4000],
+      "output_size": [1600, 1067],
+      "derived_from_full_input": true,
+      "independent_input_photo": false,
+      "proves_partial_decode": false,
+      "note": "Crop region of the 60.2 MP original; decodes the full 60.2 MP JPEG. Not an independent 24 MP input photograph and not proof of partial decoding."
+    },
+    {
+      "lane_id": "beach-48",
+      "image_id": "beach-volleyball-sunset",
+      "scene_id": "wikimedia-beach-volleyball-sunset",
+      "input_id": "beach-60.2mp-jpeg-srgb-icc",
+      "crop_id": "center-8000x6000-48mp",
+      "crop_rect": [752, 168, 8000, 6000],
+      "output_size": [1600, 1200],
+      "derived_from_full_input": true,
+      "independent_input_photo": false,
+      "proves_partial_decode": false,
+      "note": "Crop region of the 60.2 MP original; decodes the full 60.2 MP JPEG. Not an independent 48 MP input photograph and not proof of partial decoding."
     }
   ]
 }

@@ -1,19 +1,37 @@
-//! Common-reference SSIMULACRA2 scoring and quality bisection (M2 work
-//! package 0). Used by `scripts/bench/compare-sharp.py`; never shipped.
+//! Common-reference SSIMULACRA2 and Butteraugli scoring and quality bisection
+//! (M2 work package 0, issue #61). Used by `scripts/bench/compare-sharp.py`;
+//! never shipped.
 //!
 //! The reference is computed here, independently of every tool under test:
-//! the decoded, oriented source is resized with a separable Lanczos3 filter
-//! (support 3 × scale, pixel-center aligned, weights normalized) in linear
-//! light, using the exact sRGB transfer function in `f64`, and kept as
-//! unquantized `f32` sRGB values. Every candidate (AVIF or PNG) is decoded
-//! and scored against that one reference, so tools that resize differently
-//! pay for it in score; their score ceiling is measured separately.
+//! the decoded, oriented (and optionally cropped) source is resized with a
+//! separable Lanczos3 filter (support 3 × scale, pixel-center aligned, weights
+//! normalized) in linear light, using the exact sRGB transfer function in
+//! `f64`, and kept as unquantized `f32` sRGB values. Every candidate (AVIF or
+//! PNG) is decoded and scored against that one reference, so tools that resize
+//! differently pay for it in score; their score ceiling is measured separately.
+//!
+//! Scorer opacity, alpha, and ICC limits:
+//! - Opaque RGB only: PNG candidates fail if any pixel has alpha <= 0.999;
+//!   AVIF candidates fail on alpha or grayscale layouts.
+//! - Color space: assumes sRGB primaries (BT.709) and sRGB transfer. Embedded
+//!   ICC profiles are NOT applied by this scorer; non-sRGB ICC inputs must be
+//!   transformed into sRGB by an explicit CMS before building references or
+//!   scoring candidates.
+//! - Second quality opinion: Butteraugli is computed via the bit-exact libjxl
+//!   port (`ferrisma-libjxl`, `intensity_target = 80.0` nits, `hf_asymmetry = 1.0`,
+//!   `xmul = 1.0`) on linear sRGB `[0, 1]`, reporting both max distance
+//!   (`L_inf`) and 3-norm (`L3`).
 //!
 //! Commands:
-//!   ref SOURCE[#ORIENT] WIDTH HEIGHT OUT.ref   build a reference
-//!   topng SOURCE[#ORIENT] OUT.png              decode a source to 8-bit PNG
-//!   score REF FILE...                          print bytes and score per file
-//!   bisect REF TARGET LO HI STEP DIR -- CMD... find the setting that reaches TARGET
+//!   ref SOURCE[#ORIENT] WIDTH HEIGHT OUT.ref
+//!   ref-crop SOURCE[#ORIENT] X Y CW CH WIDTH HEIGHT OUT.ref
+//!   extract SOURCE[#ORIENT] X Y CW CH OUT.png
+//!   topng SOURCE[#ORIENT] OUT.png
+//!   score REF FILE...
+//!   butteraugli REF FILE...
+//!   score-both REF FILE...
+//!   score-limits
+//!   bisect REF TARGET LO HI STEP DIR -- CMD...
 //!
 //! SOURCE is `.png` (8 or 16 bit), `.jpg` (decoded with zune-jpeg, ICC and
 //! EXIF ignored, so pass the EXIF orientation as `#6` and so on) or an 8-bit
@@ -160,6 +178,48 @@ fn orient(frame: Frame, orientation: u8) -> Frame {
         height: nh,
         data,
     }
+}
+
+fn crop_frame(frame: &Frame, x: usize, y: usize, width: usize, height: usize) -> Frame {
+    assert!(
+        width > 0 && height > 0,
+        "crop width and height must be non-zero"
+    );
+    assert!(
+        x.checked_add(width).is_some_and(|end| end <= frame.width)
+            && y.checked_add(height).is_some_and(|end| end <= frame.height),
+        "crop ({x}, {y}, {width}, {height}) exceeds frame {}x{}",
+        frame.width,
+        frame.height
+    );
+    let mut data = Vec::with_capacity(width * height * 3);
+    for row in y..y + height {
+        let start = (row * frame.width + x) * 3;
+        data.extend_from_slice(&frame.data[start..start + width * 3]);
+    }
+    Frame {
+        width,
+        height,
+        data,
+    }
+}
+
+fn write_png(frame: &Frame, path: &str) {
+    let file = std::fs::File::create(path).expect("create png");
+    let mut encoder = png::Encoder::new(
+        BufWriter::new(file),
+        u32::try_from(frame.width).unwrap(),
+        u32::try_from(frame.height).unwrap(),
+    );
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    let bytes: Vec<u8> = frame
+        .data
+        .iter()
+        .map(|&v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+        .collect();
+    writer.write_image_data(&bytes).expect("png data");
 }
 
 fn load_source(spec: &str) -> Frame {
@@ -385,6 +445,139 @@ fn score(reference: &Frame, candidate: &Frame) -> f64 {
     .expect("ssimulacra2")
 }
 
+fn to_linear_image3f(frame: &Frame) -> jxl::jxl::image::Image3F {
+    let mut img =
+        jxl::jxl::image::Image3F::create(frame.width, frame.height).expect("allocate Image3F");
+    for y in 0..frame.height {
+        let base = y * frame.width * 3;
+        let mut r_row = Vec::with_capacity(frame.width);
+        let mut g_row = Vec::with_capacity(frame.width);
+        let mut b_row = Vec::with_capacity(frame.width);
+        for x in 0..frame.width {
+            let i = base + x * 3;
+            r_row.push(srgb_to_linear(f64::from(frame.data[i].clamp(0.0, 1.0))) as f32);
+            g_row.push(srgb_to_linear(f64::from(frame.data[i + 1].clamp(0.0, 1.0))) as f32);
+            b_row.push(srgb_to_linear(f64::from(frame.data[i + 2].clamp(0.0, 1.0))) as f32);
+        }
+        img.plane_row_mut(0, y)[..frame.width].copy_from_slice(&r_row);
+        img.plane_row_mut(1, y)[..frame.width].copy_from_slice(&g_row);
+        img.plane_row_mut(2, y)[..frame.width].copy_from_slice(&b_row);
+    }
+    img
+}
+
+/// Butteraugli 3-norm (`ComputeDistanceP(diffmap, 3.0)` in libjxl):
+/// `(mean_{x,y}(diffmap[x, y]^3))^(1/3)`.
+fn butteraugli_pnorm3(diffmap: &jxl::jxl::image::ImageF) -> f64 {
+    let width = diffmap.xsize();
+    let height = diffmap.ysize();
+    let count = (width * height) as f64;
+    if count == 0.0 {
+        return 0.0;
+    }
+    let mut sum_cube = 0.0_f64;
+    for y in 0..height {
+        let row = diffmap.row(y);
+        for &d in row.iter().take(width) {
+            let v = f64::from(d);
+            sum_cube += v * v * v;
+        }
+    }
+    (sum_cube / count).cbrt()
+}
+
+struct ButteraugliRef {
+    width: usize,
+    height: usize,
+    params: jxl::jxl::butteraugli::ButteraugliParams,
+    ref_linear: jxl::jxl::image::Image3F,
+    comparator: Option<jxl::jxl::butteraugli::ButteraugliComparator>,
+}
+
+impl ButteraugliRef {
+    fn new(reference: &Frame) -> Self {
+        let params = jxl::jxl::butteraugli::ButteraugliParams::default();
+        let ref_linear = to_linear_image3f(reference);
+        let comparator = if reference.width >= 8 && reference.height >= 8 {
+            Some(
+                jxl::jxl::butteraugli::ButteraugliComparator::make(&ref_linear, params)
+                    .expect("butteraugli comparator"),
+            )
+        } else {
+            None
+        };
+        Self {
+            width: reference.width,
+            height: reference.height,
+            params,
+            ref_linear,
+            comparator,
+        }
+    }
+
+    /// Returns `(max_distance, pnorm3)` in standard Butteraugli units
+    /// (`intensity_target = 80.0` nits, `hf_asymmetry = 1.0`, `xmul = 1.0`).
+    fn score(&self, candidate: &Frame) -> (f64, f64) {
+        assert_eq!(
+            (self.width, self.height),
+            (candidate.width, candidate.height),
+            "candidate geometry differs from the reference"
+        );
+        let cand_linear = to_linear_image3f(candidate);
+        let mut diffmap = jxl::jxl::image::ImageF::default();
+        let max_dist = if let Some(ref comparator) = self.comparator {
+            comparator
+                .diffmap(&cand_linear, &mut diffmap)
+                .expect("butteraugli diffmap");
+            jxl::jxl::butteraugli::butteraugli_score_from_diffmap(&diffmap, Some(&self.params))
+        } else {
+            let mut max_val = 0.0_f64;
+            jxl::jxl::butteraugli::butteraugli_interface(
+                &self.ref_linear,
+                &cand_linear,
+                &self.params,
+                &mut diffmap,
+                &mut max_val,
+            )
+            .expect("butteraugli interface");
+            max_val
+        };
+        let pnorm3 = butteraugli_pnorm3(&diffmap);
+        assert!(
+            max_dist.is_finite() && max_dist >= 0.0 && pnorm3.is_finite() && pnorm3 >= 0.0,
+            "butteraugli returned non-finite or negative distance: max={max_dist}, 3norm={pnorm3}"
+        );
+        (max_dist, pnorm3)
+    }
+}
+
+fn score_limits_json() -> &'static str {
+    concat!(
+        "{\n",
+        "  \"metrics\": {\n",
+        "    \"ssimulacra2\": {\n",
+        "      \"implementation\": \"ssimulacra2 0.5.1 (Rust)\",\n",
+        "      \"direction\": \"higher-is-better\",\n",
+        "      \"identical\": 100.0\n",
+        "    },\n",
+        "    \"butteraugli\": {\n",
+        "      \"implementation\": \"ferrisma-libjxl (codecs/libjxl-rs, bit-exact libjxl Butteraugli port)\",\n",
+        "      \"direction\": \"lower-is-better\",\n",
+        "      \"identical\": 0.0,\n",
+        "      \"norms\": [\"max (L_inf)\", \"3-norm (L3)\"],\n",
+        "      \"intensity_target_nits\": 80.0,\n",
+        "      \"hf_asymmetry\": 1.0,\n",
+        "      \"xmul\": 1.0\n",
+        "    }\n",
+        "  },\n",
+        "  \"avif_decoder\": \"avif-decode 3.0.0 (rav1d); rounds 8-bit YUV to 8-bit RGB and 10/12-bit to 16-bit RGB\",\n",
+        "  \"jpeg_decoder\": \"zune-jpeg 0.5.15 (EXIF and ICC ignored; pass #ORIENT explicitly)\",\n",
+        "  \"opacity_and_alpha\": \"opaque RGB only; PNG fails if any pixel has alpha <= 0.999; AVIF fails on alpha or grayscale layouts\",\n",
+        "  \"icc_and_color_space\": \"assumes sRGB primaries (BT.709) and sRGB transfer; embedded ICC profiles are not applied by the scorer — non-sRGB ICC inputs must be color-converted to sRGB by an explicit CMM before reference construction or scoring\"\n",
+        "}\n"
+    )
+}
+
 #[derive(Clone, Copy)]
 struct Point {
     quality: f64,
@@ -512,7 +705,7 @@ fn bisect(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: quality-match (ref SOURCE W H OUT.ref | topng SOURCE OUT.png | score REF FILE... | bisect REF TARGET LO HI STEP DIR -- CMD...)";
+    let usage = "usage: quality-match (ref SOURCE W H OUT.ref | ref-crop SOURCE X Y CW CH W H OUT.ref | extract SOURCE X Y CW CH OUT.png | topng SOURCE OUT.png | score REF FILE... | butteraugli REF FILE... | score-both REF FILE... | score-limits | bisect REF TARGET LO HI STEP DIR -- CMD...)";
     match args.first().map(String::as_str) {
         Some("ref") if args.len() == 5 => {
             let source = load_source(&args[1]);
@@ -527,23 +720,38 @@ fn main() {
                 args[4], source.width, source.height, w, h
             );
         }
+        Some("ref-crop") if args.len() == 9 => {
+            let source = load_source(&args[1]);
+            let (x, y, cw, ch, w, h) = (
+                args[2].parse().expect("x"),
+                args[3].parse().expect("y"),
+                args[4].parse().expect("crop width"),
+                args[5].parse().expect("crop height"),
+                args[6].parse().expect("width"),
+                args[7].parse().expect("height"),
+            );
+            let cropped = crop_frame(&source, x, y, cw, ch);
+            let frame = reference(&cropped, w, h);
+            write_ref(&frame, &args[8]);
+            println!(
+                "{} {}x{} crop ({x},{y},{cw},{ch}) -> {}x{}",
+                args[8], source.width, source.height, w, h
+            );
+        }
+        Some("extract") if args.len() == 7 => {
+            let source = load_source(&args[1]);
+            let (x, y, cw, ch) = (
+                args[2].parse().expect("x"),
+                args[3].parse().expect("y"),
+                args[4].parse().expect("crop width"),
+                args[5].parse().expect("crop height"),
+            );
+            let cropped = crop_frame(&source, x, y, cw, ch);
+            write_png(&cropped, &args[6]);
+        }
         Some("topng") if args.len() == 3 => {
             let frame = load_source(&args[1]);
-            let file = std::fs::File::create(&args[2]).expect("create png");
-            let mut encoder = png::Encoder::new(
-                BufWriter::new(file),
-                u32::try_from(frame.width).unwrap(),
-                u32::try_from(frame.height).unwrap(),
-            );
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().expect("png header");
-            let bytes: Vec<u8> = frame
-                .data
-                .iter()
-                .map(|&v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
-                .collect();
-            writer.write_image_data(&bytes).expect("png data");
+            write_png(&frame, &args[2]);
         }
         Some("score") if args.len() >= 3 => {
             let reference = load_candidate(&args[1]);
@@ -554,6 +762,43 @@ fn main() {
                 writeln!(out, "{}\t{bytes}\t{value:.3}", Path::new(path).display()).unwrap();
             }
             print!("{out}");
+        }
+        Some("butteraugli") if args.len() >= 3 => {
+            let reference = load_candidate(&args[1]);
+            let ba = ButteraugliRef::new(&reference);
+            let mut out = String::new();
+            for path in &args[2..] {
+                let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                let (max_dist, pnorm3) = ba.score(&load_candidate(path));
+                writeln!(
+                    out,
+                    "{}\t{bytes}\t{max_dist:.4}\t{pnorm3:.4}",
+                    Path::new(path).display()
+                )
+                .unwrap();
+            }
+            print!("{out}");
+        }
+        Some("score-both") if args.len() >= 3 => {
+            let reference = load_candidate(&args[1]);
+            let ba = ButteraugliRef::new(&reference);
+            let mut out = String::new();
+            for path in &args[2..] {
+                let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                let cand = load_candidate(path);
+                let s2 = score(&reference, &cand);
+                let (max_dist, pnorm3) = ba.score(&cand);
+                writeln!(
+                    out,
+                    "{}\t{bytes}\t{s2:.3}\t{max_dist:.4}\t{pnorm3:.4}",
+                    Path::new(path).display()
+                )
+                .unwrap();
+            }
+            print!("{out}");
+        }
+        Some("score-limits") if args.len() == 1 => {
+            print!("{}", score_limits_json());
         }
         Some("bisect") if args.len() >= 9 && args[7] == "--" => {
             let reference = read_ref(&args[1]);
@@ -576,5 +821,110 @@ fn main() {
             eprintln!("{usage}");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_frame(width: usize, height: usize) -> Frame {
+        let mut data = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            for x in 0..width {
+                let r = ((x * 7 + y * 3) % 256) as f32 / 255.0;
+                let g = ((x * 5 + y * 11 + 40) % 256) as f32 / 255.0;
+                let b = ((x * 13 + y * 2 + 90) % 256) as f32 / 255.0;
+                data.extend_from_slice(&[r, g, b]);
+            }
+        }
+        Frame {
+            width,
+            height,
+            data,
+        }
+    }
+
+    #[test]
+    fn identical_frame_scores_perfect_on_both_metrics() {
+        let frame = synthetic_frame(32, 32);
+        let s2 = score(&frame, &frame);
+        let ba = ButteraugliRef::new(&frame);
+        let (max_dist, pnorm3) = ba.score(&frame);
+        assert!(
+            (s2 - 100.0).abs() < 1e-6,
+            "expected identical ssimulacra2=100, got {s2}"
+        );
+        assert_eq!(max_dist, 0.0);
+        assert_eq!(pnorm3, 0.0);
+    }
+
+    #[test]
+    fn perturbation_moves_ssimulacra2_and_butteraugli_in_opposite_directions() {
+        let base = synthetic_frame(32, 32);
+        let mut mild = base.clone();
+        let mut strong = base.clone();
+        for (i, v) in mild.data.iter_mut().enumerate() {
+            if i % 3 == 1 {
+                *v = (*v + 0.04).min(1.0);
+            }
+        }
+        for (i, v) in strong.data.iter_mut().enumerate() {
+            if i % 3 == 1 {
+                *v = (*v + 0.25).min(1.0);
+            }
+        }
+        let s2_mild = score(&base, &mild);
+        let s2_strong = score(&base, &strong);
+        let ba = ButteraugliRef::new(&base);
+        let (ba_max_mild, ba_3_mild) = ba.score(&mild);
+        let (ba_max_strong, ba_3_strong) = ba.score(&strong);
+
+        assert!(s2_mild < 100.0 && s2_strong < s2_mild);
+        assert!(ba_max_mild > 0.0 && ba_3_mild > 0.0);
+        assert!(ba_max_mild >= ba_3_mild);
+        assert!(ba_max_strong > ba_max_mild);
+        assert!(ba_3_strong > ba_3_mild);
+    }
+
+    #[test]
+    fn crop_frame_extracts_exact_subregion() {
+        let frame = synthetic_frame(16, 12);
+        let cropped = crop_frame(&frame, 3, 2, 5, 4);
+        assert_eq!((cropped.width, cropped.height), (5, 4));
+        for y in 0..4 {
+            for x in 0..5 {
+                let src = ((y + 2) * 16 + (x + 3)) * 3;
+                let dst = (y * 5 + x) * 3;
+                assert_eq!(&cropped.data[dst..dst + 3], &frame.data[src..src + 3]);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "alpha is not supported")]
+    fn load_png_rejects_translucent_alpha() {
+        let dir = std::env::temp_dir().join(format!("qm-alpha-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("translucent.png");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut enc = png::Encoder::new(BufWriter::new(file), 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        let mut rgba = vec![128u8; 4 * 4 * 4];
+        rgba[3] = 128; // translucent alpha
+        writer.write_image_data(&rgba).unwrap();
+        drop(writer);
+        let path_str = path.to_str().unwrap().to_owned();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Cleanup(dir);
+        let _ = load_png(&path_str);
     }
 }

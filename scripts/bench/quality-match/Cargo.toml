@@ -4,14 +4,18 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "M2 work package 0: common-reference SSIMULACRA2 scoring and quality bisection for comparator runs"
+description = "M2 work package 0: common-reference SSIMULACRA2 and Butteraugli scoring and quality bisection for comparator runs"
 
 # Standalone: not a member of the Ferrisma workspace, never shipped, and no
-# dependency on the `ferrisma` crate, so the reference shares none of its code.
+# dependency on the `ferrisma` engine crate, so the reference shares none of
+# the engine's pipeline or resampling code. Uses the workspace `ferrisma-libjxl`
+# bit-exact Butteraugli port (zero external dependencies) as the second
+# perceptual quality opinion alongside SSIMULACRA2.
 [workspace]
 
 [dependencies]
 avif-decode = { version = "=3.0.0", default-features = false }
+ferrisma-libjxl = { path = "../../../codecs/libjxl-rs" }
 png = "=0.18.1"
 ssimulacra2 = "=0.5.1"
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
