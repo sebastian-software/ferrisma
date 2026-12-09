@@ -12,6 +12,8 @@ libfuzzer-sys = "0.4"
 ferrisma = { path = "..", features = ["cli"] }
 # Reads the JPEG XL output lane's results back (already in the graph via `cli`).
 ferrisma-jxl-decoder = { path = "../crates/ferrisma-jxl-decoder" }
+# Direct JPEG XL decoder fuzz target (`jxl_decode`, issue #94; already in the graph via `cli`).
+ferrisma-libjxl = { path = "../codecs/libjxl-rs" }
 
 [[bin]]
 name = "transcode"
@@ -23,6 +25,13 @@ bench = false
 [[bin]]
 name = "transcode_jxl_out"
 path = "fuzz_targets/transcode_jxl_out.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jxl_decode"
+path = "fuzz_targets/jxl_decode.rs"
 test = false
 doc = false
 bench = false

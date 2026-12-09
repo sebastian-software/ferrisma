@@ -1,0 +1,241 @@
+# Rust sanitizers (ASan, LSan, TSan, UBSan), Miri, direct decoder fuzz smoke,
+# and cross-target Decoder C ABI verification for ferrisma-libjxl (issue #94).
+name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
+'on':
+  workflow_dispatch:
+    inputs:
+      sanitizer:
+        description: Sanitizer/Miri lane to run (all runs ASan, LSan, TSan, UBSan, and Miri)
+        type: choice
+        options:
+          - all
+          - address
+          - leak
+          - thread
+          - undefined
+          - miri
+        default: all
+      mode:
+        description: Test matrix breadth (smoke = bounded PR/quick, full = extended weekly/deep)
+        type: choice
+        options:
+          - smoke
+          - full
+        default: smoke
+      run_c_abi_targets:
+        description: Run cross-target Decoder C ABI compilation matrix
+        type: boolean
+        default: true
+      run_fuzz_smoke:
+        description: Run bounded direct jxl_decode libFuzzer smoke and port fuzz tests
+        type: boolean
+        default: true
+  schedule:
+    - cron: '30 6 * * 0'
+  pull_request:
+    paths:
+      - codecs/libjxl-rs/**
+      - fuzz/**
+      - .github/workflows/jxl-sanitizers.yml
+permissions:
+  contents: read
+concurrency:
+  group: jxl-sanitizers-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  unit-tests:
+    name: 'JXL Sanitizers: Runner unit tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run sanitizer runner unit tests and Linux dry-run plan
+        run: |
+          python3 -m unittest discover -s codecs/libjxl-rs/tools -p 'run_sanitizers_test.py' -v
+          python3 codecs/libjxl-rs/tools/run_sanitizers.py \
+            --sanitizer all \
+            --check-c-abi-targets \
+            --fuzz-smoke \
+            --strict-platform \
+            --dry-run \
+            --summary-out codecs/libjxl-rs/build/sanitizers-dry-run/sanitizer-summary.json > /dev/null
+      - name: Preserve dry-run plan artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jxl-sanitizers-dry-run-plan
+          path: codecs/libjxl-rs/build/sanitizers-dry-run/sanitizer-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-sanitizers:
+    name: 'JXL Sanitizers: Linux x86-64 (${{ matrix.sanitizer }})'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name != 'workflow_dispatch' || inputs.sanitizer != 'miri'
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'address' && '["address"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'leak' && '["leak"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'thread' && '["thread"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'undefined' && '["undefined"]' ||
+            '["address","leak","thread","undefined"]'
+          ) }}
+    env:
+      CARGO_BUILD_JOBS: '2'
+      REQUESTED_SANITIZER: ${{ matrix.sanitizer }}
+      REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare nightly toolchain and rust-src for -Zbuild-std
+        run: |
+          test "$(uname -m)" = x86_64
+          if [ "$REQUESTED_SANITIZER" != "undefined" ]; then
+            rustup component add rust-src
+          fi
+          rustup show active-toolchain
+          rustc -vV
+          cargo fetch --locked
+      - name: Run ${{ matrix.sanitizer }} sanitizer suite on ferrisma-libjxl
+        run: |
+          python3 codecs/libjxl-rs/tools/run_sanitizers.py \
+            --sanitizer "$REQUESTED_SANITIZER" \
+            --mode "$REQUESTED_MODE" \
+            --strict-platform \
+            --jobs 2
+      - name: Preserve sanitizer summary and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jxl-sanitizers-linux-${{ matrix.sanitizer }}
+          path: |
+            codecs/libjxl-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libjxl-rs/build/sanitizers-linux-*/*/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  linux-miri:
+    name: 'JXL Miri: Linux x86-64 (scalar decoder, allocators & concurrency)'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.sanitizer == 'all' ||
+      inputs.sanitizer == 'miri'
+    env:
+      CARGO_BUILD_JOBS: '2'
+      REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Miri and rust-src on pinned nightly
+        run: |
+          rustup component add miri rust-src
+          rustup show active-toolchain
+          cargo miri --version
+          cargo fetch --locked
+      - name: Run Miri suite on ferrisma-libjxl
+        run: |
+          python3 codecs/libjxl-rs/tools/run_sanitizers.py \
+            --sanitizer miri \
+            --mode "$REQUESTED_MODE" \
+            --strict-platform \
+            --jobs 2
+      - name: Preserve Miri summary and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jxl-sanitizers-linux-miri
+          path: |
+            codecs/libjxl-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libjxl-rs/build/sanitizers-linux-*/miri/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  c-abi-targets:
+    name: 'JXL C ABI: Cross-target compilation & layout matrix'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.event_name != 'workflow_dispatch' || inputs.run_c_abi_targets == true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install prebuilt Rust std targets for C ABI portability matrix
+        run: |
+          rustup target add \
+            x86_64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin \
+            aarch64-unknown-linux-gnu \
+            x86_64-pc-windows-msvc \
+            x86_64-pc-windows-gnu \
+            aarch64-pc-windows-msvc \
+            riscv64gc-unknown-linux-gnu \
+            i686-unknown-linux-gnu \
+            armv7-unknown-linux-gnueabihf \
+            wasm32-unknown-unknown
+          cargo fetch --locked
+      - name: Verify Decoder C ABI targets beyond 64-bit Linux and macOS
+        run: |
+          python3 codecs/libjxl-rs/tools/run_sanitizers.py \
+            --skip-sanitizers \
+            --check-c-abi-targets \
+            --no-build-std-fallback \
+            --strict-targets \
+            --jobs 2
+      - name: Preserve C ABI target matrix report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jxl-c-abi-targets-report
+          path: |
+            codecs/libjxl-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libjxl-rs/build/sanitizers-linux-*/c-abi-targets/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  jxl-fuzz-smoke:
+    name: 'JXL Fuzz: Direct jxl_decode libFuzzer smoke'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event_name != 'workflow_dispatch' || inputs.run_fuzz_smoke == true
+    env:
+      REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned cargo-fuzz driver
+        run: |
+          rustup show active-toolchain
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Run direct jxl_decode libFuzzer smoke and port fuzz driver tests
+        run: |
+          python3 codecs/libjxl-rs/tools/run_sanitizers.py \
+            --skip-sanitizers \
+            --fuzz-smoke \
+            --mode "$REQUESTED_MODE"
+      - name: Preserve fuzz smoke logs and any crash artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jxl-fuzz-smoke-artifacts
+          path: |
+            codecs/libjxl-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libjxl-rs/build/sanitizers-linux-*/fuzz-smoke/logs/
+            fuzz/artifacts/jxl_decode/
+          if-no-files-found: warn
+          retention-days: 30
