@@ -8,7 +8,7 @@
 //! path's 12-byte gap) with ComputePermutationForStreaming, TOCBucket,
 //! TOCSize, ComputeGroupDataOffset, ComputeDcGlobalPadding, OutputGroups,
 //! RemoveUnusedHistograms and OutputAcGlobal, EncodeFrameOneShot,
-//! PermuteGroups' early return, GetBitDepth, general CopyColorChannels,
+//! PermuteGroups (default and center-first group ordering), GetBitDepth, general CopyColorChannels,
 //! CopyExtraChannels, SimplifyInvisible, the VarDCT branch of ComputeEncodingData, ComputeChromacityAdjustments with
 //! PixelStatsForChromacityAdjustment, the reached ComputeNoiseParams and
 //! DownsampleColorChannels branches, ComputeVarDCTEncodingData,
@@ -35,11 +35,10 @@
 //! Contraction: PixelStatsForChromacityAdjustment's `cur_b - cur_y * 1.2`
 //! (enc_frame.cc 624:33) is one front-end fmuladd site in double precision,
 //! fused on AArch64 and separate on x86-64 (`mul_add_f64`); SimplifyInvisible
-//! has five f32 sites (see [`simplify_invisible`]). The other enc_frame.cc
-//! sites are in ComputeNoiseParams' noise estimate, the JPEG transcoding
-//! path, PermuteGroups' center-first order and ParamsPostInit (already mapped
-//! in `enc_frame.rs`); none of the first three is reached by the admitted
-//! profile.
+//! has five f32 sites (see [`simplify_invisible`]). PermuteGroups' center-first
+//! angle sum contracts `side * (kPi / 2)` on AArch64 (`mul_add_f64`). The other
+//! enc_frame.cc sites are in ComputeNoiseParams' noise estimate, the JPEG
+//! transcoding path, and ParamsPostInit (already mapped in `enc_frame.rs`).
 
 use super::ac_strategy::AcStrategyImage;
 use super::base::bits::ceil_log2_nonzero;
@@ -47,6 +46,7 @@ use super::base::data_parallel::{
     ThreadPool, run_on_pool_exclusive, run_on_pool_exclusive_no_init,
 };
 use super::base::float::{max_f32, mul_add_f32, mul_add_f64};
+use super::base::libcpp_sort;
 use super::base::override_option::{Override, apply_override};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
@@ -213,8 +213,6 @@ pub fn admitted_frame_profile(
         && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
-        && (!cparams.centerfirst
-            || num_groups_for_frame(frame_data.xsize(), frame_data.ysize(), cparams) == 1)
         && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
         // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
         && (-1..=2).contains(&cparams.output_mode)
@@ -315,8 +313,6 @@ fn admitted_modular_profile(
         && cparams.qprogressive_mode != Override::ON
         && cparams.custom_progressive_mode.is_none()
         && cparams.progressive_dc == 0
-        && (!cparams.centerfirst
-            || num_groups_for_frame(frame_data.xsize(), frame_data.ysize(), cparams) == 1)
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
@@ -1635,17 +1631,133 @@ unsafe fn compute_encoding_data<'m>(
     Ok(())
 }
 
-/// PermuteGroups at its early return; the center-first order (group order
-/// option) is outside the admitted profile.
+/// IEEE 754 `std::remainder(x, y)` for finite `x` and normal `y > 0` where
+/// `2.0 * y` does not overflow (here `y = 2 * kPi`).
+fn remainder_f64(x: f64, y: f64) -> f64 {
+    let y = y.abs();
+    let r = x % (2.0 * y);
+    let half = 0.5 * y;
+    let three_half = 1.5 * y;
+    if r >= 0.0 {
+        if r <= half {
+            r
+        } else if r < three_half {
+            r - y
+        } else {
+            r - 2.0 * y
+        }
+    } else if r >= -half {
+        r
+    } else if r > -three_half {
+        r + y
+    } else {
+        r + 2.0 * y
+    }
+}
+
+/// PermuteGroups from lib/jxl/enc_frame.cc: center-first group ordering.
 fn permute_groups(
     cparams: &CompressParams<'_>,
     frame_dim: &FrameDimensions,
     num_passes: usize,
+    dc_level: usize,
+    permutation: &mut Vec<CoeffOrder>,
+    group_codes: Option<&mut Vec<BitWriter>>,
 ) -> FrameResult {
-    if !cparams.centerfirst || (num_passes == 1 && frame_dim.num_groups == 1) {
+    const K_PI: f64 = std::f64::consts::PI;
+    let num_groups = frame_dim.num_groups;
+    if !cparams.centerfirst || (num_passes == 1 && num_groups == 1) {
         return Ok(());
     }
-    admission(FrameAdmission::FrameProfile)
+    // Don't permute global DC/AC or DC.
+    permutation.clear();
+    permutation.extend(0..(frame_dim.num_dc_groups + 2) as CoeffOrder);
+    let mut ac_group_order: Vec<CoeffOrder> = (0..num_groups as CoeffOrder).collect();
+    let group_dim = frame_dim.group_dim;
+
+    // The center of the image is either given by parameters or chosen
+    // to be the middle of the image by default if center_x, center_y resp.
+    // are not provided.
+
+    // Calculate the coordinate scaling for LF frames.
+    // libjxl only implements 2 LF frames, so won't overflow.
+    let dc_scale = 1usize << (3 * dc_level);
+
+    let imag_cx: i64 = if cparams.center_x != usize::MAX {
+        let v = (cparams.center_x / dc_scale) as i64;
+        if v >= frame_dim.xsize as i64 {
+            return Err(StatusCode::GenericError.into());
+        }
+        v
+    } else {
+        (frame_dim.xsize / 2) as i64
+    };
+
+    let imag_cy: i64 = if cparams.center_y != usize::MAX {
+        let v = (cparams.center_y / dc_scale) as i64;
+        if v >= frame_dim.ysize as i64 {
+            return Err(StatusCode::GenericError.into());
+        }
+        v
+    } else {
+        (frame_dim.ysize / 2) as i64
+    };
+
+    // The center of the group containing the center of the image.
+    let cx = ((imag_cx as usize / group_dim) * group_dim + group_dim / 2) as i64;
+    let cy = ((imag_cy as usize / group_dim) * group_dim + group_dim / 2) as i64;
+    // This identifies in what area of the central group the center of the image
+    // lies in.
+    let direction = -((imag_cy - cy) as f64).atan2((imag_cx - cx) as f64);
+    // This identifies the side of the central group the center of the image
+    // lies closest to. This can take values 0, 1, 2, 3 corresponding to left,
+    // bottom, right, top.
+    let side = (((direction + 5.0 * K_PI / 4.0) % (2.0 * K_PI)) * 2.0 / K_PI) as i64;
+    let get_distance_from_center = |gid: usize| -> (i64, f64) {
+        let r = frame_dim.group_rect(gid);
+        let gcx = (r.x0() + group_dim / 2) as i64;
+        let gcy = (r.y0() + group_dim / 2) as i64;
+        let dx = gcx - cx;
+        let dy = gcy - cy;
+        // The angle is determined by taking atan2 and adding an appropriate
+        // starting point depending on the side we want to start on.
+        let angle_sum = mul_add_f64(
+            side as f64,
+            K_PI / 2.0,
+            (dy as f64).atan2(dx as f64) + K_PI / 4.0,
+        );
+        let angle = remainder_f64(angle_sum, 2.0 * K_PI);
+        // Concentric squares in clockwise order.
+        (dx.abs().max(dy.abs()), angle)
+    };
+    libcpp_sort::sort_by(&mut ac_group_order, |&a, &b| {
+        get_distance_from_center(a as usize) < get_distance_from_center(b as usize)
+    });
+    let mut inv_ac_group_order = vec![0 as CoeffOrder; ac_group_order.len()];
+    for (i, &g) in ac_group_order.iter().enumerate() {
+        inv_ac_group_order[g as usize] = i as CoeffOrder;
+    }
+    for _ in 0..num_passes {
+        let pass_start = permutation.len() as CoeffOrder;
+        for &v in &inv_ac_group_order {
+            permutation.push(pass_start + v);
+        }
+    }
+    if let Some(group_codes) = group_codes {
+        if group_codes.len() != permutation.len() {
+            return Err(StatusCode::GenericError.into());
+        }
+        let mut new_group_codes: Vec<Option<BitWriter>> =
+            (0..group_codes.len()).map(|_| None).collect();
+        for (i, code) in group_codes.drain(..).enumerate() {
+            new_group_codes[permutation[i] as usize] = Some(code);
+        }
+        *group_codes = new_group_codes
+            .into_iter()
+            .map(|g| g.ok_or(StatusCode::GenericError))
+            .collect::<Result<Vec<_>, _>>()?;
+    }
+    Ok(())
 }
 
 /// EncodeFrameOneShot. The frame bytes reach the output processor through
@@ -1712,8 +1824,15 @@ unsafe fn encode_frame_one_shot<'m>(
     writer.append_byte_aligned_writers(&special)?;
     write_frame_header(&mut frame_header, &mut writer, None)?;
 
-    let permutation = Vec::new();
-    permute_groups(cparams, &enc_state.shared.frame_dim, num_passes)?;
+    let mut permutation = Vec::new();
+    permute_groups(
+        cparams,
+        &enc_state.shared.frame_dim,
+        num_passes,
+        frame_info.dc_level,
+        &mut permutation,
+        Some(&mut group_codes),
+    )?;
 
     let mut group_sizes = Vec::with_capacity(group_codes.len());
     for bw in &group_codes {
@@ -2092,9 +2211,16 @@ unsafe fn encode_frame_streaming<'m>(
         (0..total_sections).map(|_| None).collect()
     };
 
-    // PermuteGroups: no center-first order in the admitted profile.
-    let group_order_perm: Vec<CoeffOrder> = Vec::new();
-    permute_groups(cparams, &full_dim, num_passes)?;
+    // Compute group_order_perm for all modes (centerfirst, if requested).
+    let mut group_order_perm: Vec<CoeffOrder> = Vec::new();
+    permute_groups(
+        cparams,
+        &full_dim,
+        num_passes,
+        frame_info.dc_level,
+        &mut group_order_perm,
+        None,
+    )?;
     // encoder container
     // For ooo mode, also compute inv_perm (encoding_pos -> canonical_idx).
     let mut inv_perm: Vec<usize> = Vec::new();
@@ -2335,6 +2461,21 @@ unsafe fn encode_frame_streaming<'m>(
         }
         if group_sizes.len() != permutation.len() {
             return Err(StatusCode::GenericError.into());
+        }
+        if !group_order_perm.is_empty() {
+            let mut reordered: Vec<Option<BitWriter>> =
+                (0..group_order_perm.len()).map(|_| None).collect();
+            let mut reordered_sizes = vec![0usize; group_sizes.len()];
+            for (i, (code, size)) in codes.into_iter().zip(group_sizes).enumerate() {
+                let dst = group_order_perm[i] as usize;
+                reordered[dst] = Some(code);
+                reordered_sizes[dst] = size;
+            }
+            codes = reordered
+                .into_iter()
+                .map(|g| g.ok_or(StatusCode::GenericError))
+                .collect::<Result<Vec<_>, _>>()?;
+            group_sizes = reordered_sizes;
         }
         let mut combined = BitWriter::new();
         write_frame_header(&mut frame_header, &mut combined, None)?;

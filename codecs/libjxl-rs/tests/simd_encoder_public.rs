@@ -1726,6 +1726,162 @@ fn enc_public_streaming_gate_9x4097_matches_the_original_target() {
     thin_streaming_gate("streaming-gate-9x4097", (9, 4097));
 }
 
+/// Issue #117 SIMD gate (NEON & Rosetta 2 AVX2): `PermuteGroups` centerfirst
+/// (one-shot & streaming modes 0/1/2, custom centers across all 4 sides),
+/// `OutputModeComparisonTest` at effort 3 d=2.0, `StreamingSamePixels` VarDCT
+/// instances (efforts 3/5/6/7, d=1.0 & d=4.0, RGB & RGBA, default vs buffering
+/// 3), full buffering product (-1..=3 across `<= 2048` and `> 2048`),
+/// `EncoderStreamingTest` 16-bit container & `fast_lossless`, and multi-DC-group
+/// chunked input across all sample types.
+#[test]
+fn enc_public_streaming_step2_gate_matches_the_original_target() {
+    let mut requests = Vec::new();
+
+    // 1. PermuteGroups (centerfirst) one-shot & streaming (modes 0, 1, 2).
+    for (idx, &(w, h, cx, cy, buffering, mode)) in [
+        (512usize, 512usize, -1i64, -1i64, 0i32, 0i32),
+        (768, 512, 300, 384, 0, 0),
+        (768, 512, 384, 460, 0, 0),
+        (768, 512, 460, 384, 0, 0),
+        (768, 512, 384, 300, 0, 0),
+        (768, 768, -1, -1, 2, 0),
+        (768, 768, 300, 450, 2, 1),
+        (768, 768, 100, 600, 2, 2),
+        (2049, 257, 1500, 100, 2, 0),
+        (2049, 257, 1500, 100, 2, 2),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut settings = format!(" o0,0,3 o0,34,{buffering} o0,40,{mode} o0,13,1");
+        if cx >= 0 {
+            settings.push_str(&format!(" o0,14,{cx}"));
+        }
+        if cy >= 0 {
+            settings.push_str(&format!(" o0,15,{cy}"));
+        }
+        requests.push(run(
+            0,
+            0,
+            &lossy_history(w, h, idx % 4 == 3, idx % 4, 4, 2.0, idx, "", &settings),
+        ));
+    }
+
+    // 2. OutputModeComparisonTest at effort 3 d=2.0 (modes 0/1/2 x group_order 0/1).
+    for output_mode in [0i32, 1, 2] {
+        for group_order in [0i32, 1] {
+            let settings = format!(" o0,0,3 o0,34,2 o0,40,{output_mode} o0,13,{group_order}");
+            let mask = if output_mode == 1 { 0 } else { 4 };
+            requests.push(run(
+                0,
+                0,
+                &processor_history(
+                    1024,
+                    768,
+                    false,
+                    0,
+                    4,
+                    2.0,
+                    0,
+                    &settings,
+                    &format!("w{mask},0,0,0"),
+                    false,
+                ),
+            ));
+        }
+    }
+
+    // 3. StreamingSamePixels VarDCT instances (efforts 3, 5, 6, 7; d=1.0 & d=4.0;
+    //    RGB & RGBA; default buffering vs buffering 3).
+    for alpha in [false, true] {
+        for effort in [3i32, 5, 6, 7] {
+            for distance in [1.0f32, 4.0] {
+                for buffering in [-1i32, 3] {
+                    let mut settings =
+                        format!(" o0,0,{effort} o0,26,1 f0,21,{} o0,38,0", bits(-1.0));
+                    if buffering != -1 {
+                        settings.push_str(&format!(" o0,34,{buffering}"));
+                    }
+                    let variant = effort as usize + usize::from(alpha) * 4;
+                    let hist = if alpha {
+                        alpha_history(
+                            769, 513, false, 0, 4, 2, distance, variant, false, "", &settings,
+                        )
+                    } else {
+                        lossy_history(769, 513, false, 0, 4, distance, variant, "", &settings)
+                    };
+                    requests.push(run(0, 0, &hist));
+                }
+            }
+        }
+    }
+
+    // 4. Full buffering product (-1, 0, 1, 2, 3) across <= 2048 and > 2048.
+    let mut k = 0usize;
+    for &(w, h) in &[(768usize, 768usize), (2049, 257)] {
+        for buffering in [-1i32, 0, 1, 2, 3] {
+            let settings = if buffering == -1 {
+                String::new()
+            } else {
+                format!(" o0,34,{buffering}")
+            };
+            let hist = lossy_history(
+                w,
+                h,
+                k % 2 == 1,
+                k % 4,
+                4,
+                [1.0, 2.0][k % 2],
+                k,
+                "",
+                &settings,
+            );
+            let (input, _) = hist.split_once(" Z ").unwrap();
+            requests.push(run(0, 0, &format!("{input} Z p4194304 p4194304")));
+            let mask = if k.is_multiple_of(2) { 0 } else { 4 };
+            requests.push(run(0, 0, &format!("{input} Z w{mask},0,0,0 i r")));
+            k += 1;
+        }
+    }
+
+    // 5. Multi-DC-group chunked input across all 4 sample types + fast-lossless
+    //    EncoderStreamingTest instances (output modes 0, 1, 2).
+    for (idx, &(w, h, gray, alpha, type_index, buffering, mode)) in [
+        (2049usize, 257usize, false, false, 0usize, 2i32, 0i32),
+        (2049, 257, true, false, 1, 3, 1),
+        (2049, 257, false, false, 2, 2, 2),
+        (2049, 257, false, false, 3, 1, 0),
+        (257, 2049, false, true, 0, 2, 1),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let settings = format!(" o0,34,{buffering} o0,40,{mode}");
+        let mask = if mode == 1 { 0 } else { 4 };
+        let proc_str = format!("w{mask},3,0,0");
+        requests.push(run(
+            0,
+            0,
+            &chunked_history(
+                w,
+                h,
+                gray,
+                alpha,
+                0,
+                type_index,
+                1 + idx % 4,
+                [1.0, 2.0, 0.5, 1.5][idx % 4],
+                idx,
+                &settings,
+                Some(proc_str.as_str()),
+            ),
+        ));
+    }
+
+    let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
+    lossy_gate("streaming-step2", requests, &expected);
+}
+
 #[test]
 fn enc_public_color_icc_and_hdr_matches_the_original_target() {
     let _guard = lock();

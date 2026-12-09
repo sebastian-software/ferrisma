@@ -3142,3 +3142,8 @@ mod encoder_modular;
 #[path = "encoder_alpha_extra.rs"]
 mod encoder_alpha_extra;
 // end encoder step 4 alpha and extra channels
+
+// encoder step 2 streaming VarDCT, PermuteGroups and upstream gates (issue #117)
+#[path = "encoder_streaming.rs"]
+mod encoder_streaming;
+// end encoder step 2 streaming VarDCT
