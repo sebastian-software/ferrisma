@@ -483,7 +483,10 @@ def verify_rust_archive(archive_path: Path) -> dict[str, object]:
 
 
 def _is_rust_member(owner: str, archive_prefix: str, crate: str) -> bool:
-    return owner.startswith(f"{archive_prefix}({crate}.") and owner.endswith(".rcgu.o)")
+    if not owner.startswith(f"{archive_prefix}(") or not owner.endswith(".rcgu.o)"):
+        return False
+    member = owner[len(archive_prefix) + 1 : -1]
+    return member.startswith(f"{crate}.") or member.startswith(f"{crate}-")
 
 
 def _is_allowed_test_harness_owner(owner: str) -> bool:
@@ -541,11 +544,19 @@ def verify_binary_linkage(
             f"Non-Rust libavif symbol(s) loaded into {binary.name}: {sample}"
         )
 
-    for prefix, crate in (("aom_", "aom"), ("dav1d_", "dav1d"), ("SharpYuv", "sharpyuv")):
+    for prefix, crate, allowed_crates in (
+        ("aom_", "aom", ("aom",)),
+        ("dav1d_", "dav1d", ("dav1d", "dav1d_kernels")),
+        ("SharpYuv", "sharpyuv", ("sharpyuv", "libsharpyuv_core")),
+    ):
         foreign_codec = [
             (sym, owner)
             for sym, owner in owners.items()
-            if sym.startswith(prefix) and not _is_rust_member(owner, archive_prefix, crate)
+            if sym.startswith(prefix)
+            and not any(
+                _is_rust_member(owner, archive_prefix, allowed)
+                for allowed in allowed_crates
+            )
         ]
         if foreign_codec:
             sample = ", ".join(f"{sym}={owner}" for sym, owner in foreign_codec[:5])

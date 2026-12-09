@@ -331,7 +331,13 @@ class LinkageVerificationTests(unittest.TestCase):
                 "avifDecoderParse": f"{archive}(avif.avif.1-cgu.01.rcgu.o)",
                 "aom_codec_dec_init_ver": f"{archive}(aom.aom.1-cgu.00.rcgu.o)",
                 "dav1d_open": f"{archive}(dav1d.dav1d.1-cgu.00.rcgu.o)",
+                "dav1d_kernels::cdef::kernels::available": (
+                    f"{archive}(dav1d_kernels-bc23a34f0cc079ba.dav1d_kernels.db77926d6e7660f8-cgu.2.rcgu.o)"
+                ),
                 "SharpYuvConvert": f"{archive}(sharpyuv.sharpyuv.1-cgu.00.rcgu.o)",
+                "SharpYuvCoreHelper": (
+                    f"{archive}(libsharpyuv_core-9a6ab5d86cbd7b12.libsharpyuv_core.97b52e1ac550c993-cgu.0.rcgu.o)"
+                ),
                 "avifReadImage": "/build/libavif_apps.a(avifutil.c.o)",
             }
             good_objects = set(good_owners.values())
