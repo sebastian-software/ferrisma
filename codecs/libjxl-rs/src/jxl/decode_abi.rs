@@ -49,8 +49,9 @@ use std::ffi::{c_char, c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
 
 // ---------------------------------------------------------------------------
-// Layouts of the public structs on the supported 64-bit targets, as measured
-// from the pinned headers by the test oracle.
+// Layouts of the public structs on the supported 64-bit (LP64 / LLP64) and
+// 32-bit (ILP32 / wasm32) targets, as measured from the pinned headers by the
+// test oracle and cross-checked with Clang.
 
 macro_rules! assert_c_layout {
     ($ty:ty, $size:expr, $align:expr $(, $($field:ident).+ = $offset:expr)* $(,)?) => {
@@ -62,10 +63,10 @@ macro_rules! assert_c_layout {
     };
 }
 
-#[cfg(target_pointer_width = "64")]
 mod layouts {
     use super::*;
 
+    // Pointer-width- and 64-bit-alignment-invariant structs and enums.
     assert_c_layout!(JxlPreviewHeader, 8, 4, xsize = 0, ysize = 4);
     assert_c_layout!(
         JxlAnimationHeader,
@@ -117,7 +118,6 @@ mod layouts {
         spot_color = 24,
         cfa_channel = 40,
     );
-    assert_c_layout!(JxlHeaderExtensions, 8, 8, extensions = 0);
     assert_c_layout!(
         JxlBlendInfo,
         16,
@@ -150,30 +150,6 @@ mod layouts {
         layer_info = 16,
     );
     assert_c_layout!(
-        JxlColorEncoding,
-        104,
-        8,
-        color_space = 0,
-        white_point = 4,
-        white_point_xy = 8,
-        primaries = 24,
-        primaries_red_xy = 32,
-        primaries_green_xy = 48,
-        primaries_blue_xy = 64,
-        transfer_function = 80,
-        gamma = 88,
-        rendering_intent = 96,
-    );
-    assert_c_layout!(
-        JxlPixelFormat,
-        24,
-        8,
-        num_channels = 0,
-        data_type = 4,
-        endianness = 8,
-        align = 16,
-    );
-    assert_c_layout!(
         JxlBitDepth,
         12,
         4,
@@ -181,35 +157,130 @@ mod layouts {
         bits_per_sample = 4,
         exponent_bits_per_sample = 8,
     );
-    assert_c_layout!(JxlMemoryManager, 24, 8, opaque = 0, alloc = 8, free = 16);
-    assert_c_layout!(
-        super::super::cms_interface::JxlColorProfile,
-        128,
-        8,
-        icc.data = 0,
-        icc.size = 8,
-        color_encoding = 16,
-        num_channels = 120,
-    );
-    assert_c_layout!(
-        JxlCmsInterface,
-        64,
-        8,
-        set_fields_data = 0,
-        set_fields_from_icc = 8,
-        init_data = 16,
-        init = 24,
-        get_src_buf = 32,
-        get_dst_buf = 40,
-        run = 48,
-        destroy = 56,
-    );
     assert_c_layout!(super::super::decode::JxlBoxType, 4, 1);
     // Every public enum is a 32-bit integer carrier.
     assert_c_layout!(JxlDecoderStatus, 4, 4);
     assert_c_layout!(JxlSignature, 4, 4);
     assert_c_layout!(JxlColorProfileTarget, 4, 4);
     assert_c_layout!(JxlProgressiveDetail, 4, 4);
+
+    #[cfg(target_pointer_width = "64")]
+    mod ptr64 {
+        use super::*;
+
+        assert_c_layout!(JxlHeaderExtensions, 8, 8, extensions = 0);
+        assert_c_layout!(
+            JxlColorEncoding,
+            104,
+            8,
+            color_space = 0,
+            white_point = 4,
+            white_point_xy = 8,
+            primaries = 24,
+            primaries_red_xy = 32,
+            primaries_green_xy = 48,
+            primaries_blue_xy = 64,
+            transfer_function = 80,
+            gamma = 88,
+            rendering_intent = 96,
+        );
+        assert_c_layout!(
+            JxlPixelFormat,
+            24,
+            8,
+            num_channels = 0,
+            data_type = 4,
+            endianness = 8,
+            align = 16,
+        );
+        assert_c_layout!(JxlMemoryManager, 24, 8, opaque = 0, alloc = 8, free = 16);
+        assert_c_layout!(
+            super::super::super::cms_interface::JxlColorProfile,
+            128,
+            8,
+            icc.data = 0,
+            icc.size = 8,
+            color_encoding = 16,
+            num_channels = 120,
+        );
+        assert_c_layout!(
+            JxlCmsInterface,
+            64,
+            8,
+            set_fields_data = 0,
+            set_fields_from_icc = 8,
+            init_data = 16,
+            init = 24,
+            get_src_buf = 32,
+            get_dst_buf = 40,
+            run = 48,
+            destroy = 56,
+        );
+    }
+
+    // 32-bit ILP32 / wasm32 targets. Structs containing `u64` or `f64` split
+    // between ABIs with 4-byte 64-bit field alignment (System V i386, e.g.
+    // `i686-unknown-linux-gnu`) and 8-byte 64-bit field alignment (ARM EABI
+    // `armv7-unknown-linux-gnueabihf`, `wasm32`, Windows 32-bit MSVC).
+    #[cfg(target_pointer_width = "32")]
+    mod ptr32 {
+        use super::*;
+
+        const ALIGN64: usize = align_of::<f64>();
+        const _: () = {
+            assert!(align_of::<u64>() == ALIGN64);
+            assert!(ALIGN64 == 4 || ALIGN64 == 8);
+        };
+
+        assert_c_layout!(
+            JxlPixelFormat,
+            16,
+            4,
+            num_channels = 0,
+            data_type = 4,
+            endianness = 8,
+            align = 12,
+        );
+        assert_c_layout!(JxlMemoryManager, 12, 4, opaque = 0, alloc = 4, free = 8);
+        assert_c_layout!(
+            JxlCmsInterface,
+            32,
+            4,
+            set_fields_data = 0,
+            set_fields_from_icc = 4,
+            init_data = 8,
+            init = 12,
+            get_src_buf = 16,
+            get_dst_buf = 20,
+            run = 24,
+            destroy = 28,
+        );
+        assert_c_layout!(JxlHeaderExtensions, 8, ALIGN64, extensions = 0);
+        assert_c_layout!(
+            JxlColorEncoding,
+            if ALIGN64 == 8 { 104 } else { 92 },
+            ALIGN64,
+            color_space = 0,
+            white_point = 4,
+            white_point_xy = 8,
+            primaries = 24,
+            primaries_red_xy = if ALIGN64 == 8 { 32 } else { 28 },
+            primaries_green_xy = if ALIGN64 == 8 { 48 } else { 44 },
+            primaries_blue_xy = if ALIGN64 == 8 { 64 } else { 60 },
+            transfer_function = if ALIGN64 == 8 { 80 } else { 76 },
+            gamma = if ALIGN64 == 8 { 88 } else { 80 },
+            rendering_intent = if ALIGN64 == 8 { 96 } else { 88 },
+        );
+        assert_c_layout!(
+            super::super::super::cms_interface::JxlColorProfile,
+            if ALIGN64 == 8 { 120 } else { 104 },
+            ALIGN64,
+            icc.data = 0,
+            icc.size = 4,
+            color_encoding = 8,
+            num_channels = if ALIGN64 == 8 { 112 } else { 100 },
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

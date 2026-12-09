@@ -37,7 +37,9 @@ use super::base::libcpp_sort::sort_by as libcpp_sort;
 use super::base::status::{Status, StatusCode};
 use super::encode::JxlChunkedFrameInputSource;
 use super::encode_internal::{InputSource, JxlEncoderOutputProcessorWrapper};
-use super::hwy::{Target, encoder_target};
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use super::hwy::Target;
+use super::hwy::encoder_target;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -275,6 +277,7 @@ impl FastBitWriter {
         }
     }
 
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[inline(always)]
     pub(crate) fn write_multiple(&mut self, nbits: &[u64], bits: &[u64]) {
         debug_assert_eq!(nbits.len(), bits.len());

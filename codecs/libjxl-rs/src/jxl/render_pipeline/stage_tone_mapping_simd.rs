@@ -154,6 +154,10 @@ impl RenderPipelineStage for ToneMappingStageSimd {
 
 /// `GetToneMappingStage` instantiated for one SIMD target: null when no tone
 /// mapping is needed.
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(unreachable_code)
+)]
 pub fn get_tone_mapping_stage_simd(
     info: &OutputEncodingInfo,
     target: Target,

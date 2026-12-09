@@ -107,37 +107,31 @@ Measured on `aarch64-apple-darwin` with `rustc 1.100.0-nightly (5a2be9f5f 2026-0
 
 ### Cross-Target Compilation & Layout Matrix
 
-Tested locally on macOS ARM64 (`2026-12-09`) using `run_sanitizers.py --skip-sanitizers --check-c-abi-targets` (prebuilt `rust-std` where installed; `-Zbuild-std=std` fallback otherwise) and wired in CI with prebuilt `rustup target add` for all 11 targets:
+Tested locally on macOS ARM64 (`2026-12-09`) using `run_sanitizers.py --skip-sanitizers --check-c-abi-targets --no-build-std-fallback --strict-targets` with prebuilt `rust-std` for all 11 targets (matching `.github/workflows/jxl-sanitizers.yml`):
 
 | Target Triple | Data Model / ABI | Local Result (2026-12-09) | CI (`ubuntu-24.04`) | Struct Layout Assertions | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`18.0s`, 0 crate warnings) | Prebuilt `std` check | All 16 `#[repr(C)]` structs verified at compile time | Baseline Linux 64-bit reference |
-| `aarch64-apple-darwin` | 64-bit LP64, LE | **PASS** (`4.9s`, 0 crate warnings) | Prebuilt `std` check | All 16 structs verified | Baseline macOS ARM64 reference |
-| `x86_64-apple-darwin` | 64-bit LP64, LE | **PASS** (`5.0s`, 0 crate warnings) | Prebuilt `std` check | All 16 structs verified | macOS x86-64 |
-| `aarch64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`17.9s`, 0 crate warnings) | Prebuilt `std` check | All 16 structs verified | Unsigned `c_char`, NEON SIMD |
-| `x86_64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`16.1s`, 0 crate warnings) | Prebuilt `std` check | All 16 structs verified | 32-bit `c_long`, 64-bit `size_t`, AVX2 SIMD |
-| `x86_64-pc-windows-gnu` | 64-bit LLP64, LE | Skipped locally (`-Zbuild-std` needs `x86_64-w64-mingw32-dlltool`) | Prebuilt `std` check (enforced) | All 16 structs verified in CI | MinGW 64-bit |
-| `aarch64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`16.8s`, 0 crate warnings) | Prebuilt `std` check | All 16 structs verified | Windows ARM64, NEON SIMD |
-| `riscv64gc-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`16.7s`, 7 crate warnings) | Prebuilt `std` check | All 16 structs verified | Scalar-only; uninhabited `hwy::Target` warnings |
-| `i686-unknown-linux-gnu` | 32-bit ILP32 (SysV i386), LE | **KNOWN-BLOCKER** (`E0080`) | Enforced blocker tracking | **Skipped** (`#[cfg(target_pointer_width = "64")]`) | Blocked at `encode_internal.rs:767`; `alignof(double) == 4` |
-| `armv7-unknown-linux-gnueabihf` | 32-bit ILP32 (ARM EABI), LE | **KNOWN-BLOCKER** (`E0080`) | Enforced blocker tracking | **Skipped** (`#[cfg(target_pointer_width = "64")]`) | Blocked at `encode_internal.rs:767`; `alignof(double) == 8` |
-| `wasm32-unknown-unknown` | 32-bit wasm32, LE | Skipped locally (offline `-Zbuild-std` needs `dlmalloc`) | Prebuilt `std` check (`known-blocker` tracked) | **Skipped** (`#[cfg(target_pointer_width = "64")]`) | Blocked at `encode_internal.rs:767`; `alignof(double) == 8` |
+| `x86_64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`6.1s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 `#[repr(C)]` structs verified at compile time | Baseline Linux 64-bit reference |
+| `aarch64-apple-darwin` | 64-bit LP64, LE | **PASS** (`5.7s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Baseline macOS ARM64 reference |
+| `x86_64-apple-darwin` | 64-bit LP64, LE | **PASS** (`6.4s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | macOS x86-64 |
+| `aarch64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`6.0s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Unsigned `c_char`, NEON SIMD |
+| `x86_64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`5.7s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | 32-bit `c_long`, 64-bit `size_t`, AVX2 SIMD |
+| `x86_64-pc-windows-gnu` | 64-bit LLP64, LE | **PASS** (`6.3s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | MinGW 64-bit |
+| `aarch64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`6.6s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Windows ARM64, NEON SIMD |
+| `riscv64gc-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`7.0s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Scalar-only, unsigned `c_char` |
+| `i686-unknown-linux-gnu` | 32-bit ILP32 (SysV i386), LE | **PASS** (`5.6s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 4`) | `JxlColorEncoding` 92/4, `JxlColorProfile` 104/4, `JxlGainMapBundle` 120/4 |
+| `armv7-unknown-linux-gnueabihf` | 32-bit ILP32 (ARM EABI), LE | **PASS** (`5.4s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 8`) | `JxlColorEncoding` 104/8, `JxlColorProfile` 120/8, `JxlGainMapBundle` 136/8 |
+| `wasm32-unknown-unknown` | 32-bit wasm32, LE | **PASS** (`5.5s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 8`) | 32-bit WebAssembly, scalar-only |
 
-### Exact Findings Blocking 32-Bit Targets (Actionable Follow-Up)
+### 32-Bit Portability Resolutions (#453) and Remaining Follow-Ups
 
-1. **Compile error `E0080` on every 32-bit target (`codecs/libjxl-rs/src/jxl/encode_internal.rs:767`):**
-   ```rust
-   pub const SMALL_BOX_HEADER_SIZE: usize = 8;
-   pub const LARGE_BOX_CONTENT_SIZE_THRESHOLD: usize = 0x1_0000_0000 - SMALL_BOX_HEADER_SIZE;
-   ```
-   On 32-bit `usize`, `0x1_0000_0000` wraps to `0_usize` and subtracting `8` fails constant evaluation (`error[E0080]: attempt to compute 0_usize - 8_usize, which would overflow`). Even though this constant belongs to the encoder container writer, `ferrisma-libjxl` compiles encoder and decoder in one crate, blocking the decoder C ABI on `i686`, `armv7`, and `wasm32`.
-   - **Minimal fix:** Change `LARGE_BOX_CONTENT_SIZE_THRESHOLD` to `u64` (`0x1_0000_0000_u64 - SMALL_BOX_HEADER_SIZE as u64`) and compare `(size as u64) >= LARGE_BOX_CONTENT_SIZE_THRESHOLD`.
-2. **Missing 32-bit `#[repr(C)]` layout assertions (`decode_abi.rs:65`, `gain_map.rs:100`):**
-   - Both `decode_abi::layouts` and `gain_map`'s `JxlGainMapBundle` checks are gated on `#[cfg(target_pointer_width = "64")]`.
-   - On 32-bit targets, pointer/size structs shrink (`JxlPixelFormat`: 16 bytes align 4; `JxlMemoryManager`: 12 bytes align 4; `JxlCmsInterface`: 32 bytes align 4).
-   - **Critical 32-bit `f64`/`u64` alignment split:** System V i386 (`i686-unknown-linux-gnu`) aligns `double` and `uint64_t` to **4 bytes**, whereas Windows 32-bit MSVC (`i686-pc-windows-msvc`), ARM EABI (`armv7-unknown-linux-gnueabihf`), and `wasm32` align them to **8 bytes**. This changes padding and total size for `JxlColorEncoding`, `JxlHeaderExtensions`, `JxlColorProfile`, and `JxlGainMapBundle`. Any 32-bit layout assertion module must key on `align_of::<f64>()` (or target ABI) and be validated against `tools/oracle/decoder_abi_layout.c` compiled with the target's C compiler.
-3. **Uninhabited `hwy::Target` warnings on non-`x86_64`/non-`aarch64` targets:**
-   - `codecs/libjxl-rs/src/jxl/hwy/mod.rs` defines `Target` with only `aarch64` and `x86_64` variants, emitting 7 warnings (`unreachable_code`, `unused_imports`, `dead_code`) on `riscv64`, `i686`, and `armv7`.
+1. **Fixed 32-bit constant overflow (`codecs/libjxl-rs/src/jxl/encode_internal.rs`):**
+   - `LARGE_BOX_CONTENT_SIZE_THRESHOLD` now evaluates `0x1_0000_0000_u64 - SMALL_BOX_HEADER_SIZE as u64` in `u64` before converting to `usize` (`0xFFFF_FFF8`), matching upstream `encode_internal.h` (`static constexpr size_t kLargeBoxContentSizeThreshold = 0x100000000ull - kSmallBoxHeaderSize;`) with a compile-time non-truncation assertion.
+2. **Added 32-bit ILP32 / wasm32 `#[repr(C)]` layout assertions (`decode_abi.rs`, `gain_map.rs`):**
+   - Pointer-width-invariant structs and enums are asserted unconditionally across all targets.
+   - `#[cfg(target_pointer_width = "32")]` asserts exact sizes, alignments, and field offsets for all pointer-sized structs (`JxlPixelFormat`: 16/4; `JxlMemoryManager`: 12/4; `JxlCmsInterface`: 32/4) and splits `u64`/`f64`-containing structs on `align_of::<f64>()` (`4` on System V i386 `i686-unknown-linux-gnu` vs. `8` on ARM EABI `armv7-unknown-linux-gnueabihf`, `wasm32`, and Windows 32-bit MSVC). All 16 struct layouts were cross-checked with Clang `_Static_assert` against the pinned upstream `lib/include/jxl/*.h` headers.
+3. **Eliminated non-`x86_64`/non-`aarch64` uninhabited `hwy::Target` warnings:**
+   - Gated SIMD-only imports/helpers in `enc_fast_lossless.rs` and `enc_fast_lossless_simd.rs` and silenced uninhabited-`Target` warnings in `hwy/mod.rs` and the three SIMD render pipeline stages, bringing all 11 targets (including `riscv64gc`, `i686`, `armv7`, and `wasm32`) to **0 crate warnings**.
 4. **Runtime C-ABI execution beyond 64-bit Linux/macOS:**
-   - Compilation and compile-time `assert_c_layout!` verification now prove full C ABI layout and signature compatibility on **64-bit Windows (x86-64 MSVC/GNU, ARM64 MSVC)** and **64-bit Linux ARM64/RISC-V64**.
-   - Runtime execution of a C caller linked against `jxl.dll`/`jxl.lib` on a Windows runner (running `decoder_abi_layout.c` + `decoder_public_driver.h`) remains a straightforward follow-up if Windows C-ABI runtime gating is promoted to a release tier.
+   - Compilation and compile-time `assert_c_layout!` verification now prove full C ABI layout and signature compatibility across all **11/11 targets** (64-bit Linux x86-64/ARM64/RISC-V64, macOS ARM64/x86-64, Windows x86-64 MSVC/GNU and ARM64 MSVC, plus 32-bit Linux i686/ARMv7 and wasm32).
+   - Runtime execution of a C caller linked against `jxl.dll`/`jxl.lib` on a Windows runner or a 32-bit C harness remains an optional follow-up if those platforms are promoted to a runtime release tier.
