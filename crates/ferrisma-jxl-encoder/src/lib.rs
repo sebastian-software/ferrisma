@@ -47,7 +47,11 @@ use std::fmt;
 use std::ptr::{self, NonNull};
 
 use jxl::jxl::codestream_header::{JxlBasicInfo, JxlOrientation};
-use jxl::jxl::color_encoding::JxlColorEncoding;
+use jxl::jxl::color_encoding::{
+    self as enc, JxlColorEncoding, Primaries as JxlPrimaries,
+    RenderingIntent as JxlRenderingIntent, TransferFunction as JxlTransferFunction,
+    WhitePoint as JxlWhitePoint,
+};
 use jxl::jxl::enc_params::ENC_TILE_DIM;
 use jxl::jxl::encode::{
     self as api, JxlEncoder, JxlEncoderError, JxlEncoderFrameSettingId as Id,
@@ -205,6 +209,18 @@ pub enum Alpha {
 pub enum Color {
     Srgb,
     LinearSrgb,
+    /// SMPTE ST 2084 PQ with BT.2100 / BT.2020 D65 primaries (CICP 9/16/0/1).
+    Bt2100Pq,
+    /// ARIB STD-B67 / BT.2100 HLG with BT.2100 / BT.2020 D65 primaries (CICP 9/18/0/1).
+    Bt2100Hlg,
+    /// SMPTE ST 2084 PQ with Display P3 D65 primaries (CICP 12/16/0/1).
+    DisplayP3Pq,
+    /// ARIB STD-B67 / BT.2100 HLG with Display P3 D65 primaries (CICP 12/18/0/1).
+    DisplayP3Hlg,
+    /// SMPTE ST 2084 PQ with BT.709 / sRGB D65 primaries (CICP 1/16/0/1).
+    SrgbPq,
+    /// ARIB STD-B67 / BT.2100 HLG with BT.709 / sRGB D65 primaries (CICP 1/18/0/1).
+    SrgbHlg,
 }
 
 /// The image the encoder receives: interleaved integer samples of
@@ -242,6 +258,12 @@ impl ImageInfo {
             bits_per_sample: bits,
             ..self
         }
+    }
+
+    /// The same image with another enum [`Color`] encoding.
+    #[must_use]
+    pub fn with_color(self, color: Color) -> Self {
+        Self { color, ..self }
     }
 
     /// Bytes of one sample in the interleaved buffer: 1 at 8 bits, 2 above.
@@ -527,6 +549,20 @@ impl Encoder {
     /// # Errors
     /// As for [`Encoder::new`] and [`Encoder::set_image`].
     pub fn new_lossy_with_threads(image: ImageInfo, requested: usize) -> Result<Self, Error> {
+        Self::new_lossy_with_threads_and_intensity(image, requested, None)
+    }
+
+    /// Like [`Encoder::new_lossy_with_threads`], with an optional explicit
+    /// `intensity_target` in cd/m² (when `None`, libjxl applies its standard
+    /// target: `10_000.0` for PQ, `1_000.0` for HLG, `255.0` for SDR).
+    ///
+    /// # Errors
+    /// As for [`Encoder::new_lossy_with_threads`].
+    pub fn new_lossy_with_threads_and_intensity(
+        image: ImageInfo,
+        requested: usize,
+        intensity_target: Option<f32>,
+    ) -> Result<Self, Error> {
         let workers = image
             .lossy_workers(requested)
             .ok_or(Error::Misuse("image dimensions overflow"))?;
@@ -534,7 +570,7 @@ impl Encoder {
             .then(|| ParallelRunner::new(workers))
             .transpose()?;
         let mut encoder = Self::new_with_runner(runner)?;
-        encoder.set_image(image)?;
+        encoder.set_image_with(image, false, intensity_target)?;
         Ok(encoder)
     }
 
@@ -645,7 +681,7 @@ impl Encoder {
     /// [`Error::Misuse`] for a second call or an empty image;
     /// [`Error::ApiUsage`] when the port rejects the size or level.
     pub fn set_image(&mut self, image: ImageInfo) -> Result<(), Error> {
-        self.set_image_with(image, false)
+        self.set_image_with(image, false, None)
     }
 
     /// [`Encoder::set_image`] for a lossless frame: the same basic info with
@@ -655,10 +691,28 @@ impl Encoder {
     /// # Errors
     /// As for [`Encoder::set_image`].
     pub fn set_lossless_image(&mut self, image: ImageInfo) -> Result<(), Error> {
-        self.set_image_with(image, true)
+        self.set_image_with(image, true, None)
     }
 
-    fn set_image_with(&mut self, image: ImageInfo, original_profile: bool) -> Result<(), Error> {
+    /// Like [`Encoder::set_lossless_image`], with an optional explicit
+    /// `intensity_target` in cd/m².
+    ///
+    /// # Errors
+    /// As for [`Encoder::set_image`].
+    pub fn set_lossless_image_with_intensity(
+        &mut self,
+        image: ImageInfo,
+        intensity_target: Option<f32>,
+    ) -> Result<(), Error> {
+        self.set_image_with(image, true, intensity_target)
+    }
+
+    fn set_image_with(
+        &mut self,
+        image: ImageInfo,
+        original_profile: bool,
+        intensity_target: Option<f32>,
+    ) -> Result<(), Error> {
         self.ready()?;
         if self.image.is_some() {
             return Err(Error::Misuse("the image is already set"));
@@ -668,6 +722,13 @@ impl Encoder {
         }
         if !(8..=16).contains(&image.bits_per_sample) {
             return Err(Error::Misuse("samples must have 8 to 16 bits"));
+        }
+        if let Some(target) = intensity_target
+            && (!target.is_finite() || target <= 0.0)
+        {
+            return Err(Error::Misuse(
+                "intensity_target must be finite and positive",
+            ));
         }
         let mut basic = JxlBasicInfo::zeroed();
         api::jxl_encoder_init_basic_info(&mut basic);
@@ -685,6 +746,9 @@ impl Encoder {
         basic.alpha_exponent_bits = 0;
         basic.alpha_premultiplied = 0;
         basic.orientation = JxlOrientation::IDENTITY;
+        if let Some(target) = intensity_target {
+            basic.intensity_target = target;
+        }
         if api::jxl_encoder_set_basic_info(self.enc(), &basic) != Status::SUCCESS {
             return Err(self.fail(Stage::BasicInfo));
         }
@@ -694,6 +758,26 @@ impl Encoder {
         match image.color {
             Color::Srgb => api::jxl_color_encoding_set_to_srgb(&mut color, gray),
             Color::LinearSrgb => api::jxl_color_encoding_set_to_linear_srgb(&mut color, gray),
+            hdr => {
+                let (primaries, transfer) = match hdr {
+                    Color::Bt2100Pq => (JxlPrimaries::BT2100, JxlTransferFunction::PQ),
+                    Color::Bt2100Hlg => (JxlPrimaries::BT2100, JxlTransferFunction::HLG),
+                    Color::DisplayP3Pq => (JxlPrimaries::P3, JxlTransferFunction::PQ),
+                    Color::DisplayP3Hlg => (JxlPrimaries::P3, JxlTransferFunction::HLG),
+                    Color::SrgbPq => (JxlPrimaries::SRGB, JxlTransferFunction::PQ),
+                    Color::SrgbHlg => (JxlPrimaries::SRGB, JxlTransferFunction::HLG),
+                    Color::Srgb | Color::LinearSrgb => unreachable!(),
+                };
+                color.color_space = if image.channels == ColorChannels::Gray {
+                    enc::ColorSpace::GRAY
+                } else {
+                    enc::ColorSpace::RGB
+                };
+                color.white_point = JxlWhitePoint::D65;
+                color.primaries = primaries;
+                color.transfer_function = transfer;
+                color.rendering_intent = JxlRenderingIntent::RELATIVE;
+            }
         }
         if api::jxl_encoder_set_color_encoding(self.enc(), &color) != Status::SUCCESS {
             return Err(self.fail(Stage::ColorEncoding));
@@ -1013,8 +1097,23 @@ pub fn encode_lossless_u16(
     out: &mut Vec<u8>,
     limit: usize,
 ) -> Result<usize, Error> {
+    encode_lossless_u16_with_intensity(image, None, pixels, out, limit)
+}
+
+/// Like [`encode_lossless_u16`], with an optional explicit `intensity_target`
+/// in cd/m².
+///
+/// # Errors
+/// As for the [`Encoder`] steps.
+pub fn encode_lossless_u16_with_intensity(
+    image: ImageInfo,
+    intensity_target: Option<f32>,
+    pixels: &[u16],
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<usize, Error> {
     let mut encoder = Encoder::new()?;
-    encoder.set_lossless_image(image)?;
+    encoder.set_lossless_image_with_intensity(image, intensity_target)?;
     encoder.set_lossless()?;
     encoder.add_frame_u16(pixels)?;
     encoder.close_input();

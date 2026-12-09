@@ -114,6 +114,10 @@ impl DecodeSource for ControlledSource<'_> {
         self.source.discarded()
     }
 
+    fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
+        self.source.hdr_metadata()
+    }
+
     fn set_downstream_headroom(&mut self, bytes: usize) {
         self.source.set_downstream_headroom(bytes);
     }

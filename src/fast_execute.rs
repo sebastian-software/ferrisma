@@ -525,6 +525,7 @@ pub(crate) fn execute_fast_srgb8(
 /// 2026-11-15). The resample runs on `kernels` (ADR-0020); every pixel is
 /// stored as four `f32` channels. With `threads > 1` the rows run on a
 /// pipeline of workers (ADR-0022) that produces byte-identical output.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // The reference signature plus the kernel table.
 pub(crate) fn execute_fast(
     graph: &Graph,
@@ -536,6 +537,35 @@ pub(crate) fn execute_fast(
     kernels: &Kernels,
     threads: usize,
     depth: u8,
+    sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
+) -> Result<QualityReport, Error> {
+    execute_fast_with_transfer(
+        graph,
+        target,
+        bound_source,
+        source,
+        requested,
+        budget,
+        kernels,
+        threads,
+        depth,
+        crate::hdr::OutputTransfer::Srgb,
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_fast_with_transfer(
+    graph: &Graph,
+    target: NodeId,
+    bound_source: NodeId,
+    source: &mut dyn DecodeSource,
+    requested: Rect,
+    budget: &MemoryBudget,
+    kernels: &Kernels,
+    threads: usize,
+    depth: u8,
+    output_transfer: crate::hdr::OutputTransfer,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=crate::output_depth::MAX_DEPTH).contains(&depth) {
@@ -553,6 +583,7 @@ pub(crate) fn execute_fast(
             kernels,
             threads,
             depth,
+            output_transfer,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run::<4>(
@@ -565,6 +596,7 @@ pub(crate) fn execute_fast(
             kernels,
             threads,
             depth,
+            output_transfer,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -652,13 +684,14 @@ pub(crate) fn quantize_linear_row(
     acc: &[f32],
     output: &mut OutputBuffer,
     depth: u8,
+    output_transfer: crate::hdr::OutputTransfer,
     kernels: &Kernels,
 ) -> Result<(), Error> {
     let tables = tables();
     if transparent {
-        quantize_into::<4>(acc, output, depth, tables, kernels)
+        quantize_into::<4>(acc, output, depth, output_transfer, tables, kernels)
     } else {
-        quantize_into::<3>(acc, output, depth, tables, kernels)
+        quantize_into::<3>(acc, output, depth, output_transfer, tables, kernels)
     }
 }
 
@@ -1109,19 +1142,40 @@ pub(crate) fn quantize_row_deep<const C: usize>(
     Ok(())
 }
 
-/// Quantize one row into `output` at its depth.
+/// Quantize one row into `output` at its depth and output transfer encoding.
 pub(crate) fn quantize_into<const C: usize>(
     acc: &[f32],
     output: &mut OutputBuffer,
     depth: u8,
+    output_transfer: crate::hdr::OutputTransfer,
     tables: &Tables,
     kernels: &Kernels,
 ) -> Result<(), Error> {
-    match output {
-        OutputBuffer::U8(bytes) => quantize_row::<C>(acc, bytes.as_mut_slice(), tables),
-        OutputBuffer::U16(samples) => {
-            quantize_row_deep::<C>(acc, samples.as_mut_slice(), depth, kernels)
-        }
+    match output_transfer {
+        crate::hdr::OutputTransfer::Srgb => match output {
+            OutputBuffer::U8(bytes) => quantize_row::<C>(acc, bytes.as_mut_slice(), tables),
+            OutputBuffer::U16(samples) => {
+                quantize_row_deep::<C>(acc, samples.as_mut_slice(), depth, kernels)
+            }
+        },
+        crate::hdr::OutputTransfer::Pq => match output {
+            OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
+                acc,
+                samples.as_mut_slice(),
+                depth,
+                crate::hdr::HdrTransfer::Pq,
+            ),
+            OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
+        },
+        crate::hdr::OutputTransfer::Hlg => match output {
+            OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
+                acc,
+                samples.as_mut_slice(),
+                depth,
+                crate::hdr::HdrTransfer::Hlg,
+            ),
+            OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
+        },
     }
 }
 
@@ -1131,6 +1185,8 @@ pub(crate) struct RowPlan {
     pub sample: SampleType,
     /// Output sample depth in bits (8: `u8` rows; 10 to 16: `u16` rows).
     pub depth: u8,
+    /// Final output transfer curve (SDR sRGB, HDR PQ, or HDR HLG).
+    pub output_transfer: crate::hdr::OutputTransfer,
     /// A source conversion deferred to the executor (ADR-0023): applied to
     /// every needed row, on the worker that linearizes it.
     pub conversion: Option<Arc<dyn RowConversion>>,
@@ -1191,6 +1247,7 @@ impl RowPlan {
         plan: Prepared,
         sample: SampleType,
         depth: u8,
+        output_transfer: crate::hdr::OutputTransfer,
         conversion: Option<Arc<dyn RowConversion>>,
         requested: Rect,
         primaries: Primaries,
@@ -1278,6 +1335,7 @@ impl RowPlan {
         Ok(Self {
             sample,
             depth,
+            output_transfer,
             conversion,
             source_region: plan.source,
             source_y: plan.source.y,
@@ -1414,6 +1472,7 @@ fn run<const C: usize>(
     kernels: &Kernels,
     threads: usize,
     depth: u8,
+    output_transfer: crate::hdr::OutputTransfer,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1427,13 +1486,22 @@ fn run<const C: usize>(
         .as_ref()
         .map_or(info.sample, |conv| conv.input_sample());
 
-    if is_identity_eligible(&prepared, requested, primaries, conversion.as_ref()) {
+    if output_transfer == crate::hdr::OutputTransfer::Srgb
+        && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
+    {
         return run_identity::<C>(&prepared, sample, requested, source, budget, depth, sink);
     }
 
     let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
-    let plan =
-        RowPlan::from_prepared::<C>(prepared, sample, depth, conversion, requested, primaries)?;
+    let plan = RowPlan::from_prepared::<C>(
+        prepared,
+        sample,
+        depth,
+        output_transfer,
+        conversion,
+        requested,
+        primaries,
+    )?;
     let used_threads = if threads > 1 && plan.needed.len() >= PARALLEL_MIN_ROWS {
         threads
     } else {
@@ -1498,8 +1566,15 @@ fn run_linear<const C: usize>(
     }
 
     let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
-    let plan =
-        RowPlan::from_prepared::<C>(prepared, sample, EIGHT, conversion, requested, primaries)?;
+    let plan = RowPlan::from_prepared::<C>(
+        prepared,
+        sample,
+        EIGHT,
+        crate::hdr::OutputTransfer::Srgb,
+        conversion,
+        requested,
+        primaries,
+    )?;
     let (report, source_time, transform_time) =
         run_sequential_linear::<C>(&plan, source, budget, kernels, sink)?;
     Ok(LinearFastOutcome::Executed(QualityReport {
@@ -1837,7 +1912,14 @@ fn run_sequential<const C: usize>(
     let tables = tables();
     let mut output = OutputBuffer::allocate(plan.depth, plan.row_samples, budget)?;
     run_sequential_linear::<C>(plan, source, budget, kernels, |y, acc| {
-        quantize_into::<C>(acc, &mut output, plan.depth, tables, kernels)?;
+        quantize_into::<C>(
+            acc,
+            &mut output,
+            plan.depth,
+            plan.output_transfer,
+            tables,
+            kernels,
+        )?;
         sink(y, output.row())
     })
 }

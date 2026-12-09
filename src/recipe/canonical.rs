@@ -9,9 +9,9 @@
 use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, InputProfilePolicy,
-    JpegXlOptions, KernelLevel, OutputFormat, ResizeFilter, ToneMapOperator, WebpOptions,
-    WorkingPrecision,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, HlgReferenceMode,
+    InputProfilePolicy, JpegXlOptions, KernelLevel, OutputFormat, ResizeFilter, ToneMapOperator,
+    WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -327,15 +327,20 @@ fn write_jxl_options(out: &mut String, opts: &JpegXlOptions) {
 fn write_hdr_policy(out: &mut String, policy: HdrPolicy) {
     match policy {
         HdrPolicy::Refuse => out.push_str("\"refuse\""),
+        HdrPolicy::Preserve => out.push_str("\"preserve\""),
         HdrPolicy::ToneMapToSdr(opts) => {
             let op = match opts.operator() {
                 ToneMapOperator::Bt2408Eetf => "bt2408",
                 ToneMapOperator::Reinhard => "reinhard",
                 ToneMapOperator::Hable => "hable",
             };
+            out.push('{');
+            if opts.hlg_mode() == HlgReferenceMode::SceneReferred {
+                out.push_str("\"hlg_mode\":\"scene\",");
+            }
             let _ = write!(
                 out,
-                "{{\"mode\":\"tonemap\",\"operator\":\"{op}\",\"reference_white_nits\":{}",
+                "\"mode\":\"tonemap\",\"operator\":\"{op}\",\"reference_white_nits\":{}",
                 canonical_f32(opts.reference_white_nits())
             );
             if let Some(peak) = opts.source_peak_nits() {

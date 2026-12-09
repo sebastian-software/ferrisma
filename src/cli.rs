@@ -11,12 +11,13 @@ use std::str::FromStr;
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, Crop,
-    DecodeScaling, EncoderBackend, ExecutionPath, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
-    HdrToneMappingReport, HdrTransfer, ImageFormat, InputProfilePolicy, JpegXlLossless,
-    JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason, NativeYuvPolicy, Output,
-    OutputFormat, OutputGeometry, OutputSettings, ProcessingError, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads, ToneMapOperator,
-    TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
+    DecodeScaling, EncoderBackend, ExecutionPath, HdrOutputReport, HdrPolicy, HdrPrimaries,
+    HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
+    InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
+    NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
+    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads,
+    ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode,
+    transcode_with,
 };
 
 pub(crate) mod destination;
@@ -171,7 +172,7 @@ fn hdr_tonemap_setting(
 ) -> Result<TransformOptions, Box<dyn Error>> {
     let current = match options.hdr_policy() {
         HdrPolicy::ToneMapToSdr(opts) => opts,
-        HdrPolicy::Refuse => HdrToneMapOptions::default(),
+        HdrPolicy::Refuse | HdrPolicy::Preserve => HdrToneMapOptions::default(),
     };
     let updated = change(current)?;
     Ok(options.with_hdr_policy(HdrPolicy::ToneMapToSdr(updated)))
@@ -187,9 +188,10 @@ fn apply_option(
         "--assume-srgb" => options.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         "--use-rendered-icc" => options.with_profile_policy(InputProfilePolicy::UseRenderedIcc),
         "--hdr=refuse" => options.with_hdr_policy(HdrPolicy::Refuse),
+        "--hdr=preserve" => options.with_hdr_policy(HdrPolicy::Preserve),
         "--hdr=tonemap" => match options.hdr_policy() {
             HdrPolicy::ToneMapToSdr(_) => options,
-            HdrPolicy::Refuse => {
+            HdrPolicy::Refuse | HdrPolicy::Preserve => {
                 options.with_hdr_policy(HdrPolicy::ToneMapToSdr(HdrToneMapOptions::default()))
             }
         },
@@ -202,6 +204,12 @@ fn apply_option(
         "--hdr-operator=hable" => {
             hdr_tonemap_setting(options, |hdr| Ok(hdr.with_operator(ToneMapOperator::Hable)))?
         }
+        "--hdr-hlg-mode=display" => hdr_tonemap_setting(options, |hdr| {
+            Ok(hdr.with_hlg_mode(HlgReferenceMode::DisplayReferred))
+        })?,
+        "--hdr-hlg-mode=scene" => hdr_tonemap_setting(options, |hdr| {
+            Ok(hdr.with_hlg_mode(HlgReferenceMode::SceneReferred))
+        })?,
         option if option.starts_with("--hdr-reference-white=") => {
             hdr_tonemap_setting(options, |hdr| {
                 Ok(hdr.with_reference_white_nits(parse_value(option, "--hdr-reference-white=")?))
@@ -413,7 +421,12 @@ fn validate_hdr_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
     if tonemap_enabled {
         return Ok(());
     }
-    for sub_flag in ["--hdr-operator", "--hdr-reference-white", "--hdr-peak-nits"] {
+    for sub_flag in [
+        "--hdr-operator",
+        "--hdr-reference-white",
+        "--hdr-peak-nits",
+        "--hdr-hlg-mode",
+    ] {
         if options.iter().any(|opt| flag_name(opt) == sub_flag) {
             return Err(format!("{sub_flag} requires --hdr=tonemap").into());
         }
@@ -447,7 +460,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -718,7 +731,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -748,6 +761,7 @@ fn report_line(output: &Output) -> String {
         report.avoided_rgb_materialization_bytes,
         hdr_policy_name(report.hdr_policy),
         hdr_tone_mapping_value(report.hdr_tone_mapping),
+        hdr_output_value(report.hdr_output),
         discarded_value(report.discarded),
     )
 }
@@ -838,12 +852,14 @@ fn discarded_name(class: crate::pipeline::Discarded) -> &'static str {
         Discarded::Unpremultiplied => "unpremultiplied",
         Discarded::PrecisionReduced => "precision-reduced",
         Discarded::HdrDynamicRange => "hdr-dynamic-range",
+        Discarded::HdrMetadata => "hdr-metadata",
     }
 }
 
 fn hdr_policy_name(policy: HdrPolicy) -> &'static str {
     match policy {
         HdrPolicy::Refuse => "refuse",
+        HdrPolicy::Preserve => "preserve",
         HdrPolicy::ToneMapToSdr(_) => "tonemap",
     }
 }
@@ -866,10 +882,39 @@ fn hdr_tone_mapping_value(mapping: Option<HdrToneMappingReport>) -> String {
         ToneMapOperator::Reinhard => "reinhard",
         ToneMapOperator::Hable => "hable",
     };
-    format!(
+    let mut out = format!(
         "{transfer}:{primaries}:{operator}:white={}:peak={}",
         mapping.reference_white_nits, mapping.source_peak_nits
-    )
+    );
+    if mapping.hlg_mode == Some(HlgReferenceMode::SceneReferred) {
+        out.push_str(":scene");
+    }
+    out
+}
+
+fn hdr_output_value(hdr: Option<HdrOutputReport>) -> String {
+    let Some(hdr) = hdr else {
+        return "none".to_owned();
+    };
+    let transfer = match hdr.transfer {
+        HdrTransfer::Pq => "pq",
+        HdrTransfer::Hlg => "hlg",
+    };
+    let primaries = match hdr.primaries {
+        HdrPrimaries::Srgb => "srgb",
+        HdrPrimaries::DisplayP3 => "p3",
+        HdrPrimaries::Bt2020 => "bt2020",
+    };
+    let mut out = format!("{transfer}:{primaries}");
+    if let Some(clli) = hdr.clli {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":clli={}/{}", clli.max_cll, clli.max_fall);
+    }
+    if let Some(target) = hdr.intensity_target_nits {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":target={target}");
+    }
+    out
 }
 
 fn decode_scaling_name(scaling: DecodeScaling) -> &'static str {
@@ -1270,7 +1315,7 @@ mod tests {
                  decoder_internal_bytes={dec_bytes} decoder_internal_basis=jpeg-baseline-imcu-strip \
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
-                 hdr_policy=refuse hdr_tone_mapping=none \
+                 hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
                  discarded=none"
             )),
             "{line}"
@@ -1417,6 +1462,7 @@ mod tests {
             (Discarded::Unpremultiplied, "unpremultiplied"),
             (Discarded::PrecisionReduced, "precision-reduced"),
             (Discarded::HdrDynamicRange, "hdr-dynamic-range"),
+            (Discarded::HdrMetadata, "hdr-metadata"),
         ] {
             assert_eq!(discarded_name(class), name);
         }
@@ -1608,6 +1654,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn hdr_flags_parse_in_any_order_and_reject_invalid_combinations() {
         use crate::pipeline::{HdrPolicy, HdrToneMapOptions, ToneMapOperator};
 
@@ -1675,7 +1722,9 @@ mod tests {
             &["--hdr-reference-white=203"][..],
             &["--hdr-peak-nits=1000"][..],
             &["--hdr-operator=bt2408"][..],
+            &["--hdr-hlg-mode=scene"][..],
             &["--hdr=refuse", "--hdr-reference-white=203"][..],
+            &["--hdr=preserve", "--hdr-hlg-mode=scene"][..],
         ] {
             let mut args: Vec<String> = ["ferrisma", "missing.avif", "out.webp", "8", "8"]
                 .map(String::from)
@@ -1689,9 +1738,50 @@ mod tests {
             );
         }
 
+        // `--hdr=preserve` and `--hdr-hlg-mode=display|scene` parse cleanly.
+        let preserve = apply_option(options(OutputFormat::Avif), "--hdr=preserve").unwrap();
+        assert_eq!(preserve.hdr_policy(), crate::pipeline::HdrPolicy::Preserve);
+        let scene = apply_option(options(OutputFormat::WebP), "--hdr=tonemap").unwrap();
+        let scene = apply_option(scene, "--hdr-hlg-mode=scene").unwrap();
+        assert_eq!(
+            scene.hdr_policy(),
+            crate::pipeline::HdrPolicy::ToneMapToSdr(
+                crate::pipeline::HdrToneMapOptions::default()
+                    .with_hlg_mode(crate::pipeline::HlgReferenceMode::SceneReferred)
+            )
+        );
+        assert_eq!(super::hdr_output_value(None), "none");
+        assert_eq!(
+            super::hdr_output_value(Some(crate::pipeline::HdrOutputReport {
+                transfer: crate::pipeline::HdrTransfer::Pq,
+                primaries: crate::pipeline::HdrPrimaries::Bt2020,
+                clli: Some(crate::pipeline::HdrContentLightLevel {
+                    max_cll: 1000,
+                    max_fall: 400,
+                }),
+                intensity_target_nits: None,
+            })),
+            "pq:bt2020:clli=1000/400"
+        );
+        assert_eq!(
+            super::hdr_output_value(Some(crate::pipeline::HdrOutputReport {
+                transfer: crate::pipeline::HdrTransfer::Hlg,
+                primaries: crate::pipeline::HdrPrimaries::DisplayP3,
+                clli: None,
+                intensity_target_nits: Some(1000.0),
+            })),
+            "hlg:p3:target=1000"
+        );
+
         // Repeated HDR flags are rejected before reading input.
         for flags in [
             &["--hdr=tonemap", "--hdr=refuse"][..],
+            &["--hdr=preserve", "--hdr=tonemap"][..],
+            &[
+                "--hdr=tonemap",
+                "--hdr-hlg-mode=display",
+                "--hdr-hlg-mode=scene",
+            ][..],
             &[
                 "--hdr=tonemap",
                 "--hdr-operator=reinhard",

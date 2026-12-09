@@ -355,22 +355,54 @@ pub(crate) fn known_codec_frame_bytes(
 }
 
 /// The bridge's description of the frame (lossy and lossless): RGB, or
-/// RGBA with straight alpha, enum sRGB, at `depth` bits (8 to 16; alpha at
-/// the same depth, as `cjxl` writes a PAM).
+/// RGBA with straight alpha, enum sRGB (or preserved HDR PQ/HLG), at `depth`
+/// bits (8 to 16; alpha at the same depth, as `cjxl` writes a PAM).
 fn bridge_image(
     width: usize,
     height: usize,
     alpha: bool,
     depth: u8,
 ) -> Result<bridge::ImageInfo, Error> {
+    bridge_image_with_hdr(width, height, alpha, depth, None)
+}
+
+fn bridge_image_with_hdr(
+    width: usize,
+    height: usize,
+    alpha: bool,
+    depth: u8,
+    hdr_output: Option<crate::hdr::HdrOutputSignal>,
+) -> Result<bridge::ImageInfo, Error> {
     let width = u32::try_from(width).map_err(|_| Error::GeometryOverflow)?;
     let height = u32::try_from(height).map_err(|_| Error::GeometryOverflow)?;
-    Ok(if alpha {
+    let base = if alpha {
         bridge::ImageInfo::srgba8(width, height)
     } else {
         bridge::ImageInfo::srgb8(width, height)
     }
-    .with_bits(depth))
+    .with_bits(depth);
+    let color = match hdr_output {
+        None => bridge::Color::Srgb,
+        Some(hdr) => match (hdr.primaries, hdr.transfer) {
+            (crate::hdr::HdrPrimaries::Bt2020, crate::hdr::HdrTransfer::Pq) => {
+                bridge::Color::Bt2100Pq
+            }
+            (crate::hdr::HdrPrimaries::Bt2020, crate::hdr::HdrTransfer::Hlg) => {
+                bridge::Color::Bt2100Hlg
+            }
+            (crate::hdr::HdrPrimaries::DisplayP3, crate::hdr::HdrTransfer::Pq) => {
+                bridge::Color::DisplayP3Pq
+            }
+            (crate::hdr::HdrPrimaries::DisplayP3, crate::hdr::HdrTransfer::Hlg) => {
+                bridge::Color::DisplayP3Hlg
+            }
+            (crate::hdr::HdrPrimaries::Srgb, crate::hdr::HdrTransfer::Pq) => bridge::Color::SrgbPq,
+            (crate::hdr::HdrPrimaries::Srgb, crate::hdr::HdrTransfer::Hlg) => {
+                bridge::Color::SrgbHlg
+            }
+        },
+    };
+    Ok(base.with_color(color))
 }
 
 #[derive(Clone, Copy)]
@@ -473,6 +505,7 @@ pub(crate) struct JxlSink {
     mode: Mode,
     encoder_threads: usize,
     max_output_bytes: usize,
+    hdr_output: Option<crate::hdr::HdrOutputSignal>,
 }
 
 impl JxlSink {
@@ -578,12 +611,23 @@ impl JxlSink {
             mode,
             encoder_threads: 1,
             max_output_bytes: options.max_output_bytes(),
+            hdr_output: None,
         })
     }
 
     /// Apply the thread ceiling already resolved by the facade.
     pub(crate) fn with_encoder_threads(mut self, threads: usize) -> Self {
         self.encoder_threads = threads;
+        self
+    }
+
+    /// Configure preserved HDR enum color signaling and `intensity_target`
+    /// (`HdrPolicy::Preserve`, ADR-0047).
+    pub(crate) fn with_hdr_output(
+        mut self,
+        hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    ) -> Self {
+        self.hdr_output = hdr_output;
         self
     }
 
@@ -697,7 +741,14 @@ impl JxlSink {
             self.frame.allocated_bytes(),
         )?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
-        let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
+        let image = bridge_image_with_hdr(
+            self.width,
+            self.height,
+            self.has_alpha,
+            self.depth,
+            self.hdr_output,
+        )?;
+        let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
         let mut bytes = Vec::new();
         let result = match &self.frame {
             FrameBuffer::U8(frame) => bridge::encode_lossless(
@@ -706,8 +757,9 @@ impl JxlSink {
                 &mut bytes,
                 self.max_output_bytes,
             ),
-            FrameBuffer::U16(frame) => bridge::encode_lossless_u16(
+            FrameBuffer::U16(frame) => bridge::encode_lossless_u16_with_intensity(
                 image,
+                intensity_target,
                 &frame.as_slice()[..samples],
                 &mut bytes,
                 self.max_output_bytes,
@@ -743,7 +795,13 @@ impl JxlSink {
         samples: usize,
         distance: f32,
     ) -> Result<(EncodedImage, usize, usize), Error> {
-        let image = bridge_image(self.width, self.height, self.has_alpha, self.depth)?;
+        let image = bridge_image_with_hdr(
+            self.width,
+            self.height,
+            self.has_alpha,
+            self.depth,
+            self.hdr_output,
+        )?;
         let parallel_bytes = image
             .estimated_parallel_lossy_bytes(self.encoder_threads)
             .ok_or(Error::GeometryOverflow)?;
@@ -794,7 +852,12 @@ impl JxlSink {
         distance: f32,
         bytes: &mut Vec<u8>,
     ) -> Result<usize, bridge::Error> {
-        let mut encoder = bridge::Encoder::new_lossy_with_threads(image, self.encoder_threads)?;
+        let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
+        let mut encoder = bridge::Encoder::new_lossy_with_threads_and_intensity(
+            image,
+            self.encoder_threads,
+            intensity_target,
+        )?;
         // Patches off, always: see the module documentation.
         encoder
             .set_frame_options(bridge::FrameOptions::with_distance(distance).with_patches(false))?;

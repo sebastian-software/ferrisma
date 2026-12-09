@@ -481,6 +481,10 @@ pub(crate) fn execute_native_yuv(
     let stored_size = source.info().size;
     let native_info = source.native_yuv_info();
     let mut discarded = source.discarded();
+    discarded.insert_if(
+        crate::hdr::sdr_drops_hdr_metadata(source.hdr_metadata(), None),
+        Discarded::HdrMetadata,
+    );
     let budget = MemoryBudget::new(options.max_managed_bytes());
 
     let yuv_config = YuvConfig {
@@ -694,6 +698,7 @@ pub(crate) fn execute_native_yuv(
         avoided_rgb_materialization_bytes,
         hdr_policy: options.hdr_policy(),
         hdr_tone_mapping: None,
+        hdr_output: None,
         discarded,
         timings: StageTimings {
             open,

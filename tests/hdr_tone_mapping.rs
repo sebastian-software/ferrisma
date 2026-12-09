@@ -1,13 +1,19 @@
 //! Integration tests for opt-in HDR PQ and HLG tone mapping, reference white,
 //! cross-format parity (ADR-0043), zero silent loss (ADR-0042), Recipe
 //! execution, native YUV interaction, and CLI reporting (ADR-0047).
-#![allow(dead_code, unused_imports)]
+#![allow(
+    dead_code,
+    unused_imports,
+    clippy::too_many_lines,
+    clippy::too_many_arguments
+)]
 
 use ferrisma::pipeline::{
-    ColorSignal, Discarded, HdrPolicy, HdrPrimaries, HdrToneMapOptions, HdrTransfer, ImageFormat,
-    InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, Threads, ToneMapOperator, TransformOptions, WorkingPrecision,
-    transcode,
+    AvifOptions, BitDepth, ColorSignal, Crop, Discarded, HdrContentLightLevel, HdrPolicy,
+    HdrPrimaries, HdrToneMapOptions, HdrTransfer, HlgReferenceMode, ImageFormat,
+    InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, OutputFormat, OutputGeometry,
+    OutputSettings, ProcessingErrorKind, RefusalReason, ResizeFilter, Threads, ToneMapOperator,
+    TransformOptions, WorkingPrecision, transcode,
 };
 use ferrisma::recipe::{Crop as RecipeCrop, Recipe};
 
@@ -71,6 +77,7 @@ fn recipe_hash_changes_with_hdr_policy_and_options() {
         .formats([OutputFormat::WebP]);
     assert_eq!(base.hdr_policy(), HdrPolicy::Refuse);
 
+    let preserve = base.clone().with_hdr_policy(HdrPolicy::Preserve);
     let bt2408 = base
         .clone()
         .with_hdr_policy(HdrPolicy::ToneMapToSdr(HdrToneMapOptions::default()));
@@ -83,12 +90,28 @@ fn recipe_hash_changes_with_hdr_policy_and_options() {
     let peak_4000 = base.clone().with_hdr_policy(HdrPolicy::ToneMapToSdr(
         HdrToneMapOptions::default().with_source_peak_nits(Some(4000.0)),
     ));
+    let hlg_scene = base.clone().with_hdr_policy(HdrPolicy::ToneMapToSdr(
+        HdrToneMapOptions::default().with_hlg_mode(HlgReferenceMode::SceneReferred),
+    ));
 
+    assert_ne!(base.hash(), preserve.hash());
+    assert_ne!(preserve.hash(), bt2408.hash());
     assert_ne!(base.hash(), bt2408.hash());
     assert_ne!(bt2408.hash(), reinhard.hash());
     assert_ne!(bt2408.hash(), white_100.hash());
     assert_ne!(bt2408.hash(), peak_4000.hash());
+    assert_ne!(bt2408.hash(), hlg_scene.hash());
+    assert!(
+        preserve
+            .canonical_json()
+            .contains("\"hdr_policy\":\"preserve\"")
+    );
     assert!(bt2408.canonical_json().contains("\"hdr_policy\""));
+    assert!(
+        hlg_scene
+            .canonical_json()
+            .contains("\"hlg_mode\":\"scene\"")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -857,5 +880,1234 @@ mod cli_hdr {
 
         let _ = fs::remove_file(out_avif);
         let _ = fs::remove_file(out_jxl);
+    }
+
+    #[test]
+    fn cli_hdr_preserve_and_hlg_scene_mode_end_to_end() {
+        let avif_in = format!("{ROOT}/{AVIF_UPSTREAM}colors_hdr_rec2020.avif");
+        let jxl_in = format!("{ROOT}/{JXL_LOCAL}lossless-hlg.jxl");
+        let out_avif = temp("preserve-out.avif");
+        let out_jxl = temp("preserve-out.jxl");
+        let out_webp = temp("preserve-out.webp");
+
+        // AVIF PQ -> AVIF PQ with --hdr=preserve.
+        let res = ferrisma(&[
+            &avif_in,
+            out_avif.to_str().unwrap(),
+            "16",
+            "12",
+            "--hdr=preserve",
+        ]);
+        assert_eq!(res.status.code(), Some(0), "{}", text(&res.stderr));
+        let stdout = text(&res.stdout);
+        let report = stdout
+            .lines()
+            .find(|l| l.starts_with("report: "))
+            .expect("report line");
+        assert!(report.contains("hdr_policy=preserve"), "{report}");
+        assert!(report.contains("hdr_tone_mapping=none"), "{report}");
+        assert!(report.contains("hdr_output=pq:bt2020"), "{report}");
+        assert!(!report.contains("hdr-dynamic-range"), "{report}");
+
+        // Cross-format AVIF PQ -> JXL PQ with --hdr=preserve.
+        let res = ferrisma(&[
+            &avif_in,
+            out_jxl.to_str().unwrap(),
+            "16",
+            "12",
+            "--hdr=preserve",
+            "--jxl-lossless",
+        ]);
+        assert_eq!(res.status.code(), Some(0), "{}", text(&res.stderr));
+        let stdout = text(&res.stdout);
+        let report = stdout
+            .lines()
+            .find(|l| l.starts_with("report: "))
+            .expect("report line");
+        assert!(report.contains("hdr_policy=preserve"), "{report}");
+        assert!(
+            report.contains("hdr_output=pq:bt2020:target=10000"),
+            "{report}"
+        );
+
+        // --hdr=preserve refuses WebP and explicit 8-bit AVIF/JXL with exit 1 + hdr-transfer.
+        for args in [
+            vec![
+                avif_in.as_str(),
+                out_webp.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr=preserve",
+            ],
+            vec![
+                jxl_in.as_str(),
+                out_webp.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr=preserve",
+            ],
+            vec![
+                avif_in.as_str(),
+                out_avif.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr=preserve",
+                "--avif-depth=8",
+            ],
+            vec![
+                jxl_in.as_str(),
+                out_jxl.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr=preserve",
+                "--jxl-depth=8",
+            ],
+        ] {
+            let res = ferrisma(&args);
+            assert_eq!(
+                res.status.code(),
+                Some(1),
+                "{args:?}: {}",
+                text(&res.stderr)
+            );
+            assert!(
+                text(&res.stderr).contains("failure: kind=unsupported-color reason=hdr-transfer"),
+                "{args:?}: {}",
+                text(&res.stderr)
+            );
+        }
+
+        // --hdr=tonemap --hdr-hlg-mode=scene reports :scene on JXL HLG.
+        let res = ferrisma(&[
+            &jxl_in,
+            out_webp.to_str().unwrap(),
+            "16",
+            "12",
+            "--hdr=tonemap",
+            "--hdr-hlg-mode=scene",
+        ]);
+        assert_eq!(res.status.code(), Some(0), "{}", text(&res.stderr));
+        let stdout = text(&res.stdout);
+        let report = stdout
+            .lines()
+            .find(|l| l.starts_with("report: "))
+            .expect("report line");
+        assert!(report.contains(":scene "), "{report}");
+
+        // --hdr-hlg-mode without --hdr=tonemap (or with --hdr=preserve) is exit 2.
+        for args in [
+            vec![
+                jxl_in.as_str(),
+                out_webp.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr-hlg-mode=scene",
+            ],
+            vec![
+                jxl_in.as_str(),
+                out_jxl.to_str().unwrap(),
+                "16",
+                "12",
+                "--hdr=preserve",
+                "--hdr-hlg-mode=scene",
+            ],
+        ] {
+            let res = ferrisma(&args);
+            assert_eq!(res.status.code(), Some(2), "{args:?}");
+        }
+
+        let _ = fs::remove_file(out_avif);
+        let _ = fs::remove_file(out_jxl);
+        let _ = fs::remove_file(out_webp);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HDR-to-HDR pass-through, cross-format AVIF <-> JXL roundtrip, linear-light
+// HDR resizing, scene vs display HLG, reference white symmetry, HDR metadata
+// (clli / intensity_target), and Recipe multi-target HDR preservation.
+
+#[cfg(all(
+    feature = "avif-read",
+    feature = "avif-write",
+    feature = "jpeg-xl-read",
+    feature = "jpeg-xl-write",
+    feature = "webp-write"
+))]
+mod hdr_passthrough_and_symmetry {
+    use super::*;
+    use std::num::NonZeroUsize;
+
+    use ferrisma::pipeline::{
+        EncodeError, EncodeRequest, EncodedImage, EncoderBackend, Engine, ExecutionPath,
+        NativeYuvPolicy, ResizeOptions, RowEncoder, transcode_with,
+    };
+    use ferrisma::recipe::Source;
+    use ferrisma_avif_read::{Codec as AvifCodec, Decoder as AvifReader, Samples as AvifSamples};
+    use ferrisma_avif_write::{
+        Chroma as WriteChroma, ChromaSamplePosition as WriteChromaPos,
+        ContentLightLevel as WriteClli, YuvConfig, YuvFrame, YuvRange as WriteYuvRange,
+    };
+    use ferrisma_jxl_decoder::{
+        ColorSpace as JxlColorSpace, Primaries as JxlPrimaries, TransferFunction as JxlTransferFn,
+        WhitePoint as JxlWhitePoint,
+    };
+    use ferrisma_jxl_encoder::{
+        Alpha as JxlAlpha, Color as JxlColor, ColorChannels as JxlChannels,
+        ImageInfo as JxlImageInfo, encode_lossless_u16_with_intensity,
+    };
+
+    /// Encode a lossless 10-bit or 12-bit identity-RGB AVIF with explicit CICP
+    /// and optional `clli`.
+    fn encode_hdr_avif(
+        width: u32,
+        height: u32,
+        depth: u8,
+        primaries: u16,
+        transfer: u16,
+        has_alpha: bool,
+        clli: Option<(u16, u16)>,
+        pixel_fn: impl Fn(u32, u32) -> [u16; 4],
+    ) -> Vec<u8> {
+        let config = YuvConfig {
+            width,
+            height,
+            has_alpha,
+            quality: 100,
+            alpha_quality: 100,
+            speed: 10,
+            threads: 1,
+            chroma: WriteChroma::Yuv444,
+            depth,
+            range: WriteYuvRange::Full,
+            chroma_sample_position: WriteChromaPos::Unknown,
+            color_primaries: primaries,
+            transfer_characteristics: transfer,
+            matrix_coefficients: 0, // Identity GBR -> Y=G, U=B, V=R
+        };
+        let write_clli = clli.map(|(max_cll, max_pall)| WriteClli { max_cll, max_pall });
+        let mut frame = YuvFrame::new_with_clli(config, write_clli).unwrap();
+        let mut g_row = vec![0_u16; width as usize];
+        let mut b_row = vec![0_u16; width as usize];
+        let mut r_row = vec![0_u16; width as usize];
+        let mut a_row = vec![0_u16; width as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b, a] = pixel_fn(x, y);
+                r_row[x as usize] = r;
+                g_row[x as usize] = g;
+                b_row[x as usize] = b;
+                a_row[x as usize] = a;
+            }
+            frame.write_y_row_u16(y, &g_row).unwrap();
+            frame.write_u_row_u16(y, &b_row).unwrap();
+            frame.write_v_row_u16(y, &r_row).unwrap();
+            if has_alpha {
+                frame.write_alpha_row_u16(y, &a_row).unwrap();
+            }
+        }
+        frame.finish().unwrap()
+    }
+
+    /// Encode a lossless 10-bit or 12-bit HDR JPEG XL with explicit enum color
+    /// and optional `intensity_target`.
+    fn encode_hdr_jxl(
+        width: u32,
+        height: u32,
+        depth: u8,
+        color: JxlColor,
+        has_alpha: bool,
+        intensity_target: Option<f32>,
+        pixel_fn: impl Fn(u32, u32) -> [u16; 4],
+    ) -> Vec<u8> {
+        let info = JxlImageInfo {
+            width,
+            height,
+            channels: JxlChannels::Rgb,
+            color,
+            alpha: if has_alpha {
+                JxlAlpha::Straight8
+            } else {
+                JxlAlpha::None
+            },
+            bits_per_sample: depth,
+        };
+        let channels = if has_alpha { 4 } else { 3 };
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * channels);
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b, a] = pixel_fn(x, y);
+                pixels.push(r);
+                pixels.push(g);
+                pixels.push(b);
+                if has_alpha {
+                    pixels.push(a);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        encode_lossless_u16_with_intensity(info, intensity_target, &pixels, &mut out, 1 << 24)
+            .unwrap();
+        out
+    }
+
+    /// Decode an AVIF output into `(info, normalized_f32_samples, channels)`.
+    fn decode_avif_f32(bytes: &[u8]) -> (ferrisma_avif_read::ImageInfo, Vec<f32>, usize) {
+        let (mut reader, info) = AvifReader::parse_with(bytes, 1 << 24, AvifCodec::Dav1d).unwrap();
+        let samples = AvifSamples::rgb(info.alpha);
+        let ch = samples.channels();
+        let mut raw = vec![0_u16; info.width as usize * info.height as usize * ch];
+        reader
+            .decode_u16(&mut raw, info.width, info.height, info.alpha)
+            .unwrap();
+        let norm: Vec<f32> = raw.into_iter().map(|v| f32::from(v) / 65535.0).collect();
+        (info, norm, ch)
+    }
+
+    /// Decode a JPEG XL output into `(info, f32_samples, channels)`.
+    fn decode_jxl_f32(bytes: &[u8]) -> (ferrisma_jxl_decoder::ImageInfo, Vec<f32>, usize) {
+        let info = ferrisma_jxl_decoder::inspect(bytes, 1 << 24).unwrap();
+        let mut out = vec![0_f32; info.sample_count().unwrap()];
+        ferrisma_jxl_decoder::decode_into(bytes, &info, &mut out, 1 << 24).unwrap();
+        let ch = info.channels as usize;
+        (info, out, ch)
+    }
+
+    fn pixel_at(samples: &[f32], width: u32, ch: usize, x: u32, y: u32) -> [f32; 4] {
+        let base = (y as usize * width as usize + x as usize) * ch;
+        [
+            samples[base],
+            samples[base + 1],
+            samples[base + 2],
+            if ch == 4 { samples[base + 3] } else { 1.0 },
+        ]
+    }
+
+    /// ST 2084 PQ EOTF in cd/m^2 for verifying decoded HDR output luminance.
+    fn pq_nits(e: f32) -> f64 {
+        let e = f64::from(e.clamp(0.0, 1.0));
+        let m1 = 2610.0 / 16384.0;
+        let m2 = (2523.0 / 4096.0) * 128.0;
+        let c1 = 3424.0 / 4096.0;
+        let c2 = (2413.0 / 4096.0) * 32.0;
+        let c3 = (2392.0 / 4096.0) * 32.0;
+        let ep = e.powf(1.0 / m2);
+        let num = (ep - c1).max(0.0);
+        let den = c2 - c3 * ep;
+        (num / den).powf(1.0 / m1) * 10_000.0
+    }
+
+    #[test]
+    fn hdr_passthrough_roundtrips_pq_and_hlg_across_avif_and_jxl_with_crop_and_linear_resize() {
+        // 16x16 image with:
+        //   left half (x < 8): diffuse white (~203 nits: PQ 10-bit code 594; HLG 75% code 767)
+        //   right half (x >= 8): bright HDR peak (4000 nits: PQ 10-bit code 922; HLG 100% code 1023)
+        let pq_avif = encode_hdr_avif(16, 16, 10, 9, 16, false, None, |x, _| {
+            if x < 8 {
+                [594, 594, 594, 1023]
+            } else {
+                [922, 922, 922, 1023]
+            }
+        });
+        let pq_jxl = encode_hdr_jxl(16, 16, 10, JxlColor::Bt2100Pq, false, None, |x, _| {
+            if x < 8 {
+                [594, 594, 594, 1023]
+            } else {
+                [922, 922, 922, 1023]
+            }
+        });
+        let hlg_avif = encode_hdr_avif(16, 16, 10, 9, 18, false, None, |x, _| {
+            if x < 8 {
+                [767, 767, 767, 1023]
+            } else {
+                [1023, 1023, 1023, 1023]
+            }
+        });
+        let hlg_jxl = encode_hdr_jxl(16, 16, 10, JxlColor::Bt2100Hlg, false, None, |x, _| {
+            if x < 8 {
+                [767, 767, 767, 1023]
+            } else {
+                [1023, 1023, 1023, 1023]
+            }
+        });
+
+        let avif_high_q =
+            OutputSettings::Avif(AvifOptions::default().with_quality(95).with_speed(8));
+        let jxl_lossless =
+            OutputSettings::JpegXl(JpegXlOptions::Lossless(JpegXlLossless::default()));
+        let jxl_lossy = OutputSettings::JpegXl(JpegXlOptions::Lossy(
+            JpegXlLossy::default().with_distance(0.2),
+        ));
+
+        // Crop central 12x12 (x=2..14, y=2..14) so left half (x<6) is diffuse white
+        // and right half (x>=6) is HDR peak, then resize to 8x8 with linear-light Lanczos3.
+        let crop = Crop::new(2, 2, 12, 12);
+
+        for (label, in_fmt, in_bytes, expected_transfer) in [
+            (
+                "pq-avif",
+                ImageFormat::Avif,
+                pq_avif.as_slice(),
+                HdrTransfer::Pq,
+            ),
+            (
+                "pq-jxl",
+                ImageFormat::JpegXl,
+                pq_jxl.as_slice(),
+                HdrTransfer::Pq,
+            ),
+            (
+                "hlg-avif",
+                ImageFormat::Avif,
+                hlg_avif.as_slice(),
+                HdrTransfer::Hlg,
+            ),
+            (
+                "hlg-jxl",
+                ImageFormat::JpegXl,
+                hlg_jxl.as_slice(),
+                HdrTransfer::Hlg,
+            ),
+        ] {
+            for (out_label, out_settings) in [
+                ("avif", avif_high_q.clone()),
+                ("jxl-lossless", jxl_lossless.clone()),
+                ("jxl-lossy", jxl_lossy.clone()),
+            ] {
+                let opts = TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_crop(Some(crop))
+                .with_filter(ResizeFilter::Lanczos3)
+                .with_output(out_settings)
+                .with_profile_policy(InputProfilePolicy::Strict)
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE);
+                let out = transcode(in_bytes, in_fmt, &opts)
+                    .unwrap_or_else(|e| panic!("{label} -> {out_label}: {e}"));
+
+                assert_eq!(
+                    out.report.hdr_policy,
+                    HdrPolicy::Preserve,
+                    "{label} -> {out_label}"
+                );
+                assert_eq!(out.report.hdr_tone_mapping, None, "{label} -> {out_label}");
+                assert_eq!(out.report.output_depth, 10, "{label} -> {out_label}");
+                assert!(
+                    !out.report.discarded.contains(Discarded::HdrDynamicRange),
+                    "{label} -> {out_label}"
+                );
+                let hdr_out = out.report.hdr_output.expect("hdr_output report");
+                assert_eq!(
+                    hdr_out.transfer, expected_transfer,
+                    "{label} -> {out_label}"
+                );
+                assert_eq!(
+                    hdr_out.primaries,
+                    HdrPrimaries::Bt2020,
+                    "{label} -> {out_label}"
+                );
+
+                // Single-thread vs multi-thread bit-identity for lossless JXL & AVIF.
+                if out_label == "jxl-lossless" {
+                    let mt = transcode(
+                        in_bytes,
+                        in_fmt,
+                        &opts
+                            .clone()
+                            .with_transform_threads(Threads::Count(NonZeroUsize::new(4).unwrap())),
+                    )
+                    .unwrap();
+                    assert_eq!(out.bytes, mt.bytes, "MT parity {label} -> {out_label}");
+                }
+
+                // Verify decoded container CICP + preserved HDR highlight luminance!
+                let (diffuse, peak) = match out.format {
+                    OutputFormat::Avif => {
+                        let (info, samples, ch) = decode_avif_f32(&out.bytes);
+                        assert_eq!(info.depth, 10, "{label} -> {out_label}");
+                        assert_eq!(info.primaries, 9, "{label} -> {out_label}");
+                        assert_eq!(
+                            info.transfer,
+                            if expected_transfer == HdrTransfer::Pq {
+                                16
+                            } else {
+                                18
+                            },
+                            "{label} -> {out_label}"
+                        );
+                        assert_eq!(info.matrix, 9, "{label} -> {out_label}");
+                        assert!(info.full_range, "{label} -> {out_label}");
+                        (
+                            pixel_at(&samples, info.width, ch, 1, 4)[0],
+                            pixel_at(&samples, info.width, ch, 6, 4)[0],
+                        )
+                    }
+                    OutputFormat::JpegXl => {
+                        let (info, samples, ch) = decode_jxl_f32(&out.bytes);
+                        assert_eq!(info.bits_per_sample, 10, "{label} -> {out_label}");
+                        let enc = info.data_encoding.expect("enum encoding");
+                        assert_eq!(enc.color_space, JxlColorSpace::Rgb);
+                        assert_eq!(enc.white_point, JxlWhitePoint::D65);
+                        assert_eq!(enc.primaries, JxlPrimaries::Bt2100);
+                        assert_eq!(
+                            enc.transfer,
+                            if expected_transfer == HdrTransfer::Pq {
+                                JxlTransferFn::Pq
+                            } else {
+                                JxlTransferFn::Hlg
+                            },
+                            "{label} -> {out_label}"
+                        );
+                        (
+                            pixel_at(&samples, info.width, ch, 1, 4)[0],
+                            pixel_at(&samples, info.width, ch, 6, 4)[0],
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+
+                if expected_transfer == HdrTransfer::Pq {
+                    // Diffuse white ~203 nits, HDR peak ~4000 nits (definitely NOT clipped to SDR!).
+                    let diffuse_nits = pq_nits(diffuse);
+                    let peak_nits = pq_nits(peak);
+                    assert!(
+                        (diffuse_nits - 203.0).abs() < 25.0,
+                        "{label} -> {out_label}: diffuse={diffuse_nits:.1} nits (signal={diffuse})"
+                    );
+                    assert!(
+                        peak_nits > 3200.0 && peak_nits < 4500.0,
+                        "{label} -> {out_label}: peak={peak_nits:.1} nits (signal={peak})"
+                    );
+                } else {
+                    // HLG 75% diffuse vs 100% peak remain well separated.
+                    assert!(
+                        (diffuse - 0.75).abs() < 0.04,
+                        "{label} -> {out_label}: hlg diffuse={diffuse}"
+                    );
+                    assert!(peak > 0.95, "{label} -> {out_label}: hlg peak={peak}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hdr_passthrough_linear_light_resize_averages_optical_luminance_not_gamma_codewords() {
+        // Alternating black (0 nits, PQ 0) and 1000-nit (PQ 769/1023) vertical
+        // stripes resized 2x horizontally with Area filter:
+        //   - True optical linear-light average = 500 nits -> PQ signal ~= 0.6765 (code ~692)
+        //   - Naive gamma-domain average would be (0 + 0.7518)/2 = 0.3759 (code ~385, ~26 nits!)
+        let pq_avif = encode_hdr_avif(16, 8, 10, 9, 16, false, None, |x, _| {
+            if x % 2 == 0 {
+                [0, 0, 0, 1023]
+            } else {
+                [769, 769, 769, 1023]
+            }
+        });
+        let pq_jxl = encode_hdr_jxl(16, 8, 10, JxlColor::Bt2100Pq, false, None, |x, _| {
+            if x % 2 == 0 {
+                [0, 0, 0, 1023]
+            } else {
+                [769, 769, 769, 1023]
+            }
+        });
+
+        for precision in [WorkingPrecision::F32, WorkingPrecision::F64Reference] {
+            let opts = TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_filter(ResizeFilter::Area)
+            .with_precision(precision)
+            .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                JpegXlLossless::default(),
+            )))
+            .with_profile_policy(InputProfilePolicy::Strict)
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE);
+
+            let from_avif = transcode(&pq_avif, ImageFormat::Avif, &opts).unwrap();
+            let from_jxl = transcode(&pq_jxl, ImageFormat::JpegXl, &opts).unwrap();
+            assert_eq!(
+                from_avif.bytes, from_jxl.bytes,
+                "AVIF and JXL inputs with identical 10-bit PQ codewords must produce byte-identical lossless HDR JXL ({precision:?})"
+            );
+
+            let (info, samples, ch) = decode_jxl_f32(&from_avif.bytes);
+            let px = pixel_at(&samples, info.width, ch, 4, 4);
+            let nits = pq_nits(px[0]);
+            assert!(
+                (nits - 500.0).abs() < 12.0,
+                "expected ~500 nits optical average, got {nits:.1} nits (signal={}) under {precision:?}",
+                px[0]
+            );
+        }
+    }
+
+    #[test]
+    fn hdr_passthrough_preserves_12bit_and_straight_alpha_and_all_primaries() {
+        // 12-bit Display P3 PQ with 50% straight alpha -> 12-bit AVIF and 12-bit JXL.
+        // 203 nits in 12-bit PQ: 0.580689 * 4095 ~= 2378; alpha 50% = 2048.
+        let p3_pq_12 = encode_hdr_avif(8, 8, 12, 12, 16, true, None, |_, _| {
+            [2378, 2378, 2378, 2048]
+        });
+
+        // 12-bit AVIF -> 12-bit AVIF
+        let avif_out = transcode(
+            &p3_pq_12,
+            ImageFormat::Avif,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(
+                AvifOptions::default()
+                    .with_quality(100)
+                    .with_alpha_quality(100)
+                    .with_speed(10),
+            ))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert_eq!(avif_out.report.input_depth, 12);
+        assert_eq!(avif_out.report.output_depth, 12);
+        assert!(
+            !avif_out
+                .report
+                .discarded
+                .contains(Discarded::PrecisionReduced)
+        );
+        let (a_info, a_samples, a_ch) = decode_avif_f32(&avif_out.bytes);
+        assert_eq!(a_info.depth, 12);
+        assert_eq!(a_info.primaries, 12);
+        assert_eq!(a_info.transfer, 16);
+        assert_eq!(a_info.matrix, 1); // BT.709 matrix for Display P3
+        assert!(a_info.alpha);
+        let a_px = pixel_at(&a_samples, a_info.width, a_ch, 4, 4);
+        assert!((pq_nits(a_px[0]) - 203.0).abs() < 15.0, "avif px={a_px:?}");
+        assert!((a_px[3] - 0.5).abs() < 0.02, "avif alpha={a_px:?}");
+
+        // 12-bit AVIF -> 12-bit lossless JXL
+        let jxl_out = transcode(
+            &p3_pq_12,
+            ImageFormat::Avif,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                JpegXlLossless::default(),
+            )))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert_eq!(jxl_out.report.output_depth, 12);
+        let (j_info, j_samples, j_ch) = decode_jxl_f32(&jxl_out.bytes);
+        assert_eq!(j_info.bits_per_sample, 12);
+        let enc = j_info.data_encoding.unwrap();
+        assert_eq!(enc.primaries, JxlPrimaries::P3);
+        assert_eq!(enc.transfer, JxlTransferFn::Pq);
+        let j_px = pixel_at(&j_samples, j_info.width, j_ch, 4, 4);
+        assert!((pq_nits(j_px[0]) - 203.0).abs() < 3.0, "jxl px={j_px:?}");
+        assert!((j_px[3] - 0.5).abs() < 0.005, "jxl alpha={j_px:?}");
+
+        // Also verify sRGB primaries (1) + HLG (18) roundtrips across JXL -> AVIF.
+        let srgb_hlg = encode_hdr_jxl(8, 8, 10, JxlColor::SrgbHlg, false, None, |_, _| {
+            [767, 767, 767, 1023]
+        });
+        let srgb_hlg_avif = transcode(
+            &srgb_hlg,
+            ImageFormat::JpegXl,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        let (sh_info, _, _) = decode_avif_f32(&srgb_hlg_avif.bytes);
+        assert_eq!(
+            (sh_info.primaries, sh_info.transfer, sh_info.matrix),
+            (1, 18, 1)
+        );
+    }
+
+    #[test]
+    fn hdr_passthrough_refuses_sdr_only_outputs_and_8bit_depth_identically_across_avif_and_jxl() {
+        struct SdrOnlyAvifBackend;
+        impl EncoderBackend for SdrOnlyAvifBackend {
+            fn format(&self) -> OutputFormat {
+                OutputFormat::Avif
+            }
+            fn name(&self) -> &'static str {
+                "test-sdr-only-avif"
+            }
+            fn row_depths(&self) -> &'static [u8] {
+                &[8, 10]
+            }
+            fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
+                unreachable!("must be refused before begin()")
+            }
+        }
+
+        let avif_pq = read(&format!("{AVIF_UPSTREAM}colors_hdr_rec2020.avif"));
+        let jxl_hlg = read(&format!("{JXL_LOCAL}lossless-hlg.jxl"));
+
+        let refused_outputs = [
+            ("webp", OutputSettings::default_for(OutputFormat::WebP)),
+            (
+                "avif-8bit",
+                OutputSettings::Avif(AvifOptions::default().with_depth(BitDepth::Exact(8))),
+            ),
+            (
+                "jxl-8bit",
+                OutputSettings::JpegXl(JpegXlOptions::Lossy(
+                    JpegXlLossy::default().with_depth(BitDepth::Exact(8)),
+                )),
+            ),
+            (
+                "jxl-9bit",
+                OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                    JpegXlLossless::default().with_depth(BitDepth::Exact(9)),
+                )),
+            ),
+        ];
+
+        for (in_label, in_fmt, in_bytes) in [
+            ("avif-pq", ImageFormat::Avif, avif_pq.as_slice()),
+            ("jxl-hlg", ImageFormat::JpegXl, jxl_hlg.as_slice()),
+        ] {
+            for (out_label, out_settings) in &refused_outputs {
+                let opts = TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_output(out_settings.clone())
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE);
+                let err = transcode(in_bytes, in_fmt, &opts).unwrap_err();
+                assert_eq!(
+                    (err.kind(), err.refusal_reason()),
+                    (
+                        ProcessingErrorKind::UnsupportedColor,
+                        Some(RefusalReason::HdrTransfer)
+                    ),
+                    "{in_label} -> {out_label}"
+                );
+            }
+
+            // SDR-only external backend is refused before begin().
+            let opts = TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(
+                AvifOptions::default().with_depth(BitDepth::Exact(10)),
+            ))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE);
+            let err = transcode_with(in_bytes, in_fmt, &opts, &SdrOnlyAvifBackend).unwrap_err();
+            assert_eq!(
+                (err.kind(), err.refusal_reason()),
+                (
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::HdrTransfer)
+                ),
+                "{in_label} -> SdrOnlyAvifBackend"
+            );
+        }
+
+        // 8-bit HDR fixture (lossless-pq.jxl) with FollowInput promotes to 10-bit cleanly!
+        let jxl_8bit_pq = read(&format!("{JXL_LOCAL}lossless-pq.jxl"));
+        let promoted = transcode(
+            &jxl_8bit_pq,
+            ImageFormat::JpegXl,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert_eq!(promoted.report.output_depth, 10);
+        assert_eq!(
+            promoted.report.hdr_output.unwrap().transfer,
+            HdrTransfer::Pq
+        );
+
+        // SDR inputs under HdrPolicy::Preserve succeed unaffected even to WebP.
+        for (fmt, path) in [
+            (
+                ImageFormat::Avif,
+                format!("{AVIF_UPSTREAM}colors_sdr_srgb.avif"),
+            ),
+            (ImageFormat::JpegXl, "tests/fixtures/sample.jxl".to_owned()),
+        ] {
+            let out = transcode(
+                &read(&path),
+                fmt,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_output(OutputSettings::default_for(OutputFormat::WebP))
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE),
+            )
+            .unwrap();
+            assert_eq!(out.report.hdr_output, None, "{path}");
+            assert_eq!(out.report.hdr_tone_mapping, None, "{path}");
+            assert!(!out.report.discarded.contains(Discarded::HdrDynamicRange));
+        }
+
+        // Unsupported HDR primaries and embedded HDR ICC remain refused under Preserve.
+        for name in ["lossless-custom-pq.jxl", "lossless-e-white-pq.jxl"] {
+            let err = transcode(
+                &read(&format!("{JXL_LOCAL}{name}")),
+                ImageFormat::JpegXl,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                    JpegXlLossless::default(),
+                )))
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE),
+            )
+            .unwrap_err();
+            assert_eq!(
+                (err.kind(), err.refusal_reason()),
+                (
+                    ProcessingErrorKind::UnsupportedColor,
+                    Some(RefusalReason::HdrTransfer)
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn hdr_tonemap_reference_white_and_hlg_scene_vs_display_mode_match_identically_across_avif_and_jxl()
+     {
+        // Identical 10-bit PQ & HLG images in AVIF and JXL.
+        let pq_avif = encode_hdr_avif(8, 8, 10, 9, 16, false, None, |x, _| {
+            if x < 4 {
+                [594, 594, 594, 1023]
+            } else {
+                [769, 769, 769, 1023]
+            }
+        });
+        let pq_jxl = encode_hdr_jxl(8, 8, 10, JxlColor::Bt2100Pq, false, None, |x, _| {
+            if x < 4 {
+                [594, 594, 594, 1023]
+            } else {
+                [769, 769, 769, 1023]
+            }
+        });
+        let hlg_avif = encode_hdr_avif(8, 8, 10, 9, 18, false, None, |x, _| {
+            if x < 4 {
+                [512, 512, 512, 1023]
+            } else {
+                [767, 767, 767, 1023]
+            }
+        });
+        let hlg_jxl = encode_hdr_jxl(8, 8, 10, JxlColor::Bt2100Hlg, false, None, |x, _| {
+            if x < 4 {
+                [512, 512, 512, 1023]
+            } else {
+                [767, 767, 767, 1023]
+            }
+        });
+
+        // Reference whites 100, 203, 300 nits on PQ: exact byte-identity between AVIF and JXL
+        // and monotonic diffuse-white brightness (100 > 203 > 300).
+        let mut diffuse_levels = Vec::new();
+        for white in [100.0_f32, 203.0, 300.0] {
+            let opts = TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                JpegXlLossless::default().with_depth(BitDepth::Exact(8)),
+            )))
+            .with_hdr_policy(HdrPolicy::ToneMapToSdr(
+                HdrToneMapOptions::default().with_reference_white_nits(white),
+            ))
+            .with_transform_threads(Threads::ONE);
+            let a = transcode(&pq_avif, ImageFormat::Avif, &opts).unwrap();
+            let j = transcode(&pq_jxl, ImageFormat::JpegXl, &opts).unwrap();
+            assert_eq!(a.bytes, j.bytes, "PQ tonemap parity at white={white}");
+            assert_eq!(a.report.hdr_tone_mapping, j.report.hdr_tone_mapping);
+            assert_eq!(a.report.hdr_tone_mapping.unwrap().hlg_mode, None);
+
+            let (info, samples, ch) = decode_jxl_f32(&a.bytes);
+            diffuse_levels.push(pixel_at(&samples, info.width, ch, 1, 4)[0]);
+        }
+        assert!(
+            diffuse_levels[0] > diffuse_levels[1] && diffuse_levels[1] > diffuse_levels[2],
+            "expected white=100 > white=203 > white=300, got {diffuse_levels:?}"
+        );
+
+        // HLG DisplayReferred (OOTF gamma 1.2) vs SceneReferred (no OOTF):
+        // exact byte-identity between AVIF and JXL, distinct tones between modes!
+        let mut hlg_midtones = Vec::new();
+        for mode in [
+            HlgReferenceMode::DisplayReferred,
+            HlgReferenceMode::SceneReferred,
+        ] {
+            let opts = TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                JpegXlLossless::default().with_depth(BitDepth::Exact(8)),
+            )))
+            .with_hdr_policy(HdrPolicy::ToneMapToSdr(
+                HdrToneMapOptions::default().with_hlg_mode(mode),
+            ))
+            .with_transform_threads(Threads::ONE);
+            let a = transcode(&hlg_avif, ImageFormat::Avif, &opts).unwrap();
+            let j = transcode(&hlg_jxl, ImageFormat::JpegXl, &opts).unwrap();
+            assert_eq!(a.bytes, j.bytes, "HLG tonemap parity under {mode:?}");
+            assert_eq!(a.report.hdr_tone_mapping, j.report.hdr_tone_mapping);
+            assert_eq!(a.report.hdr_tone_mapping.unwrap().hlg_mode, Some(mode));
+
+            let (info, samples, ch) = decode_jxl_f32(&a.bytes);
+            hlg_midtones.push(pixel_at(&samples, info.width, ch, 1, 4)[0]);
+        }
+        // Display-referred HLG applies gamma 1.2 OOTF (< 1 on midtones), so scene-referred
+        // midtones (E'=0.5 -> E=1/12) are brighter than display-referred (Y^0.2 * E)!
+        assert!(
+            hlg_midtones[1] > hlg_midtones[0] + 0.05,
+            "expected SceneReferred > DisplayReferred on HLG midtone, got {hlg_midtones:?}"
+        );
+    }
+
+    #[test]
+    fn hdr_metadata_clli_and_jxl_intensity_target_preserved_or_reported_as_discarded() {
+        // 1. 10-bit PQ AVIF carrying clli (maxCLL=1000, maxFALL=400).
+        let avif_with_clli = encode_hdr_avif(8, 8, 10, 9, 16, false, Some((1000, 400)), |_, _| {
+            [594, 594, 594, 1023]
+        });
+
+        // AVIF -> AVIF Preserve: clli roundtrips verbatim, HdrMetadata & UnknownContainerData absent!
+        let avif_to_avif = transcode(
+            &avif_with_clli,
+            ImageFormat::Avif,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert!(
+            !avif_to_avif
+                .report
+                .discarded
+                .contains(Discarded::HdrMetadata)
+        );
+        assert!(
+            !avif_to_avif
+                .report
+                .discarded
+                .contains(Discarded::UnknownContainerData)
+        );
+        assert_eq!(
+            avif_to_avif.report.hdr_output.unwrap().clli,
+            Some(HdrContentLightLevel {
+                max_cll: 1000,
+                max_fall: 400,
+            })
+        );
+        let (decoded_avif_info, _, _) = decode_avif_f32(&avif_to_avif.bytes);
+        assert_eq!(
+            decoded_avif_info.clli,
+            Some(ferrisma_avif_read::ContentLightLevel {
+                max_cll: 1000,
+                max_pall: 400,
+            })
+        );
+
+        // AVIF (with clli) -> JXL Preserve: JXL cannot carry clli -> Discarded::HdrMetadata!
+        let avif_to_jxl = transcode(
+            &avif_with_clli,
+            ImageFormat::Avif,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+                JpegXlLossless::default(),
+            )))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert!(
+            avif_to_jxl
+                .report
+                .discarded
+                .contains(Discarded::HdrMetadata)
+        );
+        assert!(
+            !avif_to_jxl
+                .report
+                .discarded
+                .contains(Discarded::UnknownContainerData)
+        );
+        assert_eq!(avif_to_jxl.report.hdr_output.unwrap().clli, None);
+
+        // AVIF (with clli) -> WebP ToneMapToSdr: BOTH HdrDynamicRange AND HdrMetadata!
+        let avif_to_sdr = transcode(
+            &avif_with_clli,
+            ImageFormat::Avif,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_hdr_policy(HdrPolicy::ToneMapToSdr(HdrToneMapOptions::default()))
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert!(
+            avif_to_sdr
+                .report
+                .discarded
+                .contains(Discarded::HdrDynamicRange)
+        );
+        assert!(
+            avif_to_sdr
+                .report
+                .discarded
+                .contains(Discarded::HdrMetadata)
+        );
+
+        // 2. 10-bit PQ JXL carrying custom intensity_target = 4000.0 cd/m^2.
+        let jxl_4000 = encode_hdr_jxl(8, 8, 10, JxlColor::Bt2100Pq, false, Some(4000.0), |_, _| {
+            [594, 594, 594, 1023]
+        });
+
+        // JXL -> JXL Preserve (lossless & lossy): preserves 4000.0, HdrMetadata absent!
+        for jxl_opts in [
+            JpegXlOptions::Lossless(JpegXlLossless::default()),
+            JpegXlOptions::Lossy(JpegXlLossy::default()),
+        ] {
+            let j2j = transcode(
+                &jxl_4000,
+                ImageFormat::JpegXl,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_output(OutputSettings::JpegXl(jxl_opts))
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE),
+            )
+            .unwrap();
+            assert!(!j2j.report.discarded.contains(Discarded::HdrMetadata));
+            assert_eq!(
+                j2j.report.hdr_output.unwrap().intensity_target_nits,
+                Some(4000.0)
+            );
+            let (j_info, _, _) = decode_jxl_f32(&j2j.bytes);
+            assert_eq!(j_info.intensity_target, 4000.0);
+        }
+
+        // JXL (custom 4000.0) -> AVIF Preserve: AVIF cannot carry intensity_target -> Discarded::HdrMetadata!
+        let j2a = transcode(
+            &jxl_4000,
+            ImageFormat::JpegXl,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert!(j2a.report.discarded.contains(Discarded::HdrMetadata));
+
+        // Standard 10000.0 PQ JXL -> AVIF Preserve: standard ST 2084 peak, NOT reported as discarded!
+        let jxl_std = encode_hdr_jxl(
+            8,
+            8,
+            10,
+            JxlColor::Bt2100Pq,
+            false,
+            Some(10_000.0),
+            |_, _| [594, 594, 594, 1023],
+        );
+        let j_std_to_avif = transcode(
+            &jxl_std,
+            ImageFormat::JpegXl,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+            .with_hdr_policy(HdrPolicy::Preserve)
+            .with_transform_threads(Threads::ONE),
+        )
+        .unwrap();
+        assert!(
+            !j_std_to_avif
+                .report
+                .discarded
+                .contains(Discarded::HdrMetadata)
+        );
+    }
+
+    #[test]
+    fn recipe_hdr_preserve_produces_avif_and_jxl_in_one_decode_and_refuses_webp() {
+        let engine = Engine::new(Threads::ONE).unwrap();
+        let avif_with_clli =
+            encode_hdr_avif(16, 16, 10, 9, 16, false, Some((1000, 400)), |x, _| {
+                if x < 8 {
+                    [594, 594, 594, 1023]
+                } else {
+                    [922, 922, 922, 1023]
+                }
+            });
+
+        let recipe = Recipe::new()
+            .variant(RecipeCrop::full())
+            .widths([12, 8])
+            .formats([OutputFormat::Avif, OutputFormat::JpegXl])
+            .with_filter(ResizeFilter::Lanczos3)
+            .with_profile_policy(InputProfilePolicy::Strict)
+            .with_hdr_policy(HdrPolicy::Preserve);
+
+        let run = engine
+            .run(Source::bytes(&avif_with_clli, ImageFormat::Avif), &recipe)
+            .unwrap();
+        assert_eq!(run.report.decoder_requests, 1);
+        assert_eq!(run.targets.len(), 4);
+
+        for target in &run.targets {
+            let hdr_out = target.report.hdr_output.expect("hdr_output");
+            assert_eq!(hdr_out.transfer, HdrTransfer::Pq);
+            assert_eq!(hdr_out.primaries, HdrPrimaries::Bt2020);
+            assert!(!target.report.discarded.contains(Discarded::HdrDynamicRange));
+            match target.format {
+                OutputFormat::Avif => {
+                    assert_eq!(
+                        hdr_out.clli,
+                        Some(HdrContentLightLevel {
+                            max_cll: 1000,
+                            max_fall: 400
+                        })
+                    );
+                    assert!(!target.report.discarded.contains(Discarded::HdrMetadata));
+                }
+                OutputFormat::JpegXl => {
+                    assert_eq!(hdr_out.clli, None);
+                    assert!(target.report.discarded.contains(Discarded::HdrMetadata));
+                }
+                _ => unreachable!(),
+            }
+
+            // Byte-identical to standalone transcode!
+            let variant = &recipe.variants()[target.variant_index];
+            let settings = variant.quality_for(target.width).resolve_settings(
+                target.format,
+                target.density,
+                recipe.encoder_overrides(),
+            );
+            let standalone = transcode(
+                &avif_with_clli,
+                ImageFormat::Avif,
+                &TransformOptions::new(OutputGeometry::Resize(
+                    ResizeOptions::default().with_width(target.width),
+                ))
+                .with_crop(Some(target.crop))
+                .with_output(settings)
+                .with_filter(ResizeFilter::Lanczos3)
+                .with_profile_policy(InputProfilePolicy::Strict)
+                .with_hdr_policy(HdrPolicy::Preserve)
+                .with_transform_threads(Threads::ONE),
+            )
+            .unwrap();
+            assert_eq!(target.bytes, standalone.bytes);
+        }
+
+        // Including WebP in an HdrPolicy::Preserve recipe refuses HDR input cleanly!
+        let bad_recipe = Recipe::new()
+            .variant(RecipeCrop::full())
+            .widths([8])
+            .formats([OutputFormat::Avif, OutputFormat::WebP])
+            .with_hdr_policy(HdrPolicy::Preserve);
+        let err = engine
+            .run(
+                Source::bytes(&avif_with_clli, ImageFormat::Avif),
+                &bad_recipe,
+            )
+            .unwrap_err();
+        assert_eq!(
+            (err.kind(), err.refusal_reason()),
+            (
+                ProcessingErrorKind::UnsupportedColor,
+                Some(RefusalReason::HdrTransfer)
+            )
+        );
+    }
+
+    #[test]
+    fn native_yuv_strict_refuses_hdr_preserve_while_fallback_preserves_hdr_in_linear_rgb() {
+        let avif = read(&format!("{AVIF_UPSTREAM}colors_hdr_rec2020.avif"));
+        let base = TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 12,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::Avif))
+        .with_profile_policy(InputProfilePolicy::Strict)
+        .with_hdr_policy(HdrPolicy::Preserve)
+        .with_transform_threads(Threads::ONE);
+
+        let strict_err = transcode(
+            &avif,
+            ImageFormat::Avif,
+            &base
+                .clone()
+                .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (strict_err.kind(), strict_err.refusal_reason()),
+            (
+                ProcessingErrorKind::UnsupportedInput,
+                Some(RefusalReason::NativeYuvPrecondition)
+            )
+        );
+
+        let fallback = transcode(
+            &avif,
+            ImageFormat::Avif,
+            &base.with_native_yuv_policy(NativeYuvPolicy::GammaDomainOrFallback),
+        )
+        .unwrap();
+        assert_eq!(fallback.report.execution_path, ExecutionPath::LinearRgb);
+        assert_eq!(
+            fallback.report.hdr_output.unwrap().transfer,
+            HdrTransfer::Pq
+        );
+        assert!(
+            !fallback
+                .report
+                .discarded
+                .contains(Discarded::HdrDynamicRange)
+        );
     }
 }

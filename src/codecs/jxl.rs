@@ -177,6 +177,14 @@ impl DecodeSource for JxlSource<'_> {
         self.discarded
     }
 
+    fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
+        crate::hdr::SourceHdrMetadata {
+            clli: None,
+            has_mdcv: false,
+            jxl_intensity_target: Some(self.image.intensity_target),
+        }
+    }
+
     fn set_decode_threads(&mut self, threads: usize) {
         self.decode_threads = threads.max(1);
     }

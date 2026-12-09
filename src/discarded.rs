@@ -69,11 +69,20 @@ pub enum Discarded {
     ///
     /// [`HdrPolicy::ToneMapToSdr`]: crate::pipeline::HdrPolicy::ToneMapToSdr
     HdrDynamicRange,
+    /// HDR light-level or mastering-display metadata that the output container
+    /// does not carry (for example AVIF `clli` dropped when encoding SDR or
+    /// JPEG XL, AVIF `mdcv`, or a non-standard JPEG XL `intensity_target`
+    /// dropped when encoding AVIF; ADR-0042, ADR-0047). Not reported when the
+    /// metadata is preserved into the output (such as AVIF `clli` under
+    /// [`HdrPolicy::Preserve`] to AVIF).
+    ///
+    /// [`HdrPolicy::Preserve`]: crate::pipeline::HdrPolicy::Preserve
+    HdrMetadata,
 }
 
 impl Discarded {
     /// Every class in report order.
-    const ORDER: [Self; 12] = [
+    const ORDER: [Self; 13] = [
         Self::GainMap,
         Self::Exif,
         Self::Xmp,
@@ -86,6 +95,7 @@ impl Discarded {
         Self::Unpremultiplied,
         Self::PrecisionReduced,
         Self::HdrDynamicRange,
+        Self::HdrMetadata,
     ];
 
     fn bit(self) -> u16 {

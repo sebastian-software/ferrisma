@@ -94,6 +94,31 @@ pub struct YuvConfig {
     pub matrix_coefficients: u16,
 }
 
+/// H.273 CICP color signaling for an AVIF image (`colr` `nclx` and AV1
+/// sequence header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorSignaling {
+    pub color_primaries: u16,
+    pub transfer_characteristics: u16,
+    pub matrix_coefficients: u16,
+}
+
+impl ColorSignaling {
+    /// Standard full-range sRGB (`1/13/6`, libavif default).
+    pub const SRGB: Self = Self {
+        color_primaries: AVIF_COLOR_PRIMARIES_BT709,
+        transfer_characteristics: AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+        matrix_coefficients: AVIF_MATRIX_COEFFICIENTS_BT601,
+    };
+}
+
+/// Content Light Level Information (`clli` box, CTA-861.3 / ISO/IEC 23000-22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentLightLevel {
+    pub max_cll: u16,
+    pub max_pall: u16,
+}
+
 /// Configuration for one still image. `has_alpha` false ignores the row's
 /// alpha samples; true treats them as straight alpha. `threads` is clamped
 /// to 1–256. Quality, alpha quality and speed use libavif's integer scales and
@@ -374,7 +399,21 @@ impl Frame {
     /// # Errors
     /// Returns an error for invalid options or failed allocation.
     pub fn new(request: Config) -> Result<Self, EncodeError> {
-        Self::new_with_mode(request, false)
+        Self::new_with_mode(request, false, ColorSignaling::SRGB, None)
+    }
+
+    /// Like [`Frame::new`], with explicit H.273 CICP [`ColorSignaling`] and
+    /// optional [`ContentLightLevel`] (`clli`) metadata (e.g. for 10/12-bit
+    /// BT.2100 PQ or HLG HDR encoding).
+    ///
+    /// # Errors
+    /// Returns an error for invalid options or failed allocation.
+    pub fn new_with_color(
+        request: Config,
+        color: ColorSignaling,
+        clli: Option<ContentLightLevel>,
+    ) -> Result<Self, EncodeError> {
+        Self::new_with_mode(request, false, color, clli)
     }
 
     /// Like [`Frame::new`], but keeps row-intake RGB-to-YUV strip conversion
@@ -387,13 +426,31 @@ impl Frame {
     /// # Errors
     /// Returns an error for invalid options or failed allocation.
     pub fn new_serial_conversion(request: Config) -> Result<Self, EncodeError> {
-        Self::new_with_mode(request, true)
+        Self::new_with_mode(request, true, ColorSignaling::SRGB, None)
     }
 
-    fn new_with_mode(request: Config, serial_conversion: bool) -> Result<Self, EncodeError> {
+    /// Like [`Frame::new_serial_conversion`], with explicit H.273 CICP
+    /// [`ColorSignaling`] and optional [`ContentLightLevel`] (`clli`) metadata.
+    ///
+    /// # Errors
+    /// Returns an error for invalid options or failed allocation.
+    pub fn new_serial_conversion_with_color(
+        request: Config,
+        color: ColorSignaling,
+        clli: Option<ContentLightLevel>,
+    ) -> Result<Self, EncodeError> {
+        Self::new_with_mode(request, true, color, clli)
+    }
+
+    fn new_with_mode(
+        request: Config,
+        serial_conversion: bool,
+        color: ColorSignaling,
+        clli: Option<ContentLightLevel>,
+    ) -> Result<Self, EncodeError> {
         required_frame_bytes_with_mode(&request, serial_conversion)?;
         let format = request.chroma.avif_pixel_format();
-        let image = new_image(&request, format)?;
+        let image = new_image_with_color(&request, format, color, clli)?;
         allocate_planes(&image, request.has_alpha)?;
         let strip_rows = strip_rows(&request, serial_conversion);
         let samples = request.width as usize * strip_rows as usize * rgb_channels(&request);
@@ -732,8 +789,20 @@ impl YuvFrame {
     /// # Errors
     /// Returns an error for invalid options or failed allocation.
     pub fn new(request: YuvConfig) -> Result<Self, EncodeError> {
+        Self::new_with_clli(request, None)
+    }
+
+    /// Like [`YuvFrame::new`], attaching optional [`ContentLightLevel`] (`clli`)
+    /// metadata to the encoded AVIF container.
+    ///
+    /// # Errors
+    /// Returns an error for invalid options or failed allocation.
+    pub fn new_with_clli(
+        request: YuvConfig,
+        clli: Option<ContentLightLevel>,
+    ) -> Result<Self, EncodeError> {
         required_yuv_frame_bytes(&request)?;
-        let image = new_yuv_image(&request)?;
+        let image = new_yuv_image(&request, clli)?;
         allocate_planes(&image, request.has_alpha)?;
         Ok(Self {
             request,
@@ -1434,9 +1503,20 @@ fn rgb_to_yuv_range(
     })
 }
 
-/// A planeless image of the request's size, depth and format with the
-/// output's CICP and range.
+/// A planeless sRGB image of the request's size, depth and format.
+#[cfg_attr(not(test), allow(dead_code))]
 fn new_image(request: &Config, format: u32) -> Result<Image, EncodeError> {
+    new_image_with_color(request, format, ColorSignaling::SRGB, None)
+}
+
+/// A planeless image of the request's size, depth and format with the
+/// output's CICP, full range, and optional `clli` metadata.
+fn new_image_with_color(
+    request: &Config,
+    format: u32,
+    color: ColorSignaling,
+    clli: Option<ContentLightLevel>,
+) -> Result<Image, EncodeError> {
     // SAFETY: plain arguments; a null result is handled below.
     let image = unsafe {
         image_api::avifImageCreate(
@@ -1456,17 +1536,26 @@ fn new_image(request: &Config, format: u32) -> Result<Image, EncodeError> {
     // SAFETY: `image.0` is a valid, exclusively owned `avifImage`; these are
     // plain fields of it.
     unsafe {
-        (*image.0).colorPrimaries = AVIF_COLOR_PRIMARIES_BT709;
-        (*image.0).transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
-        (*image.0).matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
+        (*image.0).colorPrimaries = color.color_primaries;
+        (*image.0).transferCharacteristics = color.transfer_characteristics;
+        (*image.0).matrixCoefficients = color.matrix_coefficients;
         (*image.0).yuvRange = AVIF_RANGE_FULL;
+        if let Some(clli) = clli
+            && (clli.max_cll != 0 || clli.max_pall != 0)
+        {
+            (*image.0).clli.maxCLL = clli.max_cll;
+            (*image.0).clli.maxPALL = clli.max_pall;
+        }
     }
     Ok(image)
 }
 
 /// A planeless image of the native YUV request's size, depth, format, CICP,
-/// sample range, and chroma sample position.
-fn new_yuv_image(request: &YuvConfig) -> Result<Image, EncodeError> {
+/// sample range, chroma sample position, and optional `clli` metadata.
+fn new_yuv_image(
+    request: &YuvConfig,
+    clli: Option<ContentLightLevel>,
+) -> Result<Image, EncodeError> {
     // SAFETY: plain arguments; a null result is handled below.
     let image = unsafe {
         image_api::avifImageCreate(
@@ -1492,6 +1581,12 @@ fn new_yuv_image(request: &YuvConfig) -> Result<Image, EncodeError> {
         (*image.0).yuvRange = request.range.avif_range();
         (*image.0).yuvChromaSamplePosition = request.chroma_sample_position.avif_position();
         (*image.0).alphaPremultiplied = 0;
+        if let Some(clli) = clli
+            && (clli.max_cll != 0 || clli.max_pall != 0)
+        {
+            (*image.0).clli.maxCLL = clli.max_cll;
+            (*image.0).clli.maxPALL = clli.max_pall;
+        }
     }
     Ok(image)
 }
