@@ -1,0 +1,96 @@
+# Upstream libavif Google FuzzTest suite linked against the Rust libavif-rs archive (issue #155).
+name: 'AVIF: Upstream FuzzTest'
+'on':
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: FuzzTest execution mode (unit = seeded property tests, fuzz = coverage-guided fuzzing)
+        type: choice
+        options:
+        - unit
+        - fuzz
+        default: unit
+      profile:
+        description: Rust and CMake build profile
+        type: choice
+        options:
+        - release
+        - debug
+        default: release
+      fuzz_for:
+        description: Per-entry-point duration when mode is fuzz
+        type: string
+        default: 15s
+      seed:
+        description: Deterministic FUZZTEST_PRNG_SEED (leave empty for random)
+        type: string
+        default: OffQXb8u5_vZtH4-7wgVOLu_HNAhPIbLz7CFF13u3nk
+  schedule:
+    - cron: '0 4 * * 0'
+  pull_request:
+    paths:
+      - codecs/libavif-rs/tools/run_fuzztest.py
+      - codecs/libavif-rs/tests/ports/fuzztest_test.py
+      - codecs/libavif-rs/tools/local-dependencies.cmake
+      - codecs/libavif-rs/tools/rust-library.cmake
+      - .github/workflows/avif-fuzztest.yml
+permissions:
+  contents: read
+concurrency:
+  group: avif-fuzztest-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  fuzztest-linux:
+    name: 'AVIF FuzzTest: Linux x86-64'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      FUZZTEST_MODE: ${{ inputs.mode || 'unit' }}
+      FUZZTEST_PROFILE: ${{ inputs.profile || 'release' }}
+      FUZZTEST_FOR: ${{ inputs.fuzz_for || '15s' }}
+      FUZZTEST_SEED: ${{ inputs.seed || 'OffQXb8u5_vZtH4-7wgVOLu_HNAhPIbLz7CFF13u3nk' }}
+    defaults:
+      run:
+        working-directory: codecs/libavif-rs
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install native Linux build dependencies
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y \
+            binutils clang cmake ninja-build pkg-config \
+            libpng-dev libjpeg-dev libxml2-dev
+          rustup show active-toolchain
+          clang --version
+          cmake --version
+      - name: Verify upstream provenance and FuzzTest runner unit tests
+        run: |
+          python3 tools/verify_upstream.py --tracked
+          python3 -m unittest discover -s tests/ports -p 'fuzztest_test.py' -v
+          cargo fetch --locked
+      - name: Build, verify Rust linkage, and run upstream libavif FuzzTest suite
+        run: |
+          python3 tools/run_fuzztest.py \
+            --fetch-deps \
+            --mode "$FUZZTEST_MODE" \
+            --profile "$FUZZTEST_PROFILE" \
+            --jobs 2 \
+            --seed "$FUZZTEST_SEED" \
+            --fuzz-for "$FUZZTEST_FOR"
+      - name: Preserve FuzzTest summary, logs, and linkage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: avif-fuzztest-linux-${{ inputs.profile || 'release' }}-${{ inputs.mode || 'unit' }}
+          path: |
+            codecs/libavif-rs/build/fuzztest-*/fuzztest-summary.json
+            codecs/libavif-rs/build/fuzztest-*/logs/
+            codecs/libavif-rs/build/fuzztest-*/cmake-build/CMakeCache.txt
+            codecs/libavif-rs/build/fuzztest-*/cmake-build/compile_commands.json
+            codecs/libavif-rs/build/fuzztest-*/cmake-build/tests/*.map
+          if-no-files-found: warn
+          retention-days: 30
