@@ -115,8 +115,16 @@ def main():
                 raise RuntimeError(f"Unexpected numeric override: {entry['file']}")
         original_units = [e for e in entries if Path(e["file"]).resolve().is_relative_to(ROOT / "upstream/libjxl")
                           and Path(e["file"]).suffix in [".c", ".cc", ".cpp"]]
+        fast_lossless = (ROOT / "upstream/libjxl/lib/jxl/enc_fast_lossless.cc").resolve()
+        ignorelist = (ROOT / "tools/oracle/ubsan_ignorelist.txt").resolve()
         for unit in original_units:
-            if [f for f in flags_of(unit) if "sanitize" in f] != expected:
+            got = [f for f in flags_of(unit) if "sanitize" in f]
+            if graph == "oracle-asan" and Path(unit["file"]).resolve() == fast_lossless:
+                if (len(got) != len(expected) + 1 or got[:len(expected)] != expected
+                        or not got[-1].startswith("-fsanitize-ignorelist=")
+                        or Path(got[-1].split("=", 1)[1]).resolve() != ignorelist):
+                    raise RuntimeError(f"Original unit instrumentation changed: {unit['file']}")
+            elif got != expected:
                 raise RuntimeError(f"Original unit instrumentation changed: {unit['file']}")
         paths = [build / "jxl_oracle", build / "compile_commands.json",
                  build / "CMakeFiles/jxl_oracle.dir/link.txt",

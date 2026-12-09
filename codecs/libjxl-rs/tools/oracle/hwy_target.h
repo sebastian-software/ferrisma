@@ -8,8 +8,10 @@
 #ifndef ORACLE_HWY_TARGET_H_
 #define ORACLE_HWY_TARGET_H_
 #if defined(ORACLE_HWY_TARGET_NEON)
-// Apple Clang's default AArch64 CPU makes HWY_NEON (with AES) the baseline;
-// exclude every higher Arm target so that HWY_TARGETS is HWY_NEON alone.
+// Exclude every Arm target above HWY_NEON. On Apple Clang the default AArch64
+// baseline already includes +aes (HWY_TARGETS == HWY_NEON); on Linux AArch64
+// without baseline +aes the baseline is HWY_NEON_WITHOUT_AES and dynamic
+// dispatch selects HWY_NEON (oracle_target.h).
 #define HWY_DISABLED_TARGETS \
   (HWY_NEON_BF16 | HWY_SVE | HWY_SVE2 | HWY_SVE_256 | HWY_SVE2_128)
 #elif defined(ORACLE_HWY_TARGET_AVX2)

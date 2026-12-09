@@ -9,8 +9,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "oracle_target.h"
 #if defined(ORACLE_HWY_DISPATCH)
-// The AVX2 dispatch variant compiles the per-target block for every target
+// Dispatch variants compile the per-target block for every target
 // (oracle_target.h); the other variants have one static target.
 #include "lib/jxl/dct_util.h"
 #include "lib/jxl/quantizer.h"
@@ -36,8 +37,7 @@ constexpr DI16 di16;
 #include "original_dequant_block.inc"
 }}}
 #endif
-#include "oracle_target.h"
-// Calls N_AVX2 operations directly (oracle_target.h).
+// Calls target-namespace operations directly (oracle_target.h).
 ORACLE_TARGET_BEGIN
 namespace {
 float DQFloat(std::istringstream& in) {

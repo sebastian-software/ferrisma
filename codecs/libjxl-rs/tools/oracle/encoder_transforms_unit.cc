@@ -17,15 +17,16 @@
 #include <string>
 #include <vector>
 
+#include "oracle_target.h"
 #if defined(ORACLE_HWY_DISPATCH)
-// The AVX2 dispatch variant compiles the header for every target (port ADR
-// 0004, oracle_target.h); the other variants have one static target.
+// Dispatch variants (x86-64 AVX2 and Linux AArch64 NEON without baseline +aes)
+// compile the header for every target (port ADR 0004, oracle_target.h); the
+// other variants have one static target.
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "lib/jxl/enc_transforms-inl.h"
 #include <hwy/foreach_target.h>  // IWYU pragma: keep
 #endif
 #include "lib/jxl/enc_transforms-inl.h"
-#include "oracle_target.h"
 
 ORACLE_TARGET_BEGIN
 

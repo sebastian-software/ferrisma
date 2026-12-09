@@ -41,8 +41,12 @@ if(ORACLE_HWY_TARGET STREQUAL "SCALAR")
 elseif(ORACLE_HWY_TARGET STREQUAL "NEON" OR ORACLE_HWY_TARGET STREQUAL "AVX2")
   # Highway's own target knobs come from the forced include hwy_target.h
   # (via CMAKE_CXX_FLAGS, so upstream's CMake sees HWY_DISABLED_TARGETS as
-  # forced and adds no default list). NEON: the AArch64 baseline already is
-  # HWY_NEON; excluding the higher Arm targets leaves HWY_TARGETS = HWY_NEON,
+  # forced and adds no default list). NEON: on Apple Clang the AArch64 baseline
+  # already is HWY_NEON (single static target); on Linux AArch64 without
+  # baseline +aes the baseline is HWY_NEON_WITHOUT_AES and Highway compiles
+  # both HWY_NEON_WITHOUT_AES and HWY_NEON via dynamic dispatch, which
+  # oracle_target.h detects through HWY_STATIC_TARGET != ORACLE_HWY_REQUIRED.
+  # Excluding the higher Arm targets leaves HWY_NEON as the selected target,
   # identical to upstream's dispatch build on such a CPU. AVX2: upstream's
   # dispatch build, the SIMD reference build ADR-0041 defines. Every TU, of
   # the original and of the adapters, keeps upstream's baseline x86-64 flags
@@ -119,6 +123,20 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   # changing signaling-NaN observations. The source routines stay unmodified.
   set_property(SOURCE "${UPSTREAM}/lib/jxl/quantizer.cc"
     DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY COMPILE_OPTIONS -fno-inline-functions)
+  if(ORACLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Upstream enc_fast_lossless.cc:974 calls memcpy(output, nullptr, 0) for an
+    # unallocated 0-byte BitWriter, which trips glibc's nonnull attribute under
+    # UBSan. Scope the ignorelist to that single TU and check only; all other
+    # ASan and UBSan checks stay active and non-recovering.
+    get_filename_component(ORACLE_UBSAN_IGNORELIST
+      "${CMAKE_CURRENT_SOURCE_DIR}/ubsan_ignorelist.txt" REALPATH)
+    set_property(SOURCE "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+      DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY COMPILE_OPTIONS
+      "-fsanitize-ignorelist=${ORACLE_UBSAN_IGNORELIST}")
+    set_property(SOURCE "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+      DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY OBJECT_DEPENDS
+      "${ORACLE_UBSAN_IGNORELIST}")
+  endif()
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS

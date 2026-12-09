@@ -2,11 +2,12 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 // Execute the pristine full group traversal with fixture-supplied GetBlock.
 // The fixture supplies coefficients, never dequantization or transform code.
+#include "oracle_target.h"
 #if defined(ORACLE_HWY_DISPATCH)
-// The AVX2 dispatch variant does not serve the scalar suite's group render
-// requests: they instantiate the extracted DecodeGroupImpl for one static
-// target, and no SIMD test sends them (port ADR 0004). An unknown command
-// fails the request loudly.
+// Dispatch variants do not serve the scalar suite's group render requests:
+// they instantiate the extracted DecodeGroupImpl for one static target, and
+// no SIMD test sends them (port ADR 0004). An unknown command fails the
+// request loudly.
 #include <jxl/memory_manager.h>
 
 #include <sstream>
