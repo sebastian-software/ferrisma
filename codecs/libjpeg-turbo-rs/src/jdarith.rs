@@ -210,6 +210,39 @@ fn get_byte(cinfo: j_decompress_ptr<'_, '_>) -> Result<i32, ErrorExit> {
     Ok(i32::from(byte))
 }
 
+/// Slow byte-fetch path for [`arith_decode_bin`] when an unread marker is
+/// active, the input buffer needs refilling, or the next byte is `0xFF`.
+/// Not an upstream item.
+#[cold]
+fn read_arith_byte_slow(cinfo: j_decompress_ptr<'_, '_>) -> Result<i32, ErrorExit> {
+    if cinfo.unread_marker != 0 {
+        return Ok(0); /* stuff zero data */
+    }
+    let mut data = get_byte(cinfo)?; /* read next input byte */
+    if data == 0xFF {
+        /* zero stuff or marker code */
+        loop {
+            data = get_byte(cinfo)?;
+            if data != 0xFF {
+                break; /* swallow extra 0xFF bytes */
+            }
+        }
+        if data == 0 {
+            data = 0xFF; /* discard stuffed zero byte */
+        } else {
+            /* Note: Different from the Huffman decoder, hitting
+             * a marker while processing the compressed data
+             * segment is legal in arithmetic coding.
+             * The convention is to supply zero data
+             * then until decoding is complete.
+             */
+            cinfo.unread_marker = data;
+            data = 0;
+        }
+    }
+    Ok(data)
+}
+
 /*
  * The core arithmetic decoding routine (common in JPEG and JBIG).
  * This needs to go as fast as possible.
@@ -238,69 +271,66 @@ fn get_byte(cinfo: j_decompress_ptr<'_, '_>) -> Result<i32, ErrorExit> {
  */
 
 // upstream: src/jdarith.c arith_decode
-/// The core arithmetic decoding routine: decodes one binary decision with
-/// the statistics bin `st`.
+/// Core arithmetic decoding routine operating directly on a statistics bin
+/// reference without per-bit area dispatch.
 ///
 /// # Errors
 ///
 /// What `get_byte` reports.
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: hot per-bit arithmetic decoder loop (ADR 0004)"
+)]
 #[expect(clippy::cast_sign_loss, reason = "C's unsigned char conversions")]
-fn arith_decode(
+fn arith_decode_bin(
     cinfo: j_decompress_ptr<'_, '_>,
-    e: &mut arith_entropy_decoder,
-    st: st,
+    c: &mut JLONG,
+    a: &mut JLONG,
+    ct: &mut i32,
+    bin: &mut u8,
 ) -> Result<i32, ErrorExit> {
     /* Renormalization & data input per section D.2.6 */
-    while e.a < 0x8000 {
-        e.ct -= 1;
-        if e.ct < 0 {
+    while *a < 0x8000 {
+        *ct -= 1;
+        if *ct < 0 {
             /* Need to fetch next data byte */
-            let mut data;
-            if cinfo.unread_marker != 0 {
-                data = 0; /* stuff zero data */
-            } else {
-                data = get_byte(cinfo)?; /* read next input byte */
-                if data == 0xFF {
-                    /* zero stuff or marker code */
-                    loop {
-                        data = get_byte(cinfo)?;
-                        if data != 0xFF {
-                            break; /* swallow extra 0xFF bytes */
-                        }
-                    }
-                    if data == 0 {
-                        data = 0xFF; /* discard stuffed zero byte */
+            let data = if cinfo.unread_marker == 0 {
+                let src = cinfo.src_mut();
+                if src.bytes_in_buffer > 0 {
+                    let byte = src.buffer.bytes()[src.next_input_byte];
+                    if byte == 0xFF {
+                        read_arith_byte_slow(cinfo)?
                     } else {
-                        /* Note: Different from the Huffman decoder, hitting
-                         * a marker while processing the compressed data
-                         * segment is legal in arithmetic coding.
-                         * The convention is to supply zero data
-                         * then until decoding is complete.
-                         */
-                        cinfo.unread_marker = data;
-                        data = 0;
+                        src.bytes_in_buffer -= 1;
+                        src.next_input_byte += 1;
+                        i32::from(byte)
                     }
+                } else {
+                    read_arith_byte_slow(cinfo)?
                 }
-            }
-            e.c = (e.c << 8) | JLONG::from(data); /* insert data into C register */
-            e.ct += 8;
-            if e.ct < 0 {
+            } else {
+                read_arith_byte_slow(cinfo)?
+            };
+            *c = (*c << 8) | JLONG::from(data); /* insert data into C register */
+            *ct += 8;
+            if *ct < 0 {
                 /* update bit shift counter */
                 /* Need more initial bytes */
-                e.ct += 1;
-                if e.ct == 0 {
+                *ct += 1;
+                if *ct == 0 {
                     /* Got 2 initial bytes -> re-init A and exit loop */
-                    e.a = 0x8000; /* => e->a = 0x10000L after loop exit */
+                    *a = 0x8000; /* => e->a = 0x10000L after loop exit */
                 }
             }
         }
-        e.a <<= 1;
+        *a <<= 1;
     }
 
     /* Fetch values from our compact representation of Table D.2:
      * Qe values and probability estimation state machine
      */
-    let mut sv = i32::from(*e.bin(st));
+    let mut sv = i32::from(*bin);
     let mut qe = jpeg_aritab[(sv & 0x7F) as usize]; /* => Qe_Value */
     let nl = (qe & 0xFF) as u8;
     qe >>= 8; /* Next_Index_LPS + Switch_MPS */
@@ -308,27 +338,27 @@ fn arith_decode(
     qe >>= 8; /* Next_Index_MPS */
 
     /* Decode & estimation procedures per sections D.2.4 & D.2.5 */
-    let mut temp = e.a - qe;
-    e.a = temp;
-    temp <<= e.ct;
-    if e.c >= temp {
-        e.c -= temp;
+    let mut temp = *a - qe;
+    *a = temp;
+    temp <<= *ct;
+    if *c >= temp {
+        *c -= temp;
         /* Conditional LPS (less probable symbol) exchange */
-        if e.a < qe {
-            e.a = qe;
-            *e.bin(st) = (sv & 0x80) as u8 ^ nm; /* Estimate_after_MPS */
+        if *a < qe {
+            *a = qe;
+            *bin = (sv & 0x80) as u8 ^ nm; /* Estimate_after_MPS */
         } else {
-            e.a = qe;
-            *e.bin(st) = (sv & 0x80) as u8 ^ nl; /* Estimate_after_LPS */
+            *a = qe;
+            *bin = (sv & 0x80) as u8 ^ nl; /* Estimate_after_LPS */
             sv ^= 0x80; /* Exchange LPS/MPS */
         }
-    } else if e.a < 0x8000 {
+    } else if *a < 0x8000 {
         /* Conditional MPS (more probable symbol) exchange */
-        if e.a < qe {
-            *e.bin(st) = (sv & 0x80) as u8 ^ nl; /* Estimate_after_LPS */
+        if *a < qe {
+            *bin = (sv & 0x80) as u8 ^ nl; /* Estimate_after_LPS */
             sv ^= 0x80; /* Exchange LPS/MPS */
         } else {
-            *e.bin(st) = (sv & 0x80) as u8 ^ nm; /* Estimate_after_MPS */
+            *bin = (sv & 0x80) as u8 ^ nm; /* Estimate_after_MPS */
         }
     }
 
@@ -422,7 +452,7 @@ fn mcu_block<'a>(MCU_data: &'a mut Option<&mut [&mut JBLOCK]>, blkn: usize) -> &
 ///
 /// # Errors
 ///
-/// What `arith_decode` or the warning reports.
+/// What `arith_decode_bin` or the warning reports.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -434,49 +464,59 @@ fn decode_dc_diff(
     ci: usize,
     tbl: usize,
 ) -> Result<bool, ErrorExit> {
+    let arith_entropy_decoder {
+        c,
+        a,
+        ct,
+        last_dc_val,
+        dc_context,
+        dc_stats,
+        ..
+    } = entropy;
+    let stats = dc_stats[tbl].as_deref_mut().expect("dc_stats[tbl] is NULL");
+
     /* Table F.4: Point to statistics bin S0 for DC coefficient coding */
-    let mut st = st::at(StatsArea::Dc(tbl), entropy.dc_context[ci] as usize);
+    let mut st_off = dc_context[ci] as usize;
 
     /* Figure F.19: Decode_DC_DIFF */
-    if arith_decode(cinfo, entropy, st)? == 0 {
-        entropy.dc_context[ci] = 0;
+    if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? == 0 {
+        dc_context[ci] = 0;
     } else {
         /* Figure F.21: Decoding nonzero value v */
         /* Figure F.22: Decoding the sign of v */
-        let sign = arith_decode(cinfo, entropy, st.plus(1))?;
-        st = st.plus(2);
-        st = st.plus(sign as usize);
+        let sign = arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off + 1])?;
+        st_off += 2 + sign as usize;
         /* Figure F.23: Decoding the magnitude category of v */
-        let mut m = arith_decode(cinfo, entropy, st)?;
+        let mut m = arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])?;
         if m != 0 {
-            st = st::at(StatsArea::Dc(tbl), 20); /* Table F.4: X1 = 20 */
-            while arith_decode(cinfo, entropy, st)? != 0 {
+            st_off = 20; /* Table F.4: X1 = 20 */
+            while arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? != 0 {
                 m <<= 1;
                 if m == 0x8000 {
                     WARNMS(cinfo, J_MESSAGE_CODE::JWRN_ARITH_BAD_CODE)?;
-                    entropy.ct = -1; /* magnitude overflow */
+                    *ct = -1; /* magnitude overflow */
                     return Ok(false);
                 }
-                st = st.plus(1);
+                st_off += 1;
             }
         }
         /* Section F.1.4.4.1.2: Establish dc_context conditioning category */
         if m < ((c_long::from(1_u8) << cinfo.arith_dc_L[tbl]) >> 1) as i32 {
-            entropy.dc_context[ci] = 0; /* zero diff category */
+            dc_context[ci] = 0; /* zero diff category */
         } else if m > ((c_long::from(1_u8) << cinfo.arith_dc_U[tbl]) >> 1) as i32 {
-            entropy.dc_context[ci] = 12 + (sign * 4); /* large diff category */
+            dc_context[ci] = 12 + (sign * 4); /* large diff category */
         } else {
-            entropy.dc_context[ci] = 4 + (sign * 4); /* small diff category */
+            dc_context[ci] = 4 + (sign * 4); /* small diff category */
         }
         let mut v = m;
         /* Figure F.24: Decoding the magnitude bit pattern of v */
-        st = st.plus(14);
+        st_off += 14;
         loop {
             m >>= 1;
             if m == 0 {
                 break;
             }
-            if arith_decode(cinfo, entropy, st)? != 0 {
+            if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? != 0 {
                 v |= m;
             }
         }
@@ -484,62 +524,63 @@ fn decode_dc_diff(
         if sign != 0 {
             v = -v;
         }
-        entropy.last_dc_val[ci] = (entropy.last_dc_val[ci] + v) & 0xffff;
+        last_dc_val[ci] = (last_dc_val[ci] + v) & 0xffff;
     }
     Ok(true)
 }
 
-/// Figures F.21 to F.24: decodes the nonzero AC value at `st` (its sign
-/// with the fixed bin, then its magnitude), with `k` and table `tbl`
+/// Figures F.21 to F.24: decodes the nonzero AC value at `st_off` (its sign
+/// with `fixed_bin[0]`, then its magnitude), with `k` and `arith_ac_k`
 /// selecting the magnitude bins; `None` after a magnitude overflow, where
 /// the C routines return `TRUE` at once. Shared by `decode_mcu_AC_first`
 /// and `decode_mcu`, which repeat it. Not an upstream item.
 ///
 /// # Errors
 ///
-/// What `arith_decode` or the warning reports.
+/// What `arith_decode_bin` or the warning reports.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "disjoint mutable borrows of entropy state"
+)]
 fn decode_ac_value(
     cinfo: j_decompress_ptr<'_, '_>,
-    entropy: &mut arith_entropy_decoder,
-    mut st: st,
+    c_reg: &mut JLONG,
+    a_reg: &mut JLONG,
+    ct: &mut i32,
+    stats: &mut [u8],
+    fixed_bin: &mut u8,
+    mut st_off: usize,
     k: i32,
-    tbl: usize,
+    arith_ac_k: i32,
 ) -> Result<Option<i32>, ErrorExit> {
     /* Figure F.21: Decoding nonzero value v */
     /* Figure F.22: Decoding the sign of v */
-    let sign = arith_decode(cinfo, entropy, st::at(StatsArea::Fixed, 0))?;
-    st = st.plus(2);
+    let sign = arith_decode_bin(cinfo, c_reg, a_reg, ct, fixed_bin)?;
+    st_off += 2;
     /* Figure F.23: Decoding the magnitude category of v */
-    let mut m = arith_decode(cinfo, entropy, st)?;
-    if m != 0 && arith_decode(cinfo, entropy, st)? != 0 {
+    let mut m = arith_decode_bin(cinfo, c_reg, a_reg, ct, &mut stats[st_off])?;
+    if m != 0 && arith_decode_bin(cinfo, c_reg, a_reg, ct, &mut stats[st_off])? != 0 {
         m <<= 1;
-        st = st::at(
-            StatsArea::Ac(tbl),
-            if k <= i32::from(cinfo.arith_ac_K[tbl]) {
-                189
-            } else {
-                217
-            },
-        );
-        while arith_decode(cinfo, entropy, st)? != 0 {
+        st_off = if k <= arith_ac_k { 189 } else { 217 };
+        while arith_decode_bin(cinfo, c_reg, a_reg, ct, &mut stats[st_off])? != 0 {
             m <<= 1;
             if m == 0x8000 {
                 WARNMS(cinfo, J_MESSAGE_CODE::JWRN_ARITH_BAD_CODE)?;
-                entropy.ct = -1; /* magnitude overflow */
+                *ct = -1; /* magnitude overflow */
                 return Ok(None);
             }
-            st = st.plus(1);
+            st_off += 1;
         }
     }
     let mut v = m;
     /* Figure F.24: Decoding the magnitude bit pattern of v */
-    st = st.plus(14);
+    st_off += 14;
     loop {
         m >>= 1;
         if m == 0 {
             break;
         }
-        if arith_decode(cinfo, entropy, st)? != 0 {
+        if arith_decode_bin(cinfo, c_reg, a_reg, ct, &mut stats[st_off])? != 0 {
             v |= m;
         }
     }
@@ -648,26 +689,47 @@ pub fn decode_mcu_AC_first(
         let block = mcu_block(&mut MCU_data, 0);
         let index = cinfo.cur_comp_info[0].expect("cur_comp_info[0] is NULL");
         let tbl = cinfo.comp_info()[index].ac_tbl_no as usize;
+        let arith_ac_k = i32::from(cinfo.arith_ac_K[tbl]);
+        let arith_entropy_decoder {
+            c,
+            a,
+            ct,
+            ac_stats,
+            fixed_bin,
+            ..
+        } = entropy;
+        let stats = ac_stats[tbl].as_deref_mut().expect("ac_stats[tbl] is NULL");
 
         /* Sections F.2.4.2 & F.1.4.4.2: Decoding of AC coefficients */
 
         /* Figure F.20: Decode_AC_coefficients */
         let mut k = cinfo.Ss;
         while k <= cinfo.Se {
-            let mut st = st::at(StatsArea::Ac(tbl), (3 * (k - 1)) as usize);
-            if arith_decode(cinfo, entropy, st)? != 0 {
+            let mut st_off = (3 * (k - 1)) as usize;
+            if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? != 0 {
                 break; /* EOB flag */
             }
-            while arith_decode(cinfo, entropy, st.plus(1))? == 0 {
-                st = st.plus(3);
+            while arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off + 1])? == 0 {
+                st_off += 3;
                 k += 1;
                 if k > cinfo.Se {
                     WARNMS(cinfo, J_MESSAGE_CODE::JWRN_ARITH_BAD_CODE)?;
-                    entropy.ct = -1; /* spectral overflow */
+                    *ct = -1; /* spectral overflow */
                     return Ok(true);
                 }
             }
-            let Some(v) = decode_ac_value(cinfo, entropy, st, k, tbl)? else {
+            let Some(v) = decode_ac_value(
+                cinfo,
+                c,
+                a,
+                ct,
+                stats,
+                &mut fixed_bin[0],
+                st_off,
+                k,
+                arith_ac_k,
+            )?
+            else {
                 return Ok(true);
             };
             /* Scale and output coefficient in natural (dezigzagged) order */
@@ -705,14 +767,20 @@ pub fn decode_mcu_DC_refine(
         /* Process restart marker if needed */
         restart_prologue(cinfo, entropy)?;
 
-        let st = st::at(StatsArea::Fixed, 0); /* use fixed probability estimation */
         let p1 = 1 << cinfo.Al; /* 1 in the bit position being coded */
+        let arith_entropy_decoder {
+            c,
+            a,
+            ct,
+            fixed_bin,
+            ..
+        } = entropy;
 
         /* Outer loop handles each block in the MCU */
 
         for blkn in 0..cinfo.blocks_in_MCU as usize {
             /* Encoded data is simply the next bit of the two's-complement DC value */
-            if arith_decode(cinfo, entropy, st)? != 0 {
+            if arith_decode_bin(cinfo, c, a, ct, &mut fixed_bin[0])? != 0 {
                 let block = mcu_block(&mut MCU_data, blkn);
                 block[0] = (i32::from(block[0]) | p1) as JCOEF;
             }
@@ -770,17 +838,27 @@ pub fn decode_mcu_AC_refine(
             kex -= 1;
         }
 
+        let arith_entropy_decoder {
+            c,
+            a,
+            ct,
+            ac_stats,
+            fixed_bin,
+            ..
+        } = entropy;
+        let stats = ac_stats[tbl].as_deref_mut().expect("ac_stats[tbl] is NULL");
+
         let mut k = cinfo.Ss;
         while k <= cinfo.Se {
-            let mut st = st::at(StatsArea::Ac(tbl), (3 * (k - 1)) as usize);
-            if k > kex && arith_decode(cinfo, entropy, st)? != 0 {
+            let mut st_off = (3 * (k - 1)) as usize;
+            if k > kex && arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? != 0 {
                 break; /* EOB flag */
             }
             loop {
                 let thiscoef = &mut block[jpeg_natural_order[k as usize] as usize];
                 if *thiscoef != 0 {
                     /* previously nonzero coef */
-                    if arith_decode(cinfo, entropy, st.plus(2))? != 0 {
+                    if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off + 2])? != 0 {
                         if *thiscoef < 0 {
                             *thiscoef = thiscoef.wrapping_add(m1 as JCOEF);
                         } else {
@@ -789,20 +867,20 @@ pub fn decode_mcu_AC_refine(
                     }
                     break;
                 }
-                if arith_decode(cinfo, entropy, st.plus(1))? != 0 {
+                if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off + 1])? != 0 {
                     /* newly nonzero coef */
-                    if arith_decode(cinfo, entropy, st::at(StatsArea::Fixed, 0))? != 0 {
+                    if arith_decode_bin(cinfo, c, a, ct, &mut fixed_bin[0])? != 0 {
                         *thiscoef = m1 as JCOEF;
                     } else {
                         *thiscoef = p1 as JCOEF;
                     }
                     break;
                 }
-                st = st.plus(3);
+                st_off += 3;
                 k += 1;
                 if k > cinfo.Se {
                     WARNMS(cinfo, J_MESSAGE_CODE::JWRN_ARITH_BAD_CODE)?;
-                    entropy.ct = -1; /* spectral overflow */
+                    *ct = -1; /* spectral overflow */
                     return Ok(true);
                 }
             }
@@ -870,24 +948,45 @@ pub fn decode_mcu(
             /* Sections F.2.4.2 & F.1.4.4.2: Decoding of AC coefficients */
 
             let tbl = ac_tbl_no as usize;
+            let arith_ac_k = i32::from(cinfo.arith_ac_K[tbl]);
+            let arith_entropy_decoder {
+                c,
+                a,
+                ct,
+                ac_stats,
+                fixed_bin,
+                ..
+            } = &mut *entropy;
+            let stats = ac_stats[tbl].as_deref_mut().expect("ac_stats[tbl] is NULL");
 
             /* Figure F.20: Decode_AC_coefficients */
             let mut k: i32 = 1;
             while k <= DCTSIZE2 as i32 - 1 {
-                let mut st = st::at(StatsArea::Ac(tbl), (3 * (k - 1)) as usize);
-                if arith_decode(cinfo, entropy, st)? != 0 {
+                let mut st_off = (3 * (k - 1)) as usize;
+                if arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off])? != 0 {
                     break; /* EOB flag */
                 }
-                while arith_decode(cinfo, entropy, st.plus(1))? == 0 {
-                    st = st.plus(3);
+                while arith_decode_bin(cinfo, c, a, ct, &mut stats[st_off + 1])? == 0 {
+                    st_off += 3;
                     k += 1;
                     if k > DCTSIZE2 as i32 - 1 {
                         WARNMS(cinfo, J_MESSAGE_CODE::JWRN_ARITH_BAD_CODE)?;
-                        entropy.ct = -1; /* spectral overflow */
+                        *ct = -1; /* spectral overflow */
                         return Ok(true);
                     }
                 }
-                let Some(v) = decode_ac_value(cinfo, entropy, st, k, tbl)? else {
+                let Some(v) = decode_ac_value(
+                    cinfo,
+                    c,
+                    a,
+                    ct,
+                    stats,
+                    &mut fixed_bin[0],
+                    st_off,
+                    k,
+                    arith_ac_k,
+                )?
+                else {
                     return Ok(true);
                 };
                 if let Some(block) = block.as_deref_mut() {

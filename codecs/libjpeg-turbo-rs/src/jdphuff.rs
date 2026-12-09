@@ -49,7 +49,7 @@ use crate::jdhuff::{
 };
 #[cfg(target_pointer_width = "64")]
 use crate::jdhuff::{
-    bitbuf_from_msb, bitbuf_to_msb, exact_huff_decode_msb as phuff_huff_decode_msb,
+    ZIGZAG_U8, bitbuf_from_msb, bitbuf_to_msb, exact_huff_decode_msb as phuff_huff_decode_msb,
     exact_refill_msb as phuff_refill_msb,
 };
 use crate::jerror::{ERREXIT, ERREXIT4, ErrorExit, J_MESSAGE_CODE, WARNMS, WARNMS2};
@@ -1135,7 +1135,7 @@ pub(crate) fn decode_ac_first_row(
                             .wrapping_add(neg_mask & (NEG_1 << su).wrapping_add(1).cast_signed());
                         bit_buf <<= su;
                         bits_left -= su;
-                        block[(jpeg_natural_order[k as usize] & 63) as usize] =
+                        block[usize::from(ZIGZAG_U8[k as usize]) & 63] =
                             LEFT_SHIFT(JLONG::from(val), Al) as JCOEF;
                     } else if run == 15 {
                         k += 15;
@@ -1262,8 +1262,8 @@ pub(crate) fn decode_ac_refine_row(
             let mut k = Ss;
             if EOBRUN > 0 {
                 let completed = 'eob: {
-                    for &nat in &jpeg_natural_order[k as usize..=Se as usize] {
-                        let thiscoef = &mut block[(nat & 63) as usize];
+                    for &nat in &ZIGZAG_U8[k as usize..=Se as usize] {
+                        let thiscoef = &mut block[usize::from(nat) & 63];
                         if *thiscoef != 0 {
                             if bits_left == 0 {
                                 let Some((b, bl)) = phuff_refill_msb(
@@ -1373,8 +1373,7 @@ pub(crate) fn decode_ac_refine_row(
                             break;
                         }
                         loop {
-                            let thiscoef =
-                                &mut block[(jpeg_natural_order[k as usize] & 63) as usize];
+                            let thiscoef = &mut block[usize::from(ZIGZAG_U8[k as usize]) & 63];
                             if *thiscoef != 0 {
                                 if bits_left == 0 {
                                     let Some((b, bl)) = phuff_refill_msb(
@@ -1410,7 +1409,7 @@ pub(crate) fn decode_ac_refine_row(
                             }
                         }
                         if s != 0 {
-                            let pos = (jpeg_natural_order[k as usize] & 63) as u8;
+                            let pos = ZIGZAG_U8[k as usize] & 63;
                             block[usize::from(pos)] = s as JCOEF;
                             newnz_pos[num_newnz & (DCTSIZE2 - 1)] = pos;
                             num_newnz += 1;
@@ -1420,8 +1419,8 @@ pub(crate) fn decode_ac_refine_row(
 
                     if EOBRUN > 0 {
                         if k <= Se {
-                            for &nat in &jpeg_natural_order[k as usize..=Se as usize] {
-                                let thiscoef = &mut block[(nat & 63) as usize];
+                            for &nat in &ZIGZAG_U8[k as usize..=Se as usize] {
+                                let thiscoef = &mut block[usize::from(nat) & 63];
                                 if *thiscoef != 0 {
                                     if bits_left == 0 {
                                         let Some((b, bl)) = phuff_refill_msb(

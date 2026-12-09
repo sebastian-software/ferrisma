@@ -203,7 +203,10 @@ pub fn jsimd_ycc_rgb_convert_avx2<
     mut output_buf: JSAMPROWS_MUT<'_, '_>,
     num_rows: i32,
 ) {
-    let consts = &jconst_ycc_rgb_convert_avx2;
+    // Prevent LLVM from constant-folding the aligned 32-byte static table into
+    // in-loop vpbroadcastw instructions and reassociating `G - (Cr - 128) + Y`
+    // into `(G - Cr) + (Y + 128)` (which increases YMM register pressure).
+    let consts = core::hint::black_box(&jconst_ycc_rgb_convert_avx2);
 
     let num_cols = out_width as usize; // num_cols
     let row_count = usize::try_from(num_rows).unwrap_or(0);
@@ -227,6 +230,8 @@ pub fn jsimd_ycc_rgb_convert_avx2<
     let in_bytes = in_vecs * SIZEOF_YMMWORD;
     let out_bytes = num_cols * RGB_PIXELSIZE as usize;
 
+    let mask_ff = _mm256_srli_epi16::<BYTE_BIT>(_mm256_set1_epi16(-1));
+    let neg_128 = core::hint::black_box(_mm256_slli_epi16::<7>(_mm256_set1_epi16(-1)));
     let mut wk = [_mm256_setzero_si256(); WK_NUM];
 
     // .rowloop
@@ -247,10 +252,8 @@ pub fn jsimd_ycc_rgb_convert_avx2<
             let mut ymm1 = _mm256_loadu_si256(cr_in);
             // ymm1 = Cr(0123456789abcdefghijklmnopqrstuv)
 
-            let mut ymm0 = _mm256_set1_epi16(-1);
-            let mut ymm7 = _mm256_set1_epi16(-1);
-            ymm0 = _mm256_srli_epi16::<BYTE_BIT>(ymm0); // ymm0 = { 0xFF 0x00 0xFF 0x00 .. }
-            ymm7 = _mm256_slli_epi16::<7>(ymm7); // ymm7 = { 0xFF80 0xFF80 0xFF80 0xFF80 .. }
+            let mut ymm0 = mask_ff; // ymm0 = { 0xFF 0x00 0xFF 0x00 .. }
+            let mut ymm7 = neg_128; // ymm7 = { 0xFF80 0xFF80 0xFF80 0xFF80 .. }
 
             let mut ymm4 = _mm256_and_si256(ymm0, ymm5); // ymm4 = Cb(02468acegikmoqsu) = CbE
             ymm5 = _mm256_srli_epi16::<BYTE_BIT>(ymm5); // ymm5 = Cb(13579bdfhjlnprtv) = CbO

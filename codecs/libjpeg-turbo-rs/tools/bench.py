@@ -42,13 +42,16 @@ OUT = ROOT / "build/bench"
 TILES = 16
 
 # The J_COLOR_SPACE numbers of jpeglib.h for the probe's -out.
-JCS = {"rgb": 6, "rgbx": 7, "gray": 1}
+JCS = {"rgb": 6, "rgbx": 7, "gray": 1, "ycbcr": 3}
 
 CASES = [
     ("baseline 4:2:0, RGB", "photo-420.jpg", []),
     ("baseline 4:2:2, RGB", "photo-422.jpg", []),
     ("baseline 4:4:4, RGB", "photo-444.jpg", []),
+    ("baseline 4:4:4, RGBX", "photo-444.jpg", ["-format", "rgbx"]),
+    ("baseline 4:4:4, YCbCr (IDCT only)", "photo-444.jpg", ["-format", "ycbcr"]),
     ("progressive 4:2:0, RGB", "photo-progressive.jpg", []),
+    ("arithmetic 4:2:0, RGB", "photo-arith.jpg", []),
     ("baseline 4:2:0, RGBX", "photo-420.jpg", ["-format", "rgbx"]),
     ("baseline 4:2:0, fast IDCT", "photo-420.jpg", ["-dct", "ifast"]),
     ("baseline 4:2:0, float IDCT", "photo-420.jpg", ["-dct", "float"]),
@@ -98,7 +101,8 @@ def make_inputs(oracle):
     cjpeg = oracle / "libjpeg-turbo/cjpeg-static"
     for name, args in [("photo-420.jpg", []), ("photo-422.jpg", ["-sample", "2x1"]),
                        ("photo-444.jpg", ["-sample", "1x1"]),
-                       ("photo-progressive.jpg", ["-progressive"])]:
+                       ("photo-progressive.jpg", ["-progressive"]),
+                       ("photo-arith.jpg", ["-arithmetic"])]:
         target = OUT / name
         if not target.exists():
             run(cjpeg, "-quality", "90", *args, "-outfile", target, photo)
@@ -195,6 +199,61 @@ def main():
                   flush=True)
         results["modes"][mode] = {"oracle": variant, "features": features,
                                   "forcesse2": mode == "sse2", "cases": rows}
+    if "simd" in results["modes"] and "sse2" in results["modes"]:
+        avx_by_case = {r["case"]: r for r in results["modes"]["simd"]["cases"]}
+        sse_by_case = {r["case"]: r for r in results["modes"]["sse2"]["cases"]}
+        ycc = "baseline 4:4:4, YCbCr (IDCT only)"
+        rgb = "baseline 4:4:4, RGB"
+        rgbx = "baseline 4:4:4, RGBX"
+        if ycc in avx_by_case and rgb in avx_by_case and rgbx in avx_by_case:
+            def isolated(total_case, base_case):
+                c_sse = sse_by_case[total_case]["c_ns"] - sse_by_case[base_case]["c_ns"]
+                c_avx = avx_by_case[total_case]["c_ns"] - avx_by_case[base_case]["c_ns"]
+                p_sse = sse_by_case[total_case]["port_ns"] - sse_by_case[base_case]["port_ns"]
+                p_avx = avx_by_case[total_case]["port_ns"] - avx_by_case[base_case]["port_ns"]
+                return {
+                    "c_sse2_ns": c_sse, "c_avx2_ns": c_avx, "c_saved_ns": c_sse - c_avx,
+                    "port_sse2_ns": p_sse, "port_avx2_ns": p_avx, "port_saved_ns": p_sse - p_avx,
+                }
+            idct_summary = {
+                "c_sse2_ns": sse_by_case[ycc]["c_ns"],
+                "c_avx2_ns": avx_by_case[ycc]["c_ns"],
+                "c_saved_ns": sse_by_case[ycc]["c_ns"] - avx_by_case[ycc]["c_ns"],
+                "port_sse2_ns": sse_by_case[ycc]["port_ns"],
+                "port_avx2_ns": avx_by_case[ycc]["port_ns"],
+                "port_saved_ns": sse_by_case[ycc]["port_ns"] - avx_by_case[ycc]["port_ns"],
+            }
+            rgb_conv = isolated(rgb, ycc)
+            rgbx_conv = isolated(rgbx, ycc)
+            total_444 = {
+                "c_sse2_ns": sse_by_case[rgb]["c_ns"],
+                "c_avx2_ns": avx_by_case[rgb]["c_ns"],
+                "c_saved_ns": sse_by_case[rgb]["c_ns"] - avx_by_case[rgb]["c_ns"],
+                "port_sse2_ns": sse_by_case[rgb]["port_ns"],
+                "port_avx2_ns": avx_by_case[rgb]["port_ns"],
+                "port_saved_ns": sse_by_case[rgb]["port_ns"] - avx_by_case[rgb]["port_ns"],
+            }
+            results["avx2_vs_sse2"] = {
+                "idct_islow_444_ycbcr": idct_summary,
+                "ycc_rgb_convert_delta": rgb_conv,
+                "ycc_extrgbx_convert_delta": rgbx_conv,
+                "baseline_444_rgb_total": total_444,
+            }
+            print("\nAVX2 vs SSE2 per-kernel summary (ms, 4:4:4 3632x2384):")
+            print("| Kernel / slice | C SSE2 | C AVX2 | C saved | port SSE2 | port AVX2 | port saved |")
+            print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+            for label, entry in [
+                ("idct_islow (4:4:4 YCbCr)", idct_summary),
+                ("ycc_rgb_convert (RGB - YCbCr)", rgb_conv),
+                ("ycc_extrgbx_convert (RGBX - YCbCr)", rgbx_conv),
+                ("4:4:4 RGB total", total_444),
+            ]:
+                print(
+                    f"| {label} | {entry['c_sse2_ns']/1e6:.2f} | {entry['c_avx2_ns']/1e6:.2f} "
+                    f"| {entry['c_saved_ns']/1e6:.2f} | {entry['port_sse2_ns']/1e6:.2f} "
+                    f"| {entry['port_avx2_ns']/1e6:.2f} | {entry['port_saved_ns']/1e6:.2f} |",
+                    flush=True,
+                )
     (OUT / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     print(f"\nRecord: {(OUT / 'results.json').relative_to(ROOT)}")
 

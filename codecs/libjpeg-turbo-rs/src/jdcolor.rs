@@ -390,24 +390,24 @@ fn null_convert(
     let num_cols: JDIMENSION = cinfo.output_width;
 
     let mut out_row = 0;
+    let n = num_cols as usize;
     if num_components == 3 {
         loop {
             num_rows -= 1;
             if num_rows < 0 {
                 break;
             }
-            let inptr0 = input_buf[0].row(input_row as usize);
-            let inptr1 = input_buf[1].row(input_row as usize);
-            let inptr2 = input_buf[2].row(input_row as usize);
+            let inptr0 = &input_buf[0].row(input_row as usize)[..n];
+            let inptr1 = &input_buf[1].row(input_row as usize)[..n];
+            let inptr2 = &input_buf[2].row(input_row as usize)[..n];
             input_row += 1;
-            let outptr = output_buf.row_mut(out_row);
+            let (out_pixels, _) = output_buf.row_mut(out_row)[..n * 3].as_chunks_mut::<3>();
             out_row += 1;
-            let mut out = 0;
-            for col in 0..num_cols as usize {
-                outptr[out] = inptr0[col];
-                outptr[out + 1] = inptr1[col];
-                outptr[out + 2] = inptr2[col];
-                out += 3;
+            for (dst, ((&c0, &c1), &c2)) in out_pixels
+                .iter_mut()
+                .zip(inptr0.iter().zip(inptr1).zip(inptr2))
+            {
+                *dst = [c0, c1, c2];
             }
         }
     } else if num_components == 4 {
@@ -416,20 +416,18 @@ fn null_convert(
             if num_rows < 0 {
                 break;
             }
-            let inptr0 = input_buf[0].row(input_row as usize);
-            let inptr1 = input_buf[1].row(input_row as usize);
-            let inptr2 = input_buf[2].row(input_row as usize);
-            let inptr3 = input_buf[3].row(input_row as usize);
+            let inptr0 = &input_buf[0].row(input_row as usize)[..n];
+            let inptr1 = &input_buf[1].row(input_row as usize)[..n];
+            let inptr2 = &input_buf[2].row(input_row as usize)[..n];
+            let inptr3 = &input_buf[3].row(input_row as usize)[..n];
             input_row += 1;
-            let outptr = output_buf.row_mut(out_row);
+            let (out_pixels, _) = output_buf.row_mut(out_row)[..n * 4].as_chunks_mut::<4>();
             out_row += 1;
-            let mut out = 0;
-            for col in 0..num_cols as usize {
-                outptr[out] = inptr0[col];
-                outptr[out + 1] = inptr1[col];
-                outptr[out + 2] = inptr2[col];
-                outptr[out + 3] = inptr3[col];
-                out += 4;
+            for (dst, (((&c0, &c1), &c2), &c3)) in out_pixels
+                .iter_mut()
+                .zip(inptr0.iter().zip(inptr1).zip(inptr2).zip(inptr3))
+            {
+                *dst = [c0, c1, c2, c3];
             }
         }
     } else {
