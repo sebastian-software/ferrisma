@@ -604,6 +604,10 @@ HEAVY_TESTS = [
     "encoder_public::encoder_streaming::public_encoder_streaming_buffering_product_257x2049_matches_original",
     "encoder_public::encoder_streaming::upstream_jxl_test_vardct_streaming_same_pixels_match_original",
     "enc_public_streaming_step2_gate_matches_the_original_target",
+    "encoder_public::encoder_progressive::upstream_passes_and_jxl_test_progressive_large_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_dc_levels_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_ac_and_qprogressive_efforts_match_original",
+    "enc_public_progressive_matches_the_original_target",
 ]
 
 # Test tiers (ADR-0027, amendment 2026-11-17; owner decisions D1 to D4 of
@@ -731,6 +735,10 @@ RUNNER_GATE_FAMILIES = [
     "encoder_public::encoder_streaming::upstream_encode_test_output_mode_comparison_matches_original",
     "encoder_public::encoder_streaming::upstream_jxl_test_vardct_streaming_same_pixels_match_original",
     "encoder_public::encoder_streaming::public_encoder_streaming_suite_fast_lossless_and_bitdepth_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_ac_and_qprogressive_efforts_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_dc_levels_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_center_group_orders_match_original",
+    "encoder_public::encoder_progressive::public_encoder_progressive_responsive_vardct_extra_channels_match_original",
 ]
 
 

@@ -3147,3 +3147,8 @@ mod encoder_alpha_extra;
 #[path = "encoder_streaming.rs"]
 mod encoder_streaming;
 // end encoder step 2 streaming VarDCT
+
+// encoder step 9 progressive encoding (issue #110)
+#[path = "encoder_progressive.rs"]
+mod encoder_progressive;
+// end encoder step 9 progressive encoding

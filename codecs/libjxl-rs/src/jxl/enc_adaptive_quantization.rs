@@ -944,22 +944,23 @@ fn tile_dist_map(
     Ok(tile_distmap)
 }
 
-fn roundtrip_image<'a>(
+/// # Safety
+/// `cms` must satisfy the `cms_interface.h` contract.
+unsafe fn roundtrip_image<'a>(
     frame_header: &super::frame_header::FrameHeader<'_>,
     opsin: &Image3F,
     enc_state: &mut super::enc_cache::PassesEncoderState<'a>,
+    cms: &super::cms_interface::JxlCmsInterface,
     pool: Option<&ThreadPool>,
 ) -> StatusOr<super::image_bundle::ImageBundle<'a>> {
     use super::base::sync_cell::SyncRefCell;
     use super::dec_cache::PassesDecoderState;
-    use super::enc_cache::initialize_passes_encoder;
+    use super::enc_cache::initialize_passes_encoder_with_cms;
+    use super::enc_frame_vardct::EncodeFrameError;
     use super::enc_modular::ModularFrameEncoder;
     use super::frame_dimensions::GROUP_DIM;
     use super::image_bundle::ImageBundle;
 
-    if frame_header.dc_level != 0 {
-        return Err(StatusCode::Unsupported);
-    }
     let memory_manager = enc_state.shared.memory_manager();
     let shared_metadata = enc_state
         .shared
@@ -977,14 +978,23 @@ fn roundtrip_image<'a>(
     let num_passes = enc_state.progressive_splitter.get_num_passes();
     let mut modular_frame_encoder =
         ModularFrameEncoder::create(frame_header, &enc_state.cparams, false)?;
-    initialize_passes_encoder(
-        frame_header,
-        opsin,
-        Rect::new(0, 0, opsin.xsize(), opsin.ysize()),
-        pool,
-        enc_state,
-        &mut modular_frame_encoder,
-    )?;
+    // SAFETY: Caller guarantees `cms` satisfies `cms_interface.h`.
+    unsafe {
+        initialize_passes_encoder_with_cms(
+            frame_header,
+            opsin,
+            Rect::new(0, 0, opsin.xsize(), opsin.ysize()),
+            cms,
+            pool,
+            enc_state,
+            &mut modular_frame_encoder,
+            None,
+        )
+    }
+    .map_err(|err| match err {
+        EncodeFrameError::Status(code) => code,
+        EncodeFrameError::Admission(_) => StatusCode::Unsupported,
+    })?;
 
     let decoded = SyncRefCell::new(ImageBundle::new_in(
         memory_manager,
@@ -994,6 +1004,14 @@ fn roundtrip_image<'a>(
     dec_state
         .output_encoding_info
         .set_from_metadata(shared_metadata)?;
+    // Preserve `coeff_order_size` and `dc_frames`: in the source `dec_state->shared`
+    // borrows `enc_state->shared`, while `InitForAC` and DC-frame output mutate
+    // `dec_state->shared_storage` without affecting `enc_state->shared`.
+    let saved_coeff_order_size = enc_state.shared.coeff_order_size;
+    let saved_dc_frames = std::mem::replace(
+        &mut enc_state.shared.dc_frames,
+        dec_state.shared_storage.dc_frames.clone(),
+    );
     std::mem::swap(&mut dec_state.shared_storage, &mut enc_state.shared);
 
     let result = roundtrip_with_state(
@@ -1010,6 +1028,8 @@ fn roundtrip_image<'a>(
     );
     dec_state.render_pipeline = None;
     std::mem::swap(&mut dec_state.shared_storage, &mut enc_state.shared);
+    enc_state.shared.coeff_order_size = saved_coeff_order_size;
+    enc_state.shared.dc_frames = saved_dc_frames;
     drop(dec_state);
     result?;
 
@@ -1223,7 +1243,8 @@ unsafe fn find_best_quantization(
             quant_field,
             Some(&mut enc_state.shared.raw_quant_field),
         )?;
-        let dec_linear = roundtrip_image(frame_header, opsin, enc_state, pool)?;
+        // SAFETY: Caller guarantees cms contract.
+        let dec_linear = unsafe { roundtrip_image(frame_header, opsin, enc_state, cms, pool)? };
         let mut score = 0.0f32;
         let mut diffmap = ImageF::default();
         // SAFETY: Caller guarantees cms contract.
@@ -1343,11 +1364,14 @@ unsafe fn find_best_quantization(
     Ok(())
 }
 
-fn find_best_quantization_max_error(
+/// # Safety
+/// `cms` must satisfy the `cms_interface.h` contract.
+unsafe fn find_best_quantization_max_error(
     frame_header: &super::frame_header::FrameHeader<'_>,
     opsin: &Image3F,
     quant_field: &mut ImageF,
     enc_state: &mut super::enc_cache::PassesEncoderState<'_>,
+    cms: &super::cms_interface::JxlCmsInterface,
     pool: Option<&ThreadPool>,
 ) -> Status {
     let initial_quant_dc = 16.0f32 * (0.1f32 / enc_state.cparams.butteraugli_distance).sqrt();
@@ -1372,7 +1396,8 @@ fn find_best_quantization_max_error(
             quant_field,
             Some(&mut enc_state.shared.raw_quant_field),
         )?;
-        let decoded = roundtrip_image(frame_header, opsin, enc_state, pool)?;
+        // SAFETY: Caller guarantees cms contract.
+        let decoded = unsafe { roundtrip_image(frame_header, opsin, enc_state, cms, pool)? };
         let xsize_blocks = enc_state.shared.frame_dim.xsize_blocks;
         let ysize_blocks = enc_state.shared.frame_dim.ysize_blocks;
         for by in 0..ysize_blocks {
@@ -1442,7 +1467,17 @@ pub unsafe fn find_best_quantizer(
     _rescale: f64,
 ) -> Status {
     if enc_state.cparams.max_error_mode {
-        find_best_quantization_max_error(frame_header, opsin, quant_field, enc_state, pool)?;
+        // SAFETY: Caller guarantees cms contract.
+        unsafe {
+            find_best_quantization_max_error(
+                frame_header,
+                opsin,
+                quant_field,
+                enc_state,
+                cms,
+                pool,
+            )?;
+        }
     } else if let Some(linear) = linear
         && enc_state.cparams.speed_tier <= super::common::SpeedTier::Kitten
     {

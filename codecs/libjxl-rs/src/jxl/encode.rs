@@ -53,7 +53,7 @@
 //! receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder schedules
 //! under a runner".
 //! Untranslated public functions and encoder steps are tracked separately:
-//! progressive encoding (#110), animation/multi-frame (#109), Brotli box
+//! animation/multi-frame (#109), Brotli box
 //! compression (#108), `JxlEncoderAddJPEGFrame` (#107),
 //! `JxlEncoderSetDebugImageCallback` / `JxlEncoderCollectStats` / full
 //! encoder allocator propagation (#106), and the exported encoder C ABI (#105,

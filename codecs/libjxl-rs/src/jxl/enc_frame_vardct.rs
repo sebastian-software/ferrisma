@@ -62,7 +62,9 @@ use super::enc_ans::EntropyEncodingData;
 use super::enc_ans_params::{HistogramParams, LZ77Method};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
-use super::enc_cache::{PassesEncoderState, compute_ac_metadata, initialize_passes_encoder};
+use super::enc_cache::{
+    PassesEncoderState, compute_ac_metadata, initialize_passes_encoder_with_cms,
+};
 use super::enc_checkpoints::{Checkpoint, observe};
 use super::enc_chroma_from_luma::color_correlation_encode_dc;
 use super::enc_coeff_order::{compute_coeff_order, compute_used_orders, encode_coeff_orders};
@@ -204,22 +206,7 @@ pub fn admitted_frame_profile(
     } else {
         (metadata.xsize(), metadata.ysize())
     };
-    default_memory_manager
-        && !cparams.modular_mode
-        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
-            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
-        && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE
-        && cparams.progressive_mode != Override::ON
-        && cparams.qprogressive_mode != Override::ON
-        && cparams.custom_progressive_mode.is_none()
-        && cparams.progressive_dc == 0
-        && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
-        // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
-        && (-1..=2).contains(&cparams.output_mode)
-        && cparams.debug_image.is_none()
-        && admitted_extra_channels(m)
-        && !m.have_preview
-        && frame_info.is_last
+    let is_regular_frame = frame_info.is_last
         && !frame_info.is_preview
         && frame_info.frame_type == FrameType::REGULAR
         && frame_info.dc_level == 0
@@ -235,7 +222,31 @@ pub fn admitted_frame_profile(
         && frame_info.timecode == 0
         && frame_info.name.is_empty()
         && frame_data.xsize() == expected_xsize
-        && frame_data.ysize() == expected_ysize
+        && frame_data.ysize() == expected_ysize;
+    let is_dc_frame = frame_info.frame_type == FrameType::DC
+        && (1..=2).contains(&frame_info.dc_level)
+        && frame_info.save_before_color_transform
+        && !frame_info.ib_needs_color_transform
+        && !frame_info.is_preview
+        && !frame_info.blend
+        && frame_info.origin.x0 == 0
+        && frame_info.origin.y0 == 0
+        && frame_info.duration == 0
+        && frame_info.timecode == 0
+        && frame_info.name.is_empty();
+    default_memory_manager
+        && !cparams.modular_mode
+        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
+            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
+        && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE
+        && (0..=2).contains(&cparams.progressive_dc)
+        && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
+        // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
+        && (-1..=2).contains(&cparams.output_mode)
+        && cparams.debug_image.is_none()
+        && admitted_extra_channels(m)
+        && !m.have_preview
+        && (is_regular_frame || is_dc_frame)
         // A stripped alpha channel keeps its input channel in the adapter;
         // CopyExtraChannels reads only the metadata's extra channels.
         && frame_data.channels().len() > m.num_extra_channels as usize
@@ -303,21 +314,29 @@ fn admitted_modular_profile(
         && !frame_info.blend
         && frame_info.origin.x0 == 0
         && frame_info.origin.y0 == 0;
+    let is_dc_frame = frame_info.frame_type == FrameType::DC
+        && (1..=2).contains(&frame_info.dc_level)
+        && frame_info.save_before_color_transform
+        && !frame_info.ib_needs_color_transform
+        && !frame_info.is_preview
+        && !frame_info.blend
+        && frame_info.origin.x0 == 0
+        && frame_info.origin.y0 == 0
+        && frame_info.duration == 0
+        && frame_info.timecode == 0
+        && frame_info.name.is_empty();
     default_memory_manager
         && cparams.modular_mode
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
-        && !cparams.max_error_mode
+        && (!cparams.max_error_mode || is_dc_frame)
         && (cparams.dots == Override::DEFAULT || cparams.dots == Override::OFF)
-        && cparams.progressive_mode != Override::ON
-        && cparams.qprogressive_mode != Override::ON
-        && cparams.custom_progressive_mode.is_none()
-        && cparams.progressive_dc == 0
+        && (0..=2).contains(&cparams.progressive_dc)
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
         && !m.have_preview
-        && (is_regular_frame || is_patch_reference_frame)
+        && (is_regular_frame || is_patch_reference_frame || is_dc_frame)
         && frame_data.channels().len() > m.num_extra_channels as usize
 }
 
@@ -842,13 +861,19 @@ unsafe fn compute_var_dct_encoding_data(
         opsin,
     );
 
-    match initialize_passes_encoder(frame_header, opsin, rect, pool, enc_state, enc_modular) {
-        // The recursive DC frame of InitializePassesEncoder is step 9.
-        Err(StatusCode::Unsupported) if frame_header.flags & FLAG_USE_DC_FRAME != 0 => {
-            return admission(FrameAdmission::FrameProfile);
-        }
-        result => result?,
-    }
+    // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+    unsafe {
+        initialize_passes_encoder_with_cms(
+            frame_header,
+            opsin,
+            rect,
+            cms,
+            pool,
+            enc_state,
+            enc_modular,
+            None,
+        )
+    }?;
     observe(
         Checkpoint::InitializePassesEncoder,
         frame_header,
@@ -1548,10 +1573,6 @@ unsafe fn compute_encoding_data<'m>(
     let num_passes = enc_state.progressive_splitter.get_num_passes();
     let frame_header: &FrameHeader<'_> = mutable_frame_header;
     if frame_header.encoding == FrameEncoding::VAR_DCT {
-        if num_passes != 1 {
-            // SplitACCoefficients for several passes is step 9.
-            return admission(FrameAdmission::FrameProfile);
-        }
         enc_state.passes.resize_with(num_passes, Default::default);
         for pass in &mut enc_state.passes {
             pass.ac_tokens.resize_with(frame_dim.num_groups, Vec::new);

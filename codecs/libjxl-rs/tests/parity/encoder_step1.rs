@@ -552,7 +552,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 /// The pixel source of an EncodeImageJXL case.
 #[derive(Clone, Copy)]
-enum Source {
+pub(crate) enum Source {
     /// TestImage(): 8-bit RGB, little endian, "RGB_D65_SRG_Rel_SRG", one
     /// AddFrame with a zero frame header, ZeroFill.
     Zero,
@@ -568,18 +568,18 @@ enum Source {
 
 /// One test::Roundtrip call: its EncodeImageJXL inputs.
 #[derive(Clone)]
-struct EjxlCase {
-    source: Source,
-    xsize: usize,
-    ysize: usize,
-    intensity_target: f32,
-    distance: f32,
-    allow_expert_options: bool,
-    options: Vec<(u32, i64)>,
+pub(crate) struct EjxlCase {
+    pub(crate) source: Source,
+    pub(crate) xsize: usize,
+    pub(crate) ysize: usize,
+    pub(crate) intensity_target: f32,
+    pub(crate) distance: f32,
+    pub(crate) allow_expert_options: bool,
+    pub(crate) options: Vec<(u32, i64)>,
 }
 
 impl EjxlCase {
-    fn new(source: Source, xsize: usize, ysize: usize, distance: f32) -> Self {
+    pub(crate) fn new(source: Source, xsize: usize, ysize: usize, distance: f32) -> Self {
         Self {
             source,
             xsize,
@@ -673,7 +673,7 @@ impl EjxlCase {
     }
 
     /// The same PackedPixelFile for the port's EncodeImageJXL translation.
-    fn ppf(&self) -> PackedPixelFile {
+    pub(crate) fn ppf(&self) -> PackedPixelFile {
         let channels = 3usize;
         let (color, pixels, endianness) = match self.source {
             Source::Zero => (
@@ -741,7 +741,7 @@ impl EjxlCase {
         ppf
     }
 
-    fn params(&self) -> JxlCompressParams {
+    pub(crate) fn params(&self) -> JxlCompressParams {
         JxlCompressParams {
             distance: self.distance,
             alpha_distance: 0.0,
@@ -752,7 +752,7 @@ impl EjxlCase {
 }
 
 /// A case the step 1 profile does not admit, with the reason.
-struct NotAdmitted {
+pub(crate) struct NotAdmitted {
     case: EjxlCase,
     reason: &'static str,
 }
@@ -764,7 +764,11 @@ struct NotAdmitted {
 /// decoded by both public decoders (float and 8-bit output, whole and
 /// 64-byte input), which replaces the tests' Butteraugli and distance checks
 /// and compares the decoded basic info (intensity target included).
-fn compare_ejxl(family: &str, cases: &[EjxlCase], not_admitted: &[NotAdmitted]) -> usize {
+pub(crate) fn compare_ejxl(
+    family: &str,
+    cases: &[EjxlCase],
+    not_admitted: &[NotAdmitted],
+) -> usize {
     let mut all: Vec<&EjxlCase> = cases.iter().collect();
     all.extend(not_admitted.iter().map(|n| &n.case));
     let requests: Vec<String> = all.iter().map(|case| case.request()).collect();
@@ -812,6 +816,20 @@ fn compare_ejxl(family: &str, cases: &[EjxlCase], not_admitted: &[NotAdmitted]) 
     );
     super::decoder_public::compare(&format!("{family}-decode"), decodes);
     cases.len()
+}
+
+pub(crate) fn encode_image_jxl_for_parity(
+    params: &JxlCompressParams,
+    ppf: &PackedPixelFile,
+) -> Encoded {
+    encode_image_jxl(params, ppf)
+}
+
+pub(crate) fn encode_image_jxl_bytes(params: &JxlCompressParams, ppf: &PackedPixelFile) -> Vec<u8> {
+    match encode_image_jxl(params, ppf) {
+        Encoded::Bytes(bytes) => bytes,
+        other => panic!("expected admitted EncodeImageJXL bytes, got {other:?}"),
+    }
 }
 
 /// jxl_test.cc RoundtripSinglePixel, RoundtripSmallD1 (both intensity
