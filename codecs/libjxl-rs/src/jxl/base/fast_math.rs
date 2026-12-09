@@ -1,10 +1,14 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Existing one-lane Highway specialization of FastLog2f from
-//! `base/fast_math-inl.h` and its degree-two rational polynomial evaluation
-//! from `base/rational_polynomial-inl.h`, plus FastPow2f/FastPowf and the
-//! one-lane CubeRootAndAdd. Other functions/targets are unported.
+//! One-lane Highway (`HWY_SCALAR`) specializations of `FastLog2f`,
+//! `FastPow2f`, `FastPowf`, and `CubeRootAndAdd` from `lib/jxl/base/fast_math-inl.h`
+//! and degree-two rational polynomial evaluation from
+//! `lib/jxl/base/rational_polynomial-inl.h`. NEON and AVX2 vector versions live
+//! in `render_pipeline/simd_transfer.rs` and `quant_weights_simd.rs`;
+//! post-v1.0 AVX-512/SVE targets are tracked in issue #245. Unused upstream
+//! fast-math helpers (`FastSinCosf`, `FastCosf`, `FastErff`, `FastLog2f_18bits`)
+//! are not reached by the ported codec paths.
 
 use super::hwy_scalar::{floor, mul_add, to_i32};
 

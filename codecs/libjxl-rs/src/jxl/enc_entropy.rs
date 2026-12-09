@@ -2,9 +2,13 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Entropy orchestration from `lib/jxl/enc_ans.cc`, with its release-state
-//! fuzzer flag (false). The debug-only fuzzer setter remains unported.
-//! The token-cost loop and maximum-vector padding use the existing Highway
-//! scalar specialization. Borrowed writers replace optional source pointers.
+//! fuzzer flag (`false`). Upstream's compile-time debug-only fuzzer setter
+//! (`JXL_FUZZER`) is a C++-fuzzing-only stub and is intentionally omitted.
+//! The token-cost loop and maximum-vector padding dispatch to NEON/AVX2 via
+//! `enc_ans_simd` on the encoder SIMD path (AVX-512/SVE tracked in #245),
+//! keeping the Highway scalar specialization here. Borrowed writers replace
+//! optional source pointers, and streaming histogram writers inherit the
+//! caller writer's `MemoryManagerPtr`.
 
 use super::ans_params::{ANS_MAX_ALPHABET_SIZE, ANS_TAB_SIZE, PREFIX_MAX_BITS};
 use super::base::bits::{ceil_log2_nonzero, floor_log2_nonzero};
@@ -21,7 +25,7 @@ use super::enc_cluster::cluster_histograms;
 use super::enc_context_map::{CLUSTERS_LIMIT, encode_context_map};
 use super::enc_fields::bundle;
 use super::enc_lz77::apply_lz77;
-use super::memory_manager_internal::AlignedMemory;
+use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
 
 fn store_var_len_uint16(n: usize, writer: &mut impl Writer) {
     debug_assert!(n <= 65535);
@@ -359,7 +363,10 @@ impl EntropyEncodingData {
             if params.streaming_mode {
                 // The source appends this writer before encoding. Keep it even
                 // on error, without cloning all encoding data to split borrows.
-                let mut histo_writer = BitWriter::new();
+                let memory_manager = writer
+                    .as_deref()
+                    .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
+                let mut histo_writer = BitWriter::new_in(memory_manager);
                 let status = histo_writer.with_max_bits(
                     256 + alphabet_size * 24,
                     layer,
@@ -549,7 +556,10 @@ pub fn build_and_encode_histograms(
                     .map(|_| ANSEncSymbolInfo::default())
                     .collect(),
             );
-            let mut histo_writer = BitWriter::new();
+            let memory_manager = writer
+                .as_deref()
+                .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
+            let mut histo_writer = BitWriter::new_in(memory_manager);
             let status = histo_writer.with_max_bits(
                 256 + ANS_MAX_ALPHABET_SIZE * 24,
                 LayerType::Header,

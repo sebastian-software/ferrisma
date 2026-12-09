@@ -1,12 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Channel and Image storage from lib/jxl/modular/modular_image.{h,cc}.
-//! Rust moves transfer plane ownership. Explicit clone_image performs the
-//! source copy; undo_transforms retains the original stack and failure state.
-//! Planes allocate through the image's memory manager; the shorter
-//! constructors use the native allocator boundary. undo_transforms forwards
-//! its pool to the inverse transforms. Diagnostic strings remain unported.
+//! Channel and Image storage from `lib/jxl/modular/modular_image.{h,cc}`,
+//! including `Image::debug_string`. Rust moves transfer plane ownership.
+//! Explicit `clone_image` performs the source copy; `undo_transforms` retains
+//! the original stack and failure state. Planes allocate through the image's
+//! memory manager; the shorter constructors use the native allocator boundary.
+//! `undo_transforms` forwards its pool to the inverse transforms.
 
 use super::encoding::context_predict::weighted;
 use super::transform::transform::Transform;
@@ -180,5 +180,24 @@ impl Image {
             result.channel.push(copy);
         }
         Ok(result)
+    }
+    /// Source `Image::DebugString()` from `lib/jxl/modular/modular_image.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("{}x{}, depth: {}", self.w, self.h, self.bitdepth);
+        if !self.channel.is_empty() {
+            out.push_str(", channels:");
+            for (i, ch) in self.channel.iter().enumerate() {
+                let _ = write!(
+                    out,
+                    " {}x{}(shift: {},{})",
+                    ch.w, ch.h, ch.hshift, ch.vshift
+                );
+                if i < self.nb_meta_channels {
+                    out.push('*');
+                }
+            }
+        }
+        out
     }
 }

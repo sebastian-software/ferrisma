@@ -4,7 +4,9 @@
 //! Ported from `lib/jxl/padded_bytes.h`, for BitWriter and ICC command storage.
 //! Storage allocates through the owner's memory manager; `Default` selects the
 //! native allocator boundary. Additional initialization is documented in ADR
-//! 0003.
+//! 0003. C++-only container conveniences (`assign(initializer_list)`, raw
+//! pointer iterators, and generic `append<T>`) are replaced by idiomatic slice
+//! and `Vec`-style Rust methods (`as_slice`, `append`, `push_back`, `resize_with`).
 
 use super::base::status::{Status, StatusCode};
 use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
@@ -77,8 +79,21 @@ impl PaddedBytes {
     pub fn len(&self) -> usize {
         self.size
     }
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
     pub fn is_empty(&self) -> bool {
         self.size == 0
+    }
+    /// Source `PaddedBytes::resize(size, value)`: resizes storage and fills any
+    /// newly appended suffix with `value`.
+    pub fn resize_with(&mut self, size: usize, value: u8) -> Status {
+        let old_size = self.size;
+        self.resize(size)?;
+        if size > old_size {
+            self.bytes_mut()[old_size..size].fill(value);
+        }
+        Ok(())
     }
     pub(crate) fn reserve(&mut self, capacity: usize) -> Status {
         if capacity <= self.capacity {

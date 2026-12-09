@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Complete JPEG metadata bundle from `lib/jxl/jpeg/jpeg_data.cc`.
-//! The separate Brotli byte payload, coefficient reconstruction, and JPEG parser
-//! are not part of this serialized-fields boundary.
+//! Decoder Brotli payload reconstruction lives in `dec_jpeg_data.rs` and
+//! JPEG writing in `dec_jpeg_data_writer.rs`; encoder-side JPEG parsing and
+//! recompression are tracked in issue #107 (Encoder step 12).
 
 use super::jpeg_data::*;
 use crate::jxl::base::status::{Status, StatusCode};

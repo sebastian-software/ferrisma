@@ -1,9 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-//! Complete one-lane GaborishStage and factory from stage_gaborish.{h,cc}.
-//! Existing owner-relative row descriptors replace source pointers. Scalar
-//! Highway loads/stores have one lane, so rounding the left extra span retains
-//! its original value. SIMD specializations remain a separate boundary.
+//! Complete one-lane GaborishStage and factory from
+//! `lib/jxl/render_pipeline/stage_gaborish.{h,cc}`. Existing owner-relative
+//! row descriptors replace source pointers. Scalar Highway loads/stores have
+//! one lane, so rounding the left extra span retains its original value. NEON
+//! and AVX2 SIMD stages live in `stage_gaborish_simd.rs` (AVX-512/SVE tracked
+//! in #245).
 use super::render_pipeline_stage::{
     PerThread, RenderPipelineChannelMode as Mode, RenderPipelineStage, Row, RowBuffers, RowInfo,
     Settings,

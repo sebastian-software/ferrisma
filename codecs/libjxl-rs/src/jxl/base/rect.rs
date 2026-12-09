@@ -1,10 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Unsigned coordinate operations from `lib/jxl/base/rect.h`'s Rect alias,
-//! plus the RectT<ptrdiff_t> operations reached by the low-memory render
-//! pipeline (`SignedRect`). Image/row accessors remain unported; callers
-//! resolve row descriptors against their own owners.
+//! Unsigned coordinate operations from `lib/jxl/base/rect.h`'s `Rect` alias,
+//! plus the `RectT<ptrdiff_t>` operations reached by the low-memory render
+//! pipeline (`SignedRect`). Upstream's C++ pointer-based `PlaneRow`/`Row`
+//! accessors are intentionally omitted because Rust callers borrow slices
+//! directly from their own `Plane`/`Image3` owners without raw pointer offsets.
 
 use super::status::{StatusCode, StatusOr};
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

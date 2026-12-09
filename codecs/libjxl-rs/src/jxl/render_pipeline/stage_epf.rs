@@ -1,8 +1,10 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-//! Complete one-lane EPF0/1/2 stages and factory from stage_epf.{h,cc}.
-//! Owner-relative row descriptors replace pointers; the sigma plane remains a
-//! borrow of the original frame owner. SIMD specializations are separate.
+//! Complete one-lane EPF0/1/2 stages and factory from
+//! `lib/jxl/render_pipeline/stage_epf.{h,cc}`. Owner-relative row descriptors
+//! replace pointers; the sigma plane remains a borrow of the original frame
+//! owner. NEON and AVX2 SIMD stages live in `stage_epf_simd.rs` (AVX-512/SVE
+//! tracked in #245).
 use super::render_pipeline_stage::{
     PerThread, RenderPipelineChannelMode as Mode, RenderPipelineStage, Row, RowBuffers, RowInfo,
     Settings,

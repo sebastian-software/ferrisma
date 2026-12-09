@@ -52,9 +52,12 @@
 //! in a ThreadPool that every RunOnPool schedule of the frame encoder
 //! receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder schedules
 //! under a runner".
-//! Untranslated public functions are absent: AddJPEGFrame,
-//! SetDebugImageCallback and the statistics functions.
-//! The C ABI is not exported (ADR 0001).
+//! Untranslated public functions and encoder steps are tracked separately:
+//! progressive encoding (#110), animation/multi-frame (#109), Brotli box
+//! compression (#108), `JxlEncoderAddJPEGFrame` (#107),
+//! `JxlEncoderSetDebugImageCallback` / `JxlEncoderCollectStats` / full
+//! encoder allocator propagation (#106), and the exported encoder C ABI (#105,
+//! ADR 0001).
 //!
 //! Language-required deviations, each local to its representation:
 //! - The encoder object is allocated through the caller's memory manager and

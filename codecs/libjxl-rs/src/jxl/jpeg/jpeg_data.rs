@@ -1,11 +1,13 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Parsed JPEG data storage from lib/jxl/jpeg/jpeg_data.h. Coefficient/marker
+//! Parsed JPEG data storage from `lib/jxl/jpeg/jpeg_data.h`. Coefficient/marker
 //! storage owns its vectors. Source-indeterminate scalar/array storage receives
-//! safe initialization with no extra source meaning. JPEG parsing remains
-//! unported. MCU geometry follows JPEGData::CalculateMcuSize in jpeg_data.cc;
-//! metadata bundle fields live in the adjacent jpeg_data_fields module.
+//! safe initialization with no extra source meaning. JPEG parsing for lossless
+//! JPEG recompression (`JxlEncoderAddJPEGFrame`) is tracked in issue #107
+//! (Encoder step 12). MCU geometry follows `JPEGData::CalculateMcuSize` in
+//! `jpeg_data.cc`; metadata bundle fields live in the adjacent
+//! `jpeg_data_fields` module.
 
 use crate::jxl::frame_dimensions::DCT_BLOCK_SIZE;
 pub const MAX_COMPONENTS: usize = 4;

@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Scalar tone/gamut mapping from `lib/jxl/cms/tone_mapping.h`.
-//! The separate one-lane derived specialization is in tone_mapping_scalar;
-//! other SIMD specializations remain unported.
+//! The separate one-lane derived specialization is in `tone_mapping_scalar.rs`;
+//! NEON and AVX2 vector paths live in `render_pipeline/simd_transfer.rs` and
+//! `render_pipeline/stage_tone_mapping_simd.rs` (AVX-512/SVE tracked in #245).
 
 use super::super::base::float::{clamp_f32, max_f32, min_f32, mul_add_f32};
 use super::super::base::matrix_ops::Vector3;

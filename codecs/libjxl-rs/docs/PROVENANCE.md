@@ -173,9 +173,17 @@ error corpora and native ICC-lifetime tests are local infrastructure.
 - `libjxl/libjxl` at `a16d32d0ac113f5e54125e49bb571281c5d0b704`:
   `dec_bit_reader`, `enc_bit_writer`, `field_encodings`, `fields`, `enc_fields`,
   `headers`, the relevant `base/status` semantics, writer storage, alignment,
-  and layer accounting. Each module's doc comment names its source and what
-  it leaves untranslated; the partial units are tracked in
-  [issue #97](https://github.com/sebastian-software/ferrisma/issues/97).
+  and layer accounting. Each module's `//!` doc comment names its source and
+  its exact boundary (including intentional C++-only macro/sanitizer omissions
+  and cross-references to encoder steps `#105`–`#110` and post-v1.0 SIMD
+  `#245`). The partial source-map completions from
+  [issue #97](https://github.com/sebastian-software/ferrisma/issues/97) add
+  custom-allocator `BitWriter` propagation (`enc_bit_writer`, `enc_entropy`,
+  `enc_ans`, `padded_bytes`), full `PixelCallback` and `ThreadPool` output in
+  `dec_external_image`, `ImageBundle` copy/shrink/alpha/import/export helpers
+  (`image_bundle`, `enc_external_image`), and diagnostic/debug dump helpers
+  (`enc_debug_image`, `enc_aux_out`, `quantizer`, `image_metadata`,
+  `frame_header`, `modular/modular_image`, `dec_modular`).
 - Upstream `bit_reader_test.cc`, `enc_bit_writer_test.cc`, and `fields_test.cc`:
   fixed cases, test scenarios, and old/new bundle fixtures translated into Rust.
   Generated Rust test sequences use a local deterministic generator rather than

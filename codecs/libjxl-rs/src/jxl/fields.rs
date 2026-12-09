@@ -3,7 +3,9 @@
 
 //! Ported from `lib/jxl/fields.{h,cc}`.
 //! `VisitorBase` is embedded rather than inherited. The const-cast visitor is
-//! represented by a mutable bundle borrow. Generic enum helpers are unported.
+//! represented by a mutable bundle borrow. Enum serialization uses the
+//! `FieldEnum` trait and `visit_enum` helper in place of upstream C++ template
+//! enum overloads.
 
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::dec_bit_reader::BitReader;

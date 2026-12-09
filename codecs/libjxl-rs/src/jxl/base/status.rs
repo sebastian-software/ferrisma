@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Ported from `lib/jxl/base/status.h`.
-//! Rust's `Result` carries the same numeric error codes. Diagnostic macros and
-//! crash-on-error instrumentation are outside the current slice.
+//! Rust's `Result` carries the same numeric error codes (`StatusCode`).
+//! Upstream C++ preprocessor diagnostic macros (`JXL_FAILURE`, `JXL_DEBUG_V`,
+//! `JXL_NOTIFY_ERROR`, `JXL_DEBUG_ABORT`, `JXL_CRASH`) and debug-build
+//! crash-on-error instrumentation are C++-specific build/logging stubs and are
+//! intentionally omitted; release status semantics are preserved verbatim.
 
 use std::fmt;
 

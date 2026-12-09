@@ -1,14 +1,16 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-//! PixelCallback/ImageOutput and PassesDecoderState storage/constructor/Init
-//! from dec_cache.h, plus complete null-pool InitForAC from dec_cache.cc.
-//! Pipeline storage holds either original implementation selected by
-//! RenderPipeline::Builder; custom runners remain unported. The color,
-//! tone-mapping and CMS stage selection of PreparePipeline is translated below
-//! in three source-ordered segments; the frame decoder adds the interleaved
-//! blending and reference writers between them, retaining their original order.
-//! Source-indeterminate scalar storage is initialized safely, without source
-//! meaning until assigned. Callback/output pointers remain non-owning carriers.
+//! `PixelCallback`, `ImageOutput`, and `PassesDecoderState` storage,
+//! constructors, and `Init` from `lib/jxl/dec_cache.h`, plus `InitForAC` and
+//! `PreparePipeline` from `lib/jxl/dec_cache.cc`. Pipeline storage holds either
+//! original implementation selected by `RenderPipeline::Builder`, and
+//! `ThreadPool` runner execution is supported through `base/data_parallel.rs`
+//! and `crate::threads`. The color, tone-mapping, and CMS stage selection of
+//! `PreparePipeline` is translated below in three source-ordered segments; the
+//! frame decoder adds the interleaved blending and reference writers between
+//! them, retaining their original order. Source-indeterminate scalar storage
+//! is initialized safely, without source meaning until assigned.
+//! Callback/output pointers remain non-owning carriers.
 use super::ac_strategy::NUM_VALID_STRATEGIES;
 use super::base::status::{Status, StatusCode};
 use super::coeff_order::{COEFF_ORDER_OFFSET, STRATEGY_ORDER};

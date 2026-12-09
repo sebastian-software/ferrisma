@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Frame filter parameter bundle from `lib/jxl/loop_filter.{h,cc}`.
-//! Pixel kernels are translated separately in `render_pipeline`; the scalar
-//! Gaborish stage is available there, while EPF kernels remain unported.
+//! Pixel kernels are translated in `epf.rs` and `render_pipeline`
+//! (`stage_gaborish*.rs` and `stage_epf*.rs` for scalar, NEON, and AVX2;
+//! AVX-512/SVE tracked in #245).
 
 use super::base::float::mul_add_f32;
 use super::base::status::{Status, StatusCode};
