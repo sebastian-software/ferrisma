@@ -34,14 +34,27 @@
 //! and the port fills it with zeros. The active AC table is a number into
 //! `derived_tbls`. The `undoit` exit of `decode_mcu_AC_refine` is a
 //! labeled block.
+//!
+//! On 64-bit targets, `decode_ac_first_row` and `decode_ac_refine_row` batch
+//! non-interleaved progressive AC scans (`restart_interval == 0`) across an
+//! entire block row using the MSB-aligned 64-bit bit buffer, 10-bit
+//! `fast_lookup`, O(1) `EOBRUN` skips, and a hoisted `newnz_pos` buffer while
+//! falling back to `jpeg_fill_bit_buffer` / `jpeg_huff_decode` for markers,
+//! short buffers, suspension, and bad codes so results match upstream
+//! identically.
 
 use crate::jdhuff::{
     BITREAD_LOAD_STATE, BITREAD_SAVE_STATE, CHECK_BIT_BUFFER, GET_BITS, HUFF_DECODE,
     bitread_perm_state, d_derived_tbl, jpeg_make_d_derived_tbl,
 };
+#[cfg(target_pointer_width = "64")]
+use crate::jdhuff::{
+    bitbuf_from_msb, bitbuf_to_msb, exact_huff_decode_msb as phuff_huff_decode_msb,
+    exact_refill_msb as phuff_refill_msb,
+};
 use crate::jerror::{ERREXIT, ERREXIT4, ErrorExit, J_MESSAGE_CODE, WARNMS, WARNMS2};
 use crate::jmemmgr::{alloc_small_box, alloc_small_vec};
-use crate::jmorecfg::{C_BOOLEAN, C_INT, C_POINTER, C_SIZE_T, CLayout, JCOEF};
+use crate::jmorecfg::{C_BOOLEAN, C_INT, C_POINTER, C_SIZE_T, CLayout, JCOEF, JDIMENSION};
 use crate::jpegint::{
     JLONG, LEFT_SHIFT, MAX, MIN, jpeg_entropy_decoder, jpeg_entropy_decoder_impl,
 };
@@ -1000,6 +1013,469 @@ pub fn decode_mcu_AC_refine(
         }
 
         Ok(true)
+    })
+}
+
+/// Decodes a contiguous slice of blocks in a non-interleaved progressive AC
+/// initial scan (`restart_interval == 0`), hoisting `with_entropy`, bit-buffer
+/// state, and O(1) `EOBRUN` skips across the row. Returns `Ok(None)` when all
+/// blocks complete, or `Ok(Some(idx))` if input suspended at `blocks[idx]`.
+/// Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines,
+    reason = "row-batched equivalent of decode_mcu_AC_first"
+)]
+#[expect(non_snake_case, reason = "C names")]
+pub(crate) fn decode_ac_first_row(
+    cinfo: j_decompress_ptr<'_, '_>,
+    blocks: &mut [JBLOCK],
+    input_iMCU_row: JDIMENSION,
+    marked_good: &mut bool,
+) -> Result<Option<usize>, ErrorExit> {
+    with_entropy(cinfo, |cinfo, entropy| {
+        if blocks.is_empty() || entropy.pub_.insufficient_data {
+            return Ok(None);
+        }
+        if !*marked_good {
+            cinfo.master_mut().pub_.last_good_iMCU_row = input_iMCU_row;
+            *marked_good = true;
+        }
+        let Ss = cinfo.Ss;
+        let Se = cinfo.Se;
+        let Al = cinfo.Al as u32;
+        assert!(
+            Ss >= 0 && Se >= 0 && (Se as usize) < DCTSIZE2,
+            "Ss/Se validated in start_pass_phuff_decoder"
+        );
+
+        let mut EOBRUN = entropy.saved.EOBRUN;
+        let total = blocks.len();
+        if EOBRUN as usize >= total {
+            entropy.saved.EOBRUN = EOBRUN - total as u32;
+            return Ok(None);
+        }
+
+        let phuff_entropy_decoder {
+            pub_,
+            bitstate,
+            saved,
+            derived_tbls,
+            ac_derived_tbl,
+            ..
+        } = &mut *entropy;
+        let tbl = derived_tbls[*ac_derived_tbl]
+            .as_deref()
+            .expect("derived in start_pass");
+        let (mut bit_buf, mut bits_left) =
+            bitbuf_to_msb(bitstate.get_buffer, bitstate.bits_left).expect("bits_left in 0..=64");
+        let mut next_input_byte = cinfo.src().next_input_byte;
+        let mut bytes_in_buffer = cinfo.src().bytes_in_buffer;
+
+        let mut block_idx = 0usize;
+        while block_idx < total {
+            if pub_.insufficient_data {
+                break;
+            }
+            if EOBRUN > 0 {
+                let skip = (EOBRUN as usize).min(total - block_idx);
+                EOBRUN -= skip as u32;
+                block_idx += skip;
+                continue;
+            }
+            let saved_buf = bit_buf;
+            let saved_bits = bits_left;
+            let saved_next = next_input_byte;
+            let saved_avail = bytes_in_buffer;
+
+            let block = &mut blocks[block_idx];
+            let mut k = Ss;
+            let completed = 'blk: {
+                while k <= Se {
+                    let Some((mut sym, next_buf, next_bits)) = phuff_huff_decode_msb(
+                        cinfo,
+                        pub_,
+                        &mut next_input_byte,
+                        &mut bytes_in_buffer,
+                        bit_buf,
+                        bits_left,
+                        tbl,
+                    )?
+                    else {
+                        break 'blk false;
+                    };
+                    bit_buf = next_buf;
+                    bits_left = next_bits;
+                    let run = (sym >> 4) & 15;
+                    sym &= 15;
+                    if sym != 0 {
+                        k += run;
+                        let su = sym as u32;
+                        if bits_left < su {
+                            let Some((refill_buf, refill_bits)) = phuff_refill_msb(
+                                cinfo,
+                                pub_,
+                                &mut next_input_byte,
+                                &mut bytes_in_buffer,
+                                bit_buf,
+                                bits_left,
+                                sym,
+                            )?
+                            else {
+                                break 'blk false;
+                            };
+                            bit_buf = refill_buf;
+                            bits_left = refill_bits;
+                        }
+                        let bits = (bit_buf >> (64 - su)) as i32;
+                        let neg_mask = !(bit_buf.cast_signed() >> 63) as i32;
+                        let val = bits
+                            .wrapping_add(neg_mask & (NEG_1 << su).wrapping_add(1).cast_signed());
+                        bit_buf <<= su;
+                        bits_left -= su;
+                        block[(jpeg_natural_order[k as usize] & 63) as usize] =
+                            LEFT_SHIFT(JLONG::from(val), Al) as JCOEF;
+                    } else if run == 15 {
+                        k += 15;
+                    } else {
+                        EOBRUN = 1 << run;
+                        if run != 0 {
+                            let ru = run as u32;
+                            if bits_left < ru {
+                                let Some((refill_buf, refill_bits)) = phuff_refill_msb(
+                                    cinfo,
+                                    pub_,
+                                    &mut next_input_byte,
+                                    &mut bytes_in_buffer,
+                                    bit_buf,
+                                    bits_left,
+                                    run,
+                                )?
+                                else {
+                                    break 'blk false;
+                                };
+                                bit_buf = refill_buf;
+                                bits_left = refill_bits;
+                            }
+                            let extra = (bit_buf >> (64 - ru)) as u32;
+                            bit_buf <<= ru;
+                            bits_left -= ru;
+                            EOBRUN += extra;
+                        }
+                        EOBRUN -= 1;
+                        break;
+                    }
+                    k += 1;
+                }
+                true
+            };
+
+            if !completed {
+                let (get_buffer, bl) = bitbuf_from_msb(saved_buf, saved_bits);
+                cinfo.src_mut().next_input_byte = saved_next;
+                cinfo.src_mut().bytes_in_buffer = saved_avail;
+                bitstate.get_buffer = get_buffer;
+                bitstate.bits_left = bl;
+                saved.EOBRUN = 0;
+                return Ok(Some(block_idx));
+            }
+            block_idx += 1;
+        }
+
+        let (get_buffer, bl) = bitbuf_from_msb(bit_buf, bits_left);
+        cinfo.src_mut().next_input_byte = next_input_byte;
+        cinfo.src_mut().bytes_in_buffer = bytes_in_buffer;
+        bitstate.get_buffer = get_buffer;
+        bitstate.bits_left = bl;
+        saved.EOBRUN = EOBRUN;
+        Ok(None)
+    })
+}
+
+/// Decodes a contiguous slice of blocks in a non-interleaved progressive AC
+/// refinement scan (`restart_interval == 0`), hoisting `with_entropy`,
+/// bit-buffer state, and the `newnz_pos` undo buffer across the row. Returns
+/// `Ok(None)` when all blocks complete, or `Ok(Some(idx))` on suspension.
+/// Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines,
+    reason = "row-batched equivalent of decode_mcu_AC_refine"
+)]
+#[expect(non_snake_case, reason = "C names")]
+pub(crate) fn decode_ac_refine_row(
+    cinfo: j_decompress_ptr<'_, '_>,
+    blocks: &mut [JBLOCK],
+    input_iMCU_row: JDIMENSION,
+    marked_good: &mut bool,
+) -> Result<Option<usize>, ErrorExit> {
+    with_entropy(cinfo, |cinfo, entropy| {
+        if blocks.is_empty() || entropy.pub_.insufficient_data {
+            return Ok(None);
+        }
+        if !*marked_good {
+            cinfo.master_mut().pub_.last_good_iMCU_row = input_iMCU_row;
+            *marked_good = true;
+        }
+        let Ss = cinfo.Ss;
+        let Se = cinfo.Se;
+        let p1 = 1 << cinfo.Al;
+        let m1 = (NEG_1 << cinfo.Al) as i32;
+        assert!(
+            Ss >= 0 && Se >= 0 && (Se as usize) < DCTSIZE2,
+            "Ss/Se validated in start_pass_phuff_decoder"
+        );
+
+        let phuff_entropy_decoder {
+            pub_,
+            bitstate,
+            saved,
+            derived_tbls,
+            ac_derived_tbl,
+            ..
+        } = &mut *entropy;
+        let tbl = derived_tbls[*ac_derived_tbl]
+            .as_deref()
+            .expect("derived in start_pass");
+        let (mut bit_buf, mut bits_left) =
+            bitbuf_to_msb(bitstate.get_buffer, bitstate.bits_left).expect("bits_left in 0..=64");
+        let mut next_input_byte = cinfo.src().next_input_byte;
+        let mut bytes_in_buffer = cinfo.src().bytes_in_buffer;
+        let mut EOBRUN = saved.EOBRUN;
+        let mut newnz_pos = [0_u8; DCTSIZE2];
+
+        for (i, block) in blocks.iter_mut().enumerate() {
+            if pub_.insufficient_data {
+                break;
+            }
+            let saved_buf = bit_buf;
+            let saved_bits = bits_left;
+            let saved_next = next_input_byte;
+            let saved_avail = bytes_in_buffer;
+            let saved_eob = EOBRUN;
+
+            let mut k = Ss;
+            if EOBRUN > 0 {
+                let completed = 'eob: {
+                    for &nat in &jpeg_natural_order[k as usize..=Se as usize] {
+                        let thiscoef = &mut block[(nat & 63) as usize];
+                        if *thiscoef != 0 {
+                            if bits_left == 0 {
+                                let Some((b, bl)) = phuff_refill_msb(
+                                    cinfo,
+                                    pub_,
+                                    &mut next_input_byte,
+                                    &mut bytes_in_buffer,
+                                    bit_buf,
+                                    bits_left,
+                                    1,
+                                )?
+                                else {
+                                    break 'eob false;
+                                };
+                                bit_buf = b;
+                                bits_left = bl;
+                            }
+                            let bit = bit_buf.cast_signed() < 0;
+                            bit_buf <<= 1;
+                            bits_left -= 1;
+                            if bit {
+                                correct(thiscoef, p1, m1);
+                            }
+                        }
+                    }
+                    true
+                };
+                if !completed {
+                    let (get_buffer, bl) = bitbuf_from_msb(saved_buf, saved_bits);
+                    cinfo.src_mut().next_input_byte = saved_next;
+                    cinfo.src_mut().bytes_in_buffer = saved_avail;
+                    bitstate.get_buffer = get_buffer;
+                    bitstate.bits_left = bl;
+                    saved.EOBRUN = saved_eob;
+                    return Ok(Some(i));
+                }
+                EOBRUN -= 1;
+            } else {
+                let mut num_newnz: usize = 0;
+                let completed = 'undoit: {
+                    while k <= Se {
+                        let Some((mut s, b, bl)) = phuff_huff_decode_msb(
+                            cinfo,
+                            pub_,
+                            &mut next_input_byte,
+                            &mut bytes_in_buffer,
+                            bit_buf,
+                            bits_left,
+                            tbl,
+                        )?
+                        else {
+                            break 'undoit false;
+                        };
+                        bit_buf = b;
+                        bits_left = bl;
+                        let mut r = (s >> 4) & 15;
+                        s &= 15;
+                        if s != 0 {
+                            if s != 1 {
+                                WARNMS(cinfo, J_MESSAGE_CODE::JWRN_HUFF_BAD_CODE)?;
+                            }
+                            if bits_left == 0 {
+                                let Some((b, bl)) = phuff_refill_msb(
+                                    cinfo,
+                                    pub_,
+                                    &mut next_input_byte,
+                                    &mut bytes_in_buffer,
+                                    bit_buf,
+                                    bits_left,
+                                    1,
+                                )?
+                                else {
+                                    break 'undoit false;
+                                };
+                                bit_buf = b;
+                                bits_left = bl;
+                            }
+                            let bit = bit_buf.cast_signed() < 0;
+                            bit_buf <<= 1;
+                            bits_left -= 1;
+                            s = if bit { p1 } else { m1 };
+                        } else if r != 15 {
+                            EOBRUN = 1 << r;
+                            if r != 0 {
+                                let ru = r as u32;
+                                if bits_left < ru {
+                                    let Some((b, bl)) = phuff_refill_msb(
+                                        cinfo,
+                                        pub_,
+                                        &mut next_input_byte,
+                                        &mut bytes_in_buffer,
+                                        bit_buf,
+                                        bits_left,
+                                        r,
+                                    )?
+                                    else {
+                                        break 'undoit false;
+                                    };
+                                    bit_buf = b;
+                                    bits_left = bl;
+                                }
+                                let extra = (bit_buf >> (64 - ru)) as u32;
+                                bit_buf <<= ru;
+                                bits_left -= ru;
+                                EOBRUN += extra;
+                            }
+                            break;
+                        }
+                        loop {
+                            let thiscoef =
+                                &mut block[(jpeg_natural_order[k as usize] & 63) as usize];
+                            if *thiscoef != 0 {
+                                if bits_left == 0 {
+                                    let Some((b, bl)) = phuff_refill_msb(
+                                        cinfo,
+                                        pub_,
+                                        &mut next_input_byte,
+                                        &mut bytes_in_buffer,
+                                        bit_buf,
+                                        bits_left,
+                                        1,
+                                    )?
+                                    else {
+                                        break 'undoit false;
+                                    };
+                                    bit_buf = b;
+                                    bits_left = bl;
+                                }
+                                let bit = bit_buf.cast_signed() < 0;
+                                bit_buf <<= 1;
+                                bits_left -= 1;
+                                if bit {
+                                    correct(thiscoef, p1, m1);
+                                }
+                            } else {
+                                r -= 1;
+                                if r < 0 {
+                                    break;
+                                }
+                            }
+                            k += 1;
+                            if k > Se {
+                                break;
+                            }
+                        }
+                        if s != 0 {
+                            let pos = (jpeg_natural_order[k as usize] & 63) as u8;
+                            block[usize::from(pos)] = s as JCOEF;
+                            newnz_pos[num_newnz & (DCTSIZE2 - 1)] = pos;
+                            num_newnz += 1;
+                        }
+                        k += 1;
+                    }
+
+                    if EOBRUN > 0 {
+                        if k <= Se {
+                            for &nat in &jpeg_natural_order[k as usize..=Se as usize] {
+                                let thiscoef = &mut block[(nat & 63) as usize];
+                                if *thiscoef != 0 {
+                                    if bits_left == 0 {
+                                        let Some((b, bl)) = phuff_refill_msb(
+                                            cinfo,
+                                            pub_,
+                                            &mut next_input_byte,
+                                            &mut bytes_in_buffer,
+                                            bit_buf,
+                                            bits_left,
+                                            1,
+                                        )?
+                                        else {
+                                            break 'undoit false;
+                                        };
+                                        bit_buf = b;
+                                        bits_left = bl;
+                                    }
+                                    let bit = bit_buf.cast_signed() < 0;
+                                    bit_buf <<= 1;
+                                    bits_left -= 1;
+                                    if bit {
+                                        correct(thiscoef, p1, m1);
+                                    }
+                                }
+                            }
+                        }
+                        EOBRUN -= 1;
+                    }
+                    true
+                };
+
+                if !completed {
+                    while num_newnz > 0 {
+                        num_newnz -= 1;
+                        block[usize::from(newnz_pos[num_newnz & (DCTSIZE2 - 1)]) & 63] = 0;
+                    }
+                    let (get_buffer, bl) = bitbuf_from_msb(saved_buf, saved_bits);
+                    cinfo.src_mut().next_input_byte = saved_next;
+                    cinfo.src_mut().bytes_in_buffer = saved_avail;
+                    bitstate.get_buffer = get_buffer;
+                    bitstate.bits_left = bl;
+                    saved.EOBRUN = saved_eob;
+                    return Ok(Some(i));
+                }
+            }
+        }
+
+        let (get_buffer, bl) = bitbuf_from_msb(bit_buf, bits_left);
+        cinfo.src_mut().next_input_byte = next_input_byte;
+        cinfo.src_mut().bytes_in_buffer = bytes_in_buffer;
+        bitstate.get_buffer = get_buffer;
+        bitstate.bits_left = bl;
+        saved.EOBRUN = EOBRUN;
+        Ok(None)
     })
 }
 

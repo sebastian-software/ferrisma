@@ -34,6 +34,8 @@ use crate::jdapistd::{jpeg_read_scanlines, jpeg_skip_scanlines};
 use crate::jdcoefct::{decompress_smooth_data, start_iMCU_row};
 use crate::jdcolor::my_color_deconverter;
 use crate::jddctmgr::my_idct_controller;
+#[cfg(target_pointer_width = "64")]
+use crate::jdhuff::FAST_LOOKAHEAD;
 use crate::jdhuff::{BIT_BUF_SIZE, HUFF_EXTEND, HUFF_LOOKAHEAD, bit_buf_type, d_derived_tbl};
 use crate::jdmainct::{CTX_POSTPONED_ROW, set_wraparound_pointers};
 use crate::jdmaster::my_decomp_master;
@@ -1970,13 +1972,26 @@ impl<'a> IntervalBitReader<'a> {
     #[inline(always)]
     fn decode_fast(&mut self, htbl: &d_derived_tbl) -> i32 {
         self.fill_fast();
-        let look =
-            (self.get_buffer >> (self.bits_left - HUFF_LOOKAHEAD)) & ((1 << HUFF_LOOKAHEAD) - 1);
-        let entry = htbl.lookup[look];
-        let mut nb = entry >> HUFF_LOOKAHEAD;
+        #[cfg(target_pointer_width = "64")]
+        let (mut nb, mut s, lookahead) = {
+            let la = FAST_LOOKAHEAD as i32;
+            let look = (self.get_buffer >> (self.bits_left - la)) & ((1 << la) - 1);
+            let entry = i32::from(htbl.fast_lookup[look]);
+            (entry >> 8, entry & 0xFF, la)
+        };
+        #[cfg(not(target_pointer_width = "64"))]
+        let (mut nb, mut s, lookahead) = {
+            let look = (self.get_buffer >> (self.bits_left - HUFF_LOOKAHEAD))
+                & ((1 << HUFF_LOOKAHEAD) - 1);
+            let entry = htbl.lookup[look];
+            (
+                entry >> HUFF_LOOKAHEAD,
+                entry & ((1 << HUFF_LOOKAHEAD) - 1),
+                HUFF_LOOKAHEAD,
+            )
+        };
         self.bits_left -= nb;
-        let mut s = entry & ((1 << HUFF_LOOKAHEAD) - 1);
-        if nb > HUFF_LOOKAHEAD {
+        if nb > lookahead {
             s = ((self.get_buffer >> self.bits_left) & ((1 << nb) - 1)) as i32;
             while JLONG::from(s) > htbl.maxcode[nb as usize] {
                 s <<= 1;

@@ -54,7 +54,9 @@
 //! main controller passes the same rows until the row group is consumed.
 //! `sep_upsample` takes its module out of `cinfo.upsample` for its duration
 //! and passes it to the per-component methods, which C give only `cinfo`;
-//! the color converter they call never reaches the upsampler.
+//! the color converter they call never reaches the upsampler. `sep_upsample`
+//! uses a 4-slot stack array for `color_image` when `num_components <= 4` to
+//! avoid zero-initializing and copying a 10-slot array on every row group.
 
 use core::ffi::c_long;
 
@@ -194,6 +196,29 @@ pub fn start_pass_upsample(cinfo: j_decompress_ptr<'_, '_>) {
     });
 }
 
+/// Populates `color_image` with each component's row list for `color_convert`.
+/// Not an upstream item.
+#[inline]
+fn fill_color_image<'a>(
+    color_image: &mut [JSAMPROWS<'a>],
+    upsample: &'a my_upsampler,
+    input_buf: &[JSAMPROWS_AT<'a>],
+) {
+    for (ci, entry) in color_image.iter_mut().enumerate() {
+        *entry = match &upsample.color_buf[ci] {
+            ColorBuf::None => RowList {
+                storage: &[],
+                rows: &[],
+            },
+            ColorBuf::Own(array) => array.as_rows(),
+            ColorBuf::Input(index) => RowList {
+                storage: input_buf[ci].storage,
+                rows: &input_buf[ci].rows[*index..],
+            },
+        };
+    }
+}
+
 // upstream: src/jdsample.c sep_upsample
 /// Control routine to do upsampling (and color conversion). In this version
 /// we upsample each component independently. We upsample one row group into
@@ -259,38 +284,38 @@ pub fn sep_upsample(
             num_rows = out_rows_avail;
         }
 
-        let mut color_image: [JSAMPROWS<'_>; MAX_COMPONENTS] = [RowList {
-            storage: &[],
-            rows: &[],
-        }; MAX_COMPONENTS];
-        for (ci, entry) in color_image
-            .iter_mut()
-            .enumerate()
-            .take(cinfo.num_components as usize)
-        {
-            *entry = match &upsample.color_buf[ci] {
-                ColorBuf::None => RowList {
-                    storage: &[],
-                    rows: &[],
-                },
-                ColorBuf::Own(array) => array.as_rows(),
-                ColorBuf::Input(index) => RowList {
-                    storage: input_buf[ci].storage,
-                    rows: &input_buf[ci].rows[*index..],
-                },
-            };
-        }
         let color_convert = cinfo
             .cconvert()
             .color_convert
             .expect("color_convert is NULL");
-        color_convert(
-            cinfo,
-            &color_image[..cinfo.num_components as usize],
-            upsample.next_row_out as JDIMENSION,
-            output_buf.offset(*out_row_ctr as usize),
-            num_rows as i32,
-        );
+        let n = cinfo.num_components as usize;
+        if n <= 4 {
+            let mut color_image: [JSAMPROWS<'_>; 4] = [RowList {
+                storage: &[],
+                rows: &[],
+            }; 4];
+            fill_color_image(&mut color_image[..n], upsample, input_buf);
+            color_convert(
+                cinfo,
+                &color_image[..n],
+                upsample.next_row_out as JDIMENSION,
+                output_buf.offset(*out_row_ctr as usize),
+                num_rows as i32,
+            );
+        } else {
+            let mut color_image: [JSAMPROWS<'_>; MAX_COMPONENTS] = [RowList {
+                storage: &[],
+                rows: &[],
+            }; MAX_COMPONENTS];
+            fill_color_image(&mut color_image[..n], upsample, input_buf);
+            color_convert(
+                cinfo,
+                &color_image[..n],
+                upsample.next_row_out as JDIMENSION,
+                output_buf.offset(*out_row_ctr as usize),
+                num_rows as i32,
+            );
+        }
 
         /* Adjust counts */
         *out_row_ctr += num_rows;

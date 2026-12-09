@@ -65,6 +65,19 @@
 //! 0005, refinements from work package 3). Upstream exempts the DC prediction
 //! sums from the undefined-behavior sanitizer because corrupt files
 //! overflow them; they wrap here, as the compiled C does.
+//!
+//! On 64-bit targets, the hot fast-path Huffman decoder uses an MSB-aligned
+//! 64-bit bit buffer with a branchless unmasked 8-byte SWAR refill (when none
+//! of the 8 bytes is `0xFF`), a 10-bit `fast_lookup` table in `d_derived_tbl`,
+//! a byte-sized zigzag table, and a row-level `FastMcuPlan` helper used by
+//! `jdcoefct::decompress_onepass` above upstream's `BUFSIZE * blocks_in_MCU`
+//! tail threshold. Within the tail (and when restart intervals are active),
+//! `decode_mcu_slow` uses the shared `exact_refill_msb` / `exact_huff_decode_msb`
+//! helpers which preserve upstream's exact `MIN_GET_BITS` (57-bit) byte-refill,
+//! suspension, and warning semantics while keeping the 10-bit lookahead and
+//! SWAR refill hot in registers. `start_pass_huff_decoder` skips redundant
+//! re-derivation when multiple components in the same scan share a Huffman
+//! table slot.
 
 use core::ffi::c_char;
 
@@ -77,6 +90,7 @@ use crate::jpeglib::{
     NUM_HUFF_TBLS, call_fill_input_buffer, j_decompress_ptr, jpeg_decompress_struct,
 };
 use crate::jstdhuff::std_huff_tables;
+#[cfg(not(target_pointer_width = "64"))]
 use crate::jutils::jpeg_natural_order;
 
 /* Derived data constructed for each Huffman table */
@@ -84,6 +98,12 @@ use crate::jutils::jpeg_natural_order;
 // upstream: src/jdhuff.h HUFF_LOOKAHEAD
 /// Number of bits of lookahead.
 pub const HUFF_LOOKAHEAD: i32 = 8;
+
+/// Extended lookahead bit width for the 64-bit MSB fast Huffman decoder.
+/// Covers 1..=10-bit codes in one `u16` load (2 KiB per table). Not an
+/// upstream item.
+#[cfg(target_pointer_width = "64")]
+pub(crate) const FAST_LOOKAHEAD: u32 = 10;
 
 // upstream: src/jdhuff.h d_derived_tbl
 /// Derived data constructed for each Huffman table.
@@ -107,6 +127,11 @@ pub struct d_derived_tbl {
     /// of bits in the corresponding Huffman code, or `HUFF_LOOKAHEAD + 1` if
     /// too long; the next 8 bits contain the symbol.
     pub lookup: [i32; 1 << HUFF_LOOKAHEAD],
+    /// Extended 10-bit lookahead table for 64-bit MSB fast decoding: entry
+    /// format `(nb << 8) | sym` for `nb <= FAST_LOOKAHEAD`, or
+    /// `((FAST_LOOKAHEAD + 1) << 8)` when longer. Not an upstream item.
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) fast_lookup: [u16; 1 << FAST_LOOKAHEAD],
 }
 
 /// `sizeof(d_derived_tbl)` on the target.
@@ -182,6 +207,8 @@ pub fn jpeg_make_d_derived_tbl(
                     sent_table: false,
                 },
                 lookup: [0; 1 << HUFF_LOOKAHEAD],
+                #[cfg(target_pointer_width = "64")]
+                fast_lookup: [0; 1 << FAST_LOOKAHEAD],
             },
         )?);
     }
@@ -264,20 +291,33 @@ pub fn jpeg_make_d_derived_tbl(
 
     p = 0;
     for l in 1..=HUFF_LOOKAHEAD {
-        let mut i = 1;
-        while i <= i32::from(htbl.bits[l as usize]) {
+        let count = i32::from(htbl.bits[l as usize]);
+        let shift = HUFF_LOOKAHEAD - l;
+        let ctr = 1usize << shift;
+        for _ in 0..count {
             /* l = current code's length, p = its index in huffcode[] & huffval[]. */
             /* Generate left-justified code followed by all possible bit sequences */
-            let mut lookbits = (huffcode[p as usize] << (HUFF_LOOKAHEAD - l)) as i32;
-            let mut ctr = 1 << (HUFF_LOOKAHEAD - l);
-            while ctr > 0 {
-                dtbl.lookup[lookbits as usize] =
-                    (l << HUFF_LOOKAHEAD) | i32::from(htbl.huffval[p as usize]);
-                lookbits += 1;
-                ctr -= 1;
-            }
-            i += 1;
+            let lookbits = (huffcode[p as usize] << shift) as usize;
+            let entry = (l << HUFF_LOOKAHEAD) | i32::from(htbl.huffval[p as usize]);
+            dtbl.lookup[lookbits..lookbits + ctr].fill(entry);
             p += 1;
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    {
+        dtbl.fast_lookup.fill(((FAST_LOOKAHEAD + 1) << 8) as u16);
+        let mut fp: usize = 0;
+        for l in 1..=FAST_LOOKAHEAD {
+            let count = usize::from(htbl.bits[l as usize]);
+            let shift = FAST_LOOKAHEAD - l;
+            let ctr = 1usize << shift;
+            for _ in 0..count {
+                let lookbits = (huffcode[fp] << shift) as usize;
+                let entry = ((l as u16) << 8) | u16::from(htbl.huffval[fp]);
+                dtbl.fast_lookup[lookbits..lookbits + ctr].fill(entry);
+                fp += 1;
+            }
         }
     }
 
@@ -501,6 +541,34 @@ pub fn jpeg_fill_bit_buffer(
 
     let mut no_more_bytes = cinfo.unread_marker != 0; /* cannot advance past a marker */
     if !no_more_bytes {
+        #[cfg(target_pointer_width = "64")]
+        if (0..MIN_GET_BITS).contains(&bits_left) && bytes_in_buffer >= 8 {
+            let bytes = cinfo.src().buffer.bytes();
+            if let Some(chunk) = bytes
+                .get(next_input_byte..)
+                .and_then(<[u8]>::first_chunk::<8>)
+            {
+                let raw = u64::from_be_bytes(*chunk);
+                if bits_left == 0 {
+                    if !has_0xff_u64(raw) {
+                        get_buffer = u64_to_bitbuf(raw);
+                        bits_left = 64;
+                        next_input_byte += 8;
+                        bytes_in_buffer -= 8;
+                    }
+                } else {
+                    let nbytes = ((64 - bits_left) >> 3).cast_unsigned();
+                    let nbits = nbytes * 8;
+                    let v = raw >> (64 - nbits);
+                    if !has_0xff_u64(v) {
+                        get_buffer = (get_buffer << nbits) | u64_to_bitbuf(v);
+                        bits_left += nbits.cast_signed();
+                        next_input_byte += nbytes as usize;
+                        bytes_in_buffer -= nbytes as usize;
+                    }
+                }
+            }
+        }
         while bits_left < MIN_GET_BITS {
             /* Attempt to read a byte */
             if bytes_in_buffer == 0 {
@@ -595,6 +663,7 @@ slower routines. */
 
 // upstream: src/jdhuff.c GET_BYTE
 /// Loads the byte at `buffer` (an offset into `bytes`, the source buffer).
+#[cfg(not(target_pointer_width = "64"))]
 #[inline]
 #[expect(non_snake_case, reason = "C macro name")]
 fn GET_BYTE(
@@ -623,65 +692,707 @@ fn GET_BYTE(
     }
 }
 
-// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST (0xFF/tail fallback)
+/// Lossless conversion from `u64` to `bit_buf_type` (`usize`) on 64-bit targets.
+/// Not an upstream item.
 #[cfg(target_pointer_width = "64")]
-#[cold]
-fn fill_bit_buffer_fast_slow(
-    bytes: &[JOCTET],
-    mut buffer: usize,
-    mut get_buffer: bit_buf_type,
-    mut bits_left: i32,
-    unread_marker: &mut i32,
-) -> (usize, bit_buf_type, i32) {
-    for _ in 0..6 {
-        GET_BYTE(
-            bytes,
-            &mut buffer,
-            &mut get_buffer,
-            &mut bits_left,
-            unread_marker,
-        );
-    }
-    (buffer, get_buffer, bits_left)
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "gated on target_pointer_width = \"64\" where usize is 64 bits"
+)]
+fn u64_to_bitbuf(v: u64) -> bit_buf_type {
+    v as bit_buf_type
 }
 
-// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST
-/// Pre-fetches 48 bits, because the holding register is 64-bit.
+/// SWAR test: returns `true` if any byte of `v` is `0xFF`. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: SWAR 0xFF test in hot bit-buffer refill"
+)]
+pub(crate) fn has_0xff_u64(v: u64) -> bool {
+    let x = !v;
+    (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0
+}
+
+/// Compact byte-sized copy of `jpeg_natural_order` for the 64-bit fast AC
+/// loop (values are all in `0..=63`, fitting in a single cache line on ARM64).
+/// Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+const ZIGZAG_U8: [u8; 80] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63,
+];
+
+/// Flag bit set in `unread_marker` when `huff_decode_msb_slow` encounters a
+/// corrupt >16-bit Huffman code; outside the upstream `BUFSIZE * blocks_in_MCU`
+/// tail window this silently emits 0 like C's `HUFF_DECODE_FAST`, and inside
+/// the tail window it falls back to `decode_mcu_slow` so `JWRN_HUFF_BAD_CODE`
+/// matches upstream identically. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+const BAD_CODE_FLAG: i32 = 1 << 16;
+
+// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST (0xFF/tail fallback, MSB bit buffer)
+#[cfg(target_pointer_width = "64")]
+#[cold]
+fn refill_msb_slow(
+    src_bytes: &[JOCTET],
+    mut pos: usize,
+    mut bit_buf: u64,
+    mut bits_left: u32,
+    unread_marker: &mut i32,
+) -> (usize, u64, u32) {
+    // Discard any unconsumed lookahead bits below `bits_left` left by the
+    // unmasked 8-byte Variant-4 fast refill before inserting bytes.
+    if bits_left == 0 {
+        bit_buf = 0;
+    } else {
+        let shift = 64 - bits_left;
+        bit_buf = (bit_buf >> shift) << shift;
+    }
+    while bits_left <= 55 {
+        let Some(&[c0, c1]) = src_bytes.get(pos..).and_then(<[u8]>::first_chunk::<2>) else {
+            *unread_marker |= 1;
+            return (pos, bit_buf, bits_left | 0x38);
+        };
+        pos += 1;
+        let byte = if c0 == 0xFF {
+            pos += 1;
+            if c1 != 0 {
+                *unread_marker |= i32::from(c1);
+                return (pos - 2, bit_buf, bits_left | 0x38);
+            }
+            0xFFu64
+        } else {
+            u64::from(c0)
+        };
+        bit_buf |= byte << (56 - bits_left);
+        bits_left += 8;
+    }
+    (pos, bit_buf, bits_left)
+}
+
+// upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST (MSB-aligned 64-bit fast refill)
+/// Refills an MSB-aligned 64-bit bit buffer to 56..=63 valid bits when
+/// `*bits_left < 32`.
+///
+/// Uses an unmasked 8-byte big-endian load when none of the 8 bytes is `0xFF`:
+/// the `8 - (*bits_left & 7)` unconsumed bits of byte `nbytes` that land in
+/// the low bits of `*bit_buf` are guaranteed non-`0xFF` and therefore identical
+/// to the top bits of the next 8-byte load (idempotent under `|=`). Any cold
+/// fallback or conversion back via `bitbuf_from_msb` clears those low bits.
 #[cfg(target_pointer_width = "64")]
 #[inline(always)]
 #[expect(
     clippy::inline_always,
     reason = "measured: mirrors C's macro so the fast bits_left check stays in registers"
 )]
-#[expect(non_snake_case, reason = "C macro name")]
-fn FILL_BIT_BUFFER_FAST(
-    bytes: &[JOCTET],
-    buffer: &mut usize,
-    get_buffer: &mut bit_buf_type,
-    bits_left: &mut i32,
+fn refill_msb(
+    src_bytes: &[JOCTET],
+    pos: &mut usize,
+    bit_buf: &mut u64,
+    bits_left: &mut u32,
     unread_marker: &mut i32,
 ) {
-    if *bits_left <= 16 {
-        /* Fast path: read 6 bytes at once when none is 0xFF (no byte stuffing
-         * or marker). A byte b in v is 0xFF iff !b == 0; the top 2 bytes of
-         * !v are 0xFF, so the SWAR zero-byte test on !v is exact for b0..b5. */
-        if let Some(chunk) = bytes.get(*buffer..).and_then(<[u8]>::first_chunk::<8>) {
-            let v = u64::from_be_bytes(*chunk) >> 16;
-            let x = !v;
-            if (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) == 0 {
-                *get_buffer = (*get_buffer << 48) | (v as bit_buf_type);
-                *bits_left += 48;
-                *buffer += 6;
+    if *bits_left < 32 {
+        if let Some(chunk) = src_bytes.get(*pos..).and_then(<[u8]>::first_chunk::<8>) {
+            let raw = u64::from_be_bytes(*chunk);
+            if !has_0xff_u64(raw) {
+                *bit_buf |= raw >> *bits_left;
+                *pos += ((63 - *bits_left) >> 3) as usize;
+                *bits_left |= 0x38;
                 return;
             }
         }
-        (*buffer, *get_buffer, *bits_left) =
-            fill_bit_buffer_fast_slow(bytes, *buffer, *get_buffer, *bits_left, unread_marker);
+        (*pos, *bit_buf, *bits_left) =
+            refill_msb_slow(src_bytes, *pos, *bit_buf, *bits_left, unread_marker);
     }
 }
 
+// upstream: src/jdhuff.h HUFF_DECODE_FAST (overlength slow path, MSB bit buffer)
+#[cfg(target_pointer_width = "64")]
+#[cold]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "C's integer conversions"
+)]
+fn huff_decode_msb_slow(
+    mut bit_buf: u64,
+    mut bits_left: u32,
+    htbl: &d_derived_tbl,
+    mut nb: u32,
+    unread_marker: &mut i32,
+) -> (i32, u64, u32) {
+    let mut code = (bit_buf >> (64 - nb)) as JLONG;
+    while code > htbl.maxcode[nb as usize] {
+        nb += 1;
+        code = (bit_buf >> (64 - nb)) as JLONG;
+    }
+    bit_buf <<= nb;
+    bits_left -= nb;
+    let sym = if nb > 16 {
+        *unread_marker |= BAD_CODE_FLAG;
+        0
+    } else {
+        i32::from(htbl.pub_.huffval[((code + htbl.valoffset[nb as usize]) as i32 & 0xFF) as usize])
+    };
+    (sym, bit_buf, bits_left)
+}
+
+// upstream: src/jdhuff.h HUFF_DECODE_FAST (MSB bit buffer)
+/// Decodes the next Huffman symbol from an MSB-aligned 64-bit buffer known to
+/// hold at least 32 valid bits. Takes and returns `(bit_buf, bits_left)` by
+/// value so LLVM keeps them in registers across the cold slow-path call.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: the hot Huffman fast path must inline like C's macro"
+)]
+fn huff_decode_msb(
+    bit_buf: u64,
+    bits_left: u32,
+    htbl: &d_derived_tbl,
+    unread_marker: &mut i32,
+) -> (i32, u64, u32) {
+    let entry = u32::from(htbl.fast_lookup[(bit_buf >> (64 - FAST_LOOKAHEAD)) as usize]);
+    let nb = entry >> 8;
+    if nb <= FAST_LOOKAHEAD {
+        return ((entry & 0xFF).cast_signed(), bit_buf << nb, bits_left - nb);
+    }
+    huff_decode_msb_slow(bit_buf, bits_left, htbl, nb, unread_marker)
+}
+
+// upstream: src/jdhuff.h GET_BITS + HUFF_EXTEND (MSB bit buffer)
+/// Extracts `s` (`1..=15`) bits from an MSB-aligned 64-bit buffer and applies
+/// branchless Figure F.12 sign extension.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: hot coefficient sign-extension in Huffman loop"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "C's unsigned/signed bit extraction"
+)]
+fn get_bits_extend_msb(bit_buf: u64, bits_left: u32, s: u32) -> (i32, u64, u32) {
+    let bits = (bit_buf >> (64 - s)) as i32;
+    let neg_mask = !((bit_buf.cast_signed()) >> 63) as i32;
+    let val = bits.wrapping_add(neg_mask & (NEG_1 << s).wrapping_add(1) as i32);
+    (val, bit_buf << s, bits_left - s)
+}
+
+/// Decodes one block from an MSB-aligned 64-bit buffer into an optional output
+/// block. When `ac_needed` is true and `block` is `Some`, the caller must have
+/// zeroed the block (or cleared AC slots). Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: shared hot block body for decode_mcu_fast and row-level fast path"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_arguments,
+    reason = "C's integer conversions and register-held bit-buffer state"
+)]
+fn decode_block_msb(
+    src_bytes: &[JOCTET],
+    pos: &mut usize,
+    bit_buf_ref: &mut u64,
+    bits_left_ref: &mut u32,
+    unread_marker: &mut i32,
+    dctbl: &d_derived_tbl,
+    actbl: &d_derived_tbl,
+    dc_needed: bool,
+    ac_needed: bool,
+    ci: usize,
+    last_dc_val: &mut [i32; MAX_COMPS_IN_SCAN],
+    block: Option<&mut JBLOCK>,
+) {
+    let mut cur_pos = *pos;
+    let mut bit_buf = *bit_buf_ref;
+    let mut bits_left = *bits_left_ref;
+
+    refill_msb(
+        src_bytes,
+        &mut cur_pos,
+        &mut bit_buf,
+        &mut bits_left,
+        unread_marker,
+    );
+    let (mut s, nb_buf, nb_left) = huff_decode_msb(bit_buf, bits_left, dctbl, unread_marker);
+    bit_buf = nb_buf;
+    bits_left = nb_left;
+    if s != 0 {
+        (s, bit_buf, bits_left) = get_bits_extend_msb(bit_buf, bits_left, s as u32);
+    }
+
+    let mut block = block;
+    if dc_needed {
+        s = s.wrapping_add(last_dc_val[ci]);
+        last_dc_val[ci] = s;
+        if let Some(block) = block.as_deref_mut() {
+            block[0] = s as JCOEF;
+        }
+    }
+
+    if ac_needed && let Some(block) = block {
+        let mut k: usize = 1;
+        while k < DCTSIZE2 {
+            refill_msb(
+                src_bytes,
+                &mut cur_pos,
+                &mut bit_buf,
+                &mut bits_left,
+                unread_marker,
+            );
+            let sym;
+            (sym, bit_buf, bits_left) = huff_decode_msb(bit_buf, bits_left, actbl, unread_marker);
+            let r = ((sym >> 4) & 15) as usize;
+            let s = (sym & 15) as u32;
+
+            if s != 0 {
+                k += r;
+                let coef;
+                (coef, bit_buf, bits_left) = get_bits_extend_msb(bit_buf, bits_left, s);
+                block[usize::from(ZIGZAG_U8[k])] = coef as JCOEF;
+            } else {
+                if r != 15 {
+                    break;
+                }
+                k += 15;
+            }
+            k += 1;
+        }
+    } else {
+        let mut k: usize = 1;
+        while k < DCTSIZE2 {
+            refill_msb(
+                src_bytes,
+                &mut cur_pos,
+                &mut bit_buf,
+                &mut bits_left,
+                unread_marker,
+            );
+            let sym;
+            (sym, bit_buf, bits_left) = huff_decode_msb(bit_buf, bits_left, actbl, unread_marker);
+            let r = ((sym >> 4) & 15) as usize;
+            let s = (sym & 15) as u32;
+
+            if s != 0 {
+                k += r;
+                bit_buf <<= s;
+                bits_left -= s;
+            } else {
+                if r != 15 {
+                    break;
+                }
+                k += 15;
+            }
+            k += 1;
+        }
+    }
+
+    *pos = cur_pos;
+    *bit_buf_ref = bit_buf;
+    *bits_left_ref = bits_left;
+}
+
+/// Converts right-justified `(get_buffer, bits_left)` to MSB-aligned
+/// `(bit_buf, bits_left)`. Returns `None` if `bits_left` is out of `0..=64`.
+#[cfg(target_pointer_width = "64")]
+#[inline]
+pub(crate) fn bitbuf_to_msb(get_buffer: bit_buf_type, bits_left: i32) -> Option<(u64, u32)> {
+    if !(0..=64).contains(&bits_left) {
+        return None;
+    }
+    let bl = bits_left.cast_unsigned();
+    let buf = if bl == 0 {
+        0
+    } else {
+        (get_buffer as u64) << (64 - bl)
+    };
+    Some((buf, bl))
+}
+
+/// Converts MSB-aligned `(bit_buf, bits_left)` back to right-justified
+/// `(get_buffer, bits_left)`.
+#[cfg(target_pointer_width = "64")]
+#[inline]
+pub(crate) fn bitbuf_from_msb(bit_buf: u64, bits_left: u32) -> (bit_buf_type, i32) {
+    let buf = if bits_left == 0 {
+        0
+    } else {
+        u64_to_bitbuf(bit_buf >> (64 - bits_left))
+    };
+    (buf, bits_left.cast_signed())
+}
+
+/// Per-block pre-resolved Huffman tables and flags hoisted once per iMCU row
+/// for `jdcoefct::decompress_onepass`. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+pub(crate) struct FastMcuPlan<'a> {
+    pub(crate) blocks_in_mcu: usize,
+    pub(crate) dc_tbls: [&'a d_derived_tbl; D_MAX_BLOCKS_IN_MCU],
+    pub(crate) ac_tbls: [&'a d_derived_tbl; D_MAX_BLOCKS_IN_MCU],
+    pub(crate) ci: [usize; D_MAX_BLOCKS_IN_MCU],
+    pub(crate) dc_needed: [bool; D_MAX_BLOCKS_IN_MCU],
+    pub(crate) ac_needed: [bool; D_MAX_BLOCKS_IN_MCU],
+}
+
+#[cfg(target_pointer_width = "64")]
+impl<'a> FastMcuPlan<'a> {
+    /// Resolves per-block tables and membership once per iMCU row.
+    pub(crate) fn new(
+        entropy: &'a huff_entropy_decoder,
+        mcu_membership: &[i32; D_MAX_BLOCKS_IN_MCU],
+        blocks_in_mcu: usize,
+    ) -> Self {
+        assert!(
+            blocks_in_mcu > 0 && blocks_in_mcu <= D_MAX_BLOCKS_IN_MCU,
+            "blocks_in_MCU out of range"
+        );
+        let dc0 = entropy.dc_derived_tbls[entropy.dc_cur_tbls[0] & (NUM_HUFF_TBLS - 1)]
+            .as_deref()
+            .expect("derived in start_pass");
+        let ac0 = entropy.ac_derived_tbls[entropy.ac_cur_tbls[0] & (NUM_HUFF_TBLS - 1)]
+            .as_deref()
+            .expect("derived in start_pass");
+        let mut dc_tbls = [dc0; D_MAX_BLOCKS_IN_MCU];
+        let mut ac_tbls = [ac0; D_MAX_BLOCKS_IN_MCU];
+        let mut ci = [0usize; D_MAX_BLOCKS_IN_MCU];
+        for blkn in 0..blocks_in_mcu {
+            dc_tbls[blkn] = entropy.dc_derived_tbls
+                [entropy.dc_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
+                .as_deref()
+                .expect("derived in start_pass");
+            ac_tbls[blkn] = entropy.ac_derived_tbls
+                [entropy.ac_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
+                .as_deref()
+                .expect("derived in start_pass");
+            ci[blkn] = (mcu_membership[blkn] & 3).cast_unsigned() as usize;
+        }
+        Self {
+            blocks_in_mcu,
+            dc_tbls,
+            ac_tbls,
+            ci,
+            dc_needed: entropy.dc_needed,
+            ac_needed: entropy.ac_needed,
+        }
+    }
+
+    /// Decodes one MCU straight into `mcu_blocks[..self.blocks_in_mcu]`,
+    /// zeroing each block that needs AC coefficients. Returns `false` if a
+    /// marker was encountered, leaving `pos`/`bit_buf`/`bits_left`/`last_dc_val`
+    /// unmodified so the caller can fall back to `decode_mcu_slow`.
+    #[inline]
+    pub(crate) fn decode_mcu(
+        &self,
+        src_bytes: &[JOCTET],
+        pos: &mut usize,
+        bit_buf: &mut u64,
+        bits_left: &mut u32,
+        last_dc_val: &mut [i32; MAX_COMPS_IN_SCAN],
+        mcu_blocks: &mut [JBLOCK; D_MAX_BLOCKS_IN_MCU],
+    ) -> bool {
+        let mut cur_pos = *pos;
+        let mut cur_buf = *bit_buf;
+        let mut cur_bits = *bits_left;
+        let mut cur_dc = *last_dc_val;
+        let mut unread_marker = 0i32;
+
+        for blkn in 0..self.blocks_in_mcu {
+            let ac_needed = self.ac_needed[blkn];
+            if ac_needed {
+                mcu_blocks[blkn] = [0; DCTSIZE2];
+            }
+            decode_block_msb(
+                src_bytes,
+                &mut cur_pos,
+                &mut cur_buf,
+                &mut cur_bits,
+                &mut unread_marker,
+                self.dc_tbls[blkn],
+                self.ac_tbls[blkn],
+                self.dc_needed[blkn],
+                ac_needed,
+                self.ci[blkn],
+                &mut cur_dc,
+                Some(&mut mcu_blocks[blkn]),
+            );
+        }
+
+        if unread_marker != 0
+            && ((unread_marker & !BAD_CODE_FLAG) != 0
+                || src_bytes.len() - *pos < BUFSIZE * self.blocks_in_mcu)
+        {
+            return false;
+        }
+
+        *pos = cur_pos;
+        *bit_buf = cur_buf;
+        *bits_left = cur_bits;
+        *last_dc_val = cur_dc;
+        true
+    }
+}
+
+/// Cold fallback for [`exact_refill_msb`] delegating to upstream
+/// [`jpeg_fill_bit_buffer`]. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[cold]
+fn exact_refill_msb_slow(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy_pub: &mut jpeg_entropy_decoder,
+    next_input_byte: &mut usize,
+    bytes_in_buffer: &mut usize,
+    bit_buf: u64,
+    bits_left: u32,
+    nbits: i32,
+) -> Result<Option<(u64, u32)>, ErrorExit> {
+    let (get_buffer, cur_bits) = bitbuf_from_msb(bit_buf, bits_left);
+    let mut state = bitread_working_state {
+        next_input_byte: *next_input_byte,
+        bytes_in_buffer: *bytes_in_buffer,
+        get_buffer: 0,
+        bits_left: 0,
+    };
+    if !jpeg_fill_bit_buffer(cinfo, entropy_pub, &mut state, get_buffer, cur_bits, nbits)? {
+        return Ok(None);
+    }
+    *next_input_byte = state.next_input_byte;
+    *bytes_in_buffer = state.bytes_in_buffer;
+    let (new_buf, new_bits) =
+        bitbuf_to_msb(state.get_buffer, state.bits_left).expect("bits_left in 0..=64");
+    Ok(Some((new_buf, new_bits)))
+}
+
+/// Refills an MSB-aligned 64-bit bit buffer with exact `MIN_GET_BITS` (57-bit)
+/// upstream byte-consumption semantics. Uses a 64-bit SWAR fast path when
+/// `unread_marker == 0` and at least 8 bytes remain without `0xFF`, falling
+/// back to [`jpeg_fill_bit_buffer`] otherwise. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: hot bit-buffer refill in exact-semantics slow/progressive paths"
+)]
+pub(crate) fn exact_refill_msb(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy_pub: &mut jpeg_entropy_decoder,
+    next_input_byte: &mut usize,
+    bytes_in_buffer: &mut usize,
+    bit_buf: u64,
+    bits_left: u32,
+    nbits: i32,
+) -> Result<Option<(u64, u32)>, ErrorExit> {
+    if cinfo.unread_marker == 0 && *bytes_in_buffer >= 8 && bits_left < 57 {
+        let bytes = cinfo.src().buffer.bytes();
+        if let Some(chunk) = bytes
+            .get(*next_input_byte..)
+            .and_then(<[u8]>::first_chunk::<8>)
+        {
+            let raw = u64::from_be_bytes(*chunk);
+            if bits_left == 0 {
+                if !has_0xff_u64(raw) {
+                    *next_input_byte += 8;
+                    *bytes_in_buffer -= 8;
+                    return Ok(Some((raw, 64)));
+                }
+            } else {
+                let add_bytes = ((64 - bits_left) >> 3) as usize;
+                let add_bits = (64 - bits_left) & !7;
+                let masked = raw & !(!0u64 >> add_bits);
+                if !has_0xff_u64(masked) {
+                    *next_input_byte += add_bytes;
+                    *bytes_in_buffer -= add_bytes;
+                    return Ok(Some((
+                        bit_buf | (masked >> bits_left),
+                        bits_left + add_bits,
+                    )));
+                }
+            }
+        }
+    }
+    exact_refill_msb_slow(
+        cinfo,
+        entropy_pub,
+        next_input_byte,
+        bytes_in_buffer,
+        bit_buf,
+        bits_left,
+        nbits,
+    )
+}
+
+/// Cold fallback for [`exact_huff_decode_msb`] when a Huffman code exceeds the
+/// lookahead table or fewer than `HUFF_LOOKAHEAD` bits remain. Handles valid
+/// 9..=16-bit codes inline when `bits_left >= 16`, delegating bad codes and
+/// short buffers to upstream [`jpeg_huff_decode`]. Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[cold]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_arguments,
+    reason = "C's integer conversions and register-held state"
+)]
+fn exact_huff_decode_msb_slow(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy_pub: &mut jpeg_entropy_decoder,
+    next_input_byte: &mut usize,
+    bytes_in_buffer: &mut usize,
+    bit_buf: u64,
+    bits_left: u32,
+    tbl: &d_derived_tbl,
+    min_bits: i32,
+) -> Result<Option<(i32, u64, u32)>, ErrorExit> {
+    if min_bits > HUFF_LOOKAHEAD && bits_left >= 16 {
+        let mut l = min_bits as u32;
+        let mut code: JLONG = (bit_buf >> (64 - l)).cast_signed();
+        while l <= 16 && code > tbl.maxcode[l as usize] {
+            l += 1;
+            code = (bit_buf >> (64 - l)).cast_signed();
+        }
+        if l <= 16 {
+            let sym =
+                i32::from(tbl.pub_.huffval[(code + tbl.valoffset[l as usize]) as i32 as usize]);
+            return Ok(Some((sym, bit_buf << l, bits_left - l)));
+        }
+    }
+    let (get_buffer, cur_bits) = bitbuf_from_msb(bit_buf, bits_left);
+    let mut state = bitread_working_state {
+        next_input_byte: *next_input_byte,
+        bytes_in_buffer: *bytes_in_buffer,
+        get_buffer: 0,
+        bits_left: 0,
+    };
+    let result = jpeg_huff_decode(
+        cinfo,
+        entropy_pub,
+        &mut state,
+        get_buffer,
+        cur_bits,
+        tbl,
+        min_bits.min(HUFF_LOOKAHEAD + 1),
+    )?;
+    if result < 0 {
+        return Ok(None);
+    }
+    *next_input_byte = state.next_input_byte;
+    *bytes_in_buffer = state.bytes_in_buffer;
+    let (new_buf, new_bits) =
+        bitbuf_to_msb(state.get_buffer, state.bits_left).expect("bits_left in 0..=64");
+    Ok(Some((result, new_buf, new_bits)))
+}
+
+/// Decodes one Huffman symbol from an MSB-aligned 64-bit buffer with exact
+/// upstream refill/suspension semantics. Returns `Ok(None)` on suspension.
+/// Not an upstream item.
+#[cfg(target_pointer_width = "64")]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: hot Huffman decode in exact-semantics slow/progressive paths"
+)]
+#[expect(clippy::cast_sign_loss, reason = "lookup code lengths are positive")]
+pub(crate) fn exact_huff_decode_msb(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy_pub: &mut jpeg_entropy_decoder,
+    next_input_byte: &mut usize,
+    bytes_in_buffer: &mut usize,
+    mut bit_buf: u64,
+    mut bits_left: u32,
+    tbl: &d_derived_tbl,
+) -> Result<Option<(i32, u64, u32)>, ErrorExit> {
+    if bits_left < HUFF_LOOKAHEAD as u32 {
+        let Some((b, bl)) = exact_refill_msb(
+            cinfo,
+            entropy_pub,
+            next_input_byte,
+            bytes_in_buffer,
+            bit_buf,
+            bits_left,
+            0,
+        )?
+        else {
+            return Ok(None);
+        };
+        bit_buf = b;
+        bits_left = bl;
+        if bits_left < HUFF_LOOKAHEAD as u32 {
+            return exact_huff_decode_msb_slow(
+                cinfo,
+                entropy_pub,
+                next_input_byte,
+                bytes_in_buffer,
+                bit_buf,
+                bits_left,
+                tbl,
+                1,
+            );
+        }
+    }
+    if bits_left >= FAST_LOOKAHEAD {
+        let entry = u32::from(tbl.fast_lookup[(bit_buf >> (64 - FAST_LOOKAHEAD)) as usize]);
+        let nb = entry >> 8;
+        if nb <= FAST_LOOKAHEAD {
+            return Ok(Some((
+                (entry & 0xFF).cast_signed(),
+                bit_buf << nb,
+                bits_left - nb,
+            )));
+        }
+        return exact_huff_decode_msb_slow(
+            cinfo,
+            entropy_pub,
+            next_input_byte,
+            bytes_in_buffer,
+            bit_buf,
+            bits_left,
+            tbl,
+            nb.cast_signed(),
+        );
+    }
+    let entry = tbl.lookup[(bit_buf >> 56) as usize];
+    let nb = (entry >> HUFF_LOOKAHEAD) as u32;
+    if nb <= HUFF_LOOKAHEAD as u32 {
+        return Ok(Some((
+            entry & ((1 << HUFF_LOOKAHEAD) - 1),
+            bit_buf << nb,
+            bits_left - nb,
+        )));
+    }
+    exact_huff_decode_msb_slow(
+        cinfo,
+        entropy_pub,
+        next_input_byte,
+        bytes_in_buffer,
+        bit_buf,
+        bits_left,
+        tbl,
+        nb.cast_signed(),
+    )
+}
+
+/// Minimum bytes required in the source buffer per block to enter the fast
+/// path (mirrors upstream `BUFSIZE` so fast/slow switchover and trailing
+/// buffer state match C identically).
+#[cfg(target_pointer_width = "64")]
+pub(crate) const FAST_MIN_BYTES_PER_BLOCK: usize = BUFSIZE;
+
 // upstream: src/jdhuff.c FILL_BIT_BUFFER_FAST
-/// Pre-fetches 16 bytes, because the holding register is 32-bit.
+/// Pre-fetches 16 bits, because the holding register is 32-bit.
 #[cfg(not(target_pointer_width = "64"))]
 #[inline]
 #[expect(non_snake_case, reason = "C macro name")]
@@ -776,6 +1487,7 @@ pub fn HUFF_DECODE(
 // call out of line, so the `&mut` bit-buffer state lives in memory instead of
 // registers; forcing it inline made baseline decodes 23-40 % faster with
 // identical output (ADR 0004, 2026-11-12 amendment).
+#[cfg(not(target_pointer_width = "64"))]
 #[inline(always)]
 #[expect(
     clippy::inline_always,
@@ -1015,28 +1727,37 @@ pub fn start_pass_huff_decoder(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), Er
             WARNMS(cinfo, J_MESSAGE_CODE::JWRN_NOT_SEQUENTIAL)?;
         }
 
+        let mut dc_done: u8 = 0;
+        let mut ac_done: u8 = 0;
         for ci in 0..cinfo.comps_in_scan.unsigned_abs() as usize {
             let index = cinfo.cur_comp_info[ci].expect("cur_comp_info[ci] is NULL");
             let compptr = &cinfo.comp_info()[index];
             let dctbl = compptr.dc_tbl_no;
             let actbl = compptr.ac_tbl_no;
-            /* Compute derived values for Huffman tables */
-            /* We may do this more than once for a table, but it's not expensive */
+            /* Compute derived values for Huffman tables; skip duplicate tables
+             * already derived in this scan (e.g. Cb and Cr sharing table 1).
+             */
             // C forms the slot pointer before jpeg_make_d_derived_tbl rejects
             // an out-of-range number; the remainder only keeps that slot in
             // bounds until then.
-            jpeg_make_d_derived_tbl(
-                cinfo,
-                true,
-                dctbl,
-                &mut entropy.dc_derived_tbls[dctbl.unsigned_abs() as usize % NUM_HUFF_TBLS],
-            )?;
-            jpeg_make_d_derived_tbl(
-                cinfo,
-                false,
-                actbl,
-                &mut entropy.ac_derived_tbls[actbl.unsigned_abs() as usize % NUM_HUFF_TBLS],
-            )?;
+            if !(0..NUM_HUFF_TBLS as i32).contains(&dctbl) || (dc_done & (1u8 << dctbl)) == 0 {
+                jpeg_make_d_derived_tbl(
+                    cinfo,
+                    true,
+                    dctbl,
+                    &mut entropy.dc_derived_tbls[dctbl.unsigned_abs() as usize % NUM_HUFF_TBLS],
+                )?;
+                dc_done |= 1u8 << dctbl;
+            }
+            if !(0..NUM_HUFF_TBLS as i32).contains(&actbl) || (ac_done & (1u8 << actbl)) == 0 {
+                jpeg_make_d_derived_tbl(
+                    cinfo,
+                    false,
+                    actbl,
+                    &mut entropy.ac_derived_tbls[actbl.unsigned_abs() as usize % NUM_HUFF_TBLS],
+                )?;
+                ac_done |= 1u8 << actbl;
+            }
             /* Initialize DC predictions to 0 */
             entropy.saved.last_dc_val[ci] = 0;
         }
@@ -1136,6 +1857,213 @@ fn mcu_block<'a>(
 /// # Errors
 ///
 /// What the bit reader reports.
+#[cfg(target_pointer_width = "64")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "C's integer conversions"
+)]
+#[expect(clippy::too_many_lines, reason = "mirrors the C function")]
+#[expect(non_snake_case, reason = "C names")]
+fn decode_mcu_slow(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy: &mut huff_entropy_decoder,
+    mut MCU_data: Option<&mut [&mut JBLOCK]>,
+) -> Result<bool, ErrorExit> {
+    let huff_entropy_decoder {
+        pub_,
+        bitstate,
+        saved,
+        dc_derived_tbls,
+        ac_derived_tbls,
+        dc_cur_tbls,
+        ac_cur_tbls,
+        dc_needed,
+        ac_needed,
+        ..
+    } = entropy;
+
+    let (mut bit_buf, mut bits_left) =
+        bitbuf_to_msb(bitstate.get_buffer, bitstate.bits_left).expect("bits_left in 0..=64");
+    let mut next_input_byte = cinfo.src().next_input_byte;
+    let mut bytes_in_buffer = cinfo.src().bytes_in_buffer;
+    let mut state = *saved;
+    let blocks_in_mcu = cinfo.blocks_in_MCU.unsigned_abs() as usize;
+
+    for blkn in 0..blocks_in_mcu {
+        let mut block = mcu_block(&mut MCU_data, blkn);
+        let dctbl = dc_derived_tbls[dc_cur_tbls[blkn]]
+            .as_deref()
+            .expect("derived in start_pass");
+        let actbl = ac_derived_tbls[ac_cur_tbls[blkn]]
+            .as_deref()
+            .expect("derived in start_pass");
+
+        /* Section F.2.2.1: decode the DC coefficient difference */
+        let Some((mut s, next_buf, next_bits)) = exact_huff_decode_msb(
+            cinfo,
+            pub_,
+            &mut next_input_byte,
+            &mut bytes_in_buffer,
+            bit_buf,
+            bits_left,
+            dctbl,
+        )?
+        else {
+            return Ok(false);
+        };
+        bit_buf = next_buf;
+        bits_left = next_bits;
+        if s != 0 {
+            let su = s as u32;
+            if bits_left < su {
+                let Some((refill_buf, refill_bits)) = exact_refill_msb(
+                    cinfo,
+                    pub_,
+                    &mut next_input_byte,
+                    &mut bytes_in_buffer,
+                    bit_buf,
+                    bits_left,
+                    s,
+                )?
+                else {
+                    return Ok(false);
+                };
+                bit_buf = refill_buf;
+                bits_left = refill_bits;
+            }
+            (s, bit_buf, bits_left) = get_bits_extend_msb(bit_buf, bits_left, su);
+        }
+
+        if dc_needed[blkn] {
+            let ci = cinfo.MCU_membership[blkn].unsigned_abs() as usize;
+            s = s.wrapping_add(state.last_dc_val[ci]);
+            state.last_dc_val[ci] = s;
+            if let Some(block) = block.as_deref_mut() {
+                block[0] = s as JCOEF;
+            }
+        }
+
+        if ac_needed[blkn]
+            && let Some(block) = block
+        {
+            let mut k: usize = 1;
+            while k < DCTSIZE2 {
+                let Some((sym, next_buf, next_bits)) = exact_huff_decode_msb(
+                    cinfo,
+                    pub_,
+                    &mut next_input_byte,
+                    &mut bytes_in_buffer,
+                    bit_buf,
+                    bits_left,
+                    actbl,
+                )?
+                else {
+                    return Ok(false);
+                };
+                bit_buf = next_buf;
+                bits_left = next_bits;
+                let run = ((sym >> 4) & 15) as usize;
+                let s = sym & 15;
+
+                if s != 0 {
+                    k += run;
+                    let su = s as u32;
+                    if bits_left < su {
+                        let Some((refill_buf, refill_bits)) = exact_refill_msb(
+                            cinfo,
+                            pub_,
+                            &mut next_input_byte,
+                            &mut bytes_in_buffer,
+                            bit_buf,
+                            bits_left,
+                            s,
+                        )?
+                        else {
+                            return Ok(false);
+                        };
+                        bit_buf = refill_buf;
+                        bits_left = refill_bits;
+                    }
+                    let coef;
+                    (coef, bit_buf, bits_left) = get_bits_extend_msb(bit_buf, bits_left, su);
+                    block[usize::from(ZIGZAG_U8[k])] = coef as JCOEF;
+                } else {
+                    if run != 15 {
+                        break;
+                    }
+                    k += 15;
+                }
+                k += 1;
+            }
+        } else {
+            let mut k: usize = 1;
+            while k < DCTSIZE2 {
+                let Some((sym, next_buf, next_bits)) = exact_huff_decode_msb(
+                    cinfo,
+                    pub_,
+                    &mut next_input_byte,
+                    &mut bytes_in_buffer,
+                    bit_buf,
+                    bits_left,
+                    actbl,
+                )?
+                else {
+                    return Ok(false);
+                };
+                bit_buf = next_buf;
+                bits_left = next_bits;
+                let run = ((sym >> 4) & 15) as usize;
+                let s = sym & 15;
+
+                if s != 0 {
+                    k += run;
+                    let su = s as u32;
+                    if bits_left < su {
+                        let Some((refill_buf, refill_bits)) = exact_refill_msb(
+                            cinfo,
+                            pub_,
+                            &mut next_input_byte,
+                            &mut bytes_in_buffer,
+                            bit_buf,
+                            bits_left,
+                            s,
+                        )?
+                        else {
+                            return Ok(false);
+                        };
+                        bit_buf = refill_buf;
+                        bits_left = refill_bits;
+                    }
+                    bit_buf <<= su;
+                    bits_left -= su;
+                } else {
+                    if run != 15 {
+                        break;
+                    }
+                    k += 15;
+                }
+                k += 1;
+            }
+        }
+    }
+
+    let (get_buffer, saved_bits) = bitbuf_from_msb(bit_buf, bits_left);
+    cinfo.src_mut().next_input_byte = next_input_byte;
+    cinfo.src_mut().bytes_in_buffer = bytes_in_buffer;
+    bitstate.get_buffer = get_buffer;
+    bitstate.bits_left = saved_bits;
+    *saved = state;
+    Ok(true)
+}
+
+// upstream: src/jdhuff.c decode_mcu_slow
+/// Decodes one MCU with the marker-aware bit reader; `false` suspends.
+///
+/// # Errors
+///
+/// What the bit reader reports.
+#[cfg(not(target_pointer_width = "64"))]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -1326,6 +2254,88 @@ fn decode_mcu_slow(
 // upstream: src/jdhuff.c decode_mcu_fast
 /// Decodes one MCU straight from a source buffer that holds enough bytes;
 /// `false` when it meets a marker, so that the slow path redoes the MCU.
+#[cfg(target_pointer_width = "64")]
+#[expect(non_snake_case, reason = "C names")]
+fn decode_mcu_fast(
+    cinfo: j_decompress_ptr<'_, '_>,
+    entropy: &mut huff_entropy_decoder,
+    mut MCU_data: Option<&mut [&mut JBLOCK]>,
+) -> bool {
+    let (get_buffer, bits_left, mut br_state) = BITREAD_LOAD_STATE(cinfo, &entropy.bitstate);
+    let Some((mut bit_buf, mut bits_left)) = bitbuf_to_msb(get_buffer, bits_left) else {
+        return false;
+    };
+    let start = br_state.next_input_byte;
+    let avail = br_state.bytes_in_buffer;
+    let mut pos = 0usize;
+    let mut state = entropy.saved;
+    let mut local_unread_marker = 0i32;
+    let blocks_in_mcu;
+
+    {
+        let jpeg_decompress_struct {
+            src,
+            blocks_in_MCU,
+            MCU_membership,
+            ..
+        } = &*cinfo;
+        let bytes =
+            &src.as_deref().expect("cinfo->src is NULL").buffer.bytes()[start..start + avail];
+        blocks_in_mcu = blocks_in_MCU.unsigned_abs() as usize;
+        assert!(
+            blocks_in_mcu <= D_MAX_BLOCKS_IN_MCU,
+            "blocks_in_MCU exceeds D_MAX_BLOCKS_IN_MCU"
+        );
+        for blkn in 0..blocks_in_mcu {
+            let block = mcu_block(&mut MCU_data, blkn);
+            let dctbl = entropy.dc_derived_tbls[entropy.dc_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
+                .as_deref()
+                .expect("derived in start_pass");
+            let actbl = entropy.ac_derived_tbls[entropy.ac_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
+                .as_deref()
+                .expect("derived in start_pass");
+            let ci = (MCU_membership[blkn] & 3).cast_unsigned() as usize;
+            decode_block_msb(
+                bytes,
+                &mut pos,
+                &mut bit_buf,
+                &mut bits_left,
+                &mut local_unread_marker,
+                dctbl,
+                actbl,
+                entropy.dc_needed[blkn],
+                entropy.ac_needed[blkn],
+                ci,
+                &mut state.last_dc_val,
+                block,
+            );
+        }
+    }
+
+    if local_unread_marker != 0
+        && ((local_unread_marker & !BAD_CODE_FLAG) != 0 || avail < BUFSIZE * blocks_in_mcu)
+    {
+        return false;
+    }
+
+    let (get_buffer, bits_left) = bitbuf_from_msb(bit_buf, bits_left);
+    br_state.bytes_in_buffer -= pos;
+    br_state.next_input_byte += pos;
+    BITREAD_SAVE_STATE(
+        cinfo,
+        &mut entropy.bitstate,
+        get_buffer,
+        bits_left,
+        &br_state,
+    );
+    entropy.saved = state;
+    true
+}
+
+// upstream: src/jdhuff.c decode_mcu_fast
+/// Decodes one MCU straight from a source buffer that holds enough bytes;
+/// `false` when it meets a marker, so that the slow path redoes the MCU.
+#[cfg(not(target_pointer_width = "64"))]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -1540,11 +2550,19 @@ pub fn decode_mcu(
         /* If we've run out of data, just leave the MCU set to zeroes.
          * This way, we return uniform gray for the remainder of the segment.
          */
-        if !entropy.pub_.insufficient_data
-            && (!usefast || !decode_mcu_fast(cinfo, entropy, MCU_data.as_deref_mut()))
-        {
-            /* use_slow: */
-            if !decode_mcu_slow(cinfo, entropy, MCU_data)? {
+        if !entropy.pub_.insufficient_data {
+            let mut need_slow = !usefast;
+            if usefast && !decode_mcu_fast(cinfo, entropy, MCU_data.as_deref_mut()) {
+                // Fast path aborted on a marker, short tail, or tail bad code;
+                // clear any partial writes before decode_mcu_slow retries.
+                if let Some(blocks) = MCU_data.as_deref_mut() {
+                    for b in blocks.iter_mut() {
+                        **b = [0; DCTSIZE2];
+                    }
+                }
+                need_slow = true;
+            }
+            if need_slow && !decode_mcu_slow(cinfo, entropy, MCU_data)? {
                 return Ok(false);
             }
         }
