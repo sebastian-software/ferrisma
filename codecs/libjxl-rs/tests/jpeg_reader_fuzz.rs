@@ -207,7 +207,7 @@ fn read_jpeg_structured_malformed_inputs_never_panic() {
 #[test]
 fn read_jpeg_mutation_fuzz_corpus_never_panics() {
     let root = manifest_dir();
-    let seeds: Vec<Vec<u8>> = [
+    let tracked_seeds = [
         "tests/data/jpeg-metadata/baseline.jpg",
         "tests/data/jpeg-metadata/progressive.jpg",
         "tests/data/jpeg-metadata/gray.jpg",
@@ -215,12 +215,21 @@ fn read_jpeg_mutation_fuzz_corpus_never_panics() {
         "tests/data/jpeg-reconstruction/rgb-baseline.jpg",
         "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
         "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg",
-    ]
-    .iter()
-    .map(|rel| std::fs::read(root.join(rel)).expect("read seed JPEG"))
-    .collect();
+        "tests/data/decode-test/1x1_exif_xmp.jpg",
+        "tests/data/decode-test/flower.png.im_q85_420.jpg",
+    ];
+    let optional_upstream_seeds =
+        ["upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg"];
+    let mut seeds: Vec<Vec<u8>> = tracked_seeds
+        .iter()
+        .map(|rel| std::fs::read(root.join(rel)).expect("read tracked seed JPEG"))
+        .collect();
+    for rel in optional_upstream_seeds {
+        let path = root.join(rel);
+        if path.exists() {
+            seeds.push(std::fs::read(path).expect("read upstream seed JPEG"));
+        }
+    }
 
     // 1. Exhaustive prefix truncations on the compact seeds.
     for seed in seeds.iter().take(4) {
@@ -302,7 +311,7 @@ fn read_jpeg_mutation_fuzz_corpus_never_panics() {
 #[test]
 fn rust_only_jpeg_recompression_roundtrip_is_byte_exact() {
     let root = manifest_dir();
-    let fixtures = [
+    let tracked_fixtures = [
         "tests/data/jpeg-metadata/baseline.jpg",
         "tests/data/jpeg-metadata/progressive.jpg",
         "tests/data/jpeg-metadata/gray.jpg",
@@ -310,10 +319,19 @@ fn rust_only_jpeg_recompression_roundtrip_is_byte_exact() {
         "tests/data/jpeg-reconstruction/rgb-baseline.jpg",
         "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
         "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg",
+        "tests/data/decode-test/1x1_exif_xmp.jpg",
+        "tests/data/decode-test/flower.png.im_q85_420.jpg",
+    ];
+    let optional_upstream_fixtures = [
         "upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg",
         "upstream/libjxl/testdata/jxl/jpeg_reconstruction/bicycles_restarts.jpg",
     ];
+    let mut fixtures: Vec<&str> = tracked_fixtures.to_vec();
+    for rel in optional_upstream_fixtures {
+        if root.join(rel).exists() {
+            fixtures.push(rel);
+        }
+    }
 
     for rel in fixtures {
         let orig = std::fs::read(root.join(rel)).expect("read fixture");
