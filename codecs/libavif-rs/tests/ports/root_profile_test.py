@@ -501,6 +501,75 @@ class SanitizerReferenceGuards(unittest.TestCase):
             with patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
                 self.assertFalse(validator.runtime_linked(exe, runtime))
 
+    def test_elf_static_consumer_parses_demangled_gnu_cref_symbols(self):
+        exe = self.root / 'root-rust-linux-release-default-asan/avifenc'
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        runtime = self.root / 'sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a'
+        libavif = self.root / 'target/x86_64-unknown-linux-gnu/release/libavif.a'
+        other_static = self.root / 'llvm-16/lib/clang/16/lib/linux/libclang_rt.asan_static-x86_64.a'
+        for path in [runtime, libavif, other_static]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        rt = runtime.resolve()
+        avif = libavif.resolve()
+        other = other_static.resolve()
+        clean_graph = {
+            str(exe.resolve()): ['libm.so.6', 'libc.so.6', 'ld-linux-x86-64.so.2'],
+            '/lib/x86_64-linux-gnu/libm.so.6': ['libc.so.6'],
+            '/lib/x86_64-linux-gnu/libc.so.6': ['ld-linux-x86-64.so.2'],
+            '/lib64/ld-linux-x86-64.so.2': [],
+        }
+        # Reproduces Ubuntu 24.04 GNU ld --cref output for LLVM 16 + rustc
+        # nightly static ASan, including demangled C++ and Rust symbols with
+        # spaces and parentheses.
+        demangled_map = (
+            'Archive member included to satisfy reference by file (symbol)\n\n'
+            f'{rt}(asan_preinit.cpp.o)\n'
+            '                              (--whole-archive)\n'
+            f'LOAD {rt}\n'
+            'LOAD CMakeFiles/avifenc.dir/apps/avifenc.c.o\n'
+            f'LOAD {avif}\n'
+            'LOAD /lib/x86_64-linux-gnu/libc.so.6\n'
+            'Cross Reference Table\n\n'
+            'Symbol                                            File\n'
+            f'<&[u8; 4] as core::slice::cmp::SliceContains>::slice_contains {avif}(avif.avif.d4c585e58ced2988-cgu.08.rcgu.o)\n'
+            f'TLS wrapper function for __sancov_lowest_stack    {rt}(sanitizer_coverage_libcdep_new.cpp.o)\n'
+            f'__asan::AsanThread::StartSwitchFiber(void**, void const*, unsigned long) {rt}(asan_thread.cpp.o)\n'
+            f'__asan_init                                       {rt}(asan_rtl.cpp.o)\n'
+            f'                                                  {avif}(aom.aom.d545c58769effefa-cgu.05.rcgu.o)\n'
+            f'__sanitizer::internal_memcpy(void*, void const*, unsigned long) {rt}(sanitizer_libc.cpp.o)\n'
+        )
+        link_map = Path(str(exe) + '.map')
+        link_map.write_text(demangled_map)
+        owners, objects = validator.gnu_link_map_owners(link_map)
+        self.assertEqual(owners['__asan_init'], f'{rt}(asan_rtl.cpp.o)')
+        self.assertEqual(
+            owners['TLS wrapper function for __sancov_lowest_stack'],
+            f'{rt}(sanitizer_coverage_libcdep_new.cpp.o)',
+        )
+        self.assertEqual(
+            owners['__asan::AsanThread::StartSwitchFiber(void**, void const*, unsigned long)'],
+            f'{rt}(asan_thread.cpp.o)',
+        )
+        self.assertIn(f'{avif}(aom.aom.d545c58769effefa-cgu.05.rcgu.o)', objects)
+        nm_output = f'{exe}:0000000000401000 T __asan_init\n'
+        with patch.object(validator, 'symbols', return_value=nm_output), \
+             patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
+            self.assertTrue(validator.runtime_linked(exe, runtime))
+            # A conflicting ASan archive defining a demangled C++ symbol is still rejected.
+            link_map.write_text(
+                demangled_map
+                + f'__asan::ConflictingHelper(void*, void*)           {other}(asan_static.cpp.o)\n'
+            )
+            self.assertFalse(validator.runtime_linked(exe, runtime))
+            # A conflicting ASan archive appearing only as an indented reference is rejected.
+            link_map.write_text(
+                demangled_map
+                + f'                                                  {other}(asan_static.cpp.o)\n'
+            )
+            self.assertFalse(validator.runtime_linked(exe, runtime))
+
     def test_elf_dynamic_consumer_requires_exact_selected_asan_so(self):
         runtime_dir = self.root / 'nightly/lib'
         other_dir = self.root / 'other/lib'
