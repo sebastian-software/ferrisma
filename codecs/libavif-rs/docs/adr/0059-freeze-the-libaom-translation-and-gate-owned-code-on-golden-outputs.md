@@ -796,23 +796,116 @@ Observed results:
 - `tools/verify_upstream.py` confirmed all pinned upstream snapshots remained
   unmodified (`429` libavif, `1,520` libaom, `359` dav1d, `343` libwebp files).
 
+## Amendment: hosted ubuntu-24.04 paired noise-floor calibration (2026-12-09)
+
+Issue #132. Three live hosted `AVIF: AOM paired benchmark (ubuntu-24.04)` runs
+(`.github/workflows/avif-aom-bench-pr.yml`) have now completed on pull requests
+that changed no AOM, libavif, or `encode_still.rs` code, giving 15 interleaved
+`ABBA` paired rounds (3 runs × 5 rounds, 1 warm-up, 68/68 golden cases,
+`rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`, RTCD `simd(avx2)`, artifact
+`aom-bench-pr-ubuntu-24.04`) across two distinct hosted runner CPU models:
+
+| Run (Job) | PR / Date | Runner CPU (4 cores) | Base / Head median | Paired median Δ | IQR / MAD / 1σ noise | Round Δ range | Geomean Δ (med case 1σ) | Bench / Job wall clock |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [48126964755](https://github.com/sebastian-software/ferrisma/actions/runs/48126964755) (`147692481923`) | #388 (2026-12-08) | AMD EPYC 9V74 | 30,740.6 / 30,746.9 ms | `-0.14%` | 0.21% / 0.05% / `±0.10%` | `-0.20%`..`+0.03%` | `-0.28%` (`±0.71%`) | 331.5 s / 8 min 35 s |
+| [48142578018](https://github.com/sebastian-software/ferrisma/actions/runs/48142578018) (`147747954932`) | #394 (2026-12-08) | Intel Xeon 6975P-C | 27,134.9 / 27,172.4 ms | `+0.09%` | 0.19% / 0.10% / `±0.15%` | `-0.12%`..`+0.21%` | `-0.50%` (`±0.52%`) | 291.1 s / 7 min 35 s |
+| [48308397997](https://github.com/sebastian-software/ferrisma/actions/runs/48308397997) (`148318749005`) | #439 (2026-12-09) | Intel Xeon 6975P-C | 27,249.1 / 27,240.1 ms | `+0.06%` | 0.04% / 0.02% / `±0.03%` | `-0.07%`..`+0.18%` | `+0.16%` (`±0.54%`) | 292.3 s / 7 min 31 s |
+
+Every run achieved `68/68` output byte-length parity and `68/68` `simd(avx2)`
+RTCD parity, and finished inside ADR 0059's ~10-minute pull-request loop target
+(including clean release builds of both `head` and `base`).
+
+### Threshold justification and answer to the hosted-runner question
+
+- **Unpaired runs cannot support a 2 % rule.** On identical AOM code, the
+  whole-corpus runtime shifted by **+13.3 %** between hosted runner CPUs
+  (`30,740.6 ms` on AMD EPYC 9V74 vs `27,134.9 ms` on Intel Xeon 6975P-C) —
+  nearly 7× larger than ADR 0059's ±2.0 % threshold.
+- **Same-runner paired `ABBA` runs are well below 2 %.** Across all 15 pooled
+  hosted rounds, the per-run paired median delta stayed within `[-0.14%, +0.09%]`,
+  the robust 1σ noise floor stayed within `±0.03%` to `±0.15%` (`0.032%`,
+  `0.105%`, `0.152%`), and the worst single-round `|Δ|` was `0.21%` — more than
+  an order of magnitude below ±2.0 % (>13× margin on 1σ noise, >9× margin on the
+  worst individual round).
+- **Decision:** ADR 0059's ±2.0 % whole-corpus median threshold remains
+  unchanged and is well supported by same-runner paired `ABBA` benchmarking on
+  hosted `ubuntu-24.04` runners (`CALIBRATED_HOSTED_NOISE_FLOOR_PCT = 0.15` in
+  `tools/bench_aom_pr.py`).
+
+### Per-case noise characteristics and tool refinements
+
+Auditing the per-case tables of the three null runs showed two distinct regimes:
+
+- **Substantial cases (`>= 50 ms`, 44–46 of 68 cases, ~98.2 % of corpus encode
+  time):** zero cases exceeded ±2.0 % in any of the three runs (worst `|Δ|` was
+  `1.64%`).
+- **Short cases (`< 50 ms`, 2.8–42.9 ms at speeds 9–10 or small 4-thread frames,
+  ~1.8 % of corpus time):** microsecond OS/cache jitter and odd-round (3
+  `base->head` vs 2 `head->base`) first-call effects produced 3–13 % per-case
+  dispersion and accounted for all 20 per-case flags across the three runs
+  (`2`, `8`, and `10` cases), 14 of which were smaller than their own per-case
+  1σ noise.
+
+`tools/bench_aom_pr.py` (and `tests/ports/bench_aom_pr_test.py`) now reflects
+this calibration:
+
+- Reports `exceeds_threshold` and `signal_above_noise` per case, plus
+  `cases_slower_above_noise`, `cases_faster_above_noise`, and
+  `noise_within_threshold` (`noise_floor_pct < threshold_pct`) in `aggregate`.
+- Adds a `Noise (1σ)` column to per-case Markdown tables and prints the
+  noise-filtered counts alongside raw counts (`N slower (M above 1σ noise)`).
+- Emits an explicit warning in `compare` mode whenever `noise_floor_pct >=
+  threshold_pct` (for example on a heavily loaded local ARM64 host), so a noisy
+  run cannot be cited under ADR 0059's 2 % rule without re-running on a quiet
+  host.
+- Fails fast if a binary's reported `rtcd` selection changes between rounds.
+
+ADR 0059's ±2.0 % rule continues to be evaluated on the **whole-corpus paired
+median total** with `noise_within_threshold = true`; investigating a regression
+on a single sub-50 ms case should inspect its `Noise (1σ)` column and re-run
+with `--filter` and higher `--rounds` if needed.
+
+### Workflow audit
+
+Auditing `.github/workflows/avif-aom-bench-pr.yml` against the three live runs
+confirmed SHA-pinned actions, least-privilege `contents: read`, clean
+`actionlint`, full hot-path and benchmark/golden trigger coverage, readable
+`$GITHUB_STEP_SUMMARY` output, and `aom-bench-pr-ubuntu-24.04` artifact
+uploads (`report.json` and `report.md`). No workflow edits were required.
+
 ## Open questions
 
 No issue tracks these; they are open.
 
-- Whether hosted `ubuntu-24.04` runners stay below the 2 % threshold under
-  paired ABBA runs (`avif-aom-bench-pr.yml` with `self_noise=true`), and what
-  the quiet-host local ARM64 paired noise floor is (the 2026-12-08 ARM64 run
-  above ran on a heavily loaded host; the hosted Linux `self_noise=true` run
-  awaits dispatch after the workflow lands).
+- What the quiet-host local ARM64 paired noise floor is (the 2026-12-08 ARM64
+  run above ran on a heavily loaded host; the reproducible local procedure and
+  `noise_within_threshold` guard are in place, and an unloaded ARM64 recording
+  can be appended here when measured).
 - Whether the end-to-end corpus needs more images or settings once Ferrisma's
   settings settle. The first corpus is described in the amendment above.
 
-Resolved: the macOS and Linux C references and the Rust port produce the same
-62 outputs under the non-contracting floating-point profile.
+Resolved:
+
+- The macOS and Linux C references and the Rust port produce the same 62
+  outputs (68 after the 2026-12-04 Ferrisma-settings additions) under the
+  non-contracting floating-point profile.
+- Hosted `ubuntu-24.04` runners stay more than an order of magnitude below the
+  ±2.0 % threshold under same-runner paired `ABBA` runs (`±0.03%` to `±0.15%`
+  1σ across runs `48126964755`, `48142578018`, and `48308397997`, cancelling
+  the +13.3 % unpaired cross-runner CPU gap between AMD EPYC 9V74 and Intel
+  Xeon 6975P-C).
 
 ## Amendment log
 
+- 2026-12-09 — Issue #132: audited the three live hosted `ubuntu-24.04`
+  null-change PR runs (`48126964755` on AMD EPYC 9V74, `48142578018` and
+  `48308397997` on Intel Xeon 6975P-C; 15 paired ABBA rounds total), recorded
+  the calibrated hosted paired noise floor (`±0.03%`–`±0.15%` 1σ, max single
+  round `0.21%`, cancelling +13.3 % cross-runner CPU variance), resolved the
+  hosted-runner open question for ADR 0059's ±2.0 % threshold, and refined
+  `tools/bench_aom_pr.py` and `tests/ports/bench_aom_pr_test.py` with per-case
+  noise visibility, `noise_within_threshold` warnings in compare mode, and
+  cross-round RTCD determinism checks.
 - 2026-12-08 — Issue #127: added the patched C reference contract
   (`crates/aom/patches/README.md`), zero-fuzz patch-application and golden-diff
   tooling (`tools/aom_c_patches.py`, `tests/ports/aom_c_patches_test.py`),

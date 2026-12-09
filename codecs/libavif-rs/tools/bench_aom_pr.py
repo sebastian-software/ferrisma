@@ -51,6 +51,10 @@ DEFAULT_WARMUPS = 1
 DEFAULT_THRESHOLD_PCT = 2.0
 DEFAULT_SCHEDULE = 'abba'
 MAD_TO_SIGMA = 1.4826
+# Calibrated worst-case hosted ubuntu-24.04 whole-corpus 1-sigma paired noise floor
+# across 3 live no-op PR runs (15 ABBA rounds, 68/68 golden cases, AMD EPYC 9V74 and
+# Intel Xeon 6975P-C; runs 48126964755, 48142578018, 48308397997; ADR 0059, #132).
+CALIBRATED_HOSTED_NOISE_FLOOR_PCT = 0.15
 
 
 def pair_order(round_index: int, schedule: str = DEFAULT_SCHEDULE) -> tuple[str, str]:
@@ -187,6 +191,8 @@ def summarize_case(
         'paired_delta_iqr_pct': round(delta_iqr, 3),
         'paired_delta_mad_pct': round(delta_mad, 3),
         'noise_estimate_pct': round(noise_est, 3),
+        'exceeds_threshold': abs(paired_med_delta) > threshold_pct,
+        'signal_above_noise': abs(paired_med_delta) > noise_est,
         'bytes_base': bytes_base,
         'bytes_head': bytes_head,
         'bytes_match': bytes_base == bytes_head,
@@ -269,6 +275,24 @@ def summarize_aggregate(
     rtcd_matched = sum(1 for item in case_summaries if item['rtcd_match'])
     slower_over = sum(1 for item in case_summaries if item['paired_median_delta_pct'] > threshold_pct)
     faster_over = sum(1 for item in case_summaries if item['paired_median_delta_pct'] < -threshold_pct)
+    slower_above_noise = sum(
+        1
+        for item in case_summaries
+        if item['paired_median_delta_pct'] > threshold_pct
+        and item.get(
+            'signal_above_noise',
+            abs(item['paired_median_delta_pct']) > item['noise_estimate_pct'],
+        )
+    )
+    faster_above_noise = sum(
+        1
+        for item in case_summaries
+        if item['paired_median_delta_pct'] < -threshold_pct
+        and item.get(
+            'signal_above_noise',
+            abs(item['paired_median_delta_pct']) > item['noise_estimate_pct'],
+        )
+    )
     median_case_noise = float(statistics.median(item['noise_estimate_pct'] for item in case_summaries))
     max_case_noise = max(float(item['noise_estimate_pct']) for item in case_summaries)
 
@@ -297,6 +321,7 @@ def summarize_aggregate(
         'max_case_noise_pct': round(max_case_noise, 3),
         'exceeds_threshold': abs(paired_med_delta) > threshold_pct,
         'signal_above_noise': abs(paired_med_delta) > noise_floor,
+        'noise_within_threshold': noise_floor < threshold_pct,
         'verdict': verdict,
         'bytes_matched_cases': bytes_matched,
         'bytes_mismatched_cases': len(case_summaries) - bytes_matched,
@@ -304,6 +329,8 @@ def summarize_aggregate(
         'rtcd_mismatched_cases': len(case_summaries) - rtcd_matched,
         'cases_slower_over_threshold': slower_over,
         'cases_faster_over_threshold': faster_over,
+        'cases_slower_above_noise': slower_above_noise,
+        'cases_faster_above_noise': faster_above_noise,
         'rounds': round_rows,
     }
 
@@ -342,7 +369,14 @@ def render_markdown(report: dict[str, Any], top_n: int = 10) -> str:
 
     lines: list[str] = [title, '']
     lines.append(f'**Verdict:** {_fmt_verdict(agg["verdict"], threshold)}')
-    if mode == 'compare' and agg['exceeds_threshold'] and not agg['signal_above_noise']:
+    noise_within_threshold = agg.get('noise_within_threshold', agg['noise_floor_pct'] < threshold)
+    if mode == 'compare' and not noise_within_threshold:
+        lines.append(
+            f'*(Warning: observed trial noise floor ±{agg["noise_floor_pct"]:.2f}% meets or exceeds '
+            f'the ±{threshold:.1f}% threshold; re-run on a quiet host before citing this result '
+            'under ADR 0059.)*'
+        )
+    elif mode == 'compare' and agg['exceeds_threshold'] and not agg['signal_above_noise']:
         lines.append(
             f'*(Note: observed delta {_fmt_delta(agg["paired_median_delta_pct"])} is within the '
             f'estimated trial noise floor ±{agg["noise_floor_pct"]:.2f}%.)*'
@@ -395,8 +429,13 @@ def render_markdown(report: dict[str, Any], top_n: int = 10) -> str:
         f'head {agg["unpaired_head_iqr_pct"]:.2f}%',
         f'- **Output byte parity:** {agg["bytes_matched_cases"]}/{len(cases)} identical '
         f'· **RTCD parity:** {agg["rtcd_matched_cases"]}/{len(cases)} identical',
-        f'- **Cases beyond ±{threshold:.1f}%:** {agg["cases_slower_over_threshold"]} slower, '
-        f'{agg["cases_faster_over_threshold"]} faster',
+        (
+            f'- **Cases beyond ±{threshold:.1f}%:** '
+            f'{agg["cases_slower_over_threshold"]} slower '
+            f'({agg.get("cases_slower_above_noise", agg["cases_slower_over_threshold"])} above 1σ noise), '
+            f'{agg["cases_faster_over_threshold"]} faster '
+            f'({agg.get("cases_faster_above_noise", agg["cases_faster_over_threshold"])} above 1σ noise)'
+        ),
     ])
     if agg['bytes_mismatched_cases'] > 0:
         lines.append(
@@ -433,15 +472,16 @@ def render_markdown(report: dict[str, Any], top_n: int = 10) -> str:
     lines.extend([
         heading,
         '',
-        '| Case | Base median (ms) | Head median (ms) | Paired Δ | Ratio | IQR | MAD | Bytes |',
-        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
+        '| Case | Base median (ms) | Head median (ms) | Paired Δ | Ratio | IQR | MAD | Noise (1σ) | Bytes |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
     ])
     for item in notable:
         byte_mark = 'same' if item['bytes_match'] else f'{item["bytes_base"]}→{item["bytes_head"]}'
         lines.append(
             f'| `{item["label"]}` | {item["base_median_ms"]:.1f} | {item["head_median_ms"]:.1f} | '
             f'{_fmt_delta(item["paired_median_delta_pct"])} | {item["paired_ratio"]:.4f}x | '
-            f'{item["paired_delta_iqr_pct"]:.2f}% | {item["paired_delta_mad_pct"]:.2f}% | {byte_mark} |'
+            f'{item["paired_delta_iqr_pct"]:.2f}% | {item["paired_delta_mad_pct"]:.2f}% | '
+            f'±{item["noise_estimate_pct"]:.2f}% | {byte_mark} |'
         )
     lines.append('')
 
@@ -449,8 +489,8 @@ def render_markdown(report: dict[str, Any], top_n: int = 10) -> str:
         lines.extend([
             f'<details><summary>All {len(cases)} golden corpus cases</summary>',
             '',
-            '| Case | Base median (ms) | Head median (ms) | Paired Δ | Ratio | IQR | MAD | RTCD | Bytes |',
-            '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | :---: |',
+            '| Case | Base median (ms) | Head median (ms) | Paired Δ | Ratio | IQR | MAD | Noise (1σ) | RTCD | Bytes |',
+            '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | :---: |',
         ])
         for item in cases:
             byte_mark = 'same' if item['bytes_match'] else f'{item["bytes_base"]}→{item["bytes_head"]}'
@@ -459,13 +499,14 @@ def render_markdown(report: dict[str, Any], top_n: int = 10) -> str:
                 f'| `{item["label"]}` | {item["base_median_ms"]:.1f} | {item["head_median_ms"]:.1f} | '
                 f'{_fmt_delta(item["paired_median_delta_pct"])} | {item["paired_ratio"]:.4f}x | '
                 f'{item["paired_delta_iqr_pct"]:.2f}% | {item["paired_delta_mad_pct"]:.2f}% | '
-                f'`{rtcd_mark}` | {byte_mark} |'
+                f'±{item["noise_estimate_pct"]:.2f}% | `{rtcd_mark}` | {byte_mark} |'
             )
         lines.extend(['', '</details>', ''])
 
     lines.append(
         '_Informational report per ADR-0041 section 6 (performance is reported, not a release gate). '
-        f'ADR 0059 uses a ±{threshold:.1f}% golden-corpus median threshold to justify keeping `unsafe`._'
+        f'ADR 0059 uses a ±{threshold:.1f}% golden-corpus median threshold to justify keeping `unsafe` '
+        f'(calibrated hosted `ubuntu-24.04` 1σ noise floor ≤ ±{CALIBRATED_HOSTED_NOISE_FLOOR_PCT:.2f}%)._'
     )
     return '\n'.join(lines) + '\n'
 
@@ -695,6 +736,11 @@ def run_paired_benchmark(
                             f'Non-deterministic base output size on {text}: '
                             f'round 1 had {bytes_base[c_idx]} bytes, round {r_idx + 1} had {size}'
                         )
+                    elif rtcd_base[c_idx] != rtcd:
+                        raise SystemExit(
+                            f'Non-deterministic base RTCD selection on {text}: '
+                            f'round 1 had {rtcd_base[c_idx]!r}, round {r_idx + 1} had {rtcd!r}'
+                        )
                 else:
                     head_samples[c_idx].append(ms)
                     round_head_ms += ms
@@ -705,6 +751,11 @@ def run_paired_benchmark(
                         raise SystemExit(
                             f'Non-deterministic head output size on {text}: '
                             f'round 1 had {bytes_head[c_idx]} bytes, round {r_idx + 1} had {size}'
+                        )
+                    elif rtcd_head[c_idx] != rtcd:
+                        raise SystemExit(
+                            f'Non-deterministic head RTCD selection on {text}: '
+                            f'round 1 had {rtcd_head[c_idx]!r}, round {r_idx + 1} had {rtcd!r}'
                         )
         if progress:
             r_delta = 100.0 * (round_head_ms - round_base_ms) / round_base_ms
