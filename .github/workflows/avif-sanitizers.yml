@@ -1,0 +1,190 @@
+# TSan, LSan, MSan, and UBSan coverage for aom, dav1d, and SharpYUV plus VMAF planning (issue #149).
+name: 'AVIF: Extended Sanitizers'
+'on':
+  workflow_dispatch:
+    inputs:
+      sanitizer:
+        description: Sanitizer to run (all runs TSan, LSan, UBSan, and deep MSan)
+        type: choice
+        options:
+          - all
+          - thread
+          - leak
+          - memory
+          - undefined
+        default: all
+      crate:
+        description: Target codec crate subset
+        type: choice
+        options:
+          - all
+          - aom
+          - dav1d
+          - sharpyuv
+        default: all
+      mode:
+        description: Test matrix breadth (smoke = bounded PR/quick, full = deep corpus)
+        type: choice
+        options:
+          - smoke
+          - full
+        default: smoke
+      include_vmaf:
+        description: Include ADR 0057 native libvmaf instrumentation plan in summary JSON
+        type: boolean
+        default: true
+  schedule:
+    - cron: '30 5 * * 0'
+  pull_request:
+    paths:
+      - codecs/libavif-rs/tools/run_sanitizers.py
+      - codecs/libavif-rs/tests/ports/sanitizers_test.py
+      - codecs/libavif-rs/docs/sanitizers.md
+      - codecs/libavif-rs/crates/aom/tests/**
+      - codecs/libavif-rs/crates/sharpyuv/tests/**
+      - codecs/libavif-rs/tests/ports/aom_roundtrip.c
+      - codecs/libavif-rs/tests/ports/dav1d_api.c
+      - codecs/libavif-rs/tests/sharpyuv/extraction_boundaries.c
+      - .github/workflows/avif-sanitizers.yml
+permissions:
+  contents: read
+concurrency:
+  group: avif-sanitizers-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  unit-tests:
+    name: 'AVIF Sanitizers: Runner unit tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run sanitizer runner unit tests and Linux dry-run plan
+        run: |
+          python3 -m unittest discover -s codecs/libavif-rs/tests/ports -p 'sanitizers_test.py' -v
+          python3 codecs/libavif-rs/tools/run_sanitizers.py \
+            --sanitizer all \
+            --crate all \
+            --vmaf \
+            --strict-platform \
+            --dry-run \
+            --summary-out codecs/libavif-rs/build/sanitizers-dry-run/sanitizer-summary.json > /dev/null
+      - name: Preserve dry-run plan artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: avif-sanitizers-dry-run-plan
+          path: codecs/libavif-rs/build/sanitizers-dry-run/sanitizer-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-sanitizers:
+    name: 'AVIF Sanitizers: Linux x86-64 (${{ matrix.sanitizer }})'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name != 'workflow_dispatch' || inputs.sanitizer != 'memory'
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'undefined' && '["undefined"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'thread' && '["thread"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'leak' && '["leak"]' ||
+            '["undefined","thread","leak"]'
+          ) }}
+    env:
+      CARGO_BUILD_JOBS: '2'
+      REQUESTED_SANITIZER: ${{ matrix.sanitizer }}
+      REQUESTED_CRATE: ${{ inputs.crate || 'all' }}
+      REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+      INCLUDE_VMAF: ${{ github.event_name == 'workflow_dispatch' && inputs.include_vmaf || true }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux Clang toolchain and rust-src for -Zbuild-std
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y binutils clang
+          if [ "$REQUESTED_SANITIZER" != "undefined" ]; then
+            rustup component add rust-src
+          fi
+          rustup show active-toolchain
+          rustc -vV
+          clang --version
+          cargo fetch --locked --manifest-path codecs/libavif-rs/Cargo.toml
+      - name: Run ${{ matrix.sanitizer }} sanitizer suite across AVIF codec crates
+        run: |
+          vmaf_args=()
+          if [ "$INCLUDE_VMAF" = "true" ]; then
+            vmaf_args+=(--vmaf)
+          fi
+          python3 codecs/libavif-rs/tools/run_sanitizers.py \
+            --sanitizer "$REQUESTED_SANITIZER" \
+            --crate "$REQUESTED_CRATE" \
+            --mode "$REQUESTED_MODE" \
+            --strict-platform \
+            --jobs 2 \
+            "${vmaf_args[@]}"
+      - name: Preserve sanitizer summary, logs, and link maps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: avif-sanitizers-linux-${{ matrix.sanitizer }}
+          path: |
+            codecs/libavif-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libavif-rs/build/sanitizers-linux-*/*/logs/
+            codecs/libavif-rs/build/sanitizers-linux-*/*/c-harness/*.map
+          if-no-files-found: warn
+          retention-days: 30
+
+  linux-msan-deep:
+    name: 'AVIF Sanitizers: Linux x86-64 deep (memory + VMAF plan)'
+    needs: unit-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.sanitizer == 'all' || inputs.sanitizer == 'memory'))
+    env:
+      CARGO_BUILD_JOBS: '2'
+      REQUESTED_CRATE: ${{ inputs.crate || 'all' }}
+      REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux Clang toolchain and rust-src for MSan -Zbuild-std
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y binutils clang
+          rustup component add rust-src
+          rustup show active-toolchain
+          rustc -vV
+          clang --version
+          cargo fetch --locked --manifest-path codecs/libavif-rs/Cargo.toml
+      - name: Run MemorySanitizer (MSan) suite and emit VMAF instrumentation plan
+        run: |
+          python3 codecs/libavif-rs/tools/run_sanitizers.py \
+            --sanitizer memory \
+            --crate "$REQUESTED_CRATE" \
+            --mode "$REQUESTED_MODE" \
+            --vmaf \
+            --strict-platform \
+            --jobs 2
+      - name: Preserve MSan summary, logs, and link maps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: avif-sanitizers-linux-memory
+          path: |
+            codecs/libavif-rs/build/sanitizers-linux-*/sanitizer-summary.json
+            codecs/libavif-rs/build/sanitizers-linux-*/memory/logs/
+            codecs/libavif-rs/build/sanitizers-linux-*/memory/c-harness/*.map
+          if-no-files-found: warn
+          retention-days: 30
