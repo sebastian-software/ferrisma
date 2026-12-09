@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Activate the pinned native toolchain
         run: rustup show active-toolchain
       - name: Install pinned fuzz driver
@@ -58,7 +58,7 @@ jobs:
           cargo fuzz run transcode_jxl_out -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
       - name: Upload reproducible fuzz artifacts if a target crashes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-fuzz-artifacts
           path: |
@@ -79,7 +79,7 @@ jobs:
       run:
         working-directory: codecs/libjpeg-turbo-rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Initialize the pinned JPEG reference
         run: git submodule update --init upstream/libjpeg-turbo
       - name: Install pinned fuzz driver
@@ -100,7 +100,7 @@ jobs:
             -dict=upstream/libjpeg-turbo/fuzz/jpeg.dict
       - name: Upload reproducible fuzz artifacts if the target crashes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-fuzz-artifacts-jpeg-port
           path: |
@@ -118,7 +118,7 @@ jobs:
       run:
         working-directory: codecs/libjxl-rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned fuzz driver
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed the corpus from the port's and the engine's JPEG XL files
@@ -132,7 +132,7 @@ jobs:
           cargo fuzz run djxl -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
       - name: Upload reproducible fuzz artifacts if the target crashes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-fuzz-artifacts-jxl-port
           path: |
@@ -157,7 +157,7 @@ jobs:
       run:
         working-directory: codecs/libavif-rs/crates/dav1d
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch pinned dav1d test corpus
         working-directory: codecs/libavif-rs
         run: python3 tools/import_dav1d.py --fetch
@@ -177,7 +177,7 @@ jobs:
           cargo fuzz run ${{ matrix.target }} -- -runs=3000 -max_total_time=1200 -max_len=65536 -timeout=10 -rss_limit_mb=1024
       - name: Upload reproducible fuzz artifacts if a target crashes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-fuzz-artifacts-dav1d-port-${{ matrix.target }}
           path: |

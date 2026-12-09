@@ -35,7 +35,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - run: python3 tests/ports/aom_subshards_test.py
@@ -94,7 +94,7 @@ jobs:
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print('matrix=' + json.dumps(matrix), file=output)
         PY
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-recovery-source-contract
         retention-days: 7
@@ -117,10 +117,10 @@ jobs:
       AOM_ORIGINAL_INDEX: ${{ matrix.original_index }}
       AOM_SEGMENT: ${{ matrix.segment }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         run-id: ${{ inputs.source_run }}
@@ -144,7 +144,7 @@ jobs:
           --output-dir "build/aom-recovery-$AOM_PROFILE-test_libaom/original-$AOM_ORIGINAL_INDEX/segment-$AOM_SEGMENT"
     - name: Preserve finer execution evidence even after failure
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-recovery-${{ inputs.profile }}-${{ matrix.original_index }}-${{ matrix.segment }}
         retention-days: 7
@@ -166,10 +166,10 @@ jobs:
       AOM_PROFILE: ${{ inputs.profile }}
       ORIGINAL_INDICES: ${{ inputs.indices }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         run-id: ${{ inputs.source_run }}
@@ -195,7 +195,7 @@ jobs:
             subprocess.run(command, check=True)
         PY
     - name: Preserve recovered partitions and all individual original XML
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-original-recovered-${{ inputs.profile }}
         retention-days: 7

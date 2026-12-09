@@ -40,13 +40,13 @@ jobs:
       SOURCE_RUN: ${{ inputs.source_run }}
       RECOVERY_RUNS: ${{ inputs.recovery_runs }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - run: |
         python3 tests/ports/aom_recovery_collection_test.py
         python3 tests/ports/aom_artifact_download_test.py
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         run-id: ${{ inputs.source_run }}
@@ -69,7 +69,7 @@ jobs:
         PY
     - name: Preserve complete acceptance, original summaries, and recovery provenance
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-complete-native-acceptance
         retention-days: 14
@@ -97,14 +97,14 @@ jobs:
       CONTINUATION_RUN: ${{ inputs.release_continuation }}
       REPAIR_RUN: ${{ inputs.rc_fixture_recovery }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - run: |
         python3 tests/ports/aom_rc_fixture_recovery_test.py
         python3 tests/ports/aom_release_reuse_test.py
         python3 tests/ports/aom_artifact_download_test.py
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         run-id: ${{ inputs.source_run }}
@@ -115,7 +115,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 tools/download_aom_artifacts.py --run '${{ inputs.source_run }}' --pattern 'aom-original-shard-release-*'
         --destination build/aom-source-release-evidence
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-release-source-plan
         run-id: ${{ inputs.release_continuation }}
@@ -128,13 +128,13 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 tools/download_aom_artifacts.py --run '${{ inputs.release_continuation }}' --pattern 'aom-release-shard-test_libaom-*'
         --destination build
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-release-shard-test_intra_pred_speed-0
         run-id: ${{ inputs.release_continuation }}
         github-token: ${{ github.token }}
         path: codecs/libavif-rs/build
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-focused-debug
         run-id: ${{ inputs.release_continuation }}
@@ -142,7 +142,7 @@ jobs:
         path: codecs/libavif-rs/build
     - name: Refuse to replace original rate-control evidence
       run: test ! -e build/aom-paired-release-test_aom_rc/shard-0.json
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-rate-control-fixture-recovery
         run-id: ${{ inputs.rc_fixture_recovery }}
@@ -189,7 +189,7 @@ jobs:
         PY
     - name: Preserve complete native Release, focused Debug, and classified failure evidence
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-complete-native-release-acceptance
         retention-days: 14

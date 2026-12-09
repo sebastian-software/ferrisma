@@ -63,7 +63,7 @@ jobs:
       audit: ${{ steps.plan.outputs.audit }}
       capture: ${{ steps.plan.outputs.capture }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Choose the shards and audits of the tier
@@ -89,7 +89,7 @@ jobs:
           && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -142,7 +142,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -184,7 +184,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -238,7 +238,7 @@ jobs:
       ORACLE_FLAGS: ${{ matrix.oracle == 'sanitized' && '--sanitizers' || '' }}
       ORACLE_GRAPH: ${{ matrix.oracle == 'sanitized' && 'oracle-asan' || 'oracle' }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -255,7 +255,7 @@ jobs:
     - name: Restore the oracle build
       id: restore
       if: github.event_name == 'pull_request' || github.event_name == 'push'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ matrix.oracle }}-${{ steps.inputs.outputs.toolchain
           }}-${{ hashFiles('codecs/libjxl-rs/upstream.json', 'codecs/libjxl-rs/tools/oracle/**', 'codecs/libjxl-rs/tools/*.py')
@@ -277,7 +277,7 @@ jobs:
     - name: Save the oracle build
       if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.event_name
         == 'push')
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ matrix.oracle }}-${{ steps.inputs.outputs.toolchain
           }}-${{ hashFiles('codecs/libjxl-rs/upstream.json', 'codecs/libjxl-rs/tools/oracle/**', 'codecs/libjxl-rs/tools/*.py')
@@ -311,7 +311,7 @@ jobs:
         python3 tools/check.py --stage test --partition "$PARTITION" --tier "$TIER" \
           --record "$RUNNER_TEMP/selection/$GROUP-$SHARD.json" --record-group "$GROUP" $ORACLE_FLAGS
     - name: Keep the selection record
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-selection-${{ matrix.group }}-${{ matrix.shard }}-of-${{ matrix.shards }}
         path: ${{ runner.temp }}/selection
@@ -326,10 +326,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: jxl-selection-*
         path: ${{ runner.temp }}/selection
@@ -363,7 +363,7 @@ jobs:
       ORACLE_FLAGS: ${{ matrix.oracle == 'sanitized' && '--sanitizers' || '' }}
       ORACLE_GRAPH: ${{ matrix.oracle == 'sanitized' && 'oracle-asan' || 'oracle' }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -372,7 +372,7 @@ jobs:
         python3 tools/check.py --stage test --filter "default_cms::" $ORACLE_FLAGS
         python3 tools/check.py --stage test --filter "decoder_public::" $ORACLE_FLAGS
     - name: Keep the captured corpora
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-audit-corpora-${{ matrix.os }}-${{ matrix.oracle }}
         path: |
@@ -399,7 +399,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ inputs.tier == 'deep' && 330 || 90 }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: ./codecs/libjxl-rs/.github/actions/prepare
@@ -411,13 +411,13 @@ jobs:
         python3 tools/check.py --stage oracle --sanitizers
     - name: Restore the captured requests of the ordinary graph
       if: matrix.group == 'decoder' || matrix.group == 'public-decoder'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: jxl-audit-corpora-${{ matrix.os }}-ordinary
         path: codecs/libjxl-rs/target/oracle
     - name: Restore the captured requests of the instrumented graph
       if: matrix.group == 'decoder' || matrix.group == 'public-decoder'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: jxl-audit-corpora-${{ matrix.os }}-sanitized
         path: codecs/libjxl-rs/target/oracle-asan
@@ -441,7 +441,7 @@ jobs:
         python3 tools/output_stage_reference.py --output target/output-stage-acceptance
     - name: Retain complete decoder source evidence
       if: ${{ !cancelled() && matrix.group == 'decoder' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-decoder-source-${{ matrix.os }}
         path: |
@@ -462,7 +462,7 @@ jobs:
       run: python3 tools/extra_channels_reference.py --output target/extra-channels-reference
     - name: Retain complete extra-channel source evidence
       if: ${{ !cancelled() && matrix.group == 'extra-channels' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-extra-channels-reference-${{ runner.os }}
         path: codecs/libjxl-rs/target/extra-channels-reference
@@ -473,7 +473,7 @@ jobs:
       run: python3 tools/decoder_geometry_reference.py --output target/decoder-geometry-reference
     - name: Retain complete geometry source evidence
       if: ${{ !cancelled() && matrix.group == 'geometry' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-decoder-geometry-reference-${{ runner.os }}
         path: codecs/libjxl-rs/target/decoder-geometry-reference
@@ -493,7 +493,7 @@ jobs:
         target/encoder-heuristics-contraction
     - name: Retain integrated component source evidence
       if: ${{ !cancelled() && matrix.group == 'components' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-integrated-components-${{ runner.os }}
         path: |
@@ -510,7 +510,7 @@ jobs:
         python3 tools/brotli_stream_api_reference.py --output target/brotli-stream-api-acceptance
     - name: Retain Brotli source acceptance
       if: ${{ !cancelled() && matrix.group == 'brotli' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-brotli-source-${{ runner.os }}
         path: |
@@ -530,7 +530,7 @@ jobs:
         python3 tools/jpeg_reconstruction_reference.py --output target/jpeg-reconstruction-reference
     - name: Retain recovered decoder source evidence
       if: ${{ !cancelled() && matrix.group == 'decoder-state' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-recovered-decoder-${{ runner.os }}
         path: |
@@ -545,7 +545,7 @@ jobs:
       run: python3 tools/decoder_public_reference.py --output target/decoder-public-acceptance
     - name: Retain public decoder source evidence
       if: ${{ !cancelled() && matrix.group == 'public-decoder' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-decoder-public-${{ runner.os }}
         path: |
@@ -569,7 +569,7 @@ jobs:
       run: python3 tools/patches_boundaries.py
     - name: Retain native alpha diagnostic evidence
       if: ${{ !cancelled() && matrix.group == 'diagnostics' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: jxl-alpha-diagnostics-${{ runner.os }}
         path: |

@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Fetch and verify the 24 MP photograph once
@@ -55,7 +55,7 @@ jobs:
             sleep $((attempt * 20))
           done
           echo "e1c73ee88188b350464d0b63599301c84585fc2ca0345416d84293f0fa5ba13b  corpus/ferrisma-mountain.jpg" | sha256sum -c
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: corpus
           path: corpus/
@@ -66,14 +66,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build the release CLI
         run: cargo build --locked --release -p ferrisma --features cli --bin ferrisma
       - name: Measure full-frame and cropped JPEG XL input
         run: python3 -I scripts/bench/ci-perf/jxl_crop.py target/release/ferrisma "$RUNNER_TEMP/jxl-crop"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: jxl-crop-ubuntu-24.04
@@ -102,10 +102,10 @@ jobs:
       WORK: ${{ github.workspace }}/bench/work
       OUT: ${{ github.workspace }}/bench/out
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: corpus
           path: bench/inputs/corpus
@@ -142,7 +142,7 @@ jobs:
       - name: Record the host after
         if: always()
         run: bash scripts/bench/ci-perf/host.sh after
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: engine-${{ matrix.part }}-${{ matrix.size }}-${{ matrix.runner }}
@@ -174,10 +174,10 @@ jobs:
       WORK: ${{ github.workspace }}/bench/work
       OUT: ${{ github.workspace }}/bench/out
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: corpus
           path: bench/inputs/corpus
@@ -192,7 +192,7 @@ jobs:
       - name: Record the host after
         if: always()
         run: bash scripts/bench/ci-perf/host.sh after
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: codec-${{ matrix.codec }}-${{ matrix.runner }}
@@ -216,10 +216,10 @@ jobs:
       WORK: ${{ github.workspace }}/bench/work
       OUT: ${{ github.workspace }}/bench/out
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: corpus
           path: bench/inputs/corpus
@@ -234,7 +234,7 @@ jobs:
       - name: Record the host after
         if: always()
         run: bash scripts/bench/ci-perf/host.sh after
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: decoders-avif-${{ matrix.runner }}
