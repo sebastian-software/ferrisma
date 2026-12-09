@@ -143,9 +143,16 @@ jobs:
   dav1d-port:
     # The dav1d port's own targets: upstream's dav1d_fuzzer and dav1d_fuzzer_mt
     # over the port's C API (issue #150, docs/fuzzing.md "dav1d port target").
+    # Run each target in its own matrix job with an explicit libFuzzer time cap
+    # alongside -runs=3000 so seed replay + mutations finish reliably with ample
+    # headroom instead of exceeding a single job timeout (issue #407).
     if: inputs.campaign != true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [dav1d, dav1d-mt]
     defaults:
       run:
         working-directory: codecs/libavif-rs/crates/dav1d
@@ -158,28 +165,24 @@ jobs:
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed the corpus from dav1d-test-data and checked-in AVIF fixtures
         run: |
-          python3 fuzz/seed_corpus.py fuzz/corpus/dav1d --max-len 65536 --test-data ../../build/deps/dav1d-test-data
-          cp -R fuzz/corpus/dav1d fuzz/corpus/dav1d-mt
+          python3 fuzz/seed_corpus.py fuzz/corpus/${{ matrix.target }} --max-len 65536 --test-data ../../build/deps/dav1d-test-data
       - name: Run the driver's tests and every seed
         env:
-          DAV1D_FUZZ_SEEDS: ${{ github.workspace }}/codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d
+          DAV1D_FUZZ_SEEDS: ${{ github.workspace }}/codecs/libavif-rs/crates/dav1d/fuzz/corpus/${{ matrix.target }}
         run: cargo test --release --locked --manifest-path fuzz/Cargo.toml --lib -- --nocapture
       - name: Run bounded dav1d port fuzz smoke
         env:
           RUSTFLAGS: --cfg libavif_rs_asan
         run: |
-          cargo fuzz run dav1d -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
-          cargo fuzz run dav1d-mt -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
+          cargo fuzz run ${{ matrix.target }} -- -runs=3000 -max_total_time=1200 -max_len=65536 -timeout=10 -rss_limit_mb=1024
       - name: Upload reproducible fuzz artifacts if a target crashes
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m1-fuzz-artifacts-dav1d-port
+          name: m1-fuzz-artifacts-dav1d-port-${{ matrix.target }}
           path: |
-            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/dav1d/
-            codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d/
-            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/dav1d-mt/
-            codecs/libavif-rs/crates/dav1d/fuzz/corpus/dav1d-mt/
+            codecs/libavif-rs/crates/dav1d/fuzz/artifacts/${{ matrix.target }}/
+            codecs/libavif-rs/crates/dav1d/fuzz/corpus/${{ matrix.target }}/
           if-no-files-found: ignore
 
   campaign:

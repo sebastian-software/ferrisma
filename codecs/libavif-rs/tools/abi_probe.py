@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 
 
 @dataclass
@@ -770,7 +771,11 @@ def dump_record_layouts(flags, source, cwd, force_types=(), complete=False):
         return parse_record_layouts(out)
     if force_types:
         sizes = ",\n".join(f"sizeof({c_type})" for c_type in force_types)
-        stdin = f'#include "{source}"\nconst unsigned long long abi_force_layouts[] = {{\n{sizes}\n}};\n'
+        stdin = (
+            f'#include "{source}"\n'
+            f'extern const unsigned long long abi_force_layouts[];\n'
+            f'const unsigned long long abi_force_layouts[] = {{\n{sizes}\n}};\n'
+        )
         out = subprocess.check_output(
             flags + ["-Xclang", "-fdump-record-layouts", "-S", "-emit-llvm", "-o", os.devnull, "-x", "c", "-"],
             cwd=cwd,
@@ -1082,6 +1087,7 @@ def emit_c_bitfield_probes(bitfield_cases):
         lines.append(f"typedef {case.c_type} {ty_name};")
         for chunk_start, chunk_len, fn_name in case.chunks:
             lines.append(
+                f"unsigned long long {fn_name}(void);\n"
                 f"unsigned long long {fn_name}(void) {{\n"
                 f"    const union {{ {ty_name} v; unsigned char b[sizeof({ty_name})]; }} u = {{ .v = {{ .{case.c_field} = {val_lit} }} }};\n"
                 f"    return abi_bf_pack_le(u.b, {chunk_start}U, {chunk_len}U);\n"
@@ -1089,6 +1095,7 @@ def emit_c_bitfield_probes(bitfield_cases):
             )
         cast = "(unsigned long long)(long long)" if case.is_signed else "(unsigned long long)"
         lines.append(
+            f"unsigned long long {case.read_fn}(void);\n"
             f"unsigned long long {case.read_fn}(void) {{\n"
             f"    const union {{ {ty_name} v; unsigned char b[sizeof({ty_name})]; }} u = {{ .v = {{ .{case.c_field} = {val_lit} }} }};\n"
             f"    return {cast}(u.v.{case.c_field});\n"
@@ -1111,17 +1118,24 @@ def evaluate_c_probes(flags, source, cwd, probe_c_path, probe_ir_path, symbol_na
     """Compile C layout + bitfield probes to LLVM IR and return (scalar_values, bitfield_results)."""
     parts = [f'#include "{source}"']
     if c_values:
-        parts.append(f"const unsigned long long {symbol_name}[] = {{\n" + ",\n".join(c_values) + "\n};")
+        parts.append(
+            f"extern const unsigned long long {symbol_name}[];\n"
+            f"const unsigned long long {symbol_name}[] = {{\n" + ",\n".join(c_values) + "\n};"
+        )
     if bitfield_cases:
         parts.append(emit_c_bitfield_probes(bitfield_cases))
     probe_c_path.write_text("\n".join(parts) + "\n")
     extra_flags = ["-O2", "-g0"] if bitfield_cases else []
-    subprocess.run(
+    proc = subprocess.run(
         flags + extra_flags + ["-S", "-emit-llvm", "-o", str(probe_ir_path), str(probe_c_path)],
         cwd=cwd,
-        check=True,
         stderr=subprocess.PIPE,
+        text=True,
     )
+    if proc.returncode != 0:
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        proc.check_returncode()
     ir_text = probe_ir_path.read_text()
 
     scalar_values = []
