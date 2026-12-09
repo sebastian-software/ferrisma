@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-11-09
-- Updated: 2026-12-03
+- Updated: 2026-12-09
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** Parity rule 1 (Rust SIMD against the `_C` translation) no longer admits a variant by itself: the gate is equality with libwebp's own SIMD build on the same target, so the `release-simd` comparison of rule 4 becomes required and runs on AArch64 and x86-64. The ruling under "Upstream's own divergences" changes for valid inputs: where upstream's SIMD differs from its C, the port follows upstream's SIMD and matches its SIMD build. In particular the NEON rescaler export rows (`vqrdmulhq_s32` by `scale >> 1`, #79, #80) are translated and selected as upstream selects them on AArch64, instead of keeping the C translation. Mechanics change in separate work.
 
@@ -301,3 +301,32 @@ Ferrisma's measurements ask for tuning beyond the mechanical port.
   comparison (upstream keeps the C gradient unfilter there) keep the full
   domain. This settles the `prev == out` item of the narrowed domains listed
   under condition 1.
+- 2026-12-09 — Resolution of issue #77 ("SIMD variants slower than the
+  vectorized C translation (31 of 109 x86 rows)"), recorded in
+  [x86-simd-benchmark-2026-12-09.md](../x86-simd-benchmark-2026-12-09.md)
+  (native Linux x86-64 `AMD EPYC 7763` baseline run `48349507923` vs final
+  run `48358776194`, plus `AMD EPYC 9V74` Zen 4 cross-check `48357675177`):
+  - **Recorded dispatch deviation (`VP8LPredictors[5..=10]`):** on x86,
+    `VP8L_PREDICTORS_SSE2` (`src/dsp/lossless.rs`) keeps single-pixel
+    `Average2`/`Average3`/`Average4` modes `5..=10` on the bit-identical
+    32-bit SWAR C functions (`vp8l_predictor5_c`..`vp8l_predictor10_c`) to
+    avoid GP↔XMM domain-crossing overhead, while modes `11..=13` stay on
+    `lossless_sse2`. The unused `Predictor5..10_SSE2` helpers were removed
+    from `src/dsp/lossless_sse2.rs`.
+  - **Bit-exact intrinsic rewrites:** direct 32-bit SSE2/SSE4.1 converters
+    without planar byte-unpack transposes (`lossless_sse2.rs`, `yuv_sse2.rs`,
+    `yuv_sse41.rs`; `vp8l32b_to_planar_sse2` removed from `common_sse2.rs`),
+    packed GP-register histogram indexing without stack store-to-load
+    forwarding stalls (`lossless_enc_sse2.rs`, `lossless_enc_sse41.rs`,
+    `lossless_enc_avx2.rs`, `enc_sse2.rs`, `enc_sse41.rs`), off-critical-path
+    chunk broadcast in `PredictorAdd1_AVX2`, `_mm_blendv_epi8` in
+    `PredictorAdd11_AVX2`, 3-op unsigned saturating byte deltas in
+    `PredictorAdd12_AVX2`, and static `VP8_PRED_*_SSE2` table dispatch in
+    `dec.rs`. All remain 100% bit-identical to upstream `libwebp` v1.6.0 at
+    every SIMD level and use zero inline assembly (engine ADR-0044).
+  - **Kept upstream selection (`VP8LCombinedShannonEntropy`):** SSE2 and AVX2
+    dispatch is retained with SIMD zero-chunk skipping (`bits == 0`), an
+    all-`<256` `S_LOG2_TABLE` fast path, and branchless `<65536` non-zero
+    evaluation (`fast_s_log2_u16_branchless`); AVX2 is within 4.4% of C on
+    `dsp_bench`'s dense synthetic input while preserving the zero-chunk skip
+    advantage on sparse real-world lossless histograms.
