@@ -45,11 +45,21 @@
 //! 2. **Pointers** are slices and positions as in `lossless_enc_sse2.rs`
 //!    (its deviation 2).
 //! 3. **Macros** as in `lossless_enc_sse2.rs` (its deviation 3).
-//! 4. **One length check per row and exact-chunk iteration** (issue #77). All
-//!    AVX2 loops slice their input, output, and 256-bin histogram ranges once
-//!    and iterate exact chunks (`as_chunks` / `as_chunks_mut`), eliminating
-//!    per-access bounds checks inside the vector loops. A short buffer then
-//!    panics before the row is written; the bytes are unchanged.
+//! 4. **One length check per row, exact-chunk iteration, packed GP histogram
+//!    indexing, and branchless `CombinedShannonEntropy_AVX2` masks** (issue
+//!    #77). All AVX2 loops slice their input, output, and 256-bin histogram
+//!    ranges once and iterate exact chunks (`as_chunks` / `as_chunks_mut`),
+//!    eliminating per-access bounds checks inside the vector loops.
+//!    `CollectColorBlueTransforms_AVX2` and `CollectColorRedTransforms_AVX2`
+//!    pack each lane's four bin bytes with `_mm256_shuffle_epi8` and transfer
+//!    two `u32` words to GP registers instead of storing 32 bytes to the stack
+//!    and loading 8 individual bytes (avoiding store-to-load forwarding
+//!    stalls). `CombinedShannonEntropy_AVX2` accumulates `sum_x` and `sum_xy`
+//!    in AVX2 lanes and splits each 32-entry chunk's non-zero mask into
+//!    `1..256` (`S_LOG2_TABLE`) and `>= 256` (`vp8l_fast_s_log2_slow`) masks
+//!    so the inner loops have no data-dependent `x != 0` or `v < 256`
+//!    branches. A short buffer then panics before the row is written; the
+//!    bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -68,23 +78,24 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m256i, _mm256_add_epi8, _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256,
-    _mm256_andnot_si256, _mm256_avg_epu8, _mm256_castsi256_si128, _mm256_cmpeq_epi32,
-    _mm256_cmpgt_epi8, _mm256_cmpgt_epi16, _mm256_cmpgt_epi32, _mm256_extracti128_si256,
-    _mm256_madd_epi16, _mm256_movemask_epi8, _mm256_mulhi_epi16, _mm256_mullo_epi16,
-    _mm256_or_si256, _mm256_packs_epi16, _mm256_packs_epi32, _mm256_packus_epi16,
-    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8, _mm256_set_epi32,
-    _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi64, _mm256_srai_epi16,
-    _mm256_srli_epi16, _mm256_srli_epi32, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi8,
-    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8, _mm256_unpacklo_epi16,
-    _mm256_unpacklo_epi32, _mm256_xor_si256,
+    __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_srli_si128, _mm256_add_epi8, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_and_si256, _mm256_andnot_si256, _mm256_avg_epu8,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cmpgt_epi16, _mm256_cmpgt_epi32,
+    _mm256_extracti128_si256, _mm256_madd_epi16, _mm256_movemask_epi8, _mm256_mulhi_epi16,
+    _mm256_mullo_epi16, _mm256_or_si256, _mm256_packs_epi16, _mm256_packs_epi32,
+    _mm256_packus_epi16, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8,
+    _mm256_set_epi32, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi64,
+    _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_epi32, _mm256_sub_epi8, _mm256_sub_epi16,
+    _mm256_unpackhi_epi8, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8,
+    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_xor_si256,
 };
 
 use crate::dsp::common_sse2::storeu_si128;
 use crate::dsp::lossless::VP8LMultipliers;
 use crate::dsp::lossless_avx2::{loadu_si256, storeu_si256};
 use crate::dsp::lossless_common::vp8l_fast_s_log2;
+use crate::dsp::lossless_enc::{S_LOG2_TABLE, vp8l_fast_s_log2_slow};
 use crate::dsp::lossless_enc_sse2::{
     Row, bundle_color_map_sse2, cst_5b, neighbor_base, predictor_sub0_sse2, predictor_sub1_sse2,
     predictor_sub2_sse2, predictor_sub3_sse2, predictor_sub4_sse2, predictor_sub5_sse2,
@@ -93,7 +104,7 @@ use crate::dsp::lossless_enc_sse2::{
     transform_color_sse2,
 };
 use crate::dsp::lossless_enc_sse41::{
-    collect_color_blue_transforms_sse41, collect_color_red_transforms_sse41,
+    collect_color_blue_transforms_sse41, collect_color_red_transforms_sse41, count4,
     subtract_green_from_blue_and_red_sse41,
 };
 use crate::dsp::lossless_sse2::{at, idx, rem_i32};
@@ -219,36 +230,33 @@ pub(crate) fn collect_color_blue_transforms_avx2(
         -1, 1, -1, 2, -1, 5, -1, 6, -1, 9, -1, 10, -1, 13, -1, 14, -1, 17, -1, 18, -1, 21, -1, 22,
         -1, 25, -1, 26, -1, 29, -1, 30,
     );
+    let pack = _mm256_setr_epi8(
+        0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 4, 8, 12, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1,
+    );
     let vec_w = usize::try_from(tile_width).unwrap_or(0) & !7;
     if vec_w >= 8 && tile_height > 0 {
         let histo_bins: &mut [u32; 256] = (&mut histo[..256])
             .try_into()
             .expect("histogram has 256 bins");
         for y in 0..tile_height {
-            let mut values = [0_u8; 32];
             let src = row_start(y, stride);
             let chunks = argb[src..][..vec_w].as_chunks::<8>().0;
-            let A1 = loadu_si256(&chunks[0]);
-            let B1 = _mm256_shuffle_epi8(A1, perm);
-            let C1 = _mm256_mulhi_epi16(B1, mult);
-            let D1 = _mm256_sub_epi16(A1, C1);
-            let mut E = _mm256_add_epi16(_mm256_srli_epi32::<16>(D1), D1);
-            for chunk in &chunks[1..] {
-                let A2 = loadu_si256(chunk);
-                storeu_si256(&mut values, E);
-                for k in [0, 4, 8, 12, 16, 20, 24, 28] {
-                    let index = usize::from(values[k]);
-                    histo_bins[index] = histo_bins[index].wrapping_add(1);
-                }
-                let B2 = _mm256_shuffle_epi8(A2, perm);
-                let C2 = _mm256_mulhi_epi16(B2, mult);
-                let D2 = _mm256_sub_epi16(A2, C2);
-                E = _mm256_add_epi16(_mm256_srli_epi32::<16>(D2), D2);
-            }
-            storeu_si256(&mut values, E);
-            for k in [0, 4, 8, 12, 16, 20, 24, 28] {
-                let index = usize::from(values[k]);
-                histo_bins[index] = histo_bins[index].wrapping_add(1);
+            for chunk in chunks {
+                let A = loadu_si256(chunk);
+                let B = _mm256_shuffle_epi8(A, perm);
+                let C = _mm256_mulhi_epi16(B, mult);
+                let D = _mm256_sub_epi16(A, C);
+                let E = _mm256_add_epi16(_mm256_srli_epi32::<16>(D), D);
+                let p = _mm256_shuffle_epi8(E, pack);
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm256_castsi256_si128(p)).cast_unsigned(),
+                );
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(p)).cast_unsigned(),
+                );
             }
         }
     }
@@ -284,34 +292,32 @@ pub(crate) fn collect_color_red_transforms_avx2(
     )]
     let mult = mk_cst_16(0, cst_5b(green_to_red as u8));
     let mask_g = _mm256_set1_epi32(0x0000_ff00);
+    let pack = _mm256_setr_epi8(
+        2, 6, 10, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 2, 6, 10, 14, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1,
+    );
     let vec_w = usize::try_from(tile_width).unwrap_or(0) & !7;
     if vec_w >= 8 && tile_height > 0 {
         let histo_bins: &mut [u32; 256] = (&mut histo[..256])
             .try_into()
             .expect("histogram has 256 bins");
         for y in 0..tile_height {
-            let mut values = [0_u8; 32];
             let src = row_start(y, stride);
             let chunks = argb[src..][..vec_w].as_chunks::<8>().0;
-            let A1 = loadu_si256(&chunks[0]);
-            let B1 = _mm256_and_si256(A1, mask_g);
-            let C1 = _mm256_madd_epi16(B1, mult);
-            let mut D = _mm256_sub_epi16(A1, C1);
-            for chunk in &chunks[1..] {
-                let A2 = loadu_si256(chunk);
-                storeu_si256(&mut values, D);
-                for k in [2, 6, 10, 14, 18, 22, 26, 30] {
-                    let index = usize::from(values[k]);
-                    histo_bins[index] = histo_bins[index].wrapping_add(1);
-                }
-                let B2 = _mm256_and_si256(A2, mask_g);
-                let C2 = _mm256_madd_epi16(B2, mult);
-                D = _mm256_sub_epi16(A2, C2);
-            }
-            storeu_si256(&mut values, D);
-            for k in [2, 6, 10, 14, 18, 22, 26, 30] {
-                let index = usize::from(values[k]);
-                histo_bins[index] = histo_bins[index].wrapping_add(1);
+            for chunk in chunks {
+                let A = loadu_si256(chunk);
+                let B = _mm256_and_si256(A, mask_g);
+                let C = _mm256_madd_epi16(B, mult);
+                let D = _mm256_sub_epi16(A, C);
+                let p = _mm256_shuffle_epi8(D, pack);
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm256_castsi256_si128(p)).cast_unsigned(),
+                );
+                count4(
+                    histo_bins,
+                    _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(p)).cast_unsigned(),
+                );
             }
         }
     }
@@ -401,15 +407,34 @@ pub(crate) fn add_vector_eq_avx2(a: &[u32], out: &mut [u32], size: i32) {
     }
 }
 
+/// Packs four 8-lane 32-bit comparison masks (`0` / `-1`) into a 32-bit lane bitmask.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn movemask_epi32x8(m0: __m256i, m1: __m256i, m2: __m256i, m3: __m256i, perm: __m256i) -> u32 {
+    let packed = _mm256_packs_epi16(_mm256_packs_epi32(m0, m1), _mm256_packs_epi32(m2, m3));
+    let ordered = _mm256_permutevar8x32_epi32(packed, perm);
+    _mm256_movemask_epi8(ordered).cast_unsigned()
+}
+
+/// Horizontal wrapping sum of eight `u32` lanes.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn hsum_epi32_256(v: __m256i) -> u32 {
+    let s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+    let s = _mm_add_epi32(s, _mm_srli_si128::<8>(s));
+    let s = _mm_add_epi32(s, _mm_srli_si128::<4>(s));
+    _mm_cvtsi128_si32(s).cast_unsigned()
+}
+
 // upstream: src/dsp/lossless_enc_avx2.c CombinedShannonEntropy_AVX2
 #[target_feature(enable = "avx2")]
 #[expect(non_snake_case, reason = "the C parameter names X and Y")]
 pub(crate) fn combined_shannon_entropy_avx2(X: &[u32], Y: &[u32]) -> u64 {
     let mut retval: u64 = 0;
-    let mut sum_x: u32 = 0;
-    let mut sum_xy: u32 = 0;
     let zero = _mm256_setzero_si256();
     let perm = _mm256_set_epi32(7, 3, 6, 2, 5, 1, 4, 0);
+    let mut x_total = zero;
+    let mut comb_total = zero;
 
     let x_chunks = X[..256].as_chunks::<32>().0;
     let y_chunks = Y[..256].as_chunks::<32>().0;
@@ -422,26 +447,80 @@ pub(crate) fn combined_shannon_entropy_avx2(X: &[u32], Y: &[u32]) -> u64 {
         let y2 = loadu_si256(&yc[16..24]);
         let x3 = loadu_si256(&xc[24..32]);
         let y3 = loadu_si256(&yc[24..32]);
-        let x4 = _mm256_packs_epi16(_mm256_packs_epi32(x0, x1), _mm256_packs_epi32(x2, x3));
-        let y4 = _mm256_packs_epi16(_mm256_packs_epi32(y0, y1), _mm256_packs_epi32(y2, y3));
-        // Packed pixels are actually in order: ... 17 16 12 11 10 9 8 3 2 1 0
-        let x5 = _mm256_permutevar8x32_epi32(x4, perm);
-        let y5 = _mm256_permutevar8x32_epi32(y4, perm);
-        let mx: u32 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(x5, zero)).cast_unsigned();
-        let mut my: u32 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(y5, zero)).cast_unsigned() | mx;
-        while my != 0 {
-            let j = (my.trailing_zeros() as usize) & 31;
-            let x = xc[j];
-            if (mx >> j) & 1 != 0 {
-                sum_xy = sum_xy.wrapping_add(x);
-                retval = retval.wrapping_add(vp8l_fast_s_log2(x));
-            }
-            let xy = x.wrapping_add(yc[j]);
-            sum_x = sum_x.wrapping_add(xy);
-            retval = retval.wrapping_add(vp8l_fast_s_log2(xy));
-            my &= my - 1;
+        let xy0 = _mm256_add_epi32(x0, y0);
+        let xy1 = _mm256_add_epi32(x1, y1);
+        let xy2 = _mm256_add_epi32(x2, y2);
+        let xy3 = _mm256_add_epi32(x3, y3);
+
+        x_total = _mm256_add_epi32(
+            x_total,
+            _mm256_add_epi32(_mm256_add_epi32(x0, x1), _mm256_add_epi32(x2, x3)),
+        );
+        comb_total = _mm256_add_epi32(
+            comb_total,
+            _mm256_add_epi32(_mm256_add_epi32(xy0, xy1), _mm256_add_epi32(xy2, xy3)),
+        );
+
+        let x_zero = movemask_epi32x8(
+            _mm256_cmpeq_epi32(x0, zero),
+            _mm256_cmpeq_epi32(x1, zero),
+            _mm256_cmpeq_epi32(x2, zero),
+            _mm256_cmpeq_epi32(x3, zero),
+            perm,
+        );
+        let comb_zero = movemask_epi32x8(
+            _mm256_cmpeq_epi32(xy0, zero),
+            _mm256_cmpeq_epi32(xy1, zero),
+            _mm256_cmpeq_epi32(xy2, zero),
+            _mm256_cmpeq_epi32(xy3, zero),
+            perm,
+        );
+        if (x_zero & comb_zero) == 0xffff_ffff {
+            continue;
+        }
+        let x_lt256 = movemask_epi32x8(
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(x0), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(x1), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(x2), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(x3), zero),
+            perm,
+        );
+        let comb_lt256 = movemask_epi32x8(
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(xy0), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(xy1), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(xy2), zero),
+            _mm256_cmpeq_epi32(_mm256_srli_epi32::<8>(xy3), zero),
+            perm,
+        );
+        let mut x_small = x_lt256 & !x_zero;
+        let mut x_large = !x_lt256;
+        let mut comb_small = comb_lt256 & !comb_zero;
+        let mut comb_large = !comb_lt256;
+        while x_small != 0 {
+            let j = (x_small.trailing_zeros() as usize) & 31;
+            retval = retval.wrapping_add(S_LOG2_TABLE[(xc[j] & 0xff) as usize]);
+            x_small &= x_small - 1;
+        }
+        while x_large != 0 {
+            let j = (x_large.trailing_zeros() as usize) & 31;
+            retval = retval.wrapping_add(vp8l_fast_s_log2_slow(xc[j]));
+            x_large &= x_large - 1;
+        }
+        while comb_small != 0 {
+            let j = (comb_small.trailing_zeros() as usize) & 31;
+            let xy = xc[j].wrapping_add(yc[j]);
+            retval = retval.wrapping_add(S_LOG2_TABLE[(xy & 0xff) as usize]);
+            comb_small &= comb_small - 1;
+        }
+        while comb_large != 0 {
+            let j = (comb_large.trailing_zeros() as usize) & 31;
+            let xy = xc[j].wrapping_add(yc[j]);
+            retval = retval.wrapping_add(vp8l_fast_s_log2_slow(xy));
+            comb_large &= comb_large - 1;
         }
     }
+    let sum_x = hsum_epi32_256(x_total);
+    let sum_xy = hsum_epi32_256(comb_total);
     vp8l_fast_s_log2(sum_x)
         .wrapping_add(vp8l_fast_s_log2(sum_xy))
         .wrapping_sub(retval)

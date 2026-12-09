@@ -517,15 +517,11 @@ pub fn vp8l_predictors(
 ) -> u32 {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        let features = crate::dsp::cpu::features();
-        if features.sse2 {
+        // Modes 5..=10 (Average2/3/4) keep the bit-identical SWAR C path on x86
+        // (lossless_sse2 deviation 7, issue #77) to avoid GP<->XMM crossings
+        // for a single 32-bit pixel; modes 11..=13 use SSE2.
+        if matches!(mode, 11..=13) && crate::dsp::cpu::features().sse2 {
             match mode {
-                5 => return crate::dsp::lossless_sse2::predictor5(left, left_pos, top, top_pos),
-                6 => return crate::dsp::lossless_sse2::predictor6(left, left_pos, top, top_pos),
-                7 => return crate::dsp::lossless_sse2::predictor7(left, left_pos, top, top_pos),
-                8 => return crate::dsp::lossless_sse2::predictor8(left, left_pos, top, top_pos),
-                9 => return crate::dsp::lossless_sse2::predictor9(left, left_pos, top, top_pos),
-                10 => return crate::dsp::lossless_sse2::predictor10(left, left_pos, top, top_pos),
                 11 => return crate::dsp::lossless_sse2::predictor11(left, left_pos, top, top_pos),
                 12 => return crate::dsp::lossless_sse2::predictor12(left, left_pos, top, top_pos),
                 13 => return crate::dsp::lossless_sse2::predictor13(left, left_pos, top, top_pos),

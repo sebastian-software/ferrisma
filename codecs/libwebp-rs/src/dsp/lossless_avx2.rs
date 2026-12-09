@@ -70,9 +70,10 @@
 //!    place or disjoint) and iterate exact 8-pixel chunks, eliminating
 //!    per-access bounds checks in the vector loops. `PredictorAdd1_AVX2`
 //!    propagates the low-lane prefix sum to the high lane in vector registers
-//!    (`_mm256_shuffle_epi32` + `_mm256_permute2x128_si256::<0x08>`) without a
-//!    vector-to-GP round-trip. `PredictorAdd10_AVX2`, `PredictorAdd11_AVX2`
-//!    and `PredictorAdd12_AVX2` precompute the parallel terms across 8 pixels
+//!    (`_mm256_shuffle_epi32` + `_mm256_permute2x128_si256::<0x08>`) and
+//!    broadcasts the chunk total off the loop-carried `prev` path so `prev`
+//!    advances by a single `_mm256_add_epi8`. `PredictorAdd10_AVX2`,
+//!    `PredictorAdd11_AVX2` (using `_mm_blendv_epi8`) and `PredictorAdd12_AVX2` precompute the parallel terms across 8 pixels
 //!    in 256-bit registers and run the lane-0 sequential recurrence on the low
 //!    and high 128-bit halves (`_mm256_castsi256_si128` /
 //!    `_mm256_extracti128_si256::<1>`), producing bit-identical pixels without
@@ -101,17 +102,17 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m128i, __m256i, _mm_add_epi8, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8,
-    _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_or_si128, _mm_packus_epi16,
-    _mm_sad_epu8, _mm_set1_epi8, _mm_setzero_si128, _mm_srli_si128, _mm_sub_epi8,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi32, _mm_xor_si128, _mm256_add_epi8, _mm256_and_si256,
-    _mm256_avg_epu8, _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_mulhi_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256,
-    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8, _mm256_set_epi32,
-    _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_storeu_si256,
-    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi8, _mm256_unpackhi_epi32,
-    _mm256_unpacklo_epi8, _mm256_unpacklo_epi32, _mm256_xor_si256,
+    __m128i, __m256i, _mm_add_epi8, _mm_add_epi16, _mm_and_si128, _mm_avg_epu8, _mm_blendv_epi8,
+    _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_packus_epi16, _mm_sad_epu8,
+    _mm_set1_epi8, _mm_setzero_si128, _mm_srli_si128, _mm_sub_epi8, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi32, _mm_xor_si128, _mm256_add_epi8, _mm256_and_si256, _mm256_avg_epu8,
+    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256,
+    _mm256_mulhi_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32,
+    _mm256_sad_epu8, _mm256_set_epi8, _mm256_set_epi32, _mm256_set1_epi8, _mm256_set1_epi32,
+    _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
+    _mm256_slli_si256, _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16,
+    _mm256_unpackhi_epi8, _mm256_unpackhi_epi32, _mm256_unpacklo_epi8, _mm256_unpacklo_epi32,
+    _mm256_xor_si256,
 };
 
 use crate::dsp::common_sse2::Lane;
@@ -255,9 +256,11 @@ fn pred1_step_avx2(src: __m256i, prev: &mut __m256i, perm7: __m256i) -> __m256i 
     let bcast3 = _mm256_shuffle_epi32::<0xff>(sum1);
     let add_hi = _mm256_permute2x128_si256::<0x08>(bcast3, bcast3);
     let sum2 = _mm256_add_epi8(sum1, add_hi);
+    // Broadcast chunk total (lane 7 of sum2) off the loop-carried prev path so
+    // prev advances with a single 1-cycle vpaddb (deviation 5).
+    let delta = _mm256_permutevar8x32_epi32(sum2, perm7);
     let res = _mm256_add_epi8(sum2, *prev);
-    // Replicate last res output in prev.
-    *prev = _mm256_permutevar8x32_epi32(res, perm7);
+    *prev = _mm256_add_epi8(*prev, delta);
     res
 }
 
@@ -707,9 +710,7 @@ fn do_pred11_128(l: &mut __m128i, t: __m128i, tl: __m128i, src: __m128i, pa: __m
     let tl_lo = _mm_unpacklo_epi32(tl, t);
     let pb = _mm_sad_epu8(l_lo, tl_lo); // pb = sum |L-TL|
     let mask = _mm_cmpgt_epi32(pb, pa);
-    let a = _mm_and_si128(mask, *l);
-    let b = _mm_andnot_si128(mask, t);
-    let pred = _mm_or_si128(a, b); // pred = (pa > b)? L : T
+    let pred = _mm_blendv_epi8(t, *l, mask); // pred = (pb > pa)? L : T
     *l = _mm_add_epi8(src, pred);
     _mm_cvtsi128_si32(*l).cast_unsigned()
 }
