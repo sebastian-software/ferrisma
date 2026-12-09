@@ -665,11 +665,11 @@ class DebugReferenceGuards(unittest.TestCase):
             target=target, profile='release', original_dav1d_units=51, original_sharpyuv_units=7)))
         for implementation in ['baseline', 'port']:
             with self.subTest(implementation=implementation):
-                result = subprocess.run(
-                    [sys.executable, str(REPOSITORY / 'tools/build.py'), implementation,
-                     '--debug', '--root-references', str(self.root)],
-                    cwd=REPOSITORY, capture_output=True, text=True,
-                )
+                cmd = [sys.executable, str(REPOSITORY / 'tools/build.py'), implementation,
+                       '--debug', '--root-references', str(self.root)]
+                if implementation == 'port':
+                    cmd += ['--root-profile', str(self.root / 'manifest.json')]
+                result = subprocess.run(cmd, cwd=REPOSITORY, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('different target, C profile, or source closure', result.stdout + result.stderr)
 
