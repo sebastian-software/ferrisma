@@ -147,7 +147,52 @@ python3 scripts/bench/history.py evaluate \
   --gate-mode enforce
 ```
 
-## Calibration status (2026-12-08)
+## Live three-hardware-class verification & calibration status (2026-12-09)
 
-- **Hosted three-hardware-class calibration (`macos-26`, `ubuntu-24.04-arm`, `ubuntu-24.04`):** **not yet calibrated**. Live hosted history accumulation and empirical runner noise-floor measurement begin once `.github/workflows/benchmark-history.yml` is merged to `main` and runs across `push` and weekly `schedule` triggers. Until at least 5 matching runs accumulate per `(hardware_class, cpu_model, workload_id)`, hosted runs report `UNCALIBRATED` and operate in `report` mode.
-- **Local smoke verification (`dev_machine_only`):** verified on 2026-12-08 on Apple M1 Ultra (`Mac13,2`, 20P/20L cores, macOS 27.2.1) with `sysctl` ISA detection (`neon=true`, `dotprod=true`, `fp16=true`, `i8mm=false`, `avx2=false`, `avx512f=false`, `v1_simd_scope=NEON`), live `cli_subset` execution on `1mp` (synthetic) and `12mp` (committed dog photo) plus small-image batch throughput, JSONL history append, and Markdown report generation with `linux-arm64-neoverse` and `linux-x86_64` explicitly labeled `unavailable`.
+### Verified live CI run (`48313780987`)
+
+- **Workflow run:** [GitHub Actions run `48313780987`](https://github.com/sebastian-software/ferrisma/actions/runs/48313780987) (`workflow_dispatch` on `main`, commit `bae851411b2cbbb6a9e50c8e00596d883bf201e6`, `gate_mode=report`, `reps=3`, `warmups=1`, `batch_count=16`, toolchain `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`)
+- **Result:** All four jobs succeeded — `Benchmark (macos-arm64)` (`7m8s`), `Benchmark (linux-arm64)` (`2m21s`), `Benchmark (linux-x86_64)` (`3m38s`), and `Three-Hardware-Class Summary` (`12s`). All retained artifacts (`run-*.json`, `evaluation-*.json`, `history-*.jsonl`, `host-capabilities.json`, `report-*.md`, and `combined-summary.md`) were uploaded cleanly.
+
+#### Runtime hardware & ISA detection across all three native runner classes
+
+Every runner detected ISA flags directly at runtime (`avx512_inferred_from_runner: false`) and kept v1.0 dispatch within ADR-0041 scope (`neon` on ARM64, `avx2` on x86-64 even when host AVX-512 is present):
+
+| Hardware class | Runner (`availability`) | CPU model (cores P/L, RAM) | OS / kernel | Detection source | AVX2 | AVX-512 | NEON | DotProd | I8MM | `v1_simd_scope` / CLI `kernel_level` | Optional extensions (`above_v1_scope`) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `macos-arm64` | `macos-26` (`ci_hosted`) | `Apple M1 (Virtual)` (`VirtualMac2,1`, 3/3, 7168 MiB) | `macOS 26.7.2 (25G332)` / `25.6.0` | `sysctl` | no | no | yes | yes | no | `NEON` / `neon` | `dotprod`, `fp16` |
+| `linux-arm64-neoverse` | `ubuntu-24.04-arm` (`ci_hosted`) | `Neoverse-N2` (MIDR `0x41`/`0xd49`, `neoverse_verified: true`, 4/4, 15941 MiB) | `Linux-7.0.0-1020-azure-aarch64-with-glibc2.39` | `/proc/cpuinfo` | no | no | yes | yes | yes | `NEON` / `neon` | `dotprod`, `i8mm`, `bf16`, `fp16`, `sve`, `sve2` |
+| `linux-x86_64` | `ubuntu-24.04` (`ci_hosted`) | `Intel(R) Xeon(R) 6975P-C` (2/4, 15701 MiB) | `Linux-7.0.0-1018-aws-x86_64-with-glibc2.39` | `/proc/cpuinfo` | yes | yes | no | no | no | `AVX2` / `avx2` | `avx512f`, `avx512bw`, `avx512vl`, `avx512dq` |
+
+CLI release binary SHA-256 prefixes recorded for `bae85141`: `3dfd0068d62e` (`macos-arm64`, `ferrisma`), `d6450d1bfc75` (`linux-arm64-neoverse`, `cli_subset`), and `0f0c4f9a23ff` (`linux-x86_64`, `ferrisma`).
+
+#### Initial three-hardware-class measurements (`48313780987`, `reps=3`, `warmups=1`)
+
+Synthetic `1mp`, `24mp`, and `48mp` inputs produced identical SHA-256 digests across all three OS/CPU runner classes (`3800d06e...`, `03c6acbe...`, `eed5633c...`), while `12mp` used the committed photograph `dog_exif_extended_xmp_icc.jpg` (`fc67748b...`). Per ADR-0026, AVIF write workloads on `linux-arm64-neoverse` are explicitly marked `unavailable`.
+
+| Workload | Fixture | `macos-arm64` (`Apple M1 (Virtual)`) p50 / p95 / peak RSS | `linux-arm64-neoverse` (`Neoverse-N2`) p50 / p95 / peak RSS | `linux-x86_64` (`Intel Xeon 6975P-C`) p50 / p95 / peak RSS |
+| --- | --- | --- | --- | --- |
+| `1mp/jpeg_to_webp_resize` | `synthetic` (1280×853 → 640×427) | `179.85` / `192.05 ms` / `12.17 MiB` | `60.68` / `61.69 ms` / `10.36 MiB` | `54.85` / `55.64 ms` / `13.50 MiB` |
+| `1mp/jpeg_to_avif_resize` | `synthetic` (1280×853 → 640×427) | `229.31` / `234.76 ms` / `21.33 MiB` | `unavailable` (ADR-0026) | `88.68` / `88.94 ms` / `24.18 MiB` |
+| `12mp/jpeg_to_webp_resize` | `photo` (4032×3024 → 1600×1067) | `559.67` / `590.75 ms` / `71.09 MiB` | `286.45` / `286.89 ms` / `55.72 MiB` | `260.57` / `260.72 ms` / `58.76 MiB` |
+| `12mp/jpeg_to_avif_resize` | `photo` (4032×3024 → 1600×1067) | `384.81` / `430.32 ms` / `85.16 MiB` | `unavailable` (ADR-0026) | `267.64` / `268.79 ms` / `67.23 MiB` |
+| `24mp/jpeg_to_webp_resize` | `synthetic` (6000×4000 → 1600×1067) | `775.67` / `807.30 ms` / `61.97 MiB` | `459.64` / `480.82 ms` / `51.20 MiB` | `441.11` / `441.81 ms` / `54.08 MiB` |
+| `24mp/jpeg_to_avif_resize` | `synthetic` (6000×4000 → 1600×1067) | `1145.37` / `1227.69 ms` / `86.92 MiB` | `unavailable` (ADR-0026) | `597.28` / `600.20 ms` / `82.11 MiB` |
+| `48mp/jpeg_to_webp_resize` | `synthetic` (8000×6000 → 1600×1067) | `953.56` / `1000.05 ms` / `77.59 MiB` | `586.55` / `587.35 ms` / `65.69 MiB` | `580.14` / `581.40 ms` / `68.91 MiB` |
+| `48mp/jpeg_to_avif_resize` | `synthetic` (8000×6000 → 1600×1067) | `1185.10` / `1221.84 ms` / `105.62 MiB` | `unavailable` (ADR-0026) | `694.87` / `696.08 ms` / `97.56 MiB` |
+
+Multi-image batch throughput (`batch/small_jpeg_to_webp_320w`, 16 synthetic 640×427 JPEGs → 320×213 WebP, single-threaded transform/encode):
+
+| Hardware class | Batch throughput | Peak RSS |
+| --- | ---: | ---: |
+| `macos-arm64` (`Apple M1 (Virtual)`) | `23.58 img/s` | `5.58 MiB` |
+| `linux-arm64-neoverse` (`Neoverse-N2`) | `49.33 img/s` | `5.68 MiB` |
+| `linux-x86_64` (`Intel(R) Xeon(R) 6975P-C`) | `59.54 img/s` | `8.76 MiB` |
+
+### History accumulation, silicon isolation, and noise-floor calibration
+
+- **Rolling history persistence verified:** Through `actions/cache`, all three hardware classes already retained prior `main` runs (`48311893391` on `842c7651`, `48313407669` on `bae85141`) and appended `48313780987`, reaching 3 total JSONL history entries per hardware class.
+- **Per-CPU silicon isolation verified live:** On `ubuntu-24.04`, run `48311893391` executed on `AMD EPYC 9V45 96-Core Processor` while runs `48313407669` and `48313780987` executed on `Intel(R) Xeon(R) 6975P-C`. During evaluation, `scripts/bench/history.py` automatically excluded the AMD EPYC history entry from the Intel Xeon comparison and surfaced it in the Markdown report rather than mixing runner silicon.
+- **Multi-run noise-floor calibration in progress:** Because calibration requires `min_history_runs = 5` matching `(hardware_class, cpu_model)` runs, run `48313780987` evaluated against 2 prior matching runs on `macos-arm64`, 2 on `linux-arm64-neoverse`, and 1 on `linux-x86_64` (`UNCALIBRATED (2/5)` and `UNCALIBRATED (1/5)`, 0 calibrated regressions). After appending `48313780987`, matching history counts stand at 3/5 (`Apple M1 (Virtual)`), 3/5 (`Neoverse-N2`), and 2/5 (`Intel(R) Xeon(R) 6975P-C`), and will cross the 5-run threshold automatically via ongoing `push` to `main` and weekly Monday `schedule` runs.
+- **Policy & separable follow-up for `gate_mode=enforce`:** Per [ADR-0041 section 6](../adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md#6-performance-is-reported-not-gated-d2-d3), performance runs in `gate_mode=report` by default for v1.0 while `gate_mode=enforce` is already implemented, tested, and manually dispatchable via `workflow_dispatch`. Switching the default `main`/scheduled trigger from `report` to `enforce` is intentionally a separate post-v1.0 policy follow-up once at least 5–10 weekly/`main` runs per `(hardware_class, cpu_model)` quantify real hosted runner jitter (notably higher run-to-run spread on virtualized `macos-26` Apple M1 than on the Linux runners) and any default-gating policy change is recorded alongside ADR-0041.
+- **Earlier local smoke verification (`dev_machine_only`, 2026-12-08):** Verified locally on Apple M1 Ultra (`Mac13,2`, 20P/20L cores, macOS 27.2.1) with `sysctl` ISA detection (`neon=true`, `dotprod=true`, `fp16=true`, `i8mm=false`, `avx2=false`, `avx512f=false`, `v1_simd_scope=NEON`), `cli_subset` on `1mp`/`12mp`/batch, JSONL append, and honest `unavailable` labeling for non-local hardware classes.
