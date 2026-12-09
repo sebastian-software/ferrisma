@@ -115,14 +115,19 @@ fn samples(layout: ChannelLayout) -> Samples {
 /// What the read leaves out of the output (ADR-0042 D2).
 /// A precision reduction is the pipeline's to report: it depends on the
 /// output depth (ADR-0021, amendment of 2026-11-15).
-fn discards(findings: ContainerFindings, has_icc: bool, premultiplied: bool) -> DiscardedSet {
+fn discards(
+    findings: ContainerFindings,
+    unknown_non_hdr_properties: bool,
+    has_icc: bool,
+    premultiplied: bool,
+) -> DiscardedSet {
     let mut discarded = DiscardedSet::default();
     discarded.insert_if(findings.gain_map, Discarded::GainMap);
     discarded.insert_if(findings.exif, Discarded::Exif);
     discarded.insert_if(findings.xmp, Discarded::Xmp);
     discarded.insert_if(findings.other_metadata, Discarded::OtherMetadata);
     discarded.insert_if(has_icc, Discarded::IccProfile);
-    discarded.insert_if(findings.unknown_properties, Discarded::UnknownContainerData);
+    discarded.insert_if(unknown_non_hdr_properties, Discarded::UnknownContainerData);
     // libavif un-premultiplies: the wrapper requests straight RGB.
     discarded.insert_if(premultiplied, Discarded::Unpremultiplied);
     discarded
@@ -154,6 +159,7 @@ pub(crate) struct AvifSource<'a> {
     native_yuv: AvifNativeYuvInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    hdr_metadata: crate::hdr::SourceHdrMetadata,
 }
 
 impl<'a> AvifSource<'a> {
@@ -256,9 +262,18 @@ impl<'a> AvifSource<'a> {
         }
         let discarded = discards(
             container.findings,
+            decoded_info.unknown_non_hdr_properties,
             decoded_info.icc.is_some(),
             has_alpha && decoded_info.alpha_premultiplied,
         );
+        let hdr_metadata = crate::hdr::SourceHdrMetadata {
+            clli: decoded_info.clli.map(|c| crate::hdr::HdrContentLightLevel {
+                max_cll: c.max_cll,
+                max_fall: c.max_pall,
+            }),
+            has_mdcv: decoded_info.has_mdcv,
+            jxl_intensity_target: None,
+        };
         let layout = match (sequence.monochrome, has_alpha) {
             (true, false) => ChannelLayout::Gray,
             (true, true) => ChannelLayout::GrayAlpha,
@@ -316,6 +331,7 @@ impl<'a> AvifSource<'a> {
             native_yuv,
             orientation,
             discarded,
+            hdr_metadata,
         })
     }
 
@@ -348,6 +364,10 @@ impl DecodeSource for AvifSource<'_> {
 
     fn discarded(&self) -> DiscardedSet {
         self.discarded
+    }
+
+    fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
+        self.hdr_metadata
     }
 
     fn set_decode_threads(&mut self, threads: usize) {

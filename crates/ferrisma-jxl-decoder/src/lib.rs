@@ -83,6 +83,8 @@ pub struct ImageInfo {
     pub alpha_bits: u32,
     /// The codestream has a preview frame, which is not decoded.
     pub have_preview: bool,
+    /// Nominal upper bound on pixel luminance in cd/m² (`JxlBasicInfo::intensity_target`).
+    pub intensity_target: f32,
 }
 
 /// Transfer function of an enum-signalled color encoding.
@@ -474,6 +476,7 @@ impl<'a> Decoder<'a> {
             bits_per_sample: basic.bits_per_sample,
             alpha_bits: basic.alpha_bits,
             have_preview: basic.have_preview != 0,
+            intensity_target: basic.intensity_target,
         })
     }
 

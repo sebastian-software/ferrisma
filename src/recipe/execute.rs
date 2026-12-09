@@ -19,7 +19,7 @@ use crate::decoder::{
 };
 use crate::error::Error;
 use crate::fast_execute::{
-    LinearFastOutcome, execute_fast, execute_fast_linear, quantize_linear_row,
+    LinearFastOutcome, execute_fast_linear, execute_fast_with_transfer, quantize_linear_row,
 };
 use crate::geometry::{Rect, Size};
 use crate::graph::Graph;
@@ -28,12 +28,6 @@ use crate::jxl_sink::JxlSink;
 use crate::memory::{ManagedBuffer, MemoryBudget};
 use crate::orientation::OrientedSource;
 use crate::output_depth::{EIGHT, OutputBuffer, OutputRow};
-#[cfg(any(
-    feature = "avif-write",
-    feature = "webp-write",
-    feature = "jpeg-xl-write"
-))]
-use crate::pipeline::admitted_output_depths;
 use crate::pipeline::{
     AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, Discarded, DiscardedSet, EncodeRequest,
     EncoderBackend, ExplicitSrgb, HdrPolicy, HdrToneMappingReport, ImageFormat, InputProfilePolicy,
@@ -42,7 +36,13 @@ use crate::pipeline::{
     SourceAccess, StageTimings, Threads, TransformOptions, WorkingPrecision,
     attribute_stage_timings, contain_panic, decoder_backend, open_source, public_rect,
 };
-use crate::quality_execute::execute_quality;
+#[cfg(any(
+    feature = "avif-write",
+    feature = "webp-write",
+    feature = "jpeg-xl-write"
+))]
+use crate::pipeline::{admitted_output_depths, resolve_output_depth_for_hdr};
+use crate::quality_execute::execute_quality_with_transfer;
 #[cfg(feature = "webp-write")]
 use crate::webp_sink::WebpSink;
 
@@ -137,6 +137,8 @@ struct PlannedTarget {
     format: OutputFormat,
     output_settings: OutputSettings,
     output_depth: u8,
+    hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    discard_hdr_metadata: bool,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -186,7 +188,7 @@ fn run_recipe_inner(
         input_format,
         recipe.limits.max_input_pixels(),
         recipe.avif_decoder,
-        matches!(recipe.hdr_policy, HdrPolicy::ToneMapToSdr(_)),
+        recipe.hdr_policy.allows_hdr_input(),
     )?;
     control.check()?;
     let stored_size = raw_source.info().size;
@@ -218,6 +220,7 @@ fn run_recipe_inner(
     source.set_decode_threads(decode_threads);
 
     let mut base_discarded = source.discarded();
+    let hdr_metadata = source.hdr_metadata();
     let hidden_color = Arc::new(AtomicBool::new(false));
     let source: Box<dyn DecodeSource + '_> = if matches!(
         source.info().layout,
@@ -251,25 +254,32 @@ fn run_recipe_inner(
     let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let mut color_signal = ColorSignal::Cicp;
     let mut hdr_tone_mapping = None;
-    let hdr_match = if let HdrPolicy::ToneMapToSdr(hdr_opts) = recipe.hdr_policy
-        && source.info().rendered_icc.is_none()
+    let mut hdr_preserve_pair: Option<(crate::hdr::HdrPrimaries, crate::hdr::HdrTransfer)> = None;
+    let mut hdr_input_transfer: Option<crate::hdr::HdrTransfer> = None;
+    let hdr_classified = if source.info().rendered_icc.is_none()
         && let Some(cicp) = source.info().rendered_cicp
     {
         crate::hdr::classify_hdr_cicp(cicp)
-            .map(|(primaries, transfer)| (primaries, transfer, hdr_opts))
     } else {
         None
     };
-    let source: Box<dyn DecodeSource + '_> =
-        if let Some((primaries, transfer, hdr_opts)) = hdr_match {
+    let source: Box<dyn DecodeSource + '_> = match (recipe.hdr_policy, hdr_classified) {
+        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
             let (wrapped, hdr_report) =
                 crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
             hdr_tone_mapping = Some(hdr_report);
+            hdr_input_transfer = Some(transfer);
             base_discarded.insert(Discarded::HdrDynamicRange);
             Box::new(wrapped)
-        } else {
-            source
-        };
+        }
+        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
+            let wrapped = crate::hdr::HdrLinearSource::new(source, transfer)?;
+            hdr_preserve_pair = Some((primaries, transfer));
+            hdr_input_transfer = Some(transfer);
+            Box::new(wrapped)
+        }
+        _ => source,
+    };
     let typed = source.info().rendered_icc.is_none()
         && source
             .info()
@@ -392,7 +402,23 @@ fn run_recipe_inner(
                     target_size,
                     input_depth,
                     recipe.limits.max_output_bytes(),
+                    hdr_preserve_pair.is_some(),
                 )?;
+                let (hdr_output, discard_hdr_metadata) =
+                    if let Some((primaries, transfer)) = hdr_preserve_pair {
+                        let (signal, drops_meta) = crate::hdr::resolve_hdr_preserve_output(
+                            primaries,
+                            transfer,
+                            hdr_metadata,
+                            format,
+                        );
+                        (Some(signal), drops_meta)
+                    } else {
+                        (
+                            None,
+                            crate::hdr::sdr_drops_hdr_metadata(hdr_metadata, hdr_input_transfer),
+                        )
+                    };
                 planned.push(PlannedTarget {
                     variant_index,
                     crop: resolved_crop,
@@ -402,6 +428,8 @@ fn run_recipe_inner(
                     format,
                     output_settings,
                     output_depth,
+                    hdr_output,
+                    discard_hdr_metadata,
                 });
             }
         }
@@ -598,6 +626,7 @@ fn validate_target_encoder(
     target_size: Size,
     input_depth: u8,
     max_output_bytes: usize,
+    hdr_preserve: bool,
 ) -> Result<u8, ProcessingError> {
     #[cfg(not(feature = "jpeg-xl-write"))]
     let _ = (target_size, max_output_bytes);
@@ -608,21 +637,18 @@ fn validate_target_encoder(
             {
                 let backend = crate::pipeline::LibavifBackend::new();
                 let admitted = admitted_output_depths(Some(&backend), format);
-                crate::output_depth::resolve(
+                resolve_output_depth_for_hdr(
                     output_settings.requested_depth(),
                     input_depth,
                     admitted,
+                    format,
+                    Some(&backend),
+                    hdr_preserve,
                 )
-                .map_err(|_| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::InvalidOptions,
-                        "the requested output depth is not one this encoder writes",
-                    )
-                })
             }
             #[cfg(not(feature = "avif-write"))]
             {
-                let _ = (output_settings, input_depth);
+                let _ = (output_settings, input_depth, hdr_preserve);
                 Err(ProcessingError::new(
                     ProcessingErrorKind::FeatureDisabled,
                     "enable the avif-write Cargo feature",
@@ -633,21 +659,18 @@ fn validate_target_encoder(
             #[cfg(feature = "webp-write")]
             {
                 let admitted = admitted_output_depths(None, format);
-                crate::output_depth::resolve(
+                resolve_output_depth_for_hdr(
                     output_settings.requested_depth(),
                     input_depth,
                     admitted,
+                    format,
+                    None,
+                    hdr_preserve,
                 )
-                .map_err(|_| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::InvalidOptions,
-                        "the requested output depth is not one this encoder writes",
-                    )
-                })
             }
             #[cfg(not(feature = "webp-write"))]
             {
-                let _ = (output_settings, input_depth);
+                let _ = (output_settings, input_depth, hdr_preserve);
                 Err(ProcessingError::new(
                     ProcessingErrorKind::FeatureDisabled,
                     "enable the webp-write Cargo feature",
@@ -665,21 +688,18 @@ fn validate_target_encoder(
                 .with_max_output_bytes(max_output_bytes);
                 JxlSink::validate(&tmp)?;
                 let admitted = admitted_output_depths(None, format);
-                crate::output_depth::resolve(
+                resolve_output_depth_for_hdr(
                     output_settings.requested_depth(),
                     input_depth,
                     admitted,
+                    format,
+                    None,
+                    hdr_preserve,
                 )
-                .map_err(|_| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::InvalidOptions,
-                        "the requested output depth is not one this encoder writes",
-                    )
-                })
             }
             #[cfg(not(feature = "jpeg-xl-write"))]
             {
-                let _ = (output_settings, input_depth);
+                let _ = (output_settings, input_depth, hdr_preserve);
                 Err(ProcessingError::new(
                     ProcessingErrorKind::FeatureDisabled,
                     "enable the jpeg-xl-write Cargo feature",
@@ -1035,8 +1055,12 @@ fn materialize_shared_frame(
                 Err(err) => return Err(err.into()),
             };
             let mut shared_buf = TrackedSharedPixels::new(pixels, bytes, Arc::clone(tracker));
+            let output_transfer = planned[group.target_indices[0]].hdr_output.map_or(
+                crate::hdr::OutputTransfer::Srgb,
+                crate::hdr::HdrOutputSignal::output_transfer,
+            );
             let processed = match recipe.precision {
-                WorkingPrecision::F32 => execute_fast(
+                WorkingPrecision::F32 => execute_fast_with_transfer(
                     &graph,
                     finished,
                     input,
@@ -1046,6 +1070,7 @@ fn materialize_shared_frame(
                     &kernels,
                     resize_threads,
                     depth,
+                    output_transfer,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -1063,7 +1088,7 @@ fn materialize_shared_frame(
                         Ok(())
                     },
                 ),
-                WorkingPrecision::F64Reference => execute_quality(
+                WorkingPrecision::F64Reference => execute_quality_with_transfer(
                     &graph,
                     finished,
                     input,
@@ -1071,6 +1096,7 @@ fn materialize_shared_frame(
                     request_rect,
                     budget,
                     depth,
+                    output_transfer,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -1202,6 +1228,7 @@ fn encode_from_shared(
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
     let mut discarded = base_discarded;
+    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
     discarded.insert_if(
         target.output_depth < input_depth,
         Discarded::PrecisionReduced,
@@ -1285,6 +1312,10 @@ fn encode_from_shared(
         }
         SharedPixels::LinearF32(buf) => {
             let (kernels, _, _) = resolve_kernels_and_level(recipe)?;
+            let output_transfer = target.hdr_output.map_or(
+                crate::hdr::OutputTransfer::Srgb,
+                crate::hdr::HdrOutputSignal::output_transfer,
+            );
             let mut out_row = OutputBuffer::allocate(target.output_depth, row_samples, budget)?;
             let slice = buf.as_slice();
             for y in 0..target.target_size.height {
@@ -1297,6 +1328,7 @@ fn encode_from_shared(
                     &slice[start..start + row_samples],
                     &mut out_row,
                     target.output_depth,
+                    output_transfer,
                     &kernels,
                 )?;
                 quantize_time += q_started.elapsed();
@@ -1392,6 +1424,9 @@ fn encode_from_shared(
         avoided_rgb_materialization_bytes: 0,
         hdr_policy: recipe.hdr_policy,
         hdr_tone_mapping,
+        hdr_output: target
+            .hdr_output
+            .map(crate::hdr::HdrOutputSignal::to_report),
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -1462,7 +1497,8 @@ fn open_target_sink<'a>(
                             target.output_depth,
                             transparent,
                         )?
-                        .with_encoder_threads(encoder_threads),
+                        .with_encoder_threads(encoder_threads)
+                        .with_hdr_output(target.hdr_output),
                     )))
                 }
                 #[cfg(not(feature = "jpeg-xl-write"))]
@@ -1485,6 +1521,7 @@ fn open_target_sink<'a>(
                 threads: encoder_threads,
                 max_output_bytes: recipe.limits.max_output_bytes(),
                 concurrent_row_producer,
+                hdr_output: target.hdr_output,
             };
             let frame_reservation =
                 budget.reserve_external(backend.required_frame_bytes(&request)?)?;
@@ -2040,6 +2077,7 @@ fn execute_single_target(
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
     let mut discarded = base_discarded;
+    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
     discarded.insert_if(
         target.output_depth < input_depth,
         Discarded::PrecisionReduced,
@@ -2087,7 +2125,8 @@ fn execute_single_target(
         let has_deferred_conversion = matches!(
             color_signal,
             ColorSignal::RenderedIcc | ColorSignal::RenderedIccWithAgreeingCicp
-        );
+        ) || hdr_tone_mapping.is_some()
+            || target.hdr_output.is_some();
         crate::fast_execute::has_concurrent_row_producer(
             &graph,
             finished,
@@ -2125,9 +2164,13 @@ fn execute_single_target(
 
     let (kernels, kernel_level, kernel_level_reason) = resolve_kernels_and_level(recipe)?;
 
+    let output_transfer = target.hdr_output.map_or(
+        crate::hdr::OutputTransfer::Srgb,
+        crate::hdr::HdrOutputSignal::output_transfer,
+    );
     let mut sink_time = Duration::ZERO;
     let processed = match recipe.precision {
-        WorkingPrecision::F32 => execute_fast(
+        WorkingPrecision::F32 => execute_fast_with_transfer(
             &graph,
             finished,
             input,
@@ -2137,6 +2180,7 @@ fn execute_single_target(
             &kernels,
             transform_threads,
             target.output_depth,
+            output_transfer,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -2145,7 +2189,7 @@ fn execute_single_target(
                 result
             },
         ),
-        WorkingPrecision::F64Reference => execute_quality(
+        WorkingPrecision::F64Reference => execute_quality_with_transfer(
             &graph,
             finished,
             input,
@@ -2153,6 +2197,7 @@ fn execute_single_target(
             request_rect,
             budget,
             target.output_depth,
+            output_transfer,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -2249,6 +2294,9 @@ fn execute_single_target(
         avoided_rgb_materialization_bytes: 0,
         hdr_policy: recipe.hdr_policy,
         hdr_tone_mapping,
+        hdr_output: target
+            .hdr_output
+            .map(crate::hdr::HdrOutputSignal::to_report),
         discarded,
         timings: StageTimings {
             open: open_duration,

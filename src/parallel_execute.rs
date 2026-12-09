@@ -464,7 +464,14 @@ fn vertical_batch<const C: usize>(
                 .map_err(kernel_error)?,
             _ => vertical_rows_chunked(kernels, &rows, base_rank, ranks, weights, accumulator)?,
         }
-        quantize_into::<C>(accumulator, bytes, plan.depth, tables, kernels)?;
+        quantize_into::<C>(
+            accumulator,
+            bytes,
+            plan.depth,
+            plan.output_transfer,
+            tables,
+            kernels,
+        )?;
     }
 
     // Reclaim any horizontal buffers whose last `Arc` reference lived in this

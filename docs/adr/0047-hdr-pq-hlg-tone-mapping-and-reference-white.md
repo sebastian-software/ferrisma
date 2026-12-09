@@ -1,9 +1,9 @@
-# ADR-0047: Opt-in HDR (PQ and HLG) tone mapping and reference white
+# ADR-0047: Opt-in HDR (PQ and HLG) pass-through, tone mapping, and reference white
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Last reviewed:** 2026-12-08
-- **Supersedes:** None (extends [ADR-0015](0015-typed-output-color-signals.md) and [ADR-0016](0016-working-color-space-and-transform-boundaries.md) rule 7 with an explicit opt-in HDR-to-SDR ingestion path)
+- **Last reviewed:** 2026-12-09
+- **Supersedes:** None (extends [ADR-0015](0015-typed-output-color-signals.md) and [ADR-0016](0016-working-color-space-and-transform-boundaries.md) rule 7 with explicit opt-in HDR-to-HDR pass-through and HDR-to-SDR tone mapping)
 - **Related:** [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0040](0040-stable-public-contract-and-compatibility-policy.md), [0042](0042-no-silent-loss-refuse-or-report.md), [0043](0043-formats-behave-alike.md), [0045](0045-recipe-api.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [supported matrix](../supported-matrix.md), [silent-drops audit](../silent-drops-audit-2026-11-15.md), issue #28
 
 ## Context
@@ -30,15 +30,34 @@ engine crate.
 
 ## Decision
 
-### 1. Default stays fail-closed (`HdrPolicy::Refuse`); tone mapping is explicitly opt-in
+### 1. Default stays fail-closed (`HdrPolicy::Refuse`); pass-through and tone mapping are explicitly opt-in
 
-Add `HdrPolicy` to `TransformOptions` and `Recipe` (CLI `--hdr=refuse|tonemap`),
+Add `HdrPolicy` to `TransformOptions` and `Recipe` (CLI `--hdr=refuse|preserve|tonemap`),
 defaulting to `HdrPolicy::Refuse`:
 
 - **`HdrPolicy::Refuse` (default):** refuses PQ (H.273 transfer 16) and HLG
   (H.273 transfer 18) inputs with `ProcessingErrorKind::UnsupportedColor` and
   `RefusalReason::HdrTransfer` under every `InputProfilePolicy`, preserving
   100% of existing default behavior.
+- **`HdrPolicy::Preserve` (added 2026-12-09):** preserves supported typed PQ
+  (transfer 16) and HLG (transfer 18) inputs end-to-end as HDR output in
+  formats that carry HDR signaling — AVIF (10/12-bit, `nclx` primaries +
+  transfer + full-range YCbCr matrix + `clli`) and JPEG XL (10–16-bit lossy
+  VarDCT and lossless Modular, enum D65 primaries + PQ/HLG transfer +
+  `intensity_target`). Samples are decoded through the exact optical EOTF/inverse
+  OETF into optical linear light in the input's native primaries, resampled in
+  premultiplied optical linear light (ADR-0014), and re-encoded with the exact
+  PQ/HLG OETF at the output depth.
+  - **10-bit minimum & SDR-output refusal (ADR-0042, ADR-0043):** BT.2100 PQ
+    and HLG require at least 10 bits per channel. Under `HdrPolicy::Preserve`,
+    WebP outputs, explicit 8-bit or 9-bit AVIF/JXL depth requests, and external
+    `EncoderBackend`s with `supports_hdr_output() == false` are refused
+    identically across AVIF and JPEG XL inputs with
+    `ProcessingErrorKind::UnsupportedColor` and `RefusalReason::HdrTransfer`
+    rather than silently collapsing HDR into SDR or 8-bit. When an HDR input
+    reports 8 bits per channel under `BitDepth::FollowInput`, output depth
+    promotes to 10 bits. SDR inputs pass through unaffected under
+    `HdrPolicy::Preserve`.
 - **`HdrPolicy::ToneMapToSdr(HdrToneMapOptions)`:** explicitly opts in to
   tone-mapping supported typed HDR inputs into the engine's diffuse-white-relative
   linear-light sRGB working space (`[1, 8, 0, 1]`).
@@ -72,23 +91,31 @@ encoding, or any future format adapter carrying H.273 CICP):
     `NativeYuvPolicy::GammaDomainOrFallback` routes explicitly to
     `ExecutionPath::LinearRgb` where `HdrToneMapSource` runs.
 
-### 3. Explicit reference white, peak luminance, and tone-mapping operators
+### 3. Explicit reference white, peak luminance, HLG reference mode, and tone-mapping operators
 
-`HdrToneMapOptions` exposes three explicit, validated controls:
+`HdrToneMapOptions` exposes four explicit, validated controls:
 
 - **`reference_white_nits: f32`** (default **`203.0` cd/m²** per ITU-R BT.2408
   Table 1; CLI `--hdr-reference-white=<nits>`). Admitted range: finite,
   `10.0..=10_000.0` cd/m².
 - **`source_peak_nits: Option<f32>`** (default `None`, resolving to the ITU-R
-  BT.2408 / BT.2100 nominal mastering/display peak of **`1000.0` cd/m²**, raised
-  to `reference_white_nits` if diffuse white exceeds `1000.0` cd/m²; CLI
-  `--hdr-peak-nits=<nits>`). When set, must be finite and within
-  `reference_white_nits..=10_000.0` cd/m².
-  - Automatic extraction from container mastering/content light level metadata
-    (AVIF `clli` / JPEG XL `intensity_target`) is not yet wired because
-    container readers currently treat `clli` as uninterpreted container data
-    (`Discarded::UnknownContainerData`); using one deterministic nominal peak
-    across formats preserves exact cross-format parity (ADR-0043).
+  BT.2408 / BT.2100 nominal mastering/display peak of **`1000.0` cd/m²** under
+  display-referred mode, or `reference_white_nits / hlg_inverse_oetf(0.75)`
+  under `HlgReferenceMode::SceneReferred`, clamped to
+  `reference_white_nits..=10_000.0`; CLI `--hdr-peak-nits=<nits>`). When set,
+  must be finite and within `reference_white_nits..=10_000.0` cd/m².
+  - Using one deterministic nominal peak across formats preserves exact
+    cross-format parity (ADR-0043) regardless of whether container metadata
+    (`clli` / `intensity_target`) is present.
+- **`hlg_mode: HlgReferenceMode`** (added 2026-12-09; default
+  **`HlgReferenceMode::DisplayReferred`**; CLI `--hdr-hlg-mode=display|scene`):
+  - **`DisplayReferred` (default):** applies the ITU-R BT.2100-2 scene-to-display
+    OOTF (`gamma = 1.2 * 1.111^(log2(L_W / 1000))`) so 75% HLG signal equals
+    203 cd/m² at 1000 cd/m² peak (ITU-R BT.2408).
+  - **`SceneReferred`:** skips the display OOTF and scales HLG scene-linear
+    light directly so 75% HLG (`hlg_inverse_oetf(0.75)`) anchors at
+    `reference_white_nits`, matching scene-referred camera workflows. Ignored
+    for PQ inputs (`HdrToneMappingReport::hlg_mode == None` for PQ).
 - **`operator: ToneMapOperator`** (default **`ToneMapOperator::Bt2408Eetf`**;
   CLI `--hdr-operator=bt2408|reinhard|hable`):
   - **`Bt2408Eetf`:** ITU-R BT.2390-11 §5.4.1 / BT.2408 Hermite roll-off spline
@@ -107,9 +134,9 @@ encoding, or any future format adapter carrying H.273 CICP):
 
 Invalid or non-finite option values fail before opening or decoding any input
 with `ProcessingErrorKind::InvalidOptions` (CLI exit status 2). On the CLI,
-supplying `--hdr-operator=`, `--hdr-reference-white=`, or `--hdr-peak-nits=`
-without `--hdr=tonemap` is refused as a usage error (ADR-0042: options without
-effect).
+supplying `--hdr-operator=`, `--hdr-reference-white=`, `--hdr-peak-nits=`, or
+`--hdr-hlg-mode=` without `--hdr=tonemap` is refused as a usage error (ADR-0042:
+options without effect).
 
 ### 4. Exact transfer math, gamut conversion, and streaming architecture
 
@@ -145,46 +172,72 @@ and narrows once to `f32` for the linear-light working pipeline:
    Consistent with ADR-0016 rule 5, out-of-sRGB-gamut linear values stay
    unclipped through linear-light resampling and are bounded at the final sRGB
    output quantization stage.
-5. **Zero-full-frame streaming and parallel deferral:** `HdrToneMapSource`
-   implements `DecodeSource` and emits `ColorEncoding::Cicp([1, 8, 0, 1])`
-   (`SampleType::F32`), implementing `RowConversion::convert_to_linear_rgba`
-   with `(0, 0)` scratch channels so `execute_fast` / `parallel_execute` and
-   `Recipe` execute tone mapping directly on worker threads with zero extra
-   full-frame or per-thread scratch allocations.
+5. **Zero-full-frame streaming and parallel deferral:** both `HdrToneMapSource`
+   (SDR tone mapping) and `HdrLinearSource` (HDR pass-through, added 2026-12-09)
+   implement `DecodeSource` (`SampleType::F32`) and
+   `RowConversion::convert_to_linear_rgba` with `(0, 0)` scratch channels so
+   `execute_fast` / `parallel_execute`, `execute_quality`, and `Recipe` run
+   linearization/tone mapping directly on worker threads with zero extra
+   full-frame or per-thread scratch allocations. Under `HdrPolicy::Preserve`,
+   the output quantizer (`quantize_into` / `quantize_linear_row` / `final_rgba`)
+   dispatches on `OutputTransfer::{Srgb, Pq, Hlg}` and bypasses the 1:1 sRGB
+   identity shortcut so PQ/HLG pass-through always encodes exact PQ/HLG samples
+   at the resolved 10–16-bit output depth.
 
-### 5. Zero silent loss observability (ADR-0042)
+### 5. Zero silent loss observability & HDR metadata (ADR-0042)
 
 - Add `Discarded::HdrDynamicRange` (CLI `hdr-dynamic-range`), inserted into
   `ProcessingReport::discarded` **only** when HDR tone mapping actually ran on
-  an HDR input (never on SDR inputs).
-- Add `ProcessingReport::hdr_policy: HdrPolicy` and
+  an HDR input (never on SDR inputs or under `HdrPolicy::Preserve`).
+- Add `Discarded::HdrMetadata` (CLI `hdr-metadata`, added 2026-12-09), inserted
+  whenever container HDR metadata cannot be carried into the output:
+  - AVIF `clli` (Content Light Level Information) is preserved verbatim on
+    AVIF-to-AVIF `HdrPolicy::Preserve` (never reported as `HdrMetadata` or
+    `UnknownContainerData`), and reported as `Discarded::HdrMetadata` when
+    writing JPEG XL or SDR outputs.
+  - AVIF `mdcv` (Mastering Display Colour Volume) is inspected separately from
+    other unknown container properties and reported as `Discarded::HdrMetadata`
+    until writer support exists.
+  - JPEG XL non-standard `intensity_target` (neither the transfer's standard
+    target — 10,000 cd/m² for PQ, 1,000 cd/m² for HLG — nor libjxl's 255 cd/m²
+    SDR placeholder) is preserved verbatim on JXL-to-JXL `HdrPolicy::Preserve`
+    and reported as `Discarded::HdrMetadata` when writing AVIF or SDR outputs.
+- Add `ProcessingReport::hdr_policy: HdrPolicy`,
   `ProcessingReport::hdr_tone_mapping: Option<HdrToneMappingReport>` (reporting
-  `transfer`, `primaries`, `operator`, `reference_white_nits`, and resolved
-  `source_peak_nits`).
-- Emit `hdr_policy=` and `hdr_tone_mapping=` on the CLI `report:` line before
-  the final `discarded=` key.
-- Include `hdr_policy` in `Recipe::canonical_json()` and `Recipe::hash()`.
+  `transfer`, `primaries`, `operator`, `reference_white_nits`,
+  `source_peak_nits`, and `hlg_mode: Option<HlgReferenceMode>`), and
+  `ProcessingReport::hdr_output: Option<HdrOutputReport>` (reporting preserved
+  `transfer`, `primaries`, `clli: Option<HdrContentLightLevel>`, and
+  `intensity_target_nits: Option<f32>`).
+- Emit `hdr_policy=`, `hdr_tone_mapping=`, and `hdr_output=` on the CLI
+  `report:` line before the final `discarded=` key.
+- Include `hdr_policy` (including `preserve` and `hlg_mode` when
+  `SceneReferred`) in `Recipe::canonical_json()` and `Recipe::hash()`.
 
 ## Consequences
 
-+ Callers can explicitly ingest and resize BT.2100 PQ and HLG images (AVIF and
-  JPEG XL, Rec. 2020 / Display P3 / sRGB primaries, opaque / straight alpha /
-  monochrome) into SDR AVIF, WebP, or JPEG XL through `transcode`,
-  `Engine::transcode_batch`, `Recipe`, and the CLI.
++ Callers can explicitly **preserve** BT.2100 PQ and HLG images end-to-end
+  across AVIF (10/12-bit) and JPEG XL (10–16-bit lossy and lossless), including
+  cross-format AVIF <-> JXL with crop and true optical linear-light resize, OR
+  explicitly **tone-map** them into SDR AVIF, WebP, or JPEG XL with configurable
+  reference white, nominal peak, operator, and scene/display HLG mode through
+  `transcode`, `Engine::transcode_batch`, `Recipe`, and the CLI.
 + Default behavior (`HdrPolicy::Refuse`) is 100% unchanged: no existing caller
-  can experience silent HDR dynamic-range loss.
-+ Zero `unsafe` code, zero assembly, zero full-frame intermediate allocation,
-  and deterministic bit-identical output across thread counts and `Recipe`
-  multi-target execution.
-+ Full ADR-0042 and ADR-0043 compliance: identical math and reporting across
-  AVIF and JPEG XL, with `Discarded::HdrDynamicRange` and `hdr_tone_mapping`
-  always present when tone mapping ran.
-- HDR output encoding (writing PQ/HLG AVIF or JPEG XL, or preserving/applying
-  gain maps) is intentionally out of scope for this ADR; outputs remain SDR
-  sRGB.
-- Container `clli` (MaxCLL) metadata is not yet auto-read from AVIF containers;
-  callers with mastering peaks above 1000 cd/m² pass `source_peak_nits`
-  explicitly.
+  can experience silent HDR dynamic-range loss, and `HdrPolicy::Preserve`
+  refuses SDR-only outputs (WebP, 8/9-bit depth, SDR-only backends) explicitly
+  with `RefusalReason::HdrTransfer`.
++ Zero `unsafe` code in the engine crate, zero assembly, zero full-frame
+  intermediate allocation, and deterministic bit-identical output across thread
+  counts and `Recipe` multi-target execution.
++ Full ADR-0042 and ADR-0043 compliance: identical math, refusal reasons, and
+  reporting across AVIF and JPEG XL, with `Discarded::HdrDynamicRange` and
+  `Discarded::HdrMetadata` distinguishing preserved vs dropped HDR properties.
+- Gain-map synthesis/application (`tmap` / Ultra HDR / `jhgm`) and AVIF `mdcv`
+  writing remain outside the scope of this ADR; any present gain map or `mdcv`
+  is explicitly reported via `Discarded::GainMap` / `Discarded::HdrMetadata`.
+- Automatic peak derivation from `clli` / `intensity_target` during SDR tone
+  mapping remains intentionally opt-in via explicit `source_peak_nits` so AVIF
+  and JPEG XL inputs without matching metadata stay strictly symmetric.
 
 ## Alternatives considered
 
@@ -228,22 +281,39 @@ and narrows once to `f32` for the linear-light working pipeline:
   - Straight alpha preservation without color bleed on HDR RGBA inputs and
     `F32` vs `F64Reference` / single-thread vs multi-thread / `Recipe`
     single-decode parity.
-  - CLI `--hdr=tonemap`, `--hdr-operator=`, `--hdr-reference-white=`,
-    `--hdr-peak-nits=`, `report:` line keys (`hdr_policy=`, `hdr_tone_mapping=`,
-    `discarded=hdr-dynamic-range`), and usage-error refusals.
+  - CLI `--hdr=preserve`, `--hdr=tonemap`, `--hdr-operator=`,
+    `--hdr-reference-white=`, `--hdr-peak-nits=`, `--hdr-hlg-mode=display|scene`,
+    `report:` line keys (`hdr_policy=`, `hdr_tone_mapping=`, `hdr_output=`,
+    `discarded=hdr-dynamic-range` / `hdr-metadata`), and usage-error refusals.
+  - End-to-end HDR-to-HDR pass-through (`HdrPolicy::Preserve`) across 10/12-bit
+    AVIF -> AVIF, JXL -> JXL (lossy & lossless), and cross-format AVIF <-> JXL
+    with crop and optical linear-light resize (verifying exact CICP, unclipped
+    4000-nit PQ / 100% HLG luminance preservation, optical 500-nit averaging of
+    0/1000-nit stripes, straight alpha, and 12-bit Display P3 / sRGB primaries).
+  - Refusal parity under `HdrPolicy::Preserve` for WebP, explicit 8/9-bit
+    AVIF/JXL, and SDR-only external `EncoderBackend`s (`RefusalReason::HdrTransfer`).
+  - Quantitative AVIF/JXL tone-mapping symmetry across reference whites
+    (`100`, `203`, `300` nits) and `HlgReferenceMode::DisplayReferred` vs
+    `SceneReferred`.
+  - HDR metadata preservation vs `Discarded::HdrMetadata` for AVIF `clli`
+    (roundtripped AVIF -> AVIF, reported on AVIF -> JXL / SDR) and JPEG XL
+    custom `intensity_target` (roundtripped JXL -> JXL, reported on JXL -> AVIF
+    / SDR), plus `tests/discarded_report.rs`.
+  - Single-decode multi-target `Recipe` HDR `Preserve` (AVIF + JXL) matching
+    standalone `transcode` byte-for-byte.
 - Existing refusal, parity, and discarded-report suites (`tests/color_signal_and_refusals.rs`,
   `tests/format_parity.rs`, `tests/supported_matrix.rs`, `tests/discarded_report.rs`,
   `src/refusal_reason_tests.rs`, `src/jxl_color_tests.rs`) remain green.
 
 ## Review when
 
-- Container adapters expose validated `clli` / `MaxCLL` or JPEG XL
-  `intensity_target` metadata and automatic peak derivation is considered.
-- HDR output encoding (PQ/HLG AVIF or JPEG XL output) or gain-map generation /
-  application is added to the pipeline.
+- AVIF `mdcv` (Mastering Display Colour Volume) writing or gain-map generation /
+  application (`tmap`, Ultra HDR, `jhgm`) is added to the pipeline.
 - Soft gamut compression (chroma-preserving Rec. 2020 → sRGB gamut mapping
   beyond linear-light out-of-gamut preservation + final output clamp) is
   evaluated for wide-gamut SDR outputs.
+- Automatic peak derivation from `clli` / `intensity_target` is requested as an
+  explicit opt-in mode.
 
 ## Amendment log
 
@@ -251,3 +321,12 @@ and narrows once to `f32` for the linear-light working pipeline:
   tone mapping, ITU-R BT.2408 reference white, exact EOTF/primaries arithmetic,
   streaming `HdrToneMapSource`, `Discarded::HdrDynamicRange`, report/CLI
   observability, and cross-format parity (issue #28).
+- 2026-12-09 — Completed HDR PQ and HLG pipeline for issue #28: added
+  `HdrPolicy::Preserve` (10/12-bit AVIF and 10–16-bit lossy/lossless JPEG XL
+  HDR pass-through with optical linear-light resampling, CICP/enum signaling,
+  AVIF `clli` and JXL `intensity_target` preservation, and explicit refusal of
+  WebP / 8–9-bit / SDR-only backends with `RefusalReason::HdrTransfer`),
+  `HlgReferenceMode::{DisplayReferred, SceneReferred}` (`--hdr-hlg-mode=`),
+  `HdrOutputReport` / `HdrContentLightLevel` (`hdr_output=`), and
+  `Discarded::HdrMetadata` (`hdr-metadata`) across `transcode`, `Recipe`, and
+  the CLI.

@@ -91,6 +91,9 @@ impl EncoderBackend for LibavifBackend {
     fn row_depths(&self) -> &'static [u8] {
         &[8, 10, 12]
     }
+    fn supports_hdr_output(&self) -> bool {
+        true
+    }
     fn required_frame_bytes(&self, request: &EncodeRequest) -> Result<usize, EncodeError> {
         let config = Self::config(request)?;
         let bytes = if request.concurrent_row_producer {
@@ -102,15 +105,43 @@ impl EncoderBackend for LibavifBackend {
     }
     fn begin(&self, request: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
         let config = Self::config(request)?;
+        let (color, clli) = match request.hdr_output {
+            None => (writer::ColorSignaling::SRGB, None),
+            Some(hdr) => {
+                let color = writer::ColorSignaling {
+                    color_primaries: match hdr.primaries {
+                        crate::hdr::HdrPrimaries::Srgb => 1,
+                        crate::hdr::HdrPrimaries::Bt2020 => 9,
+                        crate::hdr::HdrPrimaries::DisplayP3 => 12,
+                    },
+                    transfer_characteristics: match hdr.transfer {
+                        crate::hdr::HdrTransfer::Pq => 16,
+                        crate::hdr::HdrTransfer::Hlg => 18,
+                    },
+                    // BT.2100 uses BT.2020 NCL (9) for BT.2020 primaries and
+                    // BT.709 (1) for Display P3 / BT.709 primaries.
+                    matrix_coefficients: match hdr.primaries {
+                        crate::hdr::HdrPrimaries::Bt2020 => 9,
+                        crate::hdr::HdrPrimaries::Srgb | crate::hdr::HdrPrimaries::DisplayP3 => 1,
+                    },
+                };
+                let clli = hdr.clli.map(|c| writer::ContentLightLevel {
+                    max_cll: c.max_cll,
+                    max_pall: c.max_fall,
+                });
+                (color, clli)
+            }
+        };
         let (bytes, frame) = if request.concurrent_row_producer {
             (
                 writer::required_frame_bytes_serial_conversion(&config).map_err(map_error)?,
-                writer::Frame::new_serial_conversion(config).map_err(map_error)?,
+                writer::Frame::new_serial_conversion_with_color(config, color, clli)
+                    .map_err(map_error)?,
             )
         } else {
             (
                 writer::required_frame_bytes(&config).map_err(map_error)?,
-                writer::Frame::new(config).map_err(map_error)?,
+                writer::Frame::new_with_color(config, color, clli).map_err(map_error)?,
             )
         };
         Ok(Box::new(AvifRowEncoder {

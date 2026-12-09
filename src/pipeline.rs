@@ -14,7 +14,7 @@ use crate::codecs::memory::{
 use crate::color::ColorEncoding;
 use crate::decoder::{DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo};
 use crate::error::Error;
-use crate::fast_execute::execute_fast;
+use crate::fast_execute::execute_fast_with_transfer;
 use crate::geometry::{Rect, Size};
 use crate::graph::Graph;
 #[cfg(feature = "jpeg-xl-write")]
@@ -22,7 +22,7 @@ use crate::jxl_sink::JxlSink;
 use crate::memory::{ExternalReservation, MemoryBudget};
 use crate::orientation::OrientedSource;
 use crate::output_depth::OutputRow;
-use crate::quality_execute::execute_quality;
+use crate::quality_execute::execute_quality_with_transfer;
 #[cfg(feature = "webp-write")]
 use crate::webp_sink::WebpSink;
 
@@ -34,7 +34,8 @@ pub use crate::encoder_backend::{
     EncodeError, EncodeErrorKind, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
 };
 pub use crate::hdr::{
-    HdrPolicy, HdrPrimaries, HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, ToneMapOperator,
+    HdrContentLightLevel, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
+    HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
 };
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
@@ -1418,8 +1419,11 @@ pub struct ProcessingReport {
     /// The HDR policy requested in [`TransformOptions`] (ADR-0047).
     pub hdr_policy: HdrPolicy,
     /// Details of HDR-to-SDR tone mapping when it actually ran for this input,
-    /// or `None` for SDR inputs (ADR-0047).
+    /// or `None` for SDR and HDR-preserved outputs (ADR-0047).
     pub hdr_tone_mapping: Option<HdrToneMappingReport>,
+    /// Preserved HDR output signaling when [`HdrPolicy::Preserve`] ran on an
+    /// HDR input, or `None` for SDR and tone-mapped outputs (ADR-0047).
+    pub hdr_output: Option<HdrOutputReport>,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -1825,7 +1829,7 @@ fn open_transform_source<'a>(
             format,
             options.max_input_pixels,
             options.avif_decoder,
-            matches!(options.hdr_policy, HdrPolicy::ToneMapToSdr(_)),
+            options.hdr_policy.allows_hdr_input(),
         )?,
         half_scale: None,
     })
@@ -2366,6 +2370,75 @@ pub(crate) fn admitted_output_depths(
     }
 }
 
+/// Resolve the output sample bit depth, enforcing HDR output constraints when
+/// `hdr_preserve` is true (ADR-0042, ADR-0043, ADR-0047).
+///
+/// For SDR outputs (`!hdr_preserve`) this is the standard depth rule
+/// ([`crate::output_depth::resolve`]). For HDR pass-through (`hdr_preserve == true`):
+/// - The output format/backend must support HDR signaling (built-in JPEG XL or
+///   an [`EncoderBackend`] with [`EncoderBackend::supports_hdr_output`] == `true`,
+///   such as [`LibavifBackend`]). WebP and SDR-only backends are refused with
+///   [`ProcessingErrorKind::UnsupportedColor`] and [`RefusalReason::HdrTransfer`].
+/// - BT.2100 PQ/HLG output requires at least 10 bits per channel: an explicit
+///   8-bit or 9-bit request is refused with `UnsupportedColor` + `HdrTransfer`
+///   rather than silently collapsing HDR into 8-bit, while
+///   [`BitDepth::FollowInput`] promotes an 8-bit HDR input to 10-bit.
+pub(crate) fn resolve_output_depth_for_hdr(
+    requested: Option<u8>,
+    input_depth: u8,
+    admitted: &[u8],
+    output_format: OutputFormat,
+    backend: Option<&dyn EncoderBackend>,
+    hdr_preserve: bool,
+) -> Result<u8, ProcessingError> {
+    if !hdr_preserve {
+        return crate::output_depth::resolve(requested, input_depth, admitted).map_err(|_| {
+            ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "the requested output depth is not one this encoder writes",
+            )
+        });
+    }
+
+    let supports_hdr = match backend {
+        Some(backend) => backend.supports_hdr_output(),
+        None => match output_format {
+            OutputFormat::JpegXl => true,
+            OutputFormat::Avif => {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::FeatureDisabled,
+                    "enable the avif-write Cargo feature",
+                ));
+            }
+            OutputFormat::WebP => false,
+        },
+    };
+    if !supports_hdr {
+        return Err(ProcessingError::refused(
+            ProcessingErrorKind::UnsupportedColor,
+            Some(RefusalReason::HdrTransfer),
+            "HDR pass-through requires an HDR-capable output format (AVIF 10/12-bit or JPEG XL 10-16-bit); WebP and SDR-only backends require HdrPolicy::ToneMapToSdr",
+        ));
+    }
+
+    let effective_input_depth = input_depth.max(10);
+    let resolved = crate::output_depth::resolve(requested, effective_input_depth, admitted)
+        .map_err(|_| {
+            ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "the requested output depth is not one this encoder writes",
+            )
+        })?;
+    if resolved < 10 {
+        return Err(ProcessingError::refused(
+            ProcessingErrorKind::UnsupportedColor,
+            Some(RefusalReason::HdrTransfer),
+            "HDR pass-through requires at least 10 bits per channel; use 10-bit+ output or HdrPolicy::ToneMapToSdr",
+        ));
+    }
+    Ok(resolved)
+}
+
 #[allow(clippy::too_many_lines)] // The stages stay visible in a small facade.
 fn run(
     encoded: &[u8],
@@ -2517,7 +2590,7 @@ fn run(
                 if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
                     return Err(crate::native_yuv::strict_ineligible_error(
                         &crate::native_yuv::NativeYuvIneligible::Precondition(
-                            "native YUV cannot execute HDR-to-SDR tone mapping",
+                            "native YUV does not run on HDR inputs; use LinearRgb or GammaDomainOrFallback",
                         ),
                     ));
                 }
@@ -2658,6 +2731,7 @@ fn run(
     // ADR-0042 D2: what the codec reads past, from its headers, and hidden
     // color under zero alpha, noticed in the rows it delivers.
     let mut discarded = source.discarded();
+    let hdr_metadata = source.hdr_metadata();
     let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let source: Box<dyn DecodeSource + '_> = if matches!(
         source.info().layout,
@@ -2692,30 +2766,39 @@ fn run(
     }
     let budget = MemoryBudget::new(options.max_managed_bytes);
     let mut color_signal = ColorSignal::Cicp;
-    // Explicitly opt-in HDR (BT.2100 PQ/HLG) tone mapping into linear-light
-    // sRGB `[1, 8, 0, 1]` (ADR-0047). Runs identically for every format that
-    // emits a supported typed HDR CICP tuple without an embedded profile
-    // (ADR-0043), recording `Discarded::HdrDynamicRange` (ADR-0042).
+    // Explicitly opt-in HDR (BT.2100 PQ/HLG) handling (ADR-0047):
+    // - `HdrPolicy::ToneMapToSdr`: tone-map into linear-light sRGB `[1, 8, 0, 1]`
+    //   and record `Discarded::HdrDynamicRange` (ADR-0042).
+    // - `HdrPolicy::Preserve`: decode into optical linear light in the source's
+    //   native primaries (`HdrLinearSource`), resample in linear light, and
+    //   re-encode with the exact same PQ/HLG transfer and primaries at 10+ bits
+    //   into AVIF or JPEG XL (ADR-0043).
     let mut hdr_tone_mapping = None;
-    let hdr_match = if let HdrPolicy::ToneMapToSdr(hdr_opts) = options.hdr_policy
-        && source.info().rendered_icc.is_none()
+    let mut hdr_preserve_pair: Option<(HdrPrimaries, HdrTransfer)> = None;
+    let mut hdr_input_transfer: Option<HdrTransfer> = None;
+    let hdr_classified = if source.info().rendered_icc.is_none()
         && let Some(cicp) = source.info().rendered_cicp
     {
         crate::hdr::classify_hdr_cicp(cicp)
-            .map(|(primaries, transfer)| (primaries, transfer, hdr_opts))
     } else {
         None
     };
-    let source: Box<dyn DecodeSource + '_> =
-        if let Some((primaries, transfer, hdr_opts)) = hdr_match {
+    let source: Box<dyn DecodeSource + '_> = match (options.hdr_policy, hdr_classified) {
+        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
             let (wrapped, hdr_report) =
                 crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
             hdr_tone_mapping = Some(hdr_report);
+            hdr_input_transfer = Some(transfer);
             discarded.insert(Discarded::HdrDynamicRange);
             Box::new(wrapped)
-        } else {
-            source
-        };
+        }
+        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
+            hdr_preserve_pair = Some((primaries, transfer));
+            hdr_input_transfer = Some(transfer);
+            Box::new(crate::hdr::HdrLinearSource::new(source, transfer)?)
+        }
+        _ => source,
+    };
     // A typed signal the engine converts itself (sRGB, Display P3, linear
     // sRGB) without a profile beside it takes the same route under every
     // policy: `UseRenderedIcc` permits a profile conversion, it does not
@@ -2819,14 +2902,34 @@ fn run(
     // the output admits; a reduction is the pipeline's to report.
     let input_depth = actual.info().depth;
     let admitted = admitted_output_depths(backend, output_format);
-    let output_depth =
-        crate::output_depth::resolve(options.output.requested_depth(), input_depth, admitted)
-            .map_err(|_| {
-                ProcessingError::new(
-                    ProcessingErrorKind::InvalidOptions,
-                    "the requested output depth is not one this encoder writes",
-                )
-            })?;
+    let output_depth = resolve_output_depth_for_hdr(
+        options.output.requested_depth(),
+        input_depth,
+        admitted,
+        output_format,
+        backend,
+        hdr_preserve_pair.is_some(),
+    )?;
+    let hdr_output = if let Some((primaries, transfer)) = hdr_preserve_pair {
+        let (signal, discard_hdr_meta) = crate::hdr::resolve_hdr_preserve_output(
+            primaries,
+            transfer,
+            hdr_metadata,
+            output_format,
+        );
+        discarded.insert_if(discard_hdr_meta, Discarded::HdrMetadata);
+        Some(signal)
+    } else {
+        discarded.insert_if(
+            crate::hdr::sdr_drops_hdr_metadata(hdr_metadata, hdr_input_transfer),
+            Discarded::HdrMetadata,
+        );
+        None
+    };
+    let output_transfer = hdr_output.map_or(
+        crate::hdr::OutputTransfer::Srgb,
+        crate::hdr::HdrOutputSignal::output_transfer,
+    );
     discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
     let request_rect = Rect::new(0, 0, target_size.width, target_size.height)?;
     control.check()?;
@@ -2868,7 +2971,8 @@ fn run(
                             output_depth,
                             transparent,
                         )?
-                        .with_encoder_threads(encoder_threads),
+                        .with_encoder_threads(encoder_threads)
+                        .with_hdr_output(hdr_output),
                     ))
                 }
                 #[cfg(not(feature = "jpeg-xl-write"))]
@@ -2884,7 +2988,8 @@ fn run(
             let has_deferred_conversion = matches!(
                 color_signal,
                 ColorSignal::RenderedIcc | ColorSignal::RenderedIccWithAgreeingCicp
-            ) || hdr_tone_mapping.is_some();
+            ) || hdr_tone_mapping.is_some()
+                || hdr_output.is_some();
             let concurrent_row_producer = crate::fast_execute::has_concurrent_row_producer(
                 &graph,
                 finished,
@@ -2905,6 +3010,7 @@ fn run(
                 threads: encoder_threads,
                 max_output_bytes: options.max_output_bytes,
                 concurrent_row_producer,
+                hdr_output,
             };
             let frame_reservation =
                 budget.reserve_external(backend.required_frame_bytes(&request)?)?;
@@ -2955,7 +3061,7 @@ fn run(
     };
     let mut sink_time = Duration::ZERO;
     let processed = match options.precision {
-        WorkingPrecision::F32 => execute_fast(
+        WorkingPrecision::F32 => execute_fast_with_transfer(
             &graph,
             finished,
             input,
@@ -2965,6 +3071,7 @@ fn run(
             &kernels,
             transform_threads,
             output_depth,
+            output_transfer,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -2973,7 +3080,7 @@ fn run(
                 result
             },
         ),
-        WorkingPrecision::F64Reference => execute_quality(
+        WorkingPrecision::F64Reference => execute_quality_with_transfer(
             &graph,
             finished,
             input,
@@ -2981,6 +3088,7 @@ fn run(
             request,
             &budget,
             output_depth,
+            output_transfer,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -3089,6 +3197,7 @@ fn run(
         avoided_rgb_materialization_bytes: 0,
         hdr_policy: options.hdr_policy,
         hdr_tone_mapping,
+        hdr_output: hdr_output.map(crate::hdr::HdrOutputSignal::to_report),
         discarded,
         timings: StageTimings {
             open,

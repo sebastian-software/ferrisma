@@ -323,6 +323,75 @@ mod avif {
             [Discarded::Unpremultiplied]
         );
     }
+
+    #[cfg(feature = "avif-write")]
+    #[test]
+    fn hdr_metadata_clli_is_reported_when_dropped_and_absent_when_preserved() {
+        use ferrisma::pipeline::{AvifOptions, HdrPolicy, HdrToneMapOptions};
+        use ferrisma_avif_write::{
+            Chroma as WriteChroma, ChromaSamplePosition as WriteChromaPos,
+            ContentLightLevel as WriteClli, YuvConfig, YuvFrame, YuvRange as WriteYuvRange,
+        };
+
+        let config = YuvConfig {
+            width: 8,
+            height: 8,
+            has_alpha: false,
+            quality: 100,
+            alpha_quality: 100,
+            speed: 10,
+            threads: 1,
+            chroma: WriteChroma::Yuv444,
+            depth: 10,
+            range: WriteYuvRange::Full,
+            chroma_sample_position: WriteChromaPos::Unknown,
+            color_primaries: 9,
+            transfer_characteristics: 16,
+            matrix_coefficients: 0,
+        };
+        let mut frame = YuvFrame::new_with_clli(
+            config,
+            Some(WriteClli {
+                max_cll: 1000,
+                max_pall: 400,
+            }),
+        )
+        .unwrap();
+        let row = [594_u16; 8];
+        for y in 0..8 {
+            frame.write_y_row_u16(y, &row).unwrap();
+            frame.write_u_row_u16(y, &row).unwrap();
+            frame.write_v_row_u16(y, &row).unwrap();
+        }
+        let with_clli = frame.finish().unwrap();
+
+        // Preserved in AVIF -> AVIF under HdrPolicy::Preserve: HdrMetadata absent.
+        let preserved = transcode(
+            &with_clli,
+            ImageFormat::Avif,
+            &options(STRICT)
+                .with_output(OutputSettings::Avif(AvifOptions::default().with_speed(10)))
+                .with_hdr_policy(HdrPolicy::Preserve),
+        )
+        .unwrap();
+        assert_eq!(preserved.report.discarded.iter().collect::<Vec<_>>(), []);
+
+        // Dropped when tone-mapped to SDR WebP: PrecisionReduced + HdrDynamicRange + HdrMetadata.
+        let dropped = transcode(
+            &with_clli,
+            ImageFormat::Avif,
+            &options(STRICT).with_hdr_policy(HdrPolicy::ToneMapToSdr(HdrToneMapOptions::default())),
+        )
+        .unwrap();
+        assert_eq!(
+            dropped.report.discarded.iter().collect::<Vec<_>>(),
+            [
+                PrecisionReduced,
+                Discarded::HdrDynamicRange,
+                Discarded::HdrMetadata,
+            ]
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

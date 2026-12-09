@@ -303,6 +303,11 @@ pub(crate) trait DecodeSource {
     fn discarded(&self) -> crate::discarded::DiscardedSet {
         crate::discarded::DiscardedSet::default()
     }
+    /// HDR container/codestream metadata read from the input header (AVIF
+    /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.
+    fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
+        crate::hdr::SourceHdrMetadata::default()
+    }
     /// True only for progressive JPEG streams, which retain a full-frame DCT
     /// coefficient array inside libjpeg (queried before wrapping for
     /// codec-internal memory estimation, ADR-0004).

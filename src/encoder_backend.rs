@@ -60,6 +60,12 @@ pub struct EncodeRequest {
     /// concurrent thread pool.
     #[cfg_attr(not(feature = "avif-write"), allow(dead_code))]
     pub(crate) concurrent_row_producer: bool,
+    /// When `Some`, rows carry HDR PQ or HLG codewords in the signaled
+    /// primaries rather than SDR sRGB (`HdrPolicy::Preserve`, ADR-0047).
+    /// Only set for backends returning `true` from
+    /// [`EncoderBackend::supports_hdr_output`].
+    #[cfg_attr(not(feature = "avif-write"), allow(dead_code))]
+    pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
 }
 
 impl PartialEq for EncodeRequest {
@@ -104,7 +110,15 @@ impl EncodeRequest {
             threads: 1,
             max_output_bytes: TransformOptions::DEFAULT_MAX_OUTPUT_BYTES,
             concurrent_row_producer: false,
+            hdr_output: None,
         }
+    }
+
+    /// HDR color signaling for preserved HDR output (`HdrPolicy::Preserve`),
+    /// or `None` for SDR sRGB output.
+    #[must_use]
+    pub fn hdr_output(&self) -> Option<crate::hdr::HdrOutputReport> {
+        self.hdr_output.map(crate::hdr::HdrOutputSignal::to_report)
     }
 
     /// The requested output format, the format of [`Self::output`].
@@ -268,6 +282,14 @@ pub trait EncoderBackend: Sync {
     /// 2026-11-15, ADR-0021 amendment of that date).
     fn row_depths(&self) -> &'static [u8] {
         &[8]
+    }
+
+    /// Whether this backend honors [`EncodeRequest::hdr_output`] and encodes
+    /// HDR PQ/HLG rows with explicit CICP signaling (`HdrPolicy::Preserve`,
+    /// ADR-0047). Defaults to `false`, so existing SDR-only backends never
+    /// silently mislabel HDR rows as sRGB.
+    fn supports_hdr_output(&self) -> bool {
+        false
     }
 
     /// Known pixel-frame bytes simultaneously materialized by this backend.

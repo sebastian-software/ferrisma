@@ -264,7 +264,12 @@ fn sample_rgba(
 
 /// The oracle's final quantization at any depth (`max = 2^depth - 1`; 255
 /// for sRGB8, where every value is the former 8-bit code bit for bit).
-fn final_rgba(acc: [f64; 4], opaque: bool, max: u16) -> Result<[u16; 4], Error> {
+fn final_rgba(
+    acc: [f64; 4],
+    opaque: bool,
+    max: u16,
+    output_transfer: crate::hdr::OutputTransfer,
+) -> Result<[u16; 4], Error> {
     if acc.iter().any(|sample| !sample.is_finite()) {
         return Err(Error::NonFinitePixelSample);
     }
@@ -279,7 +284,16 @@ fn final_rgba(acc: [f64; 4], opaque: bool, max: u16) -> Result<[u16; 4], Error> 
     // behind an invisible pixel and make fast paths disagree at random.
     if rgba[3] != 0 {
         for channel in 0..3 {
-            rgba[channel] = encode_linear_srgb(acc[channel] / alpha, max)?;
+            let linear = acc[channel] / alpha;
+            rgba[channel] = match output_transfer {
+                crate::hdr::OutputTransfer::Srgb => encode_linear_srgb(linear, max)?,
+                crate::hdr::OutputTransfer::Pq => {
+                    crate::hdr::encode_linear_hdr(linear, crate::hdr::HdrTransfer::Pq, max)?
+                }
+                crate::hdr::OutputTransfer::Hlg => {
+                    crate::hdr::encode_linear_hdr(linear, crate::hdr::HdrTransfer::Hlg, max)?
+                }
+            };
         }
     }
     Ok(rgba)
@@ -346,7 +360,7 @@ fn peak_quality_cache_bytes(
 /// The output has `depth` bits per sample (8 to 16): 8-bit rows are `u8`,
 /// deeper rows `u16` scaled to `0..=2^depth - 1` (ADR-0021, amendment of
 /// 2026-11-15).
-#[allow(clippy::too_many_lines)] // Separate planning and sink lifetime are explicit here.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // The graph binding, budget, depth and sink.
 pub(crate) fn execute_quality(
     graph: &Graph,
@@ -356,6 +370,32 @@ pub(crate) fn execute_quality(
     requested: Rect,
     budget: &MemoryBudget,
     depth: u8,
+    sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
+) -> Result<QualityReport, Error> {
+    execute_quality_with_transfer(
+        graph,
+        target,
+        bound_source,
+        source,
+        requested,
+        budget,
+        depth,
+        crate::hdr::OutputTransfer::Srgb,
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_lines)] // Separate planning and sink lifetime are explicit here.
+#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer and sink.
+pub(crate) fn execute_quality_with_transfer(
+    graph: &Graph,
+    target: NodeId,
+    bound_source: NodeId,
+    source: &mut dyn DecodeSource,
+    requested: Rect,
+    budget: &MemoryBudget,
+    depth: u8,
+    output_transfer: crate::hdr::OutputTransfer,
     mut sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=MAX_DEPTH).contains(&depth) {
@@ -489,7 +529,8 @@ pub(crate) fn execute_quality(
                         *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
                     }
                 }
-                let pixel = final_rgba(acc, info.layout == ChannelLayout::Rgb, max)?;
+                let pixel =
+                    final_rgba(acc, info.layout == ChannelLayout::Rgb, max, output_transfer)?;
                 match &mut output {
                     OutputBuffer::U8(bytes) => {
                         for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
