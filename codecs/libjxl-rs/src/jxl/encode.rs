@@ -20,8 +20,8 @@
 //! JxlEncoderStoreJPEGMetadata, JxlEncoderSetCodestreamLevel,
 //! JxlEncoderGetRequiredCodestreamLevel, JxlEncoderSetCms,
 //! GetCurrentDimensions, CanDoFastLossless, JxlEncoderAddImageFrameInternal,
-//! JxlEncoderAddImageFrame, JxlEncoderUseBoxes, JxlEncoderAddBox,
-//! JxlEncoderSetExtraChannelBuffer, JxlEncoderCloseFrames,
+//! JxlEncoderAddImageFrame, JxlEncoderAddJPEGFrame, JxlEncoderUseBoxes,
+//! JxlEncoderAddBox, JxlEncoderSetExtraChannelBuffer, JxlEncoderCloseFrames,
 //! JxlEncoderCloseBoxes, JxlEncoderCloseInput, JxlEncoderProcessOutput, the
 //! raw-codestream branch of JxlEncoder::ProcessOneEnqueuedInput with
 //! MustUseContainer, the alpha stripping decision with IsAlphaBufferOpaque,
@@ -31,20 +31,18 @@
 //! JxlColorEncodingSetToSRGB, JxlColorEncodingSetToLinearSRGB,
 //! JxlEncoderAllowExpertOptions, JxlEncoderSetOutputProcessor and
 //! JxlEncoderFlushInput. Encoder container: AppendBox, AppendBoxWithContents,
-//! WriteJxlpBoxCounter, EncodeVarInt, EncodeFrameIndexBox and the container
-//! branches of ProcessOneEnqueuedInput (the ftyp and jxll boxes, the
-//! partial-header jxlp box, jxlc and jxlp frame boxes with their counters,
-//! output mode 2, uncompressed metadata boxes and the jxli frame index).
+//! WriteJxlpBoxCounter, EncodeVarInt, EncodeFrameIndexBox, BrotliCompress for
+//! brob boxes, and the container branches of ProcessOneEnqueuedInput (the ftyp
+//! and jxll boxes, the partial-header jxlp box, jbrd JPEG reconstruction box,
+//! jxlc and jxlp frame boxes with their counters, output mode 2, uncompressed
+//! and brob-compressed metadata boxes and the jxli frame index).
 //!
 //! Admission (ADR 0001): the encoder runs before the frame encoder below it is
 //! complete. A call that would enter an untranslated branch returns
 //! JXL_ENC_ERROR with JXL_ENC_ERR_NOT_SUPPORTED at that source checkpoint,
 //! after every check the original performs before it. The checkpoints are
-//! [`JxlEncoderAdmission`]: ProcessOneEnqueuedInput's ICC branch and its
-//! brob compression of a box (BrotliCompress, step 11); and the frame
-//! encoder's checkpoints (streaming, the admitted
-//! frame profile and patches), see
-//! `enc_frame_vardct.rs`.
+//! [`JxlEncoderAdmission`]: the frame encoder's checkpoints (streaming, the
+//! admitted frame profile and patches), see `enc_frame_vardct.rs`.
 //! The fast-lossless branch of AddImageFrameInternal is translated in
 //! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
@@ -53,8 +51,6 @@
 //! receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder schedules
 //! under a runner".
 //! Untranslated public functions and encoder steps are tracked separately:
-//! animation/multi-frame (#109), Brotli box
-//! compression (#108), `JxlEncoderAddJPEGFrame` (#107),
 //! `JxlEncoderSetDebugImageCallback` / `JxlEncoderCollectStats` / full
 //! encoder allocator propagation (#106), and the exported encoder C ABI (#105,
 //! ADR 0001).
@@ -86,6 +82,7 @@
 
 use super::base::byte_order::swap_endianness;
 use super::base::data_parallel::{JxlParallelRunner, ThreadPool};
+use super::base::exif::interpret_exif;
 use super::base::status::StatusCode;
 use super::cms::jxl_cms::get_default_cms;
 use super::cms_interface::JxlCmsInterface;
@@ -108,6 +105,9 @@ use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, encode_frame};
 use super::enc_icc_codec::write_icc;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::encode_internal::JxlEncoderFrameIndexBoxEntry;
+use super::jpeg::enc_jpeg_data::{
+    Blobs, encode_jpeg_data, parse_jpg, set_blobs_from_jpeg_data, set_color_encoding_from_jpeg_data,
+};
 // encoder container
 use super::base::byte_order::store_be32;
 use super::base::status::Status;
@@ -1906,6 +1906,152 @@ fn add_image_frame_outside_decoding(
     JxlEncoderStatus::SUCCESS
 }
 
+/// JxlEncoderAddJPEGFrame. `buffer` holds the input JPEG codestream bytes.
+///
+/// # Safety
+/// As for [`jxl_encoder_set_frame_lossless`].
+pub unsafe fn jxl_encoder_add_jpeg_frame(
+    frame_settings: *const JxlEncoderFrameSettings,
+    buffer: &[u8],
+) -> JxlEncoderStatus {
+    // SAFETY: The caller supplies the frame-settings contract; the source
+    // accesses the settings as const.
+    let (settings, enc) = unsafe { settings_and_encoder(frame_settings.cast_mut()) };
+    let settings: &JxlEncoderFrameSettings = settings;
+    if enc.frames_closed {
+        return api_error(enc, JxlEncoderError::API_USAGE);
+    }
+
+    let mut jpeg_data = match parse_jpg(buffer) {
+        Ok(data) => data,
+        Err(StatusCode::Unsupported) => {
+            return api_error(enc, JxlEncoderError::NOT_SUPPORTED);
+        }
+        Err(_) => {
+            return api_error(enc, JxlEncoderError::BAD_INPUT);
+        }
+    };
+
+    if !enc.color_encoding_set {
+        if set_color_encoding_from_jpeg_data(&jpeg_data, &mut enc.metadata.m.color_encoding)
+            .is_err()
+        {
+            return api_error(enc, JxlEncoderError::BAD_INPUT);
+        }
+        enc.color_encoding_set = true;
+    }
+
+    if !enc.basic_info_set {
+        let mut basic_info = JxlBasicInfo::default();
+        jxl_encoder_init_basic_info(&mut basic_info);
+        basic_info.xsize = jpeg_data.width as u32;
+        basic_info.ysize = jpeg_data.height as u32;
+        basic_info.uses_original_profile = 1;
+        if jxl_encoder_set_basic_info(enc, &basic_info) != JxlEncoderStatus::SUCCESS {
+            return api_error(enc, JxlEncoderError::GENERIC);
+        }
+    }
+
+    let mut xsize = 0;
+    let mut ysize = 0;
+    if get_current_dimensions(settings, enc, &mut xsize, &mut ysize) != JxlEncoderStatus::SUCCESS {
+        return api_error(enc, JxlEncoderError::GENERIC);
+    }
+    if xsize != jpeg_data.width as usize || ysize != jpeg_data.height as usize {
+        return api_error(enc, JxlEncoderError::GENERIC);
+    }
+
+    if enc.metadata.m.xyb_encoded {
+        return api_error(enc, JxlEncoderError::API_USAGE);
+    }
+
+    let mut blobs = Blobs::default();
+    if set_blobs_from_jpeg_data(&jpeg_data, &mut blobs).is_err() {
+        return api_error(enc, JxlEncoderError::BAD_INPUT);
+    }
+
+    if !blobs.exif.is_empty() {
+        let mut orientation = enc.metadata.m.orientation;
+        interpret_exif(&blobs.exif, &mut orientation);
+        enc.metadata.m.orientation = orientation;
+    }
+    if !blobs.exif.is_empty() && settings.values.cparams.jpeg_keep_exif {
+        let mut exif_size = blobs.exif.len();
+        // Exif data in JPEG is limited to 64k.
+        if exif_size > 0xFFFF {
+            return api_error(enc, JxlEncoderError::GENERIC);
+        }
+        exif_size += 4; // prefix 4 zero bytes for TIFF offset
+        let mut exif = vec![0u8; exif_size];
+        exif[4..].copy_from_slice(&blobs.exif);
+        let _ = jxl_encoder_use_boxes(enc);
+        let _ = jxl_encoder_add_box(
+            enc,
+            b"Exif",
+            &exif,
+            i32::from(settings.values.cparams.jpeg_compress_boxes),
+        );
+    }
+    if !blobs.xmp.is_empty() && settings.values.cparams.jpeg_keep_xmp {
+        let _ = jxl_encoder_use_boxes(enc);
+        let _ = jxl_encoder_add_box(
+            enc,
+            b"xml ",
+            &blobs.xmp,
+            i32::from(settings.values.cparams.jpeg_compress_boxes),
+        );
+    }
+    if !blobs.jumbf.is_empty() && settings.values.cparams.jpeg_keep_jumbf {
+        let _ = jxl_encoder_use_boxes(enc);
+        let _ = jxl_encoder_add_box(
+            enc,
+            b"jumb",
+            &blobs.jumbf,
+            i32::from(settings.values.cparams.jpeg_compress_boxes),
+        );
+    }
+    if enc.store_jpeg_metadata {
+        if !settings.values.cparams.jpeg_keep_exif || !settings.values.cparams.jpeg_keep_xmp {
+            return api_error(enc, JxlEncoderError::API_USAGE);
+        }
+        // SAFETY: The encoder's manager cell outlives this call.
+        let manager = unsafe { MemoryManagerPtr::from_raw(enc.manager()) };
+        let mut jpeg_metadata = Vec::new();
+        if encode_jpeg_data(
+            manager,
+            &mut jpeg_data,
+            &mut jpeg_metadata,
+            &settings.values.cparams,
+        )
+        .is_err()
+        {
+            return api_error(enc, JxlEncoderError::JBRD);
+        }
+        enc.jpeg_metadata = jpeg_metadata;
+    }
+
+    let mut frame_data = JxlEncoderChunkedFrameAdapter::new(
+        xsize,
+        ysize,
+        enc.metadata.m.num_extra_channels as usize,
+    );
+    frame_data.set_jpeg_data(jpeg_data);
+
+    let value = JxlEncoderQueuedFrame {
+        option_values: settings.values.clone(),
+        frame_data: frame_data.into_detached(),
+        ec_initialized: vec![0; enc.metadata.m.num_extra_channels as usize],
+    };
+    // SAFETY: The encoder's manager cell outlives its queued inputs, and the
+    // create contract makes its callbacks valid for this allocation.
+    let Some(queued_frame) = (unsafe { MemoryManagerUniquePtr::make(enc.manager(), value) }) else {
+        return api_error(enc, JxlEncoderError::OOM);
+    };
+
+    queue_frame(settings, enc, queued_frame);
+    JxlEncoderStatus::SUCCESS
+}
+
 /// JxlEncoderAddImageFrame. `None` is the source's null buffer with size 0;
 /// the slice length is the source's `size`.
 ///
@@ -2772,10 +2918,19 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         enc.num_queued_boxes -= 1;
 
         if queued_box.compress_box {
-            // BrotliCompress into a brob box needs the Brotli encoder (step 11).
-            return Err(EnqueuedInputFailure::Admission(
-                JxlEncoderAdmission::EnqueuedInput,
-            ));
+            let quality = if enc.brotli_effort >= 0 {
+                enc.brotli_effort as u32
+            } else {
+                4
+            };
+            let brotli_bytes =
+                crate::brotli::enc::brotli_compress_box(quality, &queued_box.contents)
+                    .map_err(|_| enqueued_api_error(enc, JxlEncoderError::GENERIC))?;
+            let mut compressed = PaddedBytes::new(manager);
+            compressed.append(&queued_box.box_type)?;
+            compressed.append(&brotli_bytes)?;
+            append_box_with_contents(enc, &make_box_type(b"brob"), compressed.as_slice())?;
+            return Ok(());
         }
         append_box_with_contents(enc, &queued_box.box_type, &queued_box.contents)?;
         return Ok(());

@@ -3157,3 +3157,8 @@ mod encoder_progressive;
 #[path = "encoder_animation.rs"]
 mod encoder_animation;
 // end encoder step 10 animation, layers and multi-frame input
+
+// encoder steps 11 & 12 brob boxes and JPEG recompression (issues #108 and #107)
+#[path = "encoder_jpeg.rs"]
+mod encoder_jpeg;
+// end encoder steps 11 & 12 brob boxes and JPEG recompression

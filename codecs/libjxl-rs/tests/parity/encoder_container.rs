@@ -808,13 +808,15 @@ fn public_encoder_container_rejections_match_original() {
     for compress in ["6a786c63", "6a786c70", "6a786c6c", "6a627264", "62726f62"] {
         scripts.push(format!("X {setup} O{compress},4,1 {frame} Z {bound} S"));
     }
-    // brob compression (admission result at ProcessOutput).
+    // brob compression (BrotliCompress, #108).
     scripts.push(format!("X {setup} O45786966,40,1 {frame} Z {bound} S"));
     scripts.push(format!(
         "X {setup} {frame} F {bound} O786d6c20,40,1 Y {bound} S"
     ));
-    let requests = scripts.iter().map(|script| run(0, 0, script)).collect();
-    super::compare("container-rejections", requests);
+    let requests: Vec<_> = scripts.iter().map(|script| run(0, 0, script)).collect();
+    let count = requests.len();
+    let exact = super::compare_counted("container-rejections", requests);
+    assert_eq!(exact, count, "container-rejections: every history is exact");
 }
 
 /// The pixels of an upstream encode_test case: GetSomeTestImage from the
@@ -925,14 +927,46 @@ fn upstream_encode_test_container_cases_match_original() {
             format!("dpub-run 0 0 {file} s5184 F4.3.2.0.0 L2,64,0,1000,1"),
         ],
     );
-    // Not admitted: the compressed EncodeBoxTest instances (brob, step 11).
-    // The probe reports its branch evidence at ProcessOutput calls ('p'), so
-    // these histories write through fixed ProcessOutput calls.
-    let compressed = vec![run(0, 0, &box_test(1).replace("P64", "p100000"))];
-    super::compare("upstream-encode-container-brob", compressed);
-    println!(
-        "upstream-encode-container: not admitted (brob compression, step 11): \
-         EncodeBoxTest Compressed_BoxSize_256 and Compressed_BoxSize_4294967365"
+    // Compressed EncodeBoxTest instances (brob, #108): exact parity with
+    // upstream including ProcessEncoder loop and decoder-side box decompression.
+    let mut compressed = Vec::new();
+    for _xml_box_size in [256usize, (1 << 32) - 8 + 77] {
+        compressed.push(run(0, 0, &box_test(1)));
+    }
+    let comp_originals = super::original_runs_and_probes(&compressed);
+    let mut comp_decodes = Vec::new();
+    for (request, cpp) in compressed.iter().zip(&comp_originals.runs) {
+        for field in cpp.split(' ').filter_map(|f| f.strip_prefix("P:")) {
+            let (statuses, bytes) = field.split_once(';').unwrap();
+            let bytes = bytes.split('/').next().unwrap();
+            assert!(
+                statuses.ends_with(&format!(".{}", bytes.len() / 2))
+                    && statuses.rsplit(':').next().unwrap().starts_with("0."),
+                "the original's compressed EncodeBoxTest succeeds: {request}"
+            );
+            if !field.contains(";/") {
+                comp_decodes.push(bytes.to_string());
+            }
+        }
+    }
+    let comp_count = compressed.len();
+    let comp_exact = super::compare_counted_with(
+        "upstream-encode-container-brob",
+        compressed,
+        Some(comp_originals),
+    );
+    assert_eq!(
+        comp_exact, comp_count,
+        "every compressed EncodeBoxTest instance is exact"
+    );
+    let comp_file = comp_decodes.last().unwrap();
+    super::super::decoder_public::compare(
+        "upstream-encode-container-brob-decode",
+        vec![
+            format!("dpub-run 0 0 {comp_file} d1 s17472 L1,1000000,64,1000,1"),
+            format!("dpub-run 0 0 {comp_file} d0 s17472 L1,1000000,64,1000,1"),
+            format!("dpub-run 0 0 {comp_file} d1 s5184 F4.3.2.0.0 L2,64,0,1000,1"),
+        ],
     );
 }
 

@@ -975,6 +975,18 @@ impl Driver {
                     },
                 )
             }
+            'j' => {
+                let jpeg = if f[1] == "-" {
+                    Vec::new()
+                } else if let Some(path) = f[1].strip_prefix('@') {
+                    std::fs::read(path)
+                        .unwrap_or_else(|e| panic!("cannot open jpeg fixture {path}: {e}"))
+                } else {
+                    unhex(f[1])
+                };
+                // SAFETY: `self.settings(f[0])` is owned by this encoder.
+                s(unsafe { api::jxl_encoder_add_jpeg_frame(self.settings(f[0]), &jpeg) })
+            }
             'E' => {
                 let format = format(f, 1);
                 let null = f[5] == "~";

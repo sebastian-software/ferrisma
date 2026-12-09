@@ -1756,6 +1756,96 @@ fn enc_public_animation_matches_the_original_target() {
 }
 
 #[test]
+fn enc_public_brob_and_jpeg_recompression_matches_the_original_target() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixture = |rel: &str| {
+        let p = root.join(rel);
+        assert!(p.is_file(), "missing JPEG fixture: {}", p.display());
+        format!("@{}", p.to_str().expect("UTF-8 path"))
+    };
+
+    let mut requests = Vec::new();
+
+    // 1. Compressed brob boxes across brotli_effort levels (with a lossy frame
+    // exercising the full VarDCT + brob container path).
+    for effort in [-1i64, 0, 4, 9] {
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "X Bw:32,h:24 G0 s- d0,{} o0,32,{effort} \
+                 O45786966,128,1 a0,3,2,0,0,2304,1,32,24 F O786d6c20,512,1 Y P64 S",
+                bits(1.0),
+            ),
+        ));
+    }
+
+    // 2. Lossless JPEG recompression across 4:4:4 (CfL on/off), 4:2:0 (LFS 0/1),
+    // 4:2:2, 4:4:0, asymmetric, gray, progressive, restart markers, Exif+XMP+brob,
+    // Orientation+ICC, and non-interleaved scans.
+    let jpeg_fixtures = [
+        "tests/data/jpeg-reconstruction/rgb-baseline.jpg",
+        "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
+        "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
+        "tests/data/jpeg-metadata/gray.jpg",
+        "tests/data/ycbcr-jpeg-444-3x257.jpg",
+        "tests/data/ycbcr-jpeg-440-1x1.jpg",
+        "tests/data/ycbcr-jpeg-422-1x1.jpg",
+        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg",
+        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg",
+        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/bicycles_restarts.jpg",
+        "upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg",
+        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_420_non_interleaved.jpg",
+        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_444_non_interleaved.jpg",
+        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_asymmetric.jpg",
+        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_luma_subsample.jpg",
+    ];
+    for rel in jpeg_fixtures {
+        let arg = fixture(rel);
+        requests.push(run(0, 0, &format!("s- U1 J1 j0,{arg} Z P64 e")));
+    }
+
+    // CfL off vs on on 4:4:4, LFS 0 vs 1 on 4:2:0, progressive AC on JPEG.
+    let rgb_base = fixture("tests/data/jpeg-reconstruction/rgb-baseline.jpg");
+    let cropped = fixture("upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg");
+    requests.push(run(
+        0,
+        0,
+        &format!("s- U1 J1 o0,30,0 j0,{rgb_base} Z P64 e"),
+    ));
+    requests.push(run(0, 0, &format!("s- U1 J1 o0,42,0 j0,{cropped} Z P64 e")));
+    requests.push(run(0, 0, &format!("s- U1 J1 o0,42,1 j0,{cropped} Z P64 e")));
+    requests.push(run(0, 0, &format!("s- U1 J1 o0,17,1 j0,{cropped} Z P64 e")));
+
+    // Multi-frame JPEG animation.
+    let base_arg = fixture("tests/data/jpeg-metadata/baseline.jpg");
+    let prog_arg = fixture("tests/data/jpeg-metadata/progressive.jpg");
+    let base_bytes = std::fs::read(root.join("tests/data/jpeg-metadata/baseline.jpg")).unwrap();
+    let parsed = jxl::jxl::jpeg::enc_jpeg_data::parse_jpg(&base_bytes).unwrap();
+    let (w, h) = (parsed.width as usize, parsed.height as usize);
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "U1 Bw:{w},h:{h},orig:1,anim:1,tn:30,td:1 G0 s- \
+             h0,10,0,0,0,0,0,0,0,0,0,0,0,0,0 j0,{base_arg} \
+             h0,20,0,0,1,0,0,0,0,0,0,0,0,0,0 j0,{prog_arg} Z P64 e"
+        ),
+    ));
+
+    let expected: &[&str] = &[
+        "src/jxl/enc_chroma_from_luma.rs",
+        "src/jxl/enc_cluster.rs",
+        "src/jxl/enc_entropy_coder.rs",
+        "src/jxl/enc_entropy.rs",
+        "src/jxl/enc_group.rs",
+        "src/jxl/memory_manager_internal.rs",
+        "src/jxl/modular/encoding/enc_ma.rs",
+    ];
+    lossy_gate("brob-and-jpeg-recompression", requests, expected);
+}
+
+#[test]
 fn enc_public_lossy_patches_off_and_extra_channels_match_the_original_target() {
     let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
     lossy_gate(
