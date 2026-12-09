@@ -19,7 +19,10 @@ use aom::simd::{
     aom_dsp__arm__highbd_variance_neon::{
         aom_highbd_10_mse16x16_neon, aom_highbd_10_variance16x16_neon,
         aom_highbd_10_variance32x32_neon, aom_highbd_10_variance4x4_neon,
-        aom_highbd_10_variance8x8_neon, aom_mse_wxh_16bit_highbd_neon,
+        aom_highbd_10_variance8x8_neon, aom_highbd_12_mse16x16_neon,
+        aom_highbd_12_variance16x16_neon, aom_highbd_12_variance4x4_neon,
+        aom_highbd_8_mse16x16_neon, aom_highbd_8_variance16x16_neon,
+        aom_highbd_8_variance4x4_neon, aom_mse_wxh_16bit_highbd_neon,
     },
     aom_dsp__arm__sse_neon::aom_sse_neon,
     aom_dsp__arm__subtract_neon::{aom_highbd_subtract_block_neon, aom_subtract_block_neon},
@@ -58,7 +61,10 @@ use aom::simd::{
         aom_mse_wxh_16bit_highbd_avx2,
     },
     aom_dsp__x86__highbd_variance_sse2::aom_mse_wxh_16bit_highbd_sse2,
-    aom_dsp__x86__highbd_variance_sse4::aom_highbd_10_variance4x4_sse4_1,
+    aom_dsp__x86__highbd_variance_sse4::{
+        aom_highbd_10_variance4x4_sse4_1, aom_highbd_12_variance4x4_sse4_1,
+        aom_highbd_8_variance4x4_sse4_1,
+    },
     aom_dsp__x86__sse_avx2::{aom_highbd_sse_avx2, aom_sse_avx2},
     aom_dsp__x86__sse_sse4::{aom_highbd_sse_sse4_1, aom_sse_sse4_1},
     aom_dsp__x86__subtract_avx2::aom_subtract_block_avx2,
@@ -166,6 +172,48 @@ extern "C-unwind" {
         sse: *mut u32,
     ) -> u32;
     fn aom_highbd_10_mse16x16_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_8_variance4x4_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_8_variance16x16_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_8_mse16x16_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_12_variance4x4_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_12_variance16x16_c(
+        a: *const u8,
+        astr: i32,
+        b: *const u8,
+        bstr: i32,
+        sse: *mut u32,
+    ) -> u32;
+    fn aom_highbd_12_mse16x16_c(
         a: *const u8,
         astr: i32,
         b: *const u8,
@@ -769,6 +817,112 @@ fn run_block_variance_and_mse(rec: &mut GoldenRecorder) {
             simd.push(("avx2", eval_hbd10(aom_highbd_10_mse16x16_avx2, 16, 16)));
         }
         rec.record_exact("variance/mse_hbd10_16x16", s, &simd);
+    }
+
+    // HBD 8-bit and 12-bit variance & MSE
+    fn eval_hbd_bd(func: VarFn, w: i32, h_blk: i32, bd: u32) -> String {
+        let mut rnd = ACMRandom::new();
+        let stride = (w + 16) as usize;
+        let mut a = vec![0u16; stride * h_blk as usize];
+        let mut b = vec![0u16; stride * h_blk as usize];
+        let mask: u16 = ((1u32 << bd) - 1) as u16;
+        let mut hash = Sha256::new();
+        for iter in 0..10 {
+            for r in 0..h_blk as usize {
+                for c in 0..w as usize {
+                    let idx = r * stride + c;
+                    if iter == 0 {
+                        a[idx] = mask;
+                        b[idx] = 0;
+                    } else {
+                        a[idx] = rnd.rand16() & mask;
+                        b[idx] = rnd.rand16() & mask;
+                    }
+                }
+            }
+            let mut sse = 0u32;
+            // SAFETY: CONVERT_TO_BYTEPTR of u16 buffers holding h_blk rows at stride.
+            let var = unsafe {
+                func(
+                    to_byteptr_const(a.as_ptr()),
+                    stride as i32,
+                    to_byteptr_const(b.as_ptr()),
+                    stride as i32,
+                    &mut sse,
+                )
+            };
+            hash.update_u32_val(var);
+            hash.update_u32_val(sse);
+        }
+        hash.finalize_hex()
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_8_variance4x4_c, 4, 4, 8);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push(("neon", eval_hbd_bd(aom_highbd_8_variance4x4_neon, 4, 4, 8)));
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("sse4.1") {
+            simd.push((
+                "sse4.1",
+                eval_hbd_bd(aom_highbd_8_variance4x4_sse4_1, 4, 4, 8),
+            ));
+        }
+        rec.record_exact("variance/hbd8_4x4", s, &simd);
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_8_variance16x16_c, 16, 16, 8);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push((
+            "neon",
+            eval_hbd_bd(aom_highbd_8_variance16x16_neon, 16, 16, 8),
+        ));
+        rec.record_exact("variance/hbd8_16x16", s, &simd);
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_8_mse16x16_c, 16, 16, 8);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push(("neon", eval_hbd_bd(aom_highbd_8_mse16x16_neon, 16, 16, 8)));
+        rec.record_exact("variance/mse_hbd8_16x16", s, &simd);
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_12_variance4x4_c, 4, 4, 12);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push((
+            "neon",
+            eval_hbd_bd(aom_highbd_12_variance4x4_neon, 4, 4, 12),
+        ));
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("sse4.1") {
+            simd.push((
+                "sse4.1",
+                eval_hbd_bd(aom_highbd_12_variance4x4_sse4_1, 4, 4, 12),
+            ));
+        }
+        rec.record_exact("variance/hbd12_4x4", s, &simd);
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_12_variance16x16_c, 16, 16, 12);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push((
+            "neon",
+            eval_hbd_bd(aom_highbd_12_variance16x16_neon, 16, 16, 12),
+        ));
+        rec.record_exact("variance/hbd12_16x16", s, &simd);
+    }
+    {
+        let s = eval_hbd_bd(aom_highbd_12_mse16x16_c, 16, 16, 12);
+        let mut simd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd.push((
+            "neon",
+            eval_hbd_bd(aom_highbd_12_mse16x16_neon, 16, 16, 12),
+        ));
+        rec.record_exact("variance/mse_hbd12_16x16", s, &simd);
     }
 }
 

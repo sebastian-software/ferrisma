@@ -1,8 +1,10 @@
 //! Per-function golden cases for the remaining scalar-only and FP/ML C-oracle
 //! suites plus CNN convolution:
-//! - `blend-mask-1d`: `aom_blend_a64_{h,v}mask_c`, `aom_highbd_blend_a64_{h,v}mask_c`
+//! - `blend-mask-1d`: `aom_blend_a64_{h,v}mask_c`, `aom_highbd_blend_a64_{h,v}mask_c`,
+//!   `aom_blend_a64_mask_c`, `aom_highbd_blend_a64_mask_c`
 //! - `blend-mask-d16`: `aom_highbd_blend_a64_d16_mask_c`
 //! - `warp-affine`: `av1_warp_affine_c`
+//! - `warp-affine-highbd`: `av1_highbd_warp_affine_c`
 //! - `kmeans`: `av1_calc_indices_dim{1,2}_c`
 //! - `optical-flow`: `aom_compute_flow_at_point_c`
 //! - `satd`: `aom_satd_c`, `aom_satd_lp_c`
@@ -13,13 +15,8 @@
 //! - `cnn`: `av1_cnn_convolve_no_maxpool_padding_valid` (`_c`, `_neon` / `_avx2` tolerance)
 
 use aom::av1__common__convolve::ConvolveParams;
-use aom::av1__encoder__cnn::{
-    av1_cnn_convolve_no_maxpool_padding_valid_c, av1_find_cnn_layer_output_size, CNN_LAYER_CONFIG,
-    PADDING_VALID, RELU,
-};
-use aom::av1__encoder__ml::{
-    av1_nn_fast_softmax_16_c, av1_nn_predict_c, av1_nn_softmax, NN_CONFIG,
-};
+use aom::av1__encoder__cnn::{CNN_LAYER_CONFIG, PADDING_VALID, RELU};
+use aom::av1__encoder__ml::NN_CONFIG;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{
     av1__common__arm__av1_txfm_neon::av1_round_shift_array_neon,
@@ -86,6 +83,35 @@ extern "C-unwind" {
         h: i32,
         bd: i32,
     );
+    fn aom_blend_a64_mask_c(
+        dst: *mut u8,
+        dst_stride: u32,
+        src0: *const u8,
+        src0_stride: u32,
+        src1: *const u8,
+        src1_stride: u32,
+        mask: *const u8,
+        mask_stride: u32,
+        w: i32,
+        h: i32,
+        subw: i32,
+        subh: i32,
+    );
+    fn aom_highbd_blend_a64_mask_c(
+        dst_8: *mut u8,
+        dst_stride: u32,
+        src0_8: *const u8,
+        src0_stride: u32,
+        src1_8: *const u8,
+        src1_stride: u32,
+        mask: *const u8,
+        mask_stride: u32,
+        w: i32,
+        h: i32,
+        subw: i32,
+        subh: i32,
+        bd: i32,
+    );
     fn aom_highbd_blend_a64_d16_mask_c(
         dst_8: *mut u8,
         dst_stride: u32,
@@ -116,6 +142,27 @@ extern "C-unwind" {
         p_stride: i32,
         subsampling_x: i32,
         subsampling_y: i32,
+        conv_params: *mut ConvolveParams,
+        alpha: i16,
+        beta: i16,
+        gamma: i16,
+        delta: i16,
+    );
+    fn av1_highbd_warp_affine_c(
+        mat: *const i32,
+        ref_0: *const u16,
+        width: i32,
+        height: i32,
+        stride: i32,
+        pred: *mut u16,
+        p_col: i32,
+        p_row: i32,
+        p_width: i32,
+        p_height: i32,
+        p_stride: i32,
+        subsampling_x: i32,
+        subsampling_y: i32,
+        bd: i32,
         conv_params: *mut ConvolveParams,
         alpha: i16,
         beta: i16,
@@ -153,6 +200,33 @@ extern "C-unwind" {
     fn aom_satd_lp_c(coeff: *const i16, length: i32) -> i32;
     fn av1_interp_cubic_rate_dist_c(p1: *const f64, p2: *const f64, x: f64, rate_dist_f: *mut f64);
     fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32);
+    fn av1_cnn_convolve_no_maxpool_padding_valid_c(
+        input: *mut *const f32,
+        in_width: i32,
+        in_height: i32,
+        in_stride: i32,
+        layer_config: *const CNN_LAYER_CONFIG,
+        output: *mut *mut f32,
+        out_stride: i32,
+        start_idx: i32,
+        cstep: i32,
+        channel_step: i32,
+    );
+    fn av1_find_cnn_layer_output_size(
+        in_width: i32,
+        in_height: i32,
+        layer_config: *const CNN_LAYER_CONFIG,
+        out_width: *mut i32,
+        out_height: *mut i32,
+    );
+    fn av1_nn_fast_softmax_16_c(input: *const f32, output: *mut f32);
+    fn av1_nn_predict_c(
+        input_nodes: *const f32,
+        nn_config: *const NN_CONFIG,
+        reduce_prec: i32,
+        output: *mut f32,
+    );
+    fn av1_nn_softmax(input: *const f32, output: *mut f32, n: i32);
 }
 
 fn round_power_of_two_signed(value: i32, n: i32) -> i32 {
@@ -352,6 +426,98 @@ fn run_blend_mask(rec: &mut GoldenRecorder) {
         }
         rec.record_scalar("blend/a64_d16_mask_hbd", h_out.finalize_hex());
     }
+
+    // 8-bit 2D mask (`aom_blend_a64_mask_c`, oracle site in `blend-mask-1d`)
+    {
+        const MASK_STRIDE: usize = 64;
+        let mut rnd = ACMRandom::new();
+        let mut src0 = vec![0u8; BUF_SIZE];
+        let mut src1 = vec![0u8; BUF_SIZE];
+        let mut dst = vec![0u8; BUF_SIZE];
+        let mut mask = vec![0u8; MASK_STRIDE * 64];
+        let mut h_out = Sha256::new();
+        for &(w, h) in &[(4, 4), (8, 8), (16, 16), (32, 16)] {
+            for i in 0..BUF_SIZE {
+                src0[i] = rnd.rand8();
+                src1[i] = rnd.rand8();
+            }
+            for m in mask.iter_mut() {
+                *m = rnd.pseudo_uniform(65) as u8;
+            }
+            for &(subw, subh) in &[(0, 0), (1, 0), (0, 1), (1, 1)] {
+                dst.fill(0);
+                // SAFETY: buffers hold 32 rows of STRIDE bytes; mask covers (h << subh) x (w << subw).
+                unsafe {
+                    aom_blend_a64_mask_c(
+                        dst.as_mut_ptr(),
+                        STRIDE as u32,
+                        src0.as_ptr(),
+                        STRIDE as u32,
+                        src1.as_ptr(),
+                        STRIDE as u32,
+                        mask.as_ptr(),
+                        MASK_STRIDE as u32,
+                        w,
+                        h,
+                        subw,
+                        subh,
+                    );
+                }
+                for r in 0..h as usize {
+                    h_out.update(&dst[r * STRIDE..r * STRIDE + w as usize]);
+                }
+            }
+        }
+        rec.record_scalar("blend/a64_mask_lbd", h_out.finalize_hex());
+    }
+
+    // Highbd 2D mask (`aom_highbd_blend_a64_mask_c`, oracle site in `blend-mask-1d`)
+    {
+        const MASK_STRIDE: usize = 64;
+        let mut rnd = ACMRandom::new();
+        let mut src0 = vec![0u16; BUF_SIZE];
+        let mut src1 = vec![0u16; BUF_SIZE];
+        let mut dst = vec![0u16; BUF_SIZE];
+        let mut mask = vec![0u8; MASK_STRIDE * 64];
+        let mut h_out = Sha256::new();
+        for &bd in &[8, 10, 12] {
+            let max_val = ((1u32 << bd) - 1) as u16;
+            for &(w, h) in &[(4, 4), (8, 8), (16, 16), (32, 16)] {
+                for i in 0..BUF_SIZE {
+                    src0[i] = rnd.rand16() & max_val;
+                    src1[i] = rnd.rand16() & max_val;
+                }
+                for m in mask.iter_mut() {
+                    *m = rnd.pseudo_uniform(65) as u8;
+                }
+                for &(subw, subh) in &[(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    dst.fill(0);
+                    // SAFETY: CONVERT_TO_BYTEPTR of u16 buffers holding 32 rows of STRIDE samples.
+                    unsafe {
+                        aom_highbd_blend_a64_mask_c(
+                            to_byteptr_mut(dst.as_mut_ptr()),
+                            STRIDE as u32,
+                            to_byteptr_const(src0.as_ptr()),
+                            STRIDE as u32,
+                            to_byteptr_const(src1.as_ptr()),
+                            STRIDE as u32,
+                            mask.as_ptr(),
+                            MASK_STRIDE as u32,
+                            w,
+                            h,
+                            subw,
+                            subh,
+                            bd,
+                        );
+                    }
+                    for r in 0..h as usize {
+                        h_out.update_u16_le(&dst[r * STRIDE..r * STRIDE + w as usize]);
+                    }
+                }
+            }
+        }
+        rec.record_scalar("blend/a64_mask_hbd", h_out.finalize_hex());
+    }
 }
 
 fn random_warped_param(rnd: &mut ACMRandom, bits: i32) -> i32 {
@@ -500,6 +666,85 @@ fn run_warp_affine(rec: &mut GoldenRecorder) {
         }
     }
     rec.record_scalar("warp/affine_lbd", h_out.finalize_hex());
+
+    // Highbd affine warp (`av1_highbd_warp_affine_c`, oracle suite `warp-affine-highbd`)
+    {
+        let mut rnd = ACMRandom::new();
+        let mut input_buf = vec![0u16; (H * STRIDE) as usize];
+        let mut h_hbd = Sha256::new();
+        for &bd in &[8, 10, 12] {
+            let mask = ((1u32 << bd) - 1) as u16;
+            for r in 0..H {
+                for c in 0..W {
+                    input_buf[(r * STRIDE + BORDER + c) as usize] = rnd.rand16() & mask;
+                }
+                let left = input_buf[(r * STRIDE + BORDER) as usize];
+                let right = input_buf[(r * STRIDE + BORDER + W - 1) as usize];
+                for b in 0..BORDER {
+                    input_buf[(r * STRIDE + b) as usize] = left;
+                    input_buf[(r * STRIDE + BORDER + W + b) as usize] = right;
+                }
+            }
+            for &(out_w, out_h) in &[(4, 4), (8, 8), (4, 16), (32, 8), (16, 16)] {
+                let out_n = (((out_w + 7) & !7) * out_h) as usize;
+                let mut pred = vec![0u16; out_n];
+                let mut dsta = vec![0u16; out_n];
+                for &(za, zb, zg, zd) in &[(0, 0, 0, 0), (1, 0, 0, 1), (0, 1, 1, 0)] {
+                    let (mat, alpha, beta, gamma, delta) =
+                        generate_warped_model(&mut rnd, za, zb, zg, zd);
+                    for &(sub_x, sub_y) in &[(0, 0), (1, 1)] {
+                        for &use_no_round in &[false, true] {
+                            pred.fill(0);
+                            dsta.fill(0);
+                            for do_avg in 0..=i32::from(use_no_round) {
+                                let mut cp = if use_no_round {
+                                    conv_params_compound(do_avg, dsta.as_mut_ptr(), out_w, 1, bd)
+                                } else {
+                                    conv_params_single(bd)
+                                };
+                                if use_no_round {
+                                    cp.use_dist_wtd_comp_avg = 1;
+                                    cp.fwd_offset = 9;
+                                    cp.bck_offset = 7;
+                                }
+                                // SAFETY: input_buf + BORDER has 16-sample horizontal margins on every row,
+                                // and pred/dsta are padded to multiples of 8 columns.
+                                unsafe {
+                                    av1_highbd_warp_affine_c(
+                                        mat.as_ptr(),
+                                        input_buf.as_ptr().add(BORDER as usize),
+                                        W,
+                                        H,
+                                        STRIDE,
+                                        pred.as_mut_ptr(),
+                                        32,
+                                        32,
+                                        out_w,
+                                        out_h,
+                                        out_w,
+                                        sub_x,
+                                        sub_y,
+                                        bd,
+                                        &mut cp,
+                                        alpha,
+                                        beta,
+                                        gamma,
+                                        delta,
+                                    );
+                                }
+                            }
+                            let count = (out_w * out_h) as usize;
+                            h_hbd.update_u16_le(&pred[..count]);
+                            if use_no_round {
+                                h_hbd.update_u16_le(&dsta[..count]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rec.record_scalar("warp/affine_hbd", h_hbd.finalize_hex());
+    }
 }
 
 fn run_kmeans(rec: &mut GoldenRecorder) {

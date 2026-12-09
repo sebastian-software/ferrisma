@@ -3,7 +3,7 @@
 
 use aom::av1__common__idct::TxfmParam;
 use aom::av1__common__scan::av1_scan_orders;
-use aom::av1__encoder__av1_quantize::{av1_build_quantizer, Dequants, QUANTS};
+use aom::av1__encoder__av1_quantize::{aom_bit_depth_t, Dequants, QUANTS};
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{
     aom_dsp__arm__highbd_quantize_neon::{
@@ -71,6 +71,18 @@ use super::acm_random::ACMRandom;
 use super::{to_byteptr_mut, Aligned32, GoldenRecorder, Sha256};
 
 extern "C-unwind" {
+    #[allow(improper_ctypes)]
+    fn av1_build_quantizer(
+        bit_depth: aom_bit_depth_t,
+        y_dc_delta_q: i32,
+        u_dc_delta_q: i32,
+        u_ac_delta_q: i32,
+        v_dc_delta_q: i32,
+        v_ac_delta_q: i32,
+        quants: *mut QUANTS,
+        deq: *mut Dequants,
+        sharpness: i32,
+    );
     fn av1_fwht4x4_c(input: *const i16, output: *mut i32, stride: i32);
     fn av1_fwd_txfm2d_4x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
     fn av1_fwd_txfm2d_8x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);

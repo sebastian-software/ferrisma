@@ -34,6 +34,8 @@ mod blend_warp_misc;
 mod convolve;
 #[path = "dsp_golden/intra_filter.rs"]
 mod intra_filter;
+#[path = "dsp_golden/scale_pred_rst.rs"]
+mod scale_pred_rst;
 #[path = "dsp_golden/txfm_quant.rs"]
 mod txfm_quant;
 #[path = "dsp_golden/variance_metrics.rs"]
@@ -324,9 +326,19 @@ impl GoldenRecorder {
     }
 }
 
+struct ProvenanceRecord {
+    upstream_aom_revision: String,
+    oracle_suites: u32,
+    oracle_subjects: u32,
+    total_cases: u32,
+    c_confirmed: bool,
+    c_confirmed_cases: u32,
+}
+
 struct GoldenRecord {
     schema_version: u32,
     crate_version: String,
+    provenance: ProvenanceRecord,
     cases: BTreeMap<String, String>,
 }
 
@@ -431,6 +443,144 @@ fn parse_json_u32(bytes: &[u8], pos: &mut usize) -> u32 {
         .expect("invalid u32 in golden/dsp.json")
 }
 
+fn parse_json_bool(bytes: &[u8], pos: &mut usize) -> bool {
+    if bytes[*pos..].starts_with(b"true") {
+        *pos += 4;
+        true
+    } else if bytes[*pos..].starts_with(b"false") {
+        *pos += 5;
+        false
+    } else {
+        panic!("expected boolean in golden/dsp.json at byte {}", *pos);
+    }
+}
+
+fn skip_json_value(bytes: &[u8], pos: &mut usize) {
+    skip_ws(bytes, pos);
+    match bytes[*pos] {
+        b'"' => {
+            let _ = parse_json_string(bytes, pos);
+        }
+        b'{' => {
+            *pos += 1;
+            loop {
+                skip_ws(bytes, pos);
+                if bytes[*pos] == b'}' {
+                    *pos += 1;
+                    return;
+                }
+                let _ = parse_json_string(bytes, pos);
+                skip_ws(bytes, pos);
+                assert_eq!(bytes[*pos], b':', "expected ':' in nested JSON object");
+                *pos += 1;
+                skip_json_value(bytes, pos);
+                skip_ws(bytes, pos);
+                if bytes[*pos] == b',' {
+                    *pos += 1;
+                } else {
+                    assert_eq!(bytes[*pos], b'}', "expected ',' or '}}' in nested object");
+                }
+            }
+        }
+        b'[' => {
+            *pos += 1;
+            loop {
+                skip_ws(bytes, pos);
+                if bytes[*pos] == b']' {
+                    *pos += 1;
+                    return;
+                }
+                skip_json_value(bytes, pos);
+                skip_ws(bytes, pos);
+                if bytes[*pos] == b',' {
+                    *pos += 1;
+                } else {
+                    assert_eq!(bytes[*pos], b']', "expected ',' or ']' in JSON array");
+                }
+            }
+        }
+        b't' => {
+            let _ = parse_json_bool(bytes, pos);
+        }
+        b'f' => {
+            let _ = parse_json_bool(bytes, pos);
+        }
+        b'n' => {
+            assert!(
+                bytes[*pos..].starts_with(b"null"),
+                "expected null at byte {}",
+                *pos
+            );
+            *pos += 4;
+        }
+        b'-' | b'0'..=b'9' => {
+            while *pos < bytes.len()
+                && matches!(
+                    bytes[*pos],
+                    b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                )
+            {
+                *pos += 1;
+            }
+        }
+        other => panic!(
+            "unexpected JSON value byte '{}' at {}",
+            other as char, *pos
+        ),
+    }
+}
+
+fn parse_provenance(bytes: &[u8], pos: &mut usize) -> ProvenanceRecord {
+    assert_eq!(bytes[*pos], b'{', "expected '{{' for provenance object");
+    *pos += 1;
+    let mut upstream_aom_revision: Option<String> = None;
+    let mut oracle_suites: Option<u32> = None;
+    let mut oracle_subjects: Option<u32> = None;
+    let mut total_cases: Option<u32> = None;
+    let mut c_confirmed: Option<bool> = None;
+    let mut c_confirmed_cases: Option<u32> = None;
+
+    loop {
+        skip_ws(bytes, pos);
+        if bytes[*pos] == b'}' {
+            *pos += 1;
+            break;
+        }
+        let key = parse_json_string(bytes, pos);
+        skip_ws(bytes, pos);
+        assert_eq!(bytes[*pos], b':', "expected ':' after provenance key {key}");
+        *pos += 1;
+        skip_ws(bytes, pos);
+        match key.as_str() {
+            "upstream_aom_revision" => {
+                upstream_aom_revision = Some(parse_json_string(bytes, pos));
+            }
+            "oracle_suites" => oracle_suites = Some(parse_json_u32(bytes, pos)),
+            "oracle_subjects" => oracle_subjects = Some(parse_json_u32(bytes, pos)),
+            "total_cases" => total_cases = Some(parse_json_u32(bytes, pos)),
+            "c_confirmed" => c_confirmed = Some(parse_json_bool(bytes, pos)),
+            "c_confirmed_cases" => c_confirmed_cases = Some(parse_json_u32(bytes, pos)),
+            _ => skip_json_value(bytes, pos),
+        }
+        skip_ws(bytes, pos);
+        if bytes[*pos] == b',' {
+            *pos += 1;
+        } else {
+            assert_eq!(bytes[*pos], b'}', "expected ',' or '}}' in provenance");
+        }
+    }
+
+    ProvenanceRecord {
+        upstream_aom_revision: upstream_aom_revision
+            .expect("missing provenance.upstream_aom_revision"),
+        oracle_suites: oracle_suites.expect("missing provenance.oracle_suites"),
+        oracle_subjects: oracle_subjects.expect("missing provenance.oracle_subjects"),
+        total_cases: total_cases.expect("missing provenance.total_cases"),
+        c_confirmed: c_confirmed.expect("missing provenance.c_confirmed"),
+        c_confirmed_cases: c_confirmed_cases.expect("missing provenance.c_confirmed_cases"),
+    }
+}
+
 fn parse_golden_json(text: &str) -> GoldenRecord {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -440,6 +590,7 @@ fn parse_golden_json(text: &str) -> GoldenRecord {
 
     let mut schema_version: Option<u32> = None;
     let mut crate_version: Option<String> = None;
+    let mut provenance: Option<ProvenanceRecord> = None;
     let mut cases: Option<BTreeMap<String, String>> = None;
 
     loop {
@@ -458,6 +609,7 @@ fn parse_golden_json(text: &str) -> GoldenRecord {
             "check" | "seed_generator" | "floating_point" => {
                 let _ = parse_json_string(bytes, &mut pos);
             }
+            "provenance" => provenance = Some(parse_provenance(bytes, &mut pos)),
             "cases" => {
                 assert_eq!(bytes[pos], b'{', "expected '{{' for cases map");
                 pos += 1;
@@ -509,6 +661,7 @@ fn parse_golden_json(text: &str) -> GoldenRecord {
     GoldenRecord {
         schema_version: schema_version.expect("missing schema_version"),
         crate_version: crate_version.expect("missing crate_version"),
+        provenance: provenance.expect("missing provenance"),
         cases: cases.expect("missing cases"),
     }
 }
@@ -560,6 +713,7 @@ fn dsp_roles_match_golden_hashes() {
     let mut rec = GoldenRecorder::new();
     convolve::run(&mut rec);
     blend_warp_misc::run(&mut rec);
+    scale_pred_rst::run(&mut rec);
     variance_metrics::run(&mut rec);
     txfm_quant::run(&mut rec);
     #[cfg(target_arch = "x86_64")]
@@ -576,22 +730,31 @@ fn dsp_roles_match_golden_hashes() {
         "expected active SIMD variants to execute on this target"
     );
 
-    let path = golden_path();
-    if std::env::var("AOM_UPDATE_DSP_GOLDEN").ok().as_deref() == Some("1") {
+    if let Ok(dump_path) = std::env::var("AOM_DUMP_DSP_GOLDEN") {
         let json = format_golden_json(&rec.cases);
-        fs::write(&path, json).expect("failed to write golden/dsp.json");
+        fs::write(&dump_path, json).expect("failed to write dumped DSP golden JSON");
         eprintln!(
-            "Updated {} with {} DSP golden cases ({} SIMD checks passed)",
-            path.display(),
+            "Dumped {} DSP golden cases ({} SIMD checks passed) to {dump_path}",
             rec.cases.len(),
             rec.simd_checks
         );
         return;
     }
 
+    let path = golden_path();
+    if std::env::var("AOM_UPDATE_DSP_GOLDEN").ok().as_deref() == Some("1") {
+        panic!(
+            "Direct Rust-only golden refresh is disabled per ADR 0059 / ADR-0041. \
+             Use `python3 codecs/libavif-rs/tools/generate_aom_dsp_golden.py --write` \
+             to verify bit-identity against the pinned C reference before updating {}.",
+            path.display()
+        );
+    }
+
     let text = fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
-            "failed to read {}: {e}. Run with AOM_UPDATE_DSP_GOLDEN=1 only for an audited reference change.",
+            "failed to read {}: {e}. Run `python3 codecs/libavif-rs/tools/generate_aom_dsp_golden.py --write` \
+             only for an audited reference change.",
             path.display()
         )
     });
@@ -603,6 +766,32 @@ fn dsp_roles_match_golden_hashes() {
     assert!(
         !expected.crate_version.is_empty(),
         "crate_version in golden/dsp.json must not be empty"
+    );
+    assert!(
+        !expected.provenance.upstream_aom_revision.is_empty(),
+        "provenance.upstream_aom_revision must not be empty"
+    );
+    assert_eq!(
+        expected.provenance.oracle_suites, 24,
+        "provenance.oracle_suites must cover all 24 suites in tools/check_aom_oracles.py"
+    );
+    assert_eq!(
+        expected.provenance.oracle_subjects, 68,
+        "provenance.oracle_subjects must cover all 68 subjects in tools/check_aom_oracles.py"
+    );
+    assert!(
+        expected.provenance.c_confirmed,
+        "golden/dsp.json must be C-confirmed against the pinned libaom reference"
+    );
+    assert_eq!(
+        expected.provenance.total_cases as usize,
+        expected.cases.len(),
+        "provenance.total_cases must equal cases.len()"
+    );
+    assert_eq!(
+        expected.provenance.c_confirmed_cases as usize,
+        expected.cases.len(),
+        "provenance.c_confirmed_cases must equal cases.len()"
     );
 
     let mut mismatches = Vec::new();
