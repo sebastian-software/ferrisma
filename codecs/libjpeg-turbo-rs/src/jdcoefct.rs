@@ -57,13 +57,33 @@
 //! `whole_image` holds `None` where C's `memset` leaves a null pointer, and
 //! `coef_arrays` is a copy of it. An IDCT routine receives `cinfo` shared
 //! (see `inverse_DCT_method_ptr`).
+//!
+//! On 64-bit targets, `decompress_onepass` takes the Huffman decoder out of
+//! `cinfo.entropy` once per iMCU row when `restart_interval == 0`, resolves
+//! `jdhuff::FastMcuPlan` once per row, keeps the MSB-aligned bit buffer and DC
+//! predictors in registers across the row, and skips zeroing blocks whose AC
+//! coefficients are not needed (such as 1/8 scaling), falling back to
+//! `decode_mcu` on any marker or suspension. Similarly, `consume_iMCU_row`
+//! dispatches single-component 1x1 progressive AC scans without restarts to
+//! `jdphuff::decode_ac_first_row` and `jdphuff::decode_ac_refine_row`.
 
 use core::ffi::c_long;
 
 use crate::jconfig::BITS_IN_JSAMPLE;
+#[cfg(target_pointer_width = "64")]
+use crate::jdhuff::{
+    FAST_MIN_BYTES_PER_BLOCK, FastMcuPlan, bitbuf_from_msb, bitbuf_to_msb,
+    decode_mcu as huff_decode_mcu,
+};
+#[cfg(target_pointer_width = "64")]
+use crate::jdphuff::{
+    decode_ac_first_row, decode_ac_refine_row, decode_mcu_AC_first, decode_mcu_AC_refine,
+};
 use crate::jerror::{ERREXIT1, ErrorExit, J_MESSAGE_CODE};
 use crate::jmemmgr::{alloc_large_vec, alloc_small_box, alloc_small_vec, jvirt_barray_control};
 use crate::jmorecfg::{C_INT, C_JDIMENSION, C_POINTER, CLayout, JCOEF, JDIMENSION, MAX_COMPONENTS};
+#[cfg(target_pointer_width = "64")]
+use crate::jpegint::jpeg_entropy_decoder_impl;
 use crate::jpegint::{JLONG, inverse_DCT_method_ptr, jpeg_d_coef_controller};
 use crate::jpeglib::{
     BlockArray, D_MAX_BLOCKS_IN_MCU, DCTSIZE2, JBLOCK, JPEG_ROW_COMPLETED, JPEG_SCAN_COMPLETED,
@@ -222,6 +242,59 @@ struct OnepassComp {
     last_row_height: i32,
 }
 
+/// Runs the IDCTs for one decoded MCU into `output_buf`. Not an upstream item.
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: shared hot IDCT loop inside decompress_onepass"
+)]
+#[expect(clippy::cast_sign_loss, reason = "C's nonnegative counts")]
+#[expect(clippy::too_many_arguments, reason = "hoisted loop invariants")]
+fn idct_onepass_mcu(
+    cinfo: &jpeg_decompress_struct<'_>,
+    scan_comps: &[OnepassComp],
+    mcu_buffer: &[JBLOCK; D_MAX_BLOCKS_IN_MCU],
+    output_buf: &mut [JSAMPROWS_MUT<'_, '_>],
+    yoffset: i32,
+    not_last_imcu_row: bool,
+    col_offset: JDIMENSION,
+    not_last_col: bool,
+) {
+    let comp_info = cinfo.comp_info();
+    let mut blkn: usize = 0; /* index of current DCT block within MCU */
+    for sc in scan_comps {
+        /* Don't bother to IDCT an uninteresting component. */
+        if !sc.component_needed {
+            blkn += sc.mcu_blocks;
+            continue;
+        }
+        let compptr = &comp_info[sc.comp_idx];
+        let inverse_dct = sc.inverse_dct.expect("inverse_DCT is NULL");
+        let useful_width = if not_last_col {
+            sc.mcu_width
+        } else {
+            sc.last_col_width
+        };
+        let output_ptr = &mut output_buf[sc.component_index];
+        let dct_scaled_col = sc.dct_scaled_size as JDIMENSION;
+        let dct_scaled_size = sc.dct_scaled_size as usize;
+        let mut output_row = (yoffset * sc.dct_scaled_size) as usize;
+        let start_col: JDIMENSION = col_offset * sc.mcu_sample_width;
+        for yindex in 0..sc.mcu_height {
+            if not_last_imcu_row || yoffset + yindex < sc.last_row_height {
+                let mut row_out = output_ptr.offset(output_row);
+                let mut output_col = start_col;
+                for block in &mcu_buffer[blkn..blkn + useful_width] {
+                    inverse_dct(cinfo, compptr, block, row_out.reborrow(), output_col);
+                    output_col += dct_scaled_col;
+                }
+            }
+            blkn += sc.mcu_width;
+            output_row += dct_scaled_size;
+        }
+    }
+}
+
 // upstream: src/jdcoefct.c decompress_onepass
 /// Decompresses and returns some data in the single-pass case. Always
 /// attempts to emit one fully interleaved MCU row ("iMCU" row). Input and
@@ -316,8 +389,85 @@ pub fn decompress_onepass(
 
         /* Loop to process as much as one whole iMCU row */
         let mut yoffset = coef.MCU_vert_offset;
+        #[cfg(target_pointer_width = "64")]
+        let use_huff_row_fast = blocks_in_MCU > 0
+            && core::ptr::fn_addr_eq(
+                decode_mcu,
+                huff_decode_mcu
+                    as fn(
+                        j_decompress_ptr<'_, '_>,
+                        Option<&mut [&mut JBLOCK]>,
+                    ) -> Result<bool, ErrorExit>,
+            )
+            && cinfo.restart_interval == 0
+            && cinfo.unread_marker == 0
+            && !cinfo.entropy().insufficient_data;
         while yoffset < coef.MCU_rows_per_iMCU_row {
             let mut MCU_col_num = coef.MCU_ctr; /* index of current MCU within row */
+            #[cfg(target_pointer_width = "64")]
+            if use_huff_row_fast
+                && MCU_col_num <= last_MCU_col
+                && cinfo.unread_marker == 0
+                && !cinfo.entropy().insufficient_data
+            {
+                let min_bytes = FAST_MIN_BYTES_PER_BLOCK * blocks_in_MCU;
+                let avail = cinfo.src().bytes_in_buffer;
+                if avail >= min_bytes {
+                    if !marked_good {
+                        cinfo.master_mut().pub_.last_good_iMCU_row = input_iMCU_row;
+                        marked_good = true;
+                    }
+                    let mut slot = cinfo.entropy.take().expect("cinfo->entropy is NULL");
+                    let mut consumed = 0usize;
+                    if let jpeg_entropy_decoder_impl::huff_entropy_decoder(entropy) = &mut *slot
+                        && let Some((mut bit_buf, mut bits_left)) =
+                            bitbuf_to_msb(entropy.bitstate.get_buffer, entropy.bitstate.bits_left)
+                    {
+                        let plan = FastMcuPlan::new(entropy, &cinfo.MCU_membership, blocks_in_MCU);
+                        let mut last_dc_val = entropy.saved.last_dc_val;
+                        let start_pos = cinfo.src().next_input_byte;
+                        let src_bytes = &cinfo.src().buffer.bytes()[start_pos..start_pos + avail];
+                        let mut pos = 0usize;
+                        let cinfo_ref: &jpeg_decompress_struct<'_> = cinfo;
+                        while MCU_col_num <= last_MCU_col && src_bytes.len() - pos >= min_bytes {
+                            if !plan.decode_mcu(
+                                src_bytes,
+                                &mut pos,
+                                &mut bit_buf,
+                                &mut bits_left,
+                                &mut last_dc_val,
+                                MCU_buffer,
+                            ) {
+                                break;
+                            }
+                            if MCU_col_num >= first_iMCU_col && MCU_col_num <= last_iMCU_col {
+                                idct_onepass_mcu(
+                                    cinfo_ref,
+                                    scan_comps,
+                                    MCU_buffer,
+                                    output_buf,
+                                    yoffset,
+                                    not_last_iMCU_row,
+                                    MCU_col_num - first_iMCU_col,
+                                    MCU_col_num < last_MCU_col,
+                                );
+                            }
+                            MCU_col_num += 1;
+                        }
+                        let (get_buffer, saved_bits_left) = bitbuf_from_msb(bit_buf, bits_left);
+                        entropy.bitstate.get_buffer = get_buffer;
+                        entropy.bitstate.bits_left = saved_bits_left;
+                        entropy.saved.last_dc_val = last_dc_val;
+                        consumed = pos;
+                    }
+                    cinfo.entropy = Some(slot);
+                    if consumed != 0 {
+                        let src = cinfo.src_mut();
+                        src.next_input_byte += consumed;
+                        src.bytes_in_buffer -= consumed;
+                    }
+                }
+            }
             while MCU_col_num <= last_MCU_col {
                 /* Try to fetch an MCU.  Entropy decoder expects buffer to be zeroed. */
                 MCU_buffer[..blocks_in_MCU].fill([0; DCTSIZE2]);
@@ -342,48 +492,16 @@ pub fn decompress_onepass(
                      * incremented past them!).  Note the inner loop relies on having
                      * allocated the MCU_buffer[] blocks sequentially.
                      */
-                    let cinfo: &jpeg_decompress_struct<'_> = cinfo;
-                    let comp_info = cinfo.comp_info();
-                    let col_offset = MCU_col_num - first_iMCU_col;
-                    let not_last_col = MCU_col_num < last_MCU_col;
-                    let mut blkn: usize = 0; /* index of current DCT block within MCU */
-                    for sc in scan_comps {
-                        /* Don't bother to IDCT an uninteresting component. */
-                        if !sc.component_needed {
-                            blkn += sc.mcu_blocks;
-                            continue;
-                        }
-                        let compptr = &comp_info[sc.comp_idx];
-                        let inverse_DCT = sc.inverse_dct.expect("inverse_DCT is NULL");
-                        let useful_width = if not_last_col {
-                            sc.mcu_width
-                        } else {
-                            sc.last_col_width
-                        };
-                        let output_ptr = &mut output_buf[sc.component_index];
-                        let dct_scaled_col = sc.dct_scaled_size as JDIMENSION;
-                        let dct_scaled_size = sc.dct_scaled_size as usize;
-                        let mut output_row = (yoffset * sc.dct_scaled_size) as usize;
-                        let start_col: JDIMENSION = col_offset * sc.mcu_sample_width;
-                        for yindex in 0..sc.mcu_height {
-                            if not_last_iMCU_row || yoffset + yindex < sc.last_row_height {
-                                let mut row_out = output_ptr.offset(output_row);
-                                let mut output_col = start_col;
-                                for block in &MCU_buffer[blkn..blkn + useful_width] {
-                                    inverse_DCT(
-                                        cinfo,
-                                        compptr,
-                                        block,
-                                        row_out.reborrow(),
-                                        output_col,
-                                    );
-                                    output_col += dct_scaled_col;
-                                }
-                            }
-                            blkn += sc.mcu_width;
-                            output_row += dct_scaled_size;
-                        }
-                    }
+                    idct_onepass_mcu(
+                        cinfo,
+                        scan_comps,
+                        MCU_buffer,
+                        output_buf,
+                        yoffset,
+                        not_last_iMCU_row,
+                        MCU_col_num - first_iMCU_col,
+                        MCU_col_num < last_MCU_col,
+                    );
                 }
                 MCU_col_num += 1;
             }
@@ -537,6 +655,22 @@ fn consume_iMCU_row(
             .as_deref_mut()
             .expect("two scan components share a virtual array");
         let first_row = dims[0].0;
+        #[cfg(target_pointer_width = "64")]
+        let ac_first_fn: fn(
+            j_decompress_ptr<'_, '_>,
+            Option<&mut [&mut JBLOCK]>,
+        ) -> Result<bool, ErrorExit> = decode_mcu_AC_first;
+        #[cfg(target_pointer_width = "64")]
+        let ac_refine_fn: fn(
+            j_decompress_ptr<'_, '_>,
+            Option<&mut [&mut JBLOCK]>,
+        ) -> Result<bool, ErrorExit> = decode_mcu_AC_refine;
+        #[cfg(target_pointer_width = "64")]
+        let is_ac_first =
+            cinfo.restart_interval == 0 && core::ptr::fn_addr_eq(decode_mcu, ac_first_fn);
+        #[cfg(target_pointer_width = "64")]
+        let is_ac_refine =
+            cinfo.restart_interval == 0 && core::ptr::fn_addr_eq(decode_mcu, ac_refine_fn);
         let mut yoffset = coef.MCU_vert_offset;
         while yoffset < coef.MCU_rows_per_iMCU_row {
             let start_col = coef.MCU_ctr as usize;
@@ -544,6 +678,32 @@ fn consume_iMCU_row(
             if start_col < end_col {
                 let row_start = mem_buffer.rows[first_row + yoffset as usize];
                 let row_blocks = &mut mem_buffer.buffer[row_start + start_col..row_start + end_col];
+                #[cfg(target_pointer_width = "64")]
+                if is_ac_first {
+                    if let Some(i) =
+                        decode_ac_first_row(cinfo, row_blocks, input_iMCU_row, &mut marked_good)?
+                    {
+                        coef.MCU_vert_offset = yoffset;
+                        coef.MCU_ctr = (start_col + i) as JDIMENSION;
+                        return Ok(false);
+                    }
+                    coef.MCU_ctr = 0;
+                    yoffset += 1;
+                    continue;
+                }
+                #[cfg(target_pointer_width = "64")]
+                if is_ac_refine {
+                    if let Some(i) =
+                        decode_ac_refine_row(cinfo, row_blocks, input_iMCU_row, &mut marked_good)?
+                    {
+                        coef.MCU_vert_offset = yoffset;
+                        coef.MCU_ctr = (start_col + i) as JDIMENSION;
+                        return Ok(false);
+                    }
+                    coef.MCU_ctr = 0;
+                    yoffset += 1;
+                    continue;
+                }
                 for (i, block) in row_blocks.iter_mut().enumerate() {
                     if !marked_good && !cinfo.entropy().insufficient_data {
                         cinfo.master_mut().pub_.last_good_iMCU_row = input_iMCU_row;
