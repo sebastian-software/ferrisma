@@ -40,6 +40,11 @@
 //!    stride` is the index of the row.
 //! 3. **Macros** `CST_5b` and `MK_CST_16` are the functions of
 //!    `lossless_enc_sse2.rs`; `HorizontalSum_SSE41` is a function.
+//! 4. **One length check per row and exact-chunk iteration** (issue #77). All
+//!    SSE4.1 loops slice their input, output, and 256-bin histogram ranges
+//!    once and iterate exact chunks (`as_chunks` / `as_chunks_mut`), removing
+//!    per-access bounds checks inside the vector loops. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -69,7 +74,7 @@ use crate::dsp::lossless_enc::{
     vp8l_subtract_green_from_blue_and_red_c,
 };
 use crate::dsp::lossless_enc_sse2::{cst_5b, mk_cst_16};
-use crate::dsp::lossless_sse2::idx;
+use crate::dsp::lossless_sse2::{idx, rem_i32};
 
 // upstream: src/dsp/lossless_enc_sse41.c HorizontalSum_SSE41
 #[target_feature(enable = "sse4.1")]
@@ -83,6 +88,7 @@ fn horizontal_sum_sse41(cost: __m128i) -> u32 {
 // upstream: src/dsp/lossless_enc_sse41.c ExtraCost_SSE41
 #[target_feature(enable = "sse4.1")]
 pub(crate) fn extra_cost_sse41(a: &[u32], length: i32) -> u32 {
+    let a = &a[..idx(length)];
     let mut cost = _mm_set_epi32(
         2_u32.wrapping_mul(a[7]).cast_signed(),
         2_u32.wrapping_mul(a[6]).cast_signed(),
@@ -91,16 +97,15 @@ pub(crate) fn extra_cost_sse41(a: &[u32], length: i32) -> u32 {
     );
     debug_assert_eq!(length % 8, 0);
 
-    let mut i: i32 = 8;
-    while i + 8 <= length {
-        let j = (i - 2) >> 1;
-        let a0 = loadu_si128(&a[idx(i)..]);
-        let a1 = loadu_si128(&a[idx(i + 4)..]);
+    let mut j: i32 = 3;
+    for chunk in a[8..].as_chunks::<8>().0 {
+        let a0 = loadu_si128(&chunk[0..4]);
+        let a1 = loadu_si128(&chunk[4..8]);
         let w = _mm_set_epi32(j + 3, j + 2, j + 1, j);
         let a2 = _mm_hadd_epi32(a0, a1);
         let mul = _mm_mullo_epi32(a2, w);
         cost = _mm_add_epi32(mul, cost);
-        i += 8;
+        j += 4;
     }
     horizontal_sum_sse41(cost)
 }
@@ -109,17 +114,17 @@ pub(crate) fn extra_cost_sse41(a: &[u32], length: i32) -> u32 {
 #[target_feature(enable = "sse4.1")]
 pub(crate) fn subtract_green_from_blue_and_red_sse41(argb_data: &mut [u32], num_pixels: i32) {
     let k_cst_shuffle = _mm_set_epi8(-1, 13, -1, 13, -1, 9, -1, 9, -1, 5, -1, 5, -1, 1, -1, 1);
-    let mut i: i32 = 0;
-    while i + 4 <= num_pixels {
-        let input = loadu_si128(&argb_data[idx(i)..]);
+    let n = usize::try_from(num_pixels).unwrap_or(0);
+    let (chunks, tail) = argb_data[..n].as_chunks_mut::<4>();
+    for chunk in chunks {
+        let input = loadu_si128(chunk);
         let in_0g0g = _mm_shuffle_epi8(input, k_cst_shuffle);
         let out = _mm_sub_epi8(input, in_0g0g);
-        storeu_si128(&mut argb_data[idx(i)..], out);
-        i += 4;
+        storeu_si128(chunk, out);
     }
     // fallthrough and finish off with plain-C
-    if i != num_pixels {
-        vp8l_subtract_green_from_blue_and_red_c(&mut argb_data[idx(i)..], num_pixels - i);
+    if !tail.is_empty() {
+        vp8l_subtract_green_from_blue_and_red_c(tail, rem_i32(tail.len()));
     }
 }
 
@@ -131,8 +136,12 @@ fn row_start(y: i32, stride: i32) -> usize {
 
 /// `++histo[value]` for a byte that `_mm_extract_epi8` returned.
 #[inline]
-fn count(histo: &mut [u32], value: i32) {
-    let index = idx(value);
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "_mm_extract_epi8 returns a zero-extended byte"
+)]
+fn count(histo: &mut [u32; 256], value: i32) {
+    let index = (value as usize) & 0xff;
     histo[index] = histo[index].wrapping_add(1);
 }
 
@@ -155,31 +164,34 @@ pub(crate) fn collect_color_blue_transforms_sse41(
     )]
     let mult = mk_cst_16(cst_5b(red_to_blue as u8) + 256, cst_5b(green_to_blue as u8));
     let perm = _mm_setr_epi8(-1, 1, -1, 2, -1, 5, -1, 6, -1, 9, -1, 10, -1, 13, -1, 14);
-    if tile_width >= 4 {
+    let vec_w = usize::try_from(tile_width).unwrap_or(0) & !3;
+    if vec_w >= 4 && tile_height > 0 {
+        let histo_bins: &mut [u32; 256] = (&mut histo[..256])
+            .try_into()
+            .expect("histogram has 256 bins");
         for y in 0..tile_height {
             let src = row_start(y, stride);
-            let A1 = loadu_si128(&argb[src..]);
+            let chunks = argb[src..][..vec_w].as_chunks::<4>().0;
+            let A1 = loadu_si128(&chunks[0]);
             let B1 = _mm_shuffle_epi8(A1, perm);
             let C1 = _mm_mulhi_epi16(B1, mult);
             let D1 = _mm_sub_epi16(A1, C1);
             let mut E = _mm_add_epi16(_mm_srli_epi32::<16>(D1), D1);
-            let mut x: i32 = 4;
-            while x + 4 <= tile_width {
-                let A2 = loadu_si128(&argb[src + idx(x)..]);
-                count(histo, _mm_extract_epi8::<0>(E));
+            for chunk in &chunks[1..] {
+                let A2 = loadu_si128(chunk);
+                count(histo_bins, _mm_extract_epi8::<0>(E));
                 let B2 = _mm_shuffle_epi8(A2, perm);
-                count(histo, _mm_extract_epi8::<4>(E));
+                count(histo_bins, _mm_extract_epi8::<4>(E));
                 let C2 = _mm_mulhi_epi16(B2, mult);
-                count(histo, _mm_extract_epi8::<8>(E));
+                count(histo_bins, _mm_extract_epi8::<8>(E));
                 let D2 = _mm_sub_epi16(A2, C2);
-                count(histo, _mm_extract_epi8::<12>(E));
+                count(histo_bins, _mm_extract_epi8::<12>(E));
                 E = _mm_add_epi16(_mm_srli_epi32::<16>(D2), D2);
-                x += 4;
             }
-            count(histo, _mm_extract_epi8::<0>(E));
-            count(histo, _mm_extract_epi8::<4>(E));
-            count(histo, _mm_extract_epi8::<8>(E));
-            count(histo, _mm_extract_epi8::<12>(E));
+            count(histo_bins, _mm_extract_epi8::<0>(E));
+            count(histo_bins, _mm_extract_epi8::<4>(E));
+            count(histo_bins, _mm_extract_epi8::<8>(E));
+            count(histo_bins, _mm_extract_epi8::<12>(E));
         }
     }
     let left_over = tile_width & 3;
@@ -214,29 +226,32 @@ pub(crate) fn collect_color_red_transforms_sse41(
     )]
     let mult = mk_cst_16(0, cst_5b(green_to_red as u8));
     let mask_g = _mm_set1_epi32(0x0000_ff00);
-    if tile_width >= 4 {
+    let vec_w = usize::try_from(tile_width).unwrap_or(0) & !3;
+    if vec_w >= 4 && tile_height > 0 {
+        let histo_bins: &mut [u32; 256] = (&mut histo[..256])
+            .try_into()
+            .expect("histogram has 256 bins");
         for y in 0..tile_height {
             let src = row_start(y, stride);
-            let A1 = loadu_si128(&argb[src..]);
+            let chunks = argb[src..][..vec_w].as_chunks::<4>().0;
+            let A1 = loadu_si128(&chunks[0]);
             let B1 = _mm_and_si128(A1, mask_g);
             let C1 = _mm_madd_epi16(B1, mult);
             let mut D = _mm_sub_epi16(A1, C1);
-            let mut x: i32 = 4;
-            while x + 4 <= tile_width {
-                let A2 = loadu_si128(&argb[src + idx(x)..]);
-                count(histo, _mm_extract_epi8::<2>(D));
+            for chunk in &chunks[1..] {
+                let A2 = loadu_si128(chunk);
+                count(histo_bins, _mm_extract_epi8::<2>(D));
                 let B2 = _mm_and_si128(A2, mask_g);
-                count(histo, _mm_extract_epi8::<6>(D));
+                count(histo_bins, _mm_extract_epi8::<6>(D));
                 let C2 = _mm_madd_epi16(B2, mult);
-                count(histo, _mm_extract_epi8::<10>(D));
-                count(histo, _mm_extract_epi8::<14>(D));
+                count(histo_bins, _mm_extract_epi8::<10>(D));
+                count(histo_bins, _mm_extract_epi8::<14>(D));
                 D = _mm_sub_epi16(A2, C2);
-                x += 4;
             }
-            count(histo, _mm_extract_epi8::<2>(D));
-            count(histo, _mm_extract_epi8::<6>(D));
-            count(histo, _mm_extract_epi8::<10>(D));
-            count(histo, _mm_extract_epi8::<14>(D));
+            count(histo_bins, _mm_extract_epi8::<2>(D));
+            count(histo_bins, _mm_extract_epi8::<6>(D));
+            count(histo_bins, _mm_extract_epi8::<10>(D));
+            count(histo_bins, _mm_extract_epi8::<14>(D));
         }
     }
     let left_over = tile_width & 3;

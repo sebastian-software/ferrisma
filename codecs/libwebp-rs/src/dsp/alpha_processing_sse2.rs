@@ -60,10 +60,17 @@
 //!    panic, but possibly before or after other writes than the scalar
 //!    function makes (`common_sse2.rs`, deviation 3). Valid inputs never
 //!    reach it.
-//! 5. **One length check per row** (issue #77). `DispatchAlpha_SSE2` slices
-//!    each row's alpha and destination bytes once and iterates exact chunks,
-//!    so the vector loop has no per-access bounds checks. A short buffer then
-//!    panics before the row is written; the bytes are unchanged.
+//! 5. **One length check per row and exact-chunk iteration** (issue #77). All
+//!    SSE2 loops in this module (`DispatchAlpha_SSE2`,
+//!    `DispatchAlphaToGreen_SSE2`, `ExtractAlpha_SSE2`, `ExtractGreen_SSE2`,
+//!    `ApplyAlphaMultiply_SSE2`, `HasAlpha8b_SSE2`, `HasAlpha32b_SSE2`,
+//!    `AlphaReplace_SSE2`, `MultARGBRow_SSE2` and `MultRow_SSE2`) slice each
+//!    row's ranges once and iterate exact chunks (`as_chunks` /
+//!    `as_chunks_mut`), eliminating per-access bounds checks inside the vector
+//!    loops. `ExtractGreen_SSE2` also packs via 16-bit shifts and
+//!    `_mm_packus_epi16` + `0x00ff` mask instead of 32-bit shifts/masks +
+//!    `_mm_packs_epi32`, saving two ALU operations per 16 pixels. A short
+//!    buffer then panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -91,7 +98,7 @@ use arch::{
     _mm_movemask_epi8, _mm_mulhi_epu16, _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi32,
     _mm_packus_epi16, _mm_set_epi16, _mm_set_epi32, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
     _mm_setzero_si128, _mm_shufflehi_epi16, _mm_shufflelo_epi16, _mm_srai_epi32, _mm_srli_epi16,
-    _mm_srli_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
 use crate::dsp::alpha_processing::{webp_mult_argb_row_c, webp_mult_row_c};
@@ -242,32 +249,31 @@ fn dispatch_alpha_to_green_sse2(
     dst_stride: i32,
 ) {
     let zero = _mm_setzero_si128();
-    let limit = width & !15;
     let alpha_stride = stride(alpha_stride);
     let dst_stride = stride(dst_stride);
+    let w = usize::try_from(width).unwrap_or(0);
+    if w == 0 {
+        return;
+    }
     for j in 0..idx(height.max(0)) {
-        let alpha = &alpha[j * alpha_stride..];
-        let dst = &mut dst[j * dst_stride..];
-        let mut i = 0;
-        while i < limit {
+        let (alpha_chunks, alpha_tail) = alpha[j * alpha_stride..][..w].as_chunks::<16>();
+        let (dst_chunks, dst_tail) = dst[j * dst_stride..][..w].as_chunks_mut::<16>();
+        for (ac, dc) in alpha_chunks.iter().zip(dst_chunks) {
             // process 16 alpha bytes
-            let k = idx(i);
-            let a0 = loadu_si128(&alpha[k..k + 16]);
+            let a0 = loadu_si128(ac);
             let a1 = _mm_unpacklo_epi8(zero, a0); // note the 'zero' first!
             let b1 = _mm_unpackhi_epi8(zero, a0);
             let a2_lo = _mm_unpacklo_epi16(a1, zero);
             let b2_lo = _mm_unpacklo_epi16(b1, zero);
             let a2_hi = _mm_unpackhi_epi16(a1, zero);
             let b2_hi = _mm_unpackhi_epi16(b1, zero);
-            storeu_si128(&mut dst[k..k + 4], a2_lo);
-            storeu_si128(&mut dst[k + 4..k + 8], a2_hi);
-            storeu_si128(&mut dst[k + 8..k + 12], b2_lo);
-            storeu_si128(&mut dst[k + 12..k + 16], b2_hi);
-            i += 16;
+            storeu_si128(&mut dc[0..4], a2_lo);
+            storeu_si128(&mut dc[4..8], a2_hi);
+            storeu_si128(&mut dc[8..12], b2_lo);
+            storeu_si128(&mut dc[12..16], b2_hi);
         }
-        while i < width {
-            dst[idx(i)] = u32::from(alpha[idx(i)]) << 8;
-            i += 1;
+        for (&a, d) in alpha_tail.iter().zip(dst_tail) {
+            *d = u32::from(a) << 8;
         }
     }
 }
@@ -305,37 +311,39 @@ fn extract_alpha_sse2(
     let mut all_alphas = all_0xff;
     let argb_stride = stride(argb_stride);
     let alpha_stride = stride(alpha_stride);
+    let w = usize::try_from(width).unwrap_or(0);
+    if w == 0 {
+        return true;
+    }
 
     // We must be able to access 3 extra bytes after the last written byte
     // 'src[4 * width - 4]', because we don't know if alpha is the first or the
     // last byte of the quadruplet.
-    let limit = (width - 1) & !7;
+    let limit = (w - 1) & !7;
+    let row_bytes = 4 * w - 3;
 
     for j in 0..idx(height.max(0)) {
-        let argb = &argb[j * argb_stride..];
-        let alpha = &mut alpha[j * alpha_stride..];
-        let mut src = 0;
-        let mut i = 0;
-        while i < limit {
+        let argb_row = &argb[j * argb_stride..][..row_bytes];
+        let alpha_row = &mut alpha[j * alpha_stride..][..w];
+        let argb_chunks = argb_row[..4 * limit].as_chunks::<32>().0;
+        let alpha_chunks = alpha_row[..limit].as_chunks_mut::<8>().0;
+        for (src_c, dst_c) in argb_chunks.iter().zip(alpha_chunks) {
             // load 32 argb bytes
-            let a0 = loadu_si128(&argb[src..src + 16]);
-            let a1 = loadu_si128(&argb[src + 16..src + 32]);
+            let a0 = loadu_si128(&src_c[0..16]);
+            let a1 = loadu_si128(&src_c[16..32]);
             let b0 = _mm_and_si128(a0, a_mask);
             let b1 = _mm_and_si128(a1, a_mask);
             let c0 = _mm_packs_epi32(b0, b1);
             let d0 = _mm_packus_epi16(c0, c0);
             // store
-            storel_epi64(&mut alpha[idx(i)..idx(i) + 8], d0);
+            storel_epi64(dst_c, d0);
             // accumulate eight alpha 'and' in parallel
             all_alphas = _mm_and_si128(all_alphas, d0);
-            src += 32;
-            i += 8;
         }
-        while i < width {
-            let alpha_value = u32::from(argb[4 * idx(i)]);
-            alpha[idx(i)] = low_byte(alpha_value);
+        for i in limit..w {
+            let alpha_value = u32::from(argb_row[4 * i]);
+            alpha_row[i] = low_byte(alpha_value);
             alpha_and &= alpha_value;
-            i += 1;
         }
     }
     // Combine the eight alpha 'and' into a 8-bit mask.
@@ -360,46 +368,38 @@ pub(crate) fn extract_alpha(
 // upstream: src/dsp/alpha_processing_sse2.c ExtractGreen_SSE2
 #[target_feature(enable = "sse2")]
 fn extract_green_sse2(argb: &[u32], alpha: &mut [u8], size: i32) {
-    let mask = _mm_set1_epi32(0xff);
-    let mut src = 0;
+    let mask = _mm_set1_epi16(0x00ff);
+    let n = usize::try_from(size).unwrap_or(0);
+    let (argb16, argb_rem) = argb[..n].as_chunks::<16>();
+    let (alpha16, alpha_rem) = alpha[..n].as_chunks_mut::<16>();
 
-    let mut i = 0;
-    while i + 16 <= size {
-        let a0 = loadu_si128(&argb[src..src + 4]);
-        let a1 = loadu_si128(&argb[src + 4..src + 8]);
-        let a2 = loadu_si128(&argb[src + 8..src + 12]);
-        let a3 = loadu_si128(&argb[src + 12..src + 16]);
-        let b0 = _mm_srli_epi32::<8>(a0);
-        let b1 = _mm_srli_epi32::<8>(a1);
-        let b2 = _mm_srli_epi32::<8>(a2);
-        let b3 = _mm_srli_epi32::<8>(a3);
-        let c0 = _mm_and_si128(b0, mask);
-        let c1 = _mm_and_si128(b1, mask);
-        let c2 = _mm_and_si128(b2, mask);
-        let c3 = _mm_and_si128(b3, mask);
-        let d0 = _mm_packs_epi32(c0, c1);
-        let d1 = _mm_packs_epi32(c2, c3);
-        let e = _mm_packus_epi16(d0, d1);
-        // store
-        storeu_si128(&mut alpha[idx(i)..idx(i) + 16], e);
-        i += 16;
-        src += 16;
+    for (src_c, dst_c) in argb16.iter().zip(alpha16) {
+        let a0 = loadu_si128(&src_c[0..4]);
+        let a1 = loadu_si128(&src_c[4..8]);
+        let a2 = loadu_si128(&src_c[8..12]);
+        let a3 = loadu_si128(&src_c[12..16]);
+        let b0 = _mm_srli_epi16::<8>(a0);
+        let b1 = _mm_srli_epi16::<8>(a1);
+        let b2 = _mm_srli_epi16::<8>(a2);
+        let b3 = _mm_srli_epi16::<8>(a3);
+        let c0 = _mm_and_si128(_mm_packus_epi16(b0, b1), mask);
+        let c1 = _mm_and_si128(_mm_packus_epi16(b2, b3), mask);
+        let e = _mm_packus_epi16(c0, c1);
+        storeu_si128(dst_c, e);
     }
-    if i + 8 <= size {
-        let a0 = loadu_si128(&argb[src..src + 4]);
-        let a1 = loadu_si128(&argb[src + 4..src + 8]);
-        let b0 = _mm_srli_epi32::<8>(a0);
-        let b1 = _mm_srli_epi32::<8>(a1);
-        let c0 = _mm_and_si128(b0, mask);
-        let c1 = _mm_and_si128(b1, mask);
-        let d = _mm_packs_epi32(c0, c1);
-        let e = _mm_packus_epi16(d, d);
-        storel_epi64(&mut alpha[idx(i)..idx(i) + 8], e);
-        i += 8;
+    let (argb8, argb_tail) = argb_rem.as_chunks::<8>();
+    let (alpha8, alpha_tail) = alpha_rem.as_chunks_mut::<8>();
+    if let (Some(src_c), Some(dst_c)) = (argb8.first(), alpha8.first_mut()) {
+        let a0 = loadu_si128(&src_c[0..4]);
+        let a1 = loadu_si128(&src_c[4..8]);
+        let b0 = _mm_srli_epi16::<8>(a0);
+        let b1 = _mm_srli_epi16::<8>(a1);
+        let c = _mm_and_si128(_mm_packus_epi16(b0, b1), mask);
+        let e = _mm_packus_epi16(c, c);
+        storel_epi64(dst_c, e);
     }
-    while i < size {
-        alpha[idx(i)] = low_byte(argb[idx(i)] >> 8);
-        i += 1;
+    for (&px, dst) in argb_tail.iter().zip(alpha_tail) {
+        *dst = low_byte(px >> 8);
     }
 }
 
@@ -459,57 +459,39 @@ fn apply_alpha<const SHUFFLE: i32>(
 
 // upstream: src/dsp/alpha_processing_sse2.c ApplyAlphaMultiply_SSE2
 #[target_feature(enable = "sse2")]
-#[expect(clippy::many_single_char_names, reason = "the C names w, h, i and a")]
 fn apply_alpha_multiply_sse2(rgba: &mut [u8], alpha_first: bool, w: i32, h: i32, stride_: i32) {
     let zero = _mm_setzero_si128();
     let k_mult = _mm_set1_epi16(0x8081_u16.cast_signed());
     let k_mask = _mm_set_epi16(0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0);
-    let k_span = 4;
     let row_stride = stride(stride_);
-    let mut h = h;
-    let mut row = 0;
-    while h > 0 {
-        h -= 1;
-        let rgba = &mut rgba[row..];
-        let mut i = 0;
+    let width = usize::try_from(w).unwrap_or(0);
+    let height = usize::try_from(h).unwrap_or(0);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let rgb = usize::from(alpha_first);
+    let alpha_idx = if alpha_first { 0 } else { 3 };
+    for j in 0..height {
+        let row = &mut rgba[j * row_stride..][..4 * width];
+        let (chunks, tail) = row.as_chunks_mut::<16>();
         if alpha_first {
-            while i + k_span <= w {
-                apply_alpha::<{ mm_shuffle(0, 0, 0, 1) }>(
-                    &mut rgba[4 * idx(i)..4 * idx(i) + 16],
-                    zero,
-                    k_mask,
-                    k_mult,
-                );
-                i += k_span;
+            for chunk in chunks {
+                apply_alpha::<{ mm_shuffle(0, 0, 0, 1) }>(chunk, zero, k_mask, k_mult);
             }
         } else {
-            while i + k_span <= w {
-                apply_alpha::<{ mm_shuffle(2, 3, 3, 3) }>(
-                    &mut rgba[4 * idx(i)..4 * idx(i) + 16],
-                    zero,
-                    k_mask,
-                    k_mult,
-                );
-                i += k_span;
+            for chunk in chunks {
+                apply_alpha::<{ mm_shuffle(2, 3, 3, 3) }>(chunk, zero, k_mask, k_mult);
             }
         }
         // Finish with left-overs.
-        while i < w {
-            let rgb = usize::from(alpha_first);
-            let alpha = if alpha_first { 0 } else { 3 };
-            let a = u32::from(rgba[alpha + 4 * idx(i)]);
+        for px in tail.as_chunks_mut::<4>().0 {
+            let a = u32::from(px[alpha_idx]);
             if a != 0xff {
                 let mult = multiplier(a);
-                let p = rgb + 4 * idx(i);
-                rgba[p] = premultiply(rgba[p], mult);
-                rgba[p + 1] = premultiply(rgba[p + 1], mult);
-                rgba[p + 2] = premultiply(rgba[p + 2], mult);
+                px[rgb] = premultiply(px[rgb], mult);
+                px[rgb + 1] = premultiply(px[rgb + 1], mult);
+                px[rgb + 2] = premultiply(px[rgb + 2], mult);
             }
-            i += 1;
-        }
-        // C: rgba += stride; the position past the last row is never used.
-        if h > 0 {
-            row += row_stride;
         }
     }
 }
@@ -533,24 +515,18 @@ pub(crate) fn apply_alpha_multiply(
 // upstream: src/dsp/alpha_processing_sse2.c HasAlpha8b_SSE2
 #[target_feature(enable = "sse2")]
 fn has_alpha8b_sse2(src: &[u8], length: i32) -> bool {
+    let n = usize::try_from(length).unwrap_or(0);
     let all_0xff = _mm_set1_epi8(0xff_u8.cast_signed());
-    let mut i = 0;
-    while i + 16 <= length {
-        let v = loadu_si128(&src[idx(i)..idx(i) + 16]);
+    let (chunks, tail) = src[..n].as_chunks::<16>();
+    for chunk in chunks {
+        let v = loadu_si128(chunk);
         let bits = _mm_cmpeq_epi8(v, all_0xff);
         let mask = _mm_movemask_epi8(bits);
         if mask != 0xffff {
             return true;
         }
-        i += 16;
     }
-    while i < length {
-        if src[idx(i)] != 0xff {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    tail.iter().any(|&b| b != 0xff)
 }
 
 /// Entry point of [`has_alpha8b_sse2`] for `webp_has_alpha8b`.
@@ -563,19 +539,23 @@ pub(crate) fn has_alpha8b(src: &[u8], length: i32) -> bool {
 // upstream: src/dsp/alpha_processing_sse2.c HasAlpha32b_SSE2
 #[target_feature(enable = "sse2")]
 fn has_alpha32b_sse2(src: &[u8], length: i32) -> bool {
+    let n = usize::try_from(length).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
     let alpha_mask = _mm_set1_epi32(0xff);
     let all_0xff = _mm_set1_epi8(0xff_u8.cast_signed());
-    let mut i = 0;
     // We don't know if we can access the last 3 bytes after the last alpha
     // value 'src[4 * length - 4]' (because we don't know if alpha is the first
     // or the last byte of the quadruplet). Hence the '-3' protection below.
-    let length = length * 4 - 3; // size in bytes
-    while i + 64 <= length {
-        let k = idx(i);
-        let a0 = loadu_si128(&src[k..k + 16]);
-        let a1 = loadu_si128(&src[k + 16..k + 32]);
-        let a2 = loadu_si128(&src[k + 32..k + 48]);
-        let a3 = loadu_si128(&src[k + 48..k + 64]);
+    let limit = 4 * n - 3;
+    let span = &src[..limit];
+    let (chunks64, rem) = span.as_chunks::<64>();
+    for c in chunks64 {
+        let a0 = loadu_si128(&c[0..16]);
+        let a1 = loadu_si128(&c[16..32]);
+        let a2 = loadu_si128(&c[32..48]);
+        let a3 = loadu_si128(&c[48..64]);
         let b0 = _mm_and_si128(a0, alpha_mask);
         let b1 = _mm_and_si128(a1, alpha_mask);
         let b2 = _mm_and_si128(a2, alpha_mask);
@@ -588,12 +568,11 @@ fn has_alpha32b_sse2(src: &[u8], length: i32) -> bool {
         if mask != 0xffff {
             return true;
         }
-        i += 64;
     }
-    while i + 32 <= length {
-        let k = idx(i);
-        let a0 = loadu_si128(&src[k..k + 16]);
-        let a1 = loadu_si128(&src[k + 16..k + 32]);
+    let (chunks32, tail) = rem.as_chunks::<32>();
+    for c in chunks32 {
+        let a0 = loadu_si128(&c[0..16]);
+        let a1 = loadu_si128(&c[16..32]);
         let b0 = _mm_and_si128(a0, alpha_mask);
         let b1 = _mm_and_si128(a1, alpha_mask);
         let c = _mm_packs_epi32(b0, b1);
@@ -603,10 +582,10 @@ fn has_alpha32b_sse2(src: &[u8], length: i32) -> bool {
         if mask != 0xffff {
             return true;
         }
-        i += 32;
     }
-    while i <= length {
-        if src[idx(i)] != 0xff {
+    let mut i = 0;
+    while i < tail.len() {
+        if tail[i] != 0xff {
             return true;
         }
         i += 4;
@@ -624,13 +603,13 @@ pub(crate) fn has_alpha32b(src: &[u8], length: i32) -> bool {
 // upstream: src/dsp/alpha_processing_sse2.c AlphaReplace_SSE2
 #[target_feature(enable = "sse2")]
 fn alpha_replace_sse2(src: &mut [u32], length: i32, color: u32) {
+    let n = usize::try_from(length).unwrap_or(0);
     let m_color = _mm_set1_epi32(color.cast_signed());
     let zero = _mm_setzero_si128();
-    let mut i = 0;
-    while i + 8 <= length {
-        let k = idx(i);
-        let a0 = loadu_si128(&src[k..k + 4]);
-        let a1 = loadu_si128(&src[k + 4..k + 8]);
+    let (chunks, tail) = src[..n].as_chunks_mut::<8>();
+    for c in chunks {
+        let a0 = loadu_si128(&c[0..4]);
+        let a1 = loadu_si128(&c[4..8]);
         let b0 = _mm_srai_epi32::<24>(a0);
         let b1 = _mm_srai_epi32::<24>(a1);
         let c0 = _mm_cmpeq_epi32(b0, zero);
@@ -639,15 +618,13 @@ fn alpha_replace_sse2(src: &mut [u32], length: i32, color: u32) {
         let d1 = _mm_and_si128(c1, m_color);
         let e0 = _mm_andnot_si128(c0, a0);
         let e1 = _mm_andnot_si128(c1, a1);
-        storeu_si128(&mut src[k..k + 4], _mm_or_si128(d0, e0));
-        storeu_si128(&mut src[k + 4..k + 8], _mm_or_si128(d1, e1));
-        i += 8;
+        storeu_si128(&mut c[0..4], _mm_or_si128(d0, e0));
+        storeu_si128(&mut c[4..8], _mm_or_si128(d1, e1));
     }
-    while i < length {
-        if (src[idx(i)] >> 24) == 0 {
-            src[idx(i)] = color;
+    for px in tail {
+        if (*px >> 24) == 0 {
+            *px = color;
         }
-        i += 1;
     }
 }
 
@@ -664,33 +641,36 @@ pub(crate) fn alpha_replace(src: &mut [u32], length: i32, color: u32) {
 // upstream: src/dsp/alpha_processing_sse2.c MultARGBRow_SSE2
 #[target_feature(enable = "sse2")]
 fn mult_argb_row_sse2(ptr: &mut [u32], width: i32, inverse: bool) {
-    let mut x = 0;
-    if !inverse {
-        let k_span = 2;
-        let zero = _mm_setzero_si128();
-        let k128 = _mm_set1_epi16(128);
-        let k_mult = _mm_set1_epi16(0x0101);
-        let k_mask = _mm_set_epi16(0, 0xff, 0, 0, 0, 0xff, 0, 0);
-        while x + k_span <= width {
-            // To compute 'result = (int)(a * x / 255. + .5)', we use:
-            //   tmp = a * v + 128, result = (tmp * 0x0101u) >> 16
-            let a0 = loadl_epi64(&ptr[idx(x)..idx(x) + 2]);
-            let a1 = _mm_unpacklo_epi8(a0, zero);
-            let a2 = _mm_or_si128(a1, k_mask);
-            let a3 = _mm_shufflelo_epi16::<{ mm_shuffle(2, 3, 3, 3) }>(a2);
-            let a4 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 3, 3) }>(a3);
-            // here, A4 = [ff a0 a0 a0][ff a1 a1 a1]
-            let a5 = _mm_mullo_epi16(a4, a1);
-            let a6 = _mm_add_epi16(a5, k128);
-            let a7 = _mm_mulhi_epu16(a6, k_mult);
-            let a10 = _mm_packus_epi16(a7, zero);
-            storel_epi64(&mut ptr[idx(x)..idx(x) + 2], a10);
-            x += k_span;
-        }
+    let n = usize::try_from(width).unwrap_or(0);
+    if n == 0 {
+        return;
     }
-    let width = width - x;
-    if width > 0 {
-        webp_mult_argb_row_c(&mut ptr[idx(x)..], width, inverse);
+    if inverse {
+        webp_mult_argb_row_c(ptr, width, inverse);
+        return;
+    }
+    let zero = _mm_setzero_si128();
+    let k128 = _mm_set1_epi16(128);
+    let k_mult = _mm_set1_epi16(0x0101);
+    let k_mask = _mm_set_epi16(0, 0xff, 0, 0, 0, 0xff, 0, 0);
+    let (chunks, tail) = ptr[..n].as_chunks_mut::<2>();
+    for c in chunks {
+        // To compute 'result = (int)(a * x / 255. + .5)', we use:
+        //   tmp = a * v + 128, result = (tmp * 0x0101u) >> 16
+        let a0 = loadl_epi64(c);
+        let a1 = _mm_unpacklo_epi8(a0, zero);
+        let a2 = _mm_or_si128(a1, k_mask);
+        let a3 = _mm_shufflelo_epi16::<{ mm_shuffle(2, 3, 3, 3) }>(a2);
+        let a4 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 3, 3) }>(a3);
+        // here, A4 = [ff a0 a0 a0][ff a1 a1 a1]
+        let a5 = _mm_mullo_epi16(a4, a1);
+        let a6 = _mm_add_epi16(a5, k128);
+        let a7 = _mm_mulhi_epu16(a6, k_mult);
+        let a10 = _mm_packus_epi16(a7, zero);
+        storel_epi64(c, a10);
+    }
+    if !tail.is_empty() {
+        webp_mult_argb_row_c(tail, 1, inverse);
     }
 }
 
@@ -704,28 +684,33 @@ pub(crate) fn mult_argb_row(ptr: &mut [u32], width: i32, inverse: bool) {
 // upstream: src/dsp/alpha_processing_sse2.c MultRow_SSE2
 #[target_feature(enable = "sse2")]
 fn mult_row_sse2(ptr: &mut [u8], alpha: &[u8], width: i32, inverse: bool) {
-    let mut x = 0;
-    if !inverse {
-        let zero = _mm_setzero_si128();
-        let k128 = _mm_set1_epi16(128);
-        let k_mult = _mm_set1_epi16(0x0101);
-        while x + 8 <= width {
-            let k = idx(x);
-            let v0 = loadl_epi64(&ptr[k..k + 8]);
-            let a0 = loadl_epi64(&alpha[k..k + 8]);
-            let v1 = _mm_unpacklo_epi8(v0, zero);
-            let a1 = _mm_unpacklo_epi8(a0, zero);
-            let v2 = _mm_mullo_epi16(v1, a1);
-            let v3 = _mm_add_epi16(v2, k128);
-            let v4 = _mm_mulhi_epu16(v3, k_mult);
-            let v5 = _mm_packus_epi16(v4, zero);
-            storel_epi64(&mut ptr[k..k + 8], v5);
-            x += 8;
-        }
+    let n = usize::try_from(width).unwrap_or(0);
+    if n == 0 {
+        return;
     }
-    let width = width - x;
-    if width > 0 {
-        webp_mult_row_c(&mut ptr[idx(x)..], &alpha[idx(x)..], width, inverse);
+    if inverse {
+        webp_mult_row_c(ptr, alpha, width, inverse);
+        return;
+    }
+    let zero = _mm_setzero_si128();
+    let k128 = _mm_set1_epi16(128);
+    let k_mult = _mm_set1_epi16(0x0101);
+    let (ptr_chunks, ptr_tail) = ptr[..n].as_chunks_mut::<8>();
+    let (alpha_chunks, alpha_tail) = alpha[..n].as_chunks::<8>();
+    for (pc, ac) in ptr_chunks.iter_mut().zip(alpha_chunks) {
+        let v0 = loadl_epi64(pc);
+        let a0 = loadl_epi64(ac);
+        let v1 = _mm_unpacklo_epi8(v0, zero);
+        let a1 = _mm_unpacklo_epi8(a0, zero);
+        let v2 = _mm_mullo_epi16(v1, a1);
+        let v3 = _mm_add_epi16(v2, k128);
+        let v4 = _mm_mulhi_epu16(v3, k_mult);
+        let v5 = _mm_packus_epi16(v4, zero);
+        storel_epi64(pc, v5);
+    }
+    if !ptr_tail.is_empty() {
+        let rem = i32::try_from(ptr_tail.len()).expect("tail is shorter than 8 bytes");
+        webp_mult_row_c(ptr_tail, alpha_tail, rem, inverse);
     }
 }
 

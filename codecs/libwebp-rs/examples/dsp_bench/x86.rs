@@ -5,8 +5,9 @@
 //! query (C: `NULL`, `-noasm`); a SIMD level selects a query that answers the
 //! running CPU's flags up to that level, so that the dispatch functions
 //! select exactly the variants that upstream's `Init` functions assign there.
-//! Each run selects its query before the call, and `features()` stays cached
-//! while the selection is the same.
+//! Each case selects its query on its first call and warms `features()`, so
+//! the timed calls measure the cached dispatch path rather than re-running
+//! `select_cpu_query` and `cpuid` on every iteration.
 
 use webp::dsp::cpu::{
     CPUFeature, disable_cpu_query, features, restrict_cpu_query, use_builtin_cpu_query,
@@ -71,19 +72,25 @@ impl Level {
         }
     }
 
-    /// A case of `function` at this level: `run` after the selection.
+    /// A case of `function` at this level: selects the level on the first call
+    /// (warming the `features()` cache) and runs `run`.
     pub fn case(
         self,
         module: &'static str,
         function: &'static str,
         mut run: impl FnMut() + 'static,
     ) -> Case {
+        let mut selected = false;
         Case {
             module,
             function,
             variant: self.variant,
             run: Box::new(move || {
-                self.select();
+                if !selected {
+                    self.select();
+                    let _ = features();
+                    selected = true;
+                }
                 run();
             }),
         }

@@ -62,15 +62,23 @@
 //! 4. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
-//! 5. **One length check per row and disjoint slice splits** (issue #77). The
-//!    AVX2 batch predictors, `AddGreenToBlueAndRed_AVX2`,
-//!    `TransformColorInverse_AVX2` and `ConvertBGRAToRGBA_AVX2` slice their
-//!    input, upper and output ranges once (splitting `data` around the output
-//!    slice via `split_at_mut` when in place or disjoint) and iterate exact
-//!    8-pixel chunks, eliminating per-access bounds checks in the vector
-//!    loops. Overlapping non-equal layouts fall back to the indexed loops. A
-//!    short buffer then panics before the row is written; the bytes are
-//!    unchanged.
+//! 5. **One length check per row, disjoint slice splits, and VEX-128
+//!    sequential recurrences** (issue #77). The AVX2 batch predictors,
+//!    `AddGreenToBlueAndRed_AVX2`, `TransformColorInverse_AVX2` and
+//!    `ConvertBGRAToRGBA_AVX2` slice their input, upper and output ranges once
+//!    (splitting `data` around the output slice via `split_at_mut` when in
+//!    place or disjoint) and iterate exact 8-pixel chunks, eliminating
+//!    per-access bounds checks in the vector loops. `PredictorAdd1_AVX2`
+//!    propagates the low-lane prefix sum to the high lane in vector registers
+//!    (`_mm256_shuffle_epi32` + `_mm256_permute2x128_si256::<0x08>`) without a
+//!    vector-to-GP round-trip. `PredictorAdd10_AVX2`, `PredictorAdd11_AVX2`
+//!    and `PredictorAdd12_AVX2` precompute the parallel terms across 8 pixels
+//!    in 256-bit registers and run the lane-0 sequential recurrence on the low
+//!    and high 128-bit halves (`_mm256_castsi256_si128` /
+//!    `_mm256_extracti128_si256::<1>`), producing bit-identical pixels without
+//!    redundant upper-128-bit work on each sequential step. Overlapping
+//!    non-equal layouts fall back to the indexed loops. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -93,13 +101,15 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m256i, _mm256_add_epi8, _mm256_add_epi16, _mm256_and_si256, _mm256_andnot_si256,
-    _mm256_avg_epu8, _mm256_blendv_epi8, _mm256_cmpgt_epi32, _mm256_cvtsi256_si32,
-    _mm256_extract_epi32, _mm256_loadu_si256, _mm256_mulhi_epi16, _mm256_or_si256,
-    _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute2x128_si256,
+    __m128i, __m256i, _mm_add_epi8, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8,
+    _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_or_si128, _mm_packus_epi16,
+    _mm_sad_epu8, _mm_set1_epi8, _mm_setzero_si128, _mm_srli_si128, _mm_sub_epi8,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi32, _mm_xor_si128, _mm256_add_epi8, _mm256_and_si256,
+    _mm256_avg_epu8, _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_loadu_si256, _mm256_mulhi_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256,
     _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8, _mm256_set_epi32,
-    _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_slli_si256, _mm256_srli_si256, _mm256_storeu_si256,
+    _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_storeu_si256,
     _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi8, _mm256_unpackhi_epi32,
     _mm256_unpacklo_epi8, _mm256_unpacklo_epi32, _mm256_xor_si256,
 };
@@ -227,6 +237,30 @@ fn predictor_add0_avx2(
     }
 }
 
+/// One 8-pixel prefix-sum step of `PredictorAdd1_AVX2`, keeping the low-to-high
+/// lane propagation in YMM registers (deviation 5).
+#[target_feature(enable = "avx2")]
+#[inline]
+fn pred1_step_avx2(src: __m256i, prev: &mut __m256i, perm7: __m256i) -> __m256i {
+    // h | g | f | e | d | c | b | a
+    // g | f | e | 0 | c | b | a | 0
+    let shift0 = _mm256_slli_si256::<4>(src);
+    // g + h | f + g | e + f | e | c + d | b + c | a + b | a
+    let sum0 = _mm256_add_epi8(src, shift0);
+    // e + f | e | 0 | 0 | a + b | a | 0 | 0
+    let shift1 = _mm256_slli_si256::<8>(sum0);
+    // e + f + g + h | e + f + g | e + f | e | a + b + c + d | a + b + c | a + b | a
+    let sum1 = _mm256_add_epi8(sum0, shift1);
+    // Broadcast a + b + c + d across the upper 128-bit lane, zero in the lower.
+    let bcast3 = _mm256_shuffle_epi32::<0xff>(sum1);
+    let add_hi = _mm256_permute2x128_si256::<0x08>(bcast3, bcast3);
+    let sum2 = _mm256_add_epi8(sum1, add_hi);
+    let res = _mm256_add_epi8(sum2, *prev);
+    // Replicate last res output in prev.
+    *prev = _mm256_permutevar8x32_epi32(res, perm7);
+    res
+}
+
 // upstream: src/dsp/lossless_avx2.c PredictorAdd1_AVX2
 /// Predictor1: left.
 #[target_feature(enable = "avx2")]
@@ -248,26 +282,8 @@ fn predictor_add1_avx2(
         {
             if in_pos == out_pos {
                 for chunk in data[out_pos..out_end].as_chunks_mut::<8>().0 {
-                    // h | g | f | e | d | c | b | a
-                    let src = loadu_si256(chunk);
-                    // g | f | e | 0 | c | b | a | 0
-                    let shift0 = _mm256_slli_si256::<4>(src);
-                    // g + h | f + g | e + f | e | c + d | b + c | a + b | a
-                    let sum0 = _mm256_add_epi8(src, shift0);
-                    // e + f | e | 0 | 0 | a + b | a | 0 | 0
-                    let shift1 = _mm256_slli_si256::<8>(sum0);
-                    // e + f + g + h | e + f + g | e + f | e | a + b + c + d | a + b + c | a + b | a
-                    let sum1 = _mm256_add_epi8(sum0, shift1);
-                    // Add a + b + c + d to the upper lane.
-                    let sum_abcd = _mm256_extract_epi32::<3>(sum1);
-                    let sum2 = _mm256_add_epi8(
-                        sum1,
-                        _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
-                    );
-                    let res = _mm256_add_epi8(sum2, prev);
+                    let res = pred1_step_avx2(loadu_si256(chunk), &mut prev, perm7);
                     storeu_si256(chunk, res);
-                    // replicate last res output in prev.
-                    prev = _mm256_permutevar8x32_epi32(res, perm7);
                 }
                 done = true;
             } else {
@@ -280,19 +296,8 @@ fn predictor_add1_avx2(
                         .iter()
                         .zip(out_slice.as_chunks_mut::<8>().0)
                     {
-                        let src = loadu_si256(s);
-                        let shift0 = _mm256_slli_si256::<4>(src);
-                        let sum0 = _mm256_add_epi8(src, shift0);
-                        let shift1 = _mm256_slli_si256::<8>(sum0);
-                        let sum1 = _mm256_add_epi8(sum0, shift1);
-                        let sum_abcd = _mm256_extract_epi32::<3>(sum1);
-                        let sum2 = _mm256_add_epi8(
-                            sum1,
-                            _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
-                        );
-                        let res = _mm256_add_epi8(sum2, prev);
+                        let res = pred1_step_avx2(loadu_si256(s), &mut prev, perm7);
                         storeu_si256(d, res);
-                        prev = _mm256_permutevar8x32_epi32(res, perm7);
                     }
                     done = true;
                 }
@@ -301,19 +306,8 @@ fn predictor_add1_avx2(
         if !done {
             let mut i = 0;
             while i < vec_n {
-                let src = loadu_si256(&data[in_pos + i..]);
-                let shift0 = _mm256_slli_si256::<4>(src);
-                let sum0 = _mm256_add_epi8(src, shift0);
-                let shift1 = _mm256_slli_si256::<8>(sum0);
-                let sum1 = _mm256_add_epi8(sum0, shift1);
-                let sum_abcd = _mm256_extract_epi32::<3>(sum1);
-                let sum2 = _mm256_add_epi8(
-                    sum1,
-                    _mm256_set_epi32(sum_abcd, sum_abcd, sum_abcd, sum_abcd, 0, 0, 0, 0),
-                );
-                let res = _mm256_add_epi8(sum2, prev);
+                let res = pred1_step_avx2(loadu_si256(&data[in_pos + i..]), &mut prev, perm7);
                 storeu_si256(&mut data[out_pos + i..], res);
-                prev = _mm256_permutevar8x32_epi32(res, perm7);
                 i += 8;
             }
         }
@@ -525,57 +519,89 @@ generate_predictor_2!(predictor_add8_avx2, -1, predictor_add8_sse2);
 // upstream: src/dsp/lossless_avx2.c PredictorAdd9_AVX2
 generate_predictor_2!(predictor_add9_avx2, 1, predictor_add9_sse2);
 
-// upstream: src/dsp/lossless_avx2.c DO_PRED10
-/// Predictor10: average of (average of (L,TL), average of (T, TR)). Returns
-/// the pixel that C stores at `out[i + OUT]`.
+/// 128-bit VEX `(a0 + a1) >> 1` per unsigned byte lane for sequential steps.
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred10(l: &mut __m256i, tl: &__m256i, avg_ttr: &__m256i, src: &__m256i) -> u32 {
-    let mut avg_ltl = _mm256_setzero_si256();
-    let mut avg = _mm256_setzero_si256();
-    average2_m256i(l, tl, &mut avg_ltl);
-    average2_m256i(avg_ttr, &avg_ltl, &mut avg);
-    *l = _mm256_add_epi8(avg, *src);
-    _mm256_cvtsi256_si32(*l).cast_unsigned()
+fn average2_m128i_vex(a0: __m128i, a1: __m128i, ones: __m128i) -> __m128i {
+    let avg1 = _mm_avg_epu8(a0, a1);
+    let one = _mm_and_si128(_mm_xor_si128(a0, a1), ones);
+    _mm_sub_epi8(avg1, one)
 }
 
-// upstream: src/dsp/lossless_avx2.c DO_PRED10_SHIFT
+// upstream: src/dsp/lossless_avx2.c DO_PRED10
+/// Predictor10: average of (average of (L,TL), average of (T, TR)). Runs on
+/// 128-bit VEX lanes (deviation 5).
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred10_shift(avg_ttr: &mut __m256i, tl: &mut __m256i, src: &mut __m256i) {
-    // Rotate the pre-computed values for the next iteration.
-    *avg_ttr = _mm256_srli_si256::<4>(*avg_ttr);
-    *tl = _mm256_srli_si256::<4>(*tl);
-    *src = _mm256_srli_si256::<4>(*src);
+fn do_pred10_128(
+    l: &mut __m128i,
+    tl: __m128i,
+    avg_ttr: __m128i,
+    src: __m128i,
+    ones: __m128i,
+) -> u32 {
+    let avg_ltl = average2_m128i_vex(*l, tl, ones);
+    let avg = average2_m128i_vex(avg_ttr, avg_ltl, ones);
+    *l = _mm_add_epi8(avg, src);
+    _mm_cvtsi128_si32(*l).cast_unsigned()
+}
+
+/// Processes 4 sequential pixels of `PredictorAdd10_AVX2` in 128-bit VEX regs.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn pred10_half_vex(
+    l: &mut __m128i,
+    mut tl: __m128i,
+    mut avg_ttr: __m128i,
+    mut src: __m128i,
+    ones: __m128i,
+    out: &mut [u32],
+) {
+    out[0] = do_pred10_128(l, tl, avg_ttr, src, ones);
+    avg_ttr = _mm_srli_si128::<4>(avg_ttr);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    out[1] = do_pred10_128(l, tl, avg_ttr, src, ones);
+    avg_ttr = _mm_srli_si128::<4>(avg_ttr);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    out[2] = do_pred10_128(l, tl, avg_ttr, src, ones);
+    avg_ttr = _mm_srli_si128::<4>(avg_ttr);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    out[3] = do_pred10_128(l, tl, avg_ttr, src, ones);
 }
 
 /// Processes one 8-pixel block of `PredictorAdd10_AVX2`.
 #[target_feature(enable = "avx2")]
 #[inline]
 fn pred10_block_avx2(
-    l: &mut __m256i,
-    mut tl: __m256i,
+    l: &mut __m128i,
+    tl: __m256i,
     t: __m256i,
     tr: __m256i,
-    mut src: __m256i,
+    src: __m256i,
+    ones128: __m128i,
     out: &mut [u32; 8],
 ) {
     let mut avg_ttr = _mm256_setzero_si256();
     average2_m256i(&t, &tr, &mut avg_ttr);
-    let avg_ttr_bak = avg_ttr;
-    let tl_bak = tl;
-    let src_bak = src;
-    for dst_px in &mut out[0..4] {
-        *dst_px = do_pred10(l, &tl, &avg_ttr, &src);
-        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-    }
-    avg_ttr = _mm256_permute2x128_si256::<1>(avg_ttr_bak, avg_ttr_bak);
-    tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
-    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-    for dst_px in &mut out[4..8] {
-        *dst_px = do_pred10(l, &tl, &avg_ttr, &src);
-        do_pred10_shift(&mut avg_ttr, &mut tl, &mut src);
-    }
+    pred10_half_vex(
+        l,
+        _mm256_castsi256_si128(tl),
+        _mm256_castsi256_si128(avg_ttr),
+        _mm256_castsi256_si128(src),
+        ones128,
+        &mut out[0..4],
+    );
+    pred10_half_vex(
+        l,
+        _mm256_extracti128_si256::<1>(tl),
+        _mm256_extracti128_si256::<1>(avg_ttr),
+        _mm256_extracti128_si256::<1>(src),
+        ones128,
+        &mut out[4..8],
+    );
 }
 
 // upstream: src/dsp/lossless_avx2.c PredictorAdd10_AVX2
@@ -590,7 +616,8 @@ fn predictor_add10_avx2(
     let total = usize::try_from(num_pixels).unwrap_or(0);
     let vec_n = total & !7;
     if vec_n > 0 {
-        let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
+        let ones128 = _mm_set1_epi8(1);
+        let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
         let mut done = false;
         if let Some(tl_pos) = upper_pos.checked_sub(1)
             && let Some(out_end) = out_pos.checked_add(vec_n)
@@ -615,6 +642,7 @@ fn predictor_add10_avx2(
                             loadu_si256(t_c),
                             loadu_si256(tr_c),
                             loadu_si256(d),
+                            ones128,
                             d,
                         );
                     }
@@ -636,6 +664,7 @@ fn predictor_add10_avx2(
                             loadu_si256(t_c),
                             loadu_si256(tr_c),
                             loadu_si256(s),
+                            ones128,
                             d,
                         );
                     }
@@ -651,7 +680,7 @@ fn predictor_add10_avx2(
                 let t = loadu_si256(&data[upper_pos + offset..]);
                 let tr = loadu_si256(&data[upper_pos + offset + 1..]);
                 let mut tmp = [0_u32; 8];
-                pred10_block_avx2(&mut l, tl, t, tr, src, &mut tmp);
+                pred10_block_avx2(&mut l, tl, t, tr, src, ones128, &mut tmp);
                 data[out_pos + offset..out_pos + offset + 8].copy_from_slice(&tmp);
                 offset += 8;
             }
@@ -670,44 +699,56 @@ fn predictor_add10_avx2(
 }
 
 // upstream: src/dsp/lossless_avx2.c DO_PRED11
-/// Predictor11: select. Returns the pixel that C stores at `out[i + OUT]`.
+/// Predictor11: select on 128-bit VEX lanes (deviation 5).
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred11(l: &mut __m256i, t: &__m256i, tl: &__m256i, src: &__m256i, pa: &__m256i) -> u32 {
-    let l_lo = _mm256_unpacklo_epi32(*l, *t);
-    let tl_lo = _mm256_unpacklo_epi32(*tl, *t);
-    let pb = _mm256_sad_epu8(l_lo, tl_lo); // pb = sum |L-TL|
-    let mask = _mm256_cmpgt_epi32(pb, *pa);
-    let a = _mm256_and_si256(mask, *l);
-    let b = _mm256_andnot_si256(mask, *t);
-    let pred = _mm256_or_si256(a, b); // pred = (pa > b)? L : T
-    *l = _mm256_add_epi8(*src, pred);
-    _mm256_cvtsi256_si32(*l).cast_unsigned()
+fn do_pred11_128(l: &mut __m128i, t: __m128i, tl: __m128i, src: __m128i, pa: __m128i) -> u32 {
+    let l_lo = _mm_unpacklo_epi32(*l, t);
+    let tl_lo = _mm_unpacklo_epi32(tl, t);
+    let pb = _mm_sad_epu8(l_lo, tl_lo); // pb = sum |L-TL|
+    let mask = _mm_cmpgt_epi32(pb, pa);
+    let a = _mm_and_si128(mask, *l);
+    let b = _mm_andnot_si128(mask, t);
+    let pred = _mm_or_si128(a, b); // pred = (pa > b)? L : T
+    *l = _mm_add_epi8(src, pred);
+    _mm_cvtsi128_si32(*l).cast_unsigned()
 }
 
-// upstream: src/dsp/lossless_avx2.c DO_PRED11_SHIFT
+/// Processes 4 sequential pixels of `PredictorAdd11_AVX2` in 128-bit VEX regs.
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred11_shift(t: &mut __m256i, tl: &mut __m256i, src: &mut __m256i, pa: &mut __m256i) {
-    // Shift the pre-computed value for the next iteration.
-    *t = _mm256_srli_si256::<4>(*t);
-    *tl = _mm256_srli_si256::<4>(*tl);
-    *src = _mm256_srli_si256::<4>(*src);
-    *pa = _mm256_srli_si256::<4>(*pa);
+fn pred11_half_vex(
+    l: &mut __m128i,
+    mut t: __m128i,
+    mut tl: __m128i,
+    mut src: __m128i,
+    mut pa: __m128i,
+    out: &mut [u32],
+) {
+    out[0] = do_pred11_128(l, t, tl, src, pa);
+    t = _mm_srli_si128::<4>(t);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    pa = _mm_srli_si128::<4>(pa);
+    out[1] = do_pred11_128(l, t, tl, src, pa);
+    t = _mm_srli_si128::<4>(t);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    pa = _mm_srli_si128::<4>(pa);
+    out[2] = do_pred11_128(l, t, tl, src, pa);
+    t = _mm_srli_si128::<4>(t);
+    tl = _mm_srli_si128::<4>(tl);
+    src = _mm_srli_si128::<4>(src);
+    pa = _mm_srli_si128::<4>(pa);
+    out[3] = do_pred11_128(l, t, tl, src, pa);
 }
 
 /// Processes one 8-pixel block of `PredictorAdd11_AVX2`.
 #[target_feature(enable = "avx2")]
 #[inline]
 #[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
-fn pred11_block_avx2(
-    l: &mut __m256i,
-    mut t: __m256i,
-    mut tl: __m256i,
-    mut src: __m256i,
-    out: &mut [u32; 8],
-) {
-    let mut pa = {
+fn pred11_block_avx2(l: &mut __m128i, t: __m256i, tl: __m256i, src: __m256i, out: &mut [u32; 8]) {
+    let pa = {
         let t_lo = _mm256_unpacklo_epi32(t, t);
         let tl_lo = _mm256_unpacklo_epi32(tl, t);
         let t_hi = _mm256_unpackhi_epi32(t, t);
@@ -716,22 +757,22 @@ fn pred11_block_avx2(
         let s_hi = _mm256_sad_epu8(t_hi, tl_hi);
         _mm256_packs_epi32(s_lo, s_hi) // pa = sum |T-TL|
     };
-    let t_bak = t;
-    let tl_bak = tl;
-    let src_bak = src;
-    let pa_bak = pa;
-    for dst_px in &mut out[0..4] {
-        *dst_px = do_pred11(l, &t, &tl, &src, &pa);
-        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-    }
-    t = _mm256_permute2x128_si256::<1>(t_bak, t_bak);
-    tl = _mm256_permute2x128_si256::<1>(tl_bak, tl_bak);
-    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-    pa = _mm256_permute2x128_si256::<1>(pa_bak, pa_bak);
-    for dst_px in &mut out[4..8] {
-        *dst_px = do_pred11(l, &t, &tl, &src, &pa);
-        do_pred11_shift(&mut t, &mut tl, &mut src, &mut pa);
-    }
+    pred11_half_vex(
+        l,
+        _mm256_castsi256_si128(t),
+        _mm256_castsi256_si128(tl),
+        _mm256_castsi256_si128(src),
+        _mm256_castsi256_si128(pa),
+        &mut out[0..4],
+    );
+    pred11_half_vex(
+        l,
+        _mm256_extracti128_si256::<1>(t),
+        _mm256_extracti128_si256::<1>(tl),
+        _mm256_extracti128_si256::<1>(src),
+        _mm256_extracti128_si256::<1>(pa),
+        &mut out[4..8],
+    );
 }
 
 // upstream: src/dsp/lossless_avx2.c PredictorAdd11_AVX2
@@ -746,7 +787,7 @@ fn predictor_add11_avx2(
     let total = usize::try_from(num_pixels).unwrap_or(0);
     let vec_n = total & !7;
     if vec_n > 0 {
-        let mut l = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
+        let mut l = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
         let mut done = false;
         if let Some(tl_pos) = upper_pos.checked_sub(1)
             && let Some(out_end) = out_pos.checked_add(vec_n)
@@ -820,28 +861,36 @@ fn predictor_add11_avx2(
 }
 
 // upstream: src/dsp/lossless_avx2.c DO_PRED12
-/// Predictor12: `ClampedAddSubtractFull`. Returns the pixel that C stores at
-/// `out[i + OUT]`.
+/// Predictor12: `ClampedAddSubtractFull` on 128-bit VEX lanes (deviation 5).
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred12(diff: &__m256i, l: &mut __m256i, src: &__m256i, zero: &__m256i) -> u32 {
-    let all = _mm256_add_epi16(*l, *diff);
-    let alls = _mm256_packus_epi16(all, all);
-    let res = _mm256_add_epi8(*src, alls);
-    let out = _mm256_cvtsi256_si32(res).cast_unsigned();
-    *l = _mm256_unpacklo_epi8(res, *zero);
+fn do_pred12_128(diff: __m128i, l: &mut __m128i, src: __m128i, zero: __m128i) -> u32 {
+    let all = _mm_add_epi16(*l, diff);
+    let alls = _mm_packus_epi16(all, all);
+    let res = _mm_add_epi8(src, alls);
+    let out = _mm_cvtsi128_si32(res).cast_unsigned();
+    *l = _mm_unpacklo_epi8(res, zero);
     out
 }
 
-// upstream: src/dsp/lossless_avx2.c DO_PRED12_SHIFT
+/// Processes 4 sequential pixels of `PredictorAdd12_AVX2` in 128-bit VEX regs.
 #[target_feature(enable = "avx2")]
 #[inline]
-fn do_pred12_shift(diff: &mut __m256i, lane: i32, src: &mut __m256i) {
-    // Shift the pre-computed value for the next iteration.
-    if lane == 0 {
-        *diff = _mm256_srli_si256::<8>(*diff);
-    }
-    *src = _mm256_srli_si256::<4>(*src);
+fn pred12_half_vex(
+    l: &mut __m128i,
+    zero: __m128i,
+    diff_lo: __m128i,
+    diff_hi: __m128i,
+    mut src: __m128i,
+    out: &mut [u32],
+) {
+    out[0] = do_pred12_128(diff_lo, l, src, zero);
+    src = _mm_srli_si128::<4>(src);
+    out[1] = do_pred12_128(_mm_srli_si128::<8>(diff_lo), l, src, zero);
+    src = _mm_srli_si128::<4>(src);
+    out[2] = do_pred12_128(diff_hi, l, src, zero);
+    src = _mm_srli_si128::<4>(src);
+    out[3] = do_pred12_128(_mm_srli_si128::<8>(diff_hi), l, src, zero);
 }
 
 /// Processes one 8-pixel block of `PredictorAdd12_AVX2`.
@@ -849,41 +898,36 @@ fn do_pred12_shift(diff: &mut __m256i, lane: i32, src: &mut __m256i) {
 #[inline]
 #[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
 fn pred12_block_avx2(
-    l: &mut __m256i,
-    zero: &__m256i,
+    l: &mut __m128i,
+    zero256: __m256i,
+    zero128: __m128i,
     t: __m256i,
     tl: __m256i,
-    mut src: __m256i,
+    src: __m256i,
     out: &mut [u32; 8],
 ) {
-    let t_lo = _mm256_unpacklo_epi8(t, *zero);
-    let t_hi = _mm256_unpackhi_epi8(t, *zero);
-    let tl_lo = _mm256_unpacklo_epi8(tl, *zero);
-    let tl_hi = _mm256_unpackhi_epi8(tl, *zero);
-    let mut diff_lo = _mm256_sub_epi16(t_lo, tl_lo);
-    let mut diff_hi = _mm256_sub_epi16(t_hi, tl_hi);
-    let diff_lo_bak = diff_lo;
-    let diff_hi_bak = diff_hi;
-    let src_bak = src;
-    out[0] = do_pred12(&diff_lo, l, &src, zero);
-    do_pred12_shift(&mut diff_lo, 0, &mut src);
-    out[1] = do_pred12(&diff_lo, l, &src, zero);
-    do_pred12_shift(&mut diff_lo, 0, &mut src);
-    out[2] = do_pred12(&diff_hi, l, &src, zero);
-    do_pred12_shift(&mut diff_hi, 0, &mut src);
-    out[3] = do_pred12(&diff_hi, l, &src, zero);
-    do_pred12_shift(&mut diff_hi, 0, &mut src);
-    // Process the upper lane.
-    diff_lo = _mm256_permute2x128_si256::<1>(diff_lo_bak, diff_lo_bak);
-    diff_hi = _mm256_permute2x128_si256::<1>(diff_hi_bak, diff_hi_bak);
-    src = _mm256_permute2x128_si256::<1>(src_bak, src_bak);
-    out[4] = do_pred12(&diff_lo, l, &src, zero);
-    do_pred12_shift(&mut diff_lo, 0, &mut src);
-    out[5] = do_pred12(&diff_lo, l, &src, zero);
-    do_pred12_shift(&mut diff_lo, 1, &mut src);
-    out[6] = do_pred12(&diff_hi, l, &src, zero);
-    do_pred12_shift(&mut diff_hi, 0, &mut src);
-    out[7] = do_pred12(&diff_hi, l, &src, zero);
+    let t_lo = _mm256_unpacklo_epi8(t, zero256);
+    let t_hi = _mm256_unpackhi_epi8(t, zero256);
+    let tl_lo = _mm256_unpacklo_epi8(tl, zero256);
+    let tl_hi = _mm256_unpackhi_epi8(tl, zero256);
+    let diff_lo = _mm256_sub_epi16(t_lo, tl_lo);
+    let diff_hi = _mm256_sub_epi16(t_hi, tl_hi);
+    pred12_half_vex(
+        l,
+        zero128,
+        _mm256_castsi256_si128(diff_lo),
+        _mm256_castsi256_si128(diff_hi),
+        _mm256_castsi256_si128(src),
+        &mut out[0..4],
+    );
+    pred12_half_vex(
+        l,
+        zero128,
+        _mm256_extracti128_si256::<1>(diff_lo),
+        _mm256_extracti128_si256::<1>(diff_hi),
+        _mm256_extracti128_si256::<1>(src),
+        &mut out[4..8],
+    );
 }
 
 // upstream: src/dsp/lossless_avx2.c PredictorAdd12_AVX2
@@ -898,9 +942,10 @@ fn predictor_add12_avx2(
     let total = usize::try_from(num_pixels).unwrap_or(0);
     let vec_n = total & !7;
     if vec_n > 0 {
-        let zero = _mm256_setzero_si256();
-        let l8 = _mm256_setr_epi32(data[out_pos - 1].cast_signed(), 0, 0, 0, 0, 0, 0, 0);
-        let mut l = _mm256_unpacklo_epi8(l8, zero);
+        let zero256 = _mm256_setzero_si256();
+        let zero128 = _mm_setzero_si128();
+        let l8 = _mm_cvtsi32_si128(data[out_pos - 1].cast_signed());
+        let mut l = _mm_unpacklo_epi8(l8, zero128);
         let mut done = false;
         if let Some(tl_pos) = upper_pos.checked_sub(1)
             && let Some(out_end) = out_pos.checked_add(vec_n)
@@ -919,7 +964,8 @@ fn predictor_add12_avx2(
                     {
                         pred12_block_avx2(
                             &mut l,
-                            &zero,
+                            zero256,
+                            zero128,
                             loadu_si256(t_c),
                             loadu_si256(tl_c),
                             loadu_si256(d),
@@ -939,7 +985,8 @@ fn predictor_add12_avx2(
                     {
                         pred12_block_avx2(
                             &mut l,
-                            &zero,
+                            zero256,
+                            zero128,
                             loadu_si256(t_c),
                             loadu_si256(tl_c),
                             loadu_si256(s),
@@ -958,7 +1005,7 @@ fn predictor_add12_avx2(
                 let t = loadu_si256(&data[upper_pos + offset..]);
                 let tl = loadu_si256(&data[upper_pos + offset - 1..]);
                 let mut tmp = [0_u32; 8];
-                pred12_block_avx2(&mut l, &zero, t, tl, src, &mut tmp);
+                pred12_block_avx2(&mut l, zero256, zero128, t, tl, src, &mut tmp);
                 data[out_pos + offset..out_pos + offset + 8].copy_from_slice(&tmp);
                 offset += 8;
             }

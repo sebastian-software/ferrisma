@@ -31,6 +31,13 @@
 //! 1. **Unaligned loads and stores** (the class of `src/dsp/common_sse2.rs`,
 //!    deviation 1): this file has no aligned access.
 //! 2. **Pointers** are slices, as in `sharpyuv_dsp.rs`.
+//! 3. **One length check per row and exact-chunk iteration** (issue #77).
+//!    `SharpYuvUpdateY_SSE2`, `SharpYuvUpdateRGB_SSE2`,
+//!    `SharpYuvFilterRow16_SSE2` and `SharpYuvFilterRow32_SSE2` slice their
+//!    input and output ranges once and iterate exact chunks (`as_chunks` /
+//!    `as_chunks_mut`), eliminating per-access bounds checks inside the vector
+//!    loops. A short buffer then panics before the row is written; the output
+//!    values are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -54,13 +61,6 @@ use arch::{
 };
 
 use crate::dsp::common_sse2::{loadl_epi64, loadu_si128, storeu_si128};
-
-/// The C `int` index `i` as a slice index; it counts up from 0.
-#[inline]
-#[expect(clippy::cast_sign_loss, reason = "the C loop index counts up from 0")]
-fn idx(i: i32) -> usize {
-    i as usize
-}
 
 // upstream: sharpyuv/sharpyuv_sse2.c clip_SSE2
 #[expect(
@@ -92,6 +92,7 @@ fn sharp_yuv_update_y_sse2(
     len: i32,
     bit_depth: i32,
 ) -> u64 {
+    let n = usize::try_from(len).unwrap_or(0);
     let max_y = (1 << bit_depth) - 1;
     let mut diff: u64;
     let mut tmp = [0_u32; 4];
@@ -100,20 +101,21 @@ fn sharp_yuv_update_y_sse2(
     let one = _mm_set1_epi16(1);
     let mut sum = zero;
 
-    let mut i: i32 = 0;
-    while i + 8 <= len {
-        let A = loadu_si128(&r#ref[idx(i)..]);
-        let B = loadu_si128(&src[idx(i)..]);
-        let C = loadu_si128(&dst[idx(i)..]);
+    let (ref_chunks, ref_tail) = r#ref[..n].as_chunks::<8>();
+    let (src_chunks, src_tail) = src[..n].as_chunks::<8>();
+    let (dst_chunks, dst_tail) = dst[..n].as_chunks_mut::<8>();
+    for ((rc, sc), dc) in ref_chunks.iter().zip(src_chunks).zip(dst_chunks) {
+        let A = loadu_si128(rc);
+        let B = loadu_si128(sc);
+        let C = loadu_si128(dc);
         let D = _mm_sub_epi16(A, B); // diff_y
         let E = _mm_cmpgt_epi16(zero, D); // sign (-1 or 0)
         let F = _mm_add_epi16(C, D); // new_y
         let G = _mm_or_si128(E, one); // -1 or 1
         let H = _mm_max_epi16(_mm_min_epi16(F, max), zero);
         let I = _mm_madd_epi16(D, G); // sum(abs(...))
-        storeu_si128(&mut dst[idx(i)..], H);
+        storeu_si128(dc, H);
         sum = _mm_add_epi32(sum, I);
-        i += 8;
     }
     storeu_si128(&mut tmp, sum);
     diff = u64::from(
@@ -122,13 +124,11 @@ fn sharp_yuv_update_y_sse2(
             .wrapping_add(tmp[1])
             .wrapping_add(tmp[0]),
     );
-    while i < len {
-        let k = idx(i);
-        let diff_y = i32::from(r#ref[k]) - i32::from(src[k]);
-        let new_y = i32::from(dst[k]) + diff_y;
-        dst[k] = clip_sse2(new_y, max_y);
+    for ((&r, &s), d) in ref_tail.iter().zip(src_tail).zip(dst_tail) {
+        let diff_y = i32::from(r) - i32::from(s);
+        let new_y = i32::from(*d) + diff_y;
+        *d = clip_sse2(new_y, max_y);
         diff += u64::from(diff_y.unsigned_abs());
-        i += 1;
     }
     diff
 }
@@ -155,21 +155,21 @@ pub(crate) fn sharp_yuv_update_y(
     reason = "C adds the int difference to the int16_t element"
 )]
 fn sharp_yuv_update_rgb_sse2(r#ref: &[i16], src: &[i16], dst: &mut [i16], len: i32) {
-    let mut i: i32 = 0;
-    while i + 8 <= len {
-        let A = loadu_si128(&r#ref[idx(i)..]);
-        let B = loadu_si128(&src[idx(i)..]);
-        let C = loadu_si128(&dst[idx(i)..]);
+    let n = usize::try_from(len).unwrap_or(0);
+    let (ref_chunks, ref_tail) = r#ref[..n].as_chunks::<8>();
+    let (src_chunks, src_tail) = src[..n].as_chunks::<8>();
+    let (dst_chunks, dst_tail) = dst[..n].as_chunks_mut::<8>();
+    for ((rc, sc), dc) in ref_chunks.iter().zip(src_chunks).zip(dst_chunks) {
+        let A = loadu_si128(rc);
+        let B = loadu_si128(sc);
+        let C = loadu_si128(dc);
         let D = _mm_sub_epi16(A, B); // diff_uv
         let E = _mm_add_epi16(C, D); // new_uv
-        storeu_si128(&mut dst[idx(i)..], E);
-        i += 8;
+        storeu_si128(dc, E);
     }
-    while i < len {
-        let k = idx(i);
-        let diff_uv = i32::from(r#ref[k]) - i32::from(src[k]);
-        dst[k] = (i32::from(dst[k]) + diff_uv) as i16;
-        i += 1;
+    for ((&r, &s), d) in ref_tail.iter().zip(src_tail).zip(dst_tail) {
+        let diff_uv = i32::from(r) - i32::from(s);
+        *d = (i32::from(*d) + diff_uv) as i16;
     }
 }
 
@@ -212,44 +212,58 @@ fn sharp_yuv_filter_row16_sse2(
     out: &mut [u16],
     bit_depth: i32,
 ) {
+    let n = usize::try_from(len).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
     let max_y = (1 << bit_depth) - 1;
     let kCst8 = _mm_set1_epi16(8);
     let max = _mm_set1_epi16(max_y as i16);
     let zero = _mm_setzero_si128();
-    let mut i: i32 = 0;
-    while i + 8 <= len {
-        let k = idx(i);
-        let a0 = loadu_si128(&A[k..]);
-        let a1 = loadu_si128(&A[k + 1..]);
-        let b0 = loadu_si128(&B[k..]);
-        let b1 = loadu_si128(&B[k + 1..]);
-        let a0b1 = _mm_add_epi16(a0, b1);
-        let a1b0 = _mm_add_epi16(a1, b0);
-        let a0a1b0b1 = _mm_add_epi16(a0b1, a1b0); // A0+A1+B0+B1
-        let a0a1b0b1_8 = _mm_add_epi16(a0a1b0b1, kCst8);
-        let a0b1_2 = _mm_add_epi16(a0b1, a0b1); // 2*(A0+B1)
-        let a1b0_2 = _mm_add_epi16(a1b0, a1b0); // 2*(A1+B0)
-        let c0 = _mm_srai_epi16::<3>(_mm_add_epi16(a0b1_2, a0a1b0b1_8));
-        let c1 = _mm_srai_epi16::<3>(_mm_add_epi16(a1b0_2, a0a1b0b1_8));
-        let d0 = _mm_add_epi16(c1, a0);
-        let d1 = _mm_add_epi16(c0, a1);
-        let e0 = _mm_srai_epi16::<1>(d0);
-        let e1 = _mm_srai_epi16::<1>(d1);
-        let f0 = _mm_unpacklo_epi16(e0, e1);
-        let f1 = _mm_unpackhi_epi16(e0, e1);
-        let g0 = loadu_si128(&best_y[2 * k..]);
-        let g1 = loadu_si128(&best_y[2 * k + 8..]);
-        let h0 = _mm_add_epi16(g0, f0);
-        let h1 = _mm_add_epi16(g1, f1);
-        let i0 = _mm_max_epi16(_mm_min_epi16(h0, max), zero);
-        let i1 = _mm_max_epi16(_mm_min_epi16(h1, max), zero);
-        storeu_si128(&mut out[2 * k..], i0);
-        storeu_si128(&mut out[2 * k + 8..], i1);
-        i += 8;
+    let vec_n = n & !7;
+    if vec_n > 0 {
+        let a_span = &A[..=vec_n];
+        let b_span = &B[..=vec_n];
+        for (((((a0_c, a1_c), b0_c), b1_c), by_c), o_c) in a_span[..vec_n]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(a_span[1..].as_chunks::<8>().0)
+            .zip(b_span[..vec_n].as_chunks::<8>().0)
+            .zip(b_span[1..].as_chunks::<8>().0)
+            .zip(best_y[..2 * vec_n].as_chunks::<16>().0)
+            .zip(out[..2 * vec_n].as_chunks_mut::<16>().0)
+        {
+            let a0 = loadu_si128(a0_c);
+            let a1 = loadu_si128(a1_c);
+            let b0 = loadu_si128(b0_c);
+            let b1 = loadu_si128(b1_c);
+            let a0b1 = _mm_add_epi16(a0, b1);
+            let a1b0 = _mm_add_epi16(a1, b0);
+            let a0a1b0b1 = _mm_add_epi16(a0b1, a1b0); // A0+A1+B0+B1
+            let a0a1b0b1_8 = _mm_add_epi16(a0a1b0b1, kCst8);
+            let a0b1_2 = _mm_add_epi16(a0b1, a0b1); // 2*(A0+B1)
+            let a1b0_2 = _mm_add_epi16(a1b0, a1b0); // 2*(A1+B0)
+            let c0 = _mm_srai_epi16::<3>(_mm_add_epi16(a0b1_2, a0a1b0b1_8));
+            let c1 = _mm_srai_epi16::<3>(_mm_add_epi16(a1b0_2, a0a1b0b1_8));
+            let d0 = _mm_add_epi16(c1, a0);
+            let d1 = _mm_add_epi16(c0, a1);
+            let e0 = _mm_srai_epi16::<1>(d0);
+            let e1 = _mm_srai_epi16::<1>(d1);
+            let f0 = _mm_unpacklo_epi16(e0, e1);
+            let f1 = _mm_unpackhi_epi16(e0, e1);
+            let g0 = loadu_si128(&by_c[0..8]);
+            let g1 = loadu_si128(&by_c[8..16]);
+            let h0 = _mm_add_epi16(g0, f0);
+            let h1 = _mm_add_epi16(g1, f1);
+            let i0 = _mm_max_epi16(_mm_min_epi16(h0, max), zero);
+            let i1 = _mm_max_epi16(_mm_min_epi16(h1, max), zero);
+            storeu_si128(&mut o_c[0..8], i0);
+            storeu_si128(&mut o_c[8..16], i1);
+        }
     }
-    while i < len {
-        filter_row_tail(A, B, idx(i), best_y, out, max_y);
-        i += 1;
+    for i in vec_n..n {
+        filter_row_tail(A, B, i, best_y, out, max_y);
     }
 }
 
@@ -275,40 +289,54 @@ fn sharp_yuv_filter_row32_sse2(
     out: &mut [u16],
     bit_depth: i32,
 ) {
+    let n = usize::try_from(len).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
     let max_y = (1 << bit_depth) - 1;
     let kCst8 = _mm_set1_epi32(8);
     let max = _mm_set1_epi16(max_y as i16);
     let zero = _mm_setzero_si128();
-    let mut i: i32 = 0;
-    while i + 4 <= len {
-        let k = idx(i);
-        let a0 = s16_to_s32(loadl_epi64(&A[k..]));
-        let a1 = s16_to_s32(loadl_epi64(&A[k + 1..]));
-        let b0 = s16_to_s32(loadl_epi64(&B[k..]));
-        let b1 = s16_to_s32(loadl_epi64(&B[k + 1..]));
-        let a0b1 = _mm_add_epi32(a0, b1);
-        let a1b0 = _mm_add_epi32(a1, b0);
-        let a0a1b0b1 = _mm_add_epi32(a0b1, a1b0); // A0+A1+B0+B1
-        let a0a1b0b1_8 = _mm_add_epi32(a0a1b0b1, kCst8);
-        let a0b1_2 = _mm_add_epi32(a0b1, a0b1); // 2*(A0+B1)
-        let a1b0_2 = _mm_add_epi32(a1b0, a1b0); // 2*(A1+B0)
-        let c0 = _mm_srai_epi32::<3>(_mm_add_epi32(a0b1_2, a0a1b0b1_8));
-        let c1 = _mm_srai_epi32::<3>(_mm_add_epi32(a1b0_2, a0a1b0b1_8));
-        let d0 = _mm_add_epi32(c1, a0);
-        let d1 = _mm_add_epi32(c0, a1);
-        let e0 = _mm_srai_epi32::<1>(d0);
-        let e1 = _mm_srai_epi32::<1>(d1);
-        let f0 = _mm_unpacklo_epi32(e0, e1);
-        let f1 = _mm_unpackhi_epi32(e0, e1);
-        let g = loadu_si128(&best_y[2 * k..]);
-        let h_16 = _mm_add_epi16(g, _mm_packs_epi32(f0, f1));
-        let final_ = _mm_max_epi16(_mm_min_epi16(h_16, max), zero);
-        storeu_si128(&mut out[2 * k..], final_);
-        i += 4;
+    let vec_n = n & !3;
+    if vec_n > 0 {
+        let a_span = &A[..=vec_n];
+        let b_span = &B[..=vec_n];
+        for (((((a0_c, a1_c), b0_c), b1_c), by_c), o_c) in a_span[..vec_n]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(a_span[1..].as_chunks::<4>().0)
+            .zip(b_span[..vec_n].as_chunks::<4>().0)
+            .zip(b_span[1..].as_chunks::<4>().0)
+            .zip(best_y[..2 * vec_n].as_chunks::<8>().0)
+            .zip(out[..2 * vec_n].as_chunks_mut::<8>().0)
+        {
+            let a0 = s16_to_s32(loadl_epi64(a0_c));
+            let a1 = s16_to_s32(loadl_epi64(a1_c));
+            let b0 = s16_to_s32(loadl_epi64(b0_c));
+            let b1 = s16_to_s32(loadl_epi64(b1_c));
+            let a0b1 = _mm_add_epi32(a0, b1);
+            let a1b0 = _mm_add_epi32(a1, b0);
+            let a0a1b0b1 = _mm_add_epi32(a0b1, a1b0); // A0+A1+B0+B1
+            let a0a1b0b1_8 = _mm_add_epi32(a0a1b0b1, kCst8);
+            let a0b1_2 = _mm_add_epi32(a0b1, a0b1); // 2*(A0+B1)
+            let a1b0_2 = _mm_add_epi32(a1b0, a1b0); // 2*(A1+B0)
+            let c0 = _mm_srai_epi32::<3>(_mm_add_epi32(a0b1_2, a0a1b0b1_8));
+            let c1 = _mm_srai_epi32::<3>(_mm_add_epi32(a1b0_2, a0a1b0b1_8));
+            let d0 = _mm_add_epi32(c1, a0);
+            let d1 = _mm_add_epi32(c0, a1);
+            let e0 = _mm_srai_epi32::<1>(d0);
+            let e1 = _mm_srai_epi32::<1>(d1);
+            let f0 = _mm_unpacklo_epi32(e0, e1);
+            let f1 = _mm_unpackhi_epi32(e0, e1);
+            let g = loadu_si128(by_c);
+            let h_16 = _mm_add_epi16(g, _mm_packs_epi32(f0, f1));
+            let final_ = _mm_max_epi16(_mm_min_epi16(h_16, max), zero);
+            storeu_si128(o_c, final_);
+        }
     }
-    while i < len {
-        filter_row_tail(A, B, idx(i), best_y, out, max_y);
-        i += 1;
+    for i in vec_n..n {
+        filter_row_tail(A, B, i, best_y, out, max_y);
     }
 }
 

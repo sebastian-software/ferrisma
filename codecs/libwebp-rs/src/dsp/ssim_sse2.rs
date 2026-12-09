@@ -39,6 +39,12 @@
 //!    the sums; the translation loads the seven bytes into a zeroed
 //!    eight-byte row, because the caller's slices may end after the seventh.
 //!    The results are the same.
+//! 5. **One length check per row and in-register horizontal sum** (issue #77).
+//!    `AccumulateSSE_SSE2` slices `src1[..len]` and `src2[..len]` once and
+//!    iterates exact 32-byte and 16-byte chunks, eliminating per-iteration
+//!    bounds checks, and reduces the four 32-bit lanes with
+//!    `horizontal_add32b_sse2` instead of a stack spill. The results are
+//!    bit-identical.
 //!
 //! # Excluded undefined behavior
 //!
@@ -83,53 +89,33 @@ fn subtract_and_square_sse2(a: __m128i, b: __m128i) -> __m128i {
     _mm_add_epi32(sum1, sum2)
 }
 
-/// The C `int` index `i` as a slice index; it counts up from 0.
-#[inline]
-#[expect(clippy::cast_sign_loss, reason = "the C loop index counts up from 0")]
-fn idx(i: i32) -> usize {
-    i as usize
-}
-
 // upstream: src/dsp/ssim_sse2.c AccumulateSSE_SSE2
 #[target_feature(enable = "sse2")]
 pub(crate) fn accumulate_sse_sse2(src1: &[u8], src2: &[u8], len: i32) -> u32 {
-    let mut i: i32 = 0;
-    let mut sse2: u32 = 0;
-    if len >= 16 {
-        let limit = len - 32;
-        let mut tmp = [0_i32; 4];
-        let mut sum = _mm_setzero_si128();
-        let mut a0 = loadu_si128(&src1[idx(i)..]);
-        let mut b0 = loadu_si128(&src2[idx(i)..]);
-        i += 16;
-        while i <= limit {
-            let a1 = loadu_si128(&src1[idx(i)..]);
-            let b1 = loadu_si128(&src2[idx(i)..]);
-            i += 16;
-            let sum1 = subtract_and_square_sse2(a0, b0);
-            sum = _mm_add_epi32(sum, sum1);
-            a0 = loadu_si128(&src1[idx(i)..]);
-            b0 = loadu_si128(&src2[idx(i)..]);
-            i += 16;
-            let sum2 = subtract_and_square_sse2(a1, b1);
-            sum = _mm_add_epi32(sum, sum2);
-        }
-        let sum1 = subtract_and_square_sse2(a0, b0);
-        sum = _mm_add_epi32(sum, sum1);
-        storeu_si128(&mut tmp, sum);
-        sse2 = sse2.wrapping_add(
-            tmp[3]
-                .wrapping_add(tmp[2])
-                .wrapping_add(tmp[1])
-                .wrapping_add(tmp[0])
-                .cast_unsigned(),
+    let n = usize::try_from(len).unwrap_or(0);
+    let (s1_32, s1_rem) = src1[..n].as_chunks::<32>();
+    let (s2_32, s2_rem) = src2[..n].as_chunks::<32>();
+    let mut sum = _mm_setzero_si128();
+    for (c1, c2) in s1_32.iter().zip(s2_32) {
+        let a0 = loadu_si128(&c1[0..16]);
+        let b0 = loadu_si128(&c2[0..16]);
+        let a1 = loadu_si128(&c1[16..32]);
+        let b1 = loadu_si128(&c2[16..32]);
+        sum = _mm_add_epi32(sum, subtract_and_square_sse2(a0, b0));
+        sum = _mm_add_epi32(sum, subtract_and_square_sse2(a1, b1));
+    }
+    let (s1_16, s1_tail) = s1_rem.as_chunks::<16>();
+    let (s2_16, s2_tail) = s2_rem.as_chunks::<16>();
+    if let (Some(c1), Some(c2)) = (s1_16.first(), s2_16.first()) {
+        sum = _mm_add_epi32(
+            sum,
+            subtract_and_square_sse2(loadu_si128(c1), loadu_si128(c2)),
         );
     }
-
-    while i < len {
-        let diff = i32::from(src1[idx(i)]) - i32::from(src2[idx(i)]);
+    let mut sse2 = horizontal_add32b_sse2(sum);
+    for (&x, &y) in s1_tail.iter().zip(s2_tail) {
+        let diff = i32::from(x) - i32::from(y);
         sse2 = sse2.wrapping_add((diff * diff).cast_unsigned());
-        i += 1;
     }
     sse2
 }
@@ -243,6 +229,8 @@ pub(crate) fn ssim_get_sse2(src1: &[u8], stride1: i32, src2: &[u8], stride2: i32
     let Wx = loadu_si128(&K_WEIGHT);
     let stride1 = usize::try_from(stride1).expect("a non-negative stride");
     let stride2 = usize::try_from(stride2).expect("a non-negative stride");
+    let src1 = &src1[..6 * stride1 + 7];
+    let src2 = &src2[..6 * stride2 + 7];
     for weight in [1, 2, 3, 4, 3, 2, 1] {
         accumulate_row(&mut acc, weight, Wx, zero, src1, stride1, src2, stride2);
     }

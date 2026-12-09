@@ -55,6 +55,13 @@
 //! 3. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
+//! 4. **One length check per row and exact-chunk iteration** (issue #77).
+//!    `ConvertRGB24ToY_SSE41`, `ConvertBGR24ToY_SSE41`,
+//!    `ConvertARGBToY_SSE41`, `ConvertARGBToUV_SSE41` and
+//!    `ConvertRGBA32ToUV_SSE41` slice their row inputs and outputs once and
+//!    iterate exact chunks (`as_chunks` / `as_chunks_mut`), removing
+//!    per-access bounds checks inside the vector loops. A short buffer then
+//!    panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -654,48 +661,43 @@ fn convert_rgb_to_uv_sse41(
     reason = "the C names of the Y, U, V and R, G, B samples"
 )]
 fn convert_rgb24_to_y_sse41(rgb: &[u8], y: &mut [u8], width: i32) {
-    let max_width = width & !31;
-    let mut rgb_pos = 0;
-    let mut i = 0;
-    while i < max_width {
+    let w = usize::try_from(width).unwrap_or(0);
+    let max_width = w & !31;
+    let (rgb_head, rgb_tail) = rgb[..3 * w].split_at(3 * max_width);
+    let (y_head, y_tail) = y[..w].split_at_mut(max_width);
+    let zero = _mm_setzero_si128();
+    for (rgb_c, y_c) in rgb_head
+        .as_chunks::<96>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<32>().0)
+    {
         let mut rgb_plane = [_mm_setzero_si128(); 6];
-
-        rgb24_packed_to_planar_sse41(&rgb[rgb_pos..], &mut rgb_plane);
-
+        rgb24_packed_to_planar_sse41(rgb_c, &mut rgb_plane);
         for j in 0..2 {
-            let zero = _mm_setzero_si128();
             let mut y0 = _mm_setzero_si128();
             let mut y1 = _mm_setzero_si128();
 
-            // Convert to 16-bit Y.
-            let mut r = _mm_unpacklo_epi8(rgb_plane[j], zero);
-            let mut g = _mm_unpacklo_epi8(rgb_plane[2 + j], zero);
-            let mut b = _mm_unpacklo_epi8(rgb_plane[4 + j], zero);
+            let r = _mm_unpacklo_epi8(rgb_plane[j], zero);
+            let g = _mm_unpacklo_epi8(rgb_plane[2 + j], zero);
+            let b = _mm_unpacklo_epi8(rgb_plane[4 + j], zero);
             convert_rgb_to_y_sse41(&r, &g, &b, &mut y0);
 
-            // Convert to 16-bit Y.
-            r = _mm_unpackhi_epi8(rgb_plane[j], zero);
-            g = _mm_unpackhi_epi8(rgb_plane[2 + j], zero);
-            b = _mm_unpackhi_epi8(rgb_plane[4 + j], zero);
+            let r = _mm_unpackhi_epi8(rgb_plane[j], zero);
+            let g = _mm_unpackhi_epi8(rgb_plane[2 + j], zero);
+            let b = _mm_unpackhi_epi8(rgb_plane[4 + j], zero);
             convert_rgb_to_y_sse41(&r, &g, &b, &mut y1);
 
-            // Cast to 8-bit and store.
-            store_16(_mm_packus_epi16(y0, y1), &mut y[to_usize(i)..]);
-            i += 16;
+            store_16(_mm_packus_epi16(y0, y1), &mut y_c[j * 16..j * 16 + 16]);
         }
-        rgb_pos += 3 * 16 * 2;
     }
-    while i < width {
-        // left-over
-        let px = &rgb[rgb_pos..rgb_pos + 3];
-        y[to_usize(i)] = store_u8(vp8rgb_to_y(
+    for (px, out) in rgb_tail.as_chunks::<3>().0.iter().zip(y_tail) {
+        *out = store_u8(vp8rgb_to_y(
             i32::from(px[0]),
             i32::from(px[1]),
             i32::from(px[2]),
             YUV_HALF,
         ));
-        i += 1;
-        rgb_pos += 3;
     }
 }
 
@@ -713,48 +715,43 @@ pub(crate) fn convert_rgb24_to_y(rgb: &[u8], y: &mut [u8], width: i32) {
     reason = "the C names of the Y, U, V and R, G, B samples"
 )]
 fn convert_bgr24_to_y_sse41(bgr: &[u8], y: &mut [u8], width: i32) {
-    let max_width = width & !31;
-    let mut bgr_pos = 0;
-    let mut i = 0;
-    while i < max_width {
+    let w = usize::try_from(width).unwrap_or(0);
+    let max_width = w & !31;
+    let (bgr_head, bgr_tail) = bgr[..3 * w].split_at(3 * max_width);
+    let (y_head, y_tail) = y[..w].split_at_mut(max_width);
+    let zero = _mm_setzero_si128();
+    for (bgr_c, y_c) in bgr_head
+        .as_chunks::<96>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<32>().0)
+    {
         let mut bgr_plane = [_mm_setzero_si128(); 6];
-
-        rgb24_packed_to_planar_sse41(&bgr[bgr_pos..], &mut bgr_plane);
-
+        rgb24_packed_to_planar_sse41(bgr_c, &mut bgr_plane);
         for j in 0..2 {
-            let zero = _mm_setzero_si128();
             let mut y0 = _mm_setzero_si128();
             let mut y1 = _mm_setzero_si128();
 
-            // Convert to 16-bit Y.
-            let mut b = _mm_unpacklo_epi8(bgr_plane[j], zero);
-            let mut g = _mm_unpacklo_epi8(bgr_plane[2 + j], zero);
-            let mut r = _mm_unpacklo_epi8(bgr_plane[4 + j], zero);
+            let b = _mm_unpacklo_epi8(bgr_plane[j], zero);
+            let g = _mm_unpacklo_epi8(bgr_plane[2 + j], zero);
+            let r = _mm_unpacklo_epi8(bgr_plane[4 + j], zero);
             convert_rgb_to_y_sse41(&r, &g, &b, &mut y0);
 
-            // Convert to 16-bit Y.
-            b = _mm_unpackhi_epi8(bgr_plane[j], zero);
-            g = _mm_unpackhi_epi8(bgr_plane[2 + j], zero);
-            r = _mm_unpackhi_epi8(bgr_plane[4 + j], zero);
+            let b = _mm_unpackhi_epi8(bgr_plane[j], zero);
+            let g = _mm_unpackhi_epi8(bgr_plane[2 + j], zero);
+            let r = _mm_unpackhi_epi8(bgr_plane[4 + j], zero);
             convert_rgb_to_y_sse41(&r, &g, &b, &mut y1);
 
-            // Cast to 8-bit and store.
-            store_16(_mm_packus_epi16(y0, y1), &mut y[to_usize(i)..]);
-            i += 16;
+            store_16(_mm_packus_epi16(y0, y1), &mut y_c[j * 16..j * 16 + 16]);
         }
-        bgr_pos += 3 * 16 * 2;
     }
-    while i < width {
-        // left-over
-        let px = &bgr[bgr_pos..bgr_pos + 3];
-        y[to_usize(i)] = store_u8(vp8rgb_to_y(
+    for (px, out) in bgr_tail.as_chunks::<3>().0.iter().zip(y_tail) {
+        *out = store_u8(vp8rgb_to_y(
             i32::from(px[2]),
             i32::from(px[1]),
             i32::from(px[0]),
             YUV_HALF,
         ));
-        i += 1;
-        bgr_pos += 3;
     }
 }
 
@@ -772,28 +769,31 @@ pub(crate) fn convert_bgr24_to_y(bgr: &[u8], y: &mut [u8], width: i32) {
     reason = "the masked channels of an ARGB value are below 2^31"
 )]
 fn convert_argb_to_y_sse41(argb: &[u32], y: &mut [u8], width: i32) {
-    let max_width = width & !15;
-    let mut i = 0;
-    while i < max_width {
+    let w = usize::try_from(width).unwrap_or(0);
+    let max_width = w & !15;
+    let (argb_head, argb_tail) = argb[..w].split_at(max_width);
+    let (y_head, y_tail) = y[..w].split_at_mut(max_width);
+    for (argb_c, y_c) in argb_head
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(y_head.as_chunks_mut::<16>().0)
+    {
         let mut y0 = _mm_setzero_si128();
         let mut y1 = _mm_setzero_si128();
         let mut rgb = [_mm_setzero_si128(); 6];
-        rgb32_packed_to_planar_sse41(&argb[to_usize(i)..], &mut rgb);
+        rgb32_packed_to_planar_sse41(argb_c, &mut rgb);
         convert_rgb_to_y_sse41(&rgb[0], &rgb[2], &rgb[4], &mut y0);
         convert_rgb_to_y_sse41(&rgb[1], &rgb[3], &rgb[5], &mut y1);
-        store_16(_mm_packus_epi16(y0, y1), &mut y[to_usize(i)..]);
-        i += 16;
+        store_16(_mm_packus_epi16(y0, y1), y_c);
     }
-    while i < width {
-        // left-over
-        let p = argb[to_usize(i)];
-        y[to_usize(i)] = store_u8(vp8rgb_to_y(
+    for (&p, out) in argb_tail.iter().zip(y_tail) {
+        *out = store_u8(vp8rgb_to_y(
             ((p >> 16) & 0xff) as i32,
             ((p >> 8) & 0xff) as i32,
             (p & 0xff) as i32,
             YUV_HALF,
         ));
-        i += 1;
     }
 }
 
@@ -836,45 +836,47 @@ fn convert_argb_to_uv_sse41(
     src_width: i32,
     do_store: i32,
 ) {
-    let max_width = src_width & !31;
-    let mut uv_pos = 0;
-    let mut i = 0;
-    while i < max_width {
+    let width = usize::try_from(src_width).unwrap_or(0);
+    let uv_width = width.div_ceil(2);
+    let max_width = width & !31;
+    let max_uv = max_width / 2;
+    let (argb_head, argb_tail) = argb[..width].split_at(max_width);
+    let (u_head, u_tail) = u[..uv_width].split_at_mut(max_uv);
+    let (v_head, v_tail) = v[..uv_width].split_at_mut(max_uv);
+    for ((argb_c, u_c), v_c) in argb_head
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(u_head.as_chunks_mut::<16>().0)
+        .zip(v_head.as_chunks_mut::<16>().0)
+    {
         let mut rgb = [_mm_setzero_si128(); 6];
         let mut u0 = _mm_setzero_si128();
         let mut v0 = _mm_setzero_si128();
         let mut u1 = _mm_setzero_si128();
         let mut v1 = _mm_setzero_si128();
-        rgb32_packed_to_planar_sse41(&argb[to_usize(i)..], &mut rgb);
+        rgb32_packed_to_planar_sse41(&argb_c[0..16], &mut rgb);
         horizontal_add_pack_planes(&mut rgb);
         convert_rgb_to_uv_sse41(&rgb[0], &rgb[2], &rgb[4], &mut u0, &mut v0);
 
-        rgb32_packed_to_planar_sse41(&argb[to_usize(i + 16)..], &mut rgb);
+        rgb32_packed_to_planar_sse41(&argb_c[16..32], &mut rgb);
         horizontal_add_pack_planes(&mut rgb);
         convert_rgb_to_uv_sse41(&rgb[0], &rgb[2], &rgb[4], &mut u1, &mut v1);
 
         u0 = _mm_packus_epi16(u0, u1);
         v0 = _mm_packus_epi16(v0, v1);
         if do_store == 0 {
-            let prev_u = load_16(&u[uv_pos..]);
-            let prev_v = load_16(&v[uv_pos..]);
+            let prev_u = load_16(u_c);
+            let prev_v = load_16(v_c);
             u0 = _mm_avg_epu8(u0, prev_u);
             v0 = _mm_avg_epu8(v0, prev_v);
         }
-        store_16(u0, &mut u[uv_pos..]);
-        store_16(v0, &mut v[uv_pos..]);
-        i += 32;
-        uv_pos += 16;
+        store_16(u0, u_c);
+        store_16(v0, v_c);
     }
-    if i < src_width {
-        // left-over
-        webp_convert_argb_to_uv_c(
-            &argb[to_usize(i)..],
-            &mut u[uv_pos..],
-            &mut v[uv_pos..],
-            src_width - i,
-            do_store,
-        );
+    if !argb_tail.is_empty() {
+        let rem = i32::try_from(argb_tail.len()).expect("tail is shorter than 32 pixels");
+        webp_convert_argb_to_uv_c(argb_tail, u_tail, v_tail, rem, do_store);
     }
 }
 
@@ -934,11 +936,18 @@ fn rgba32_packed_to_planar_16b_sse41(
     reason = "the C names of the Y, U, V and R, G, B samples"
 )]
 fn convert_rgba32_to_uv_sse41(rgb: &[u16], u: &mut [u8], v: &mut [u8], width: i32) {
-    let max_width = width & !15;
-    let last_rgb = 4 * to_usize(max_width);
-    let mut rgb_pos = 0;
-    let mut uv_pos = 0;
-    while rgb_pos < last_rgb {
+    let w = usize::try_from(width).unwrap_or(0);
+    let max_width = w & !15;
+    let (rgb_head, rgb_tail) = rgb[..4 * w].split_at(4 * max_width);
+    let (u_head, u_tail) = u[..w].split_at_mut(max_width);
+    let (v_head, v_tail) = v[..w].split_at_mut(max_width);
+    for ((rgb_c, u_c), v_c) in rgb_head
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .zip(u_head.as_chunks_mut::<16>().0)
+        .zip(v_head.as_chunks_mut::<16>().0)
+    {
         let mut r = _mm_setzero_si128();
         let mut g = _mm_setzero_si128();
         let mut b = _mm_setzero_si128();
@@ -946,23 +955,16 @@ fn convert_rgba32_to_uv_sse41(rgb: &[u16], u: &mut [u8], v: &mut [u8], width: i3
         let mut v0 = _mm_setzero_si128();
         let mut u1 = _mm_setzero_si128();
         let mut v1 = _mm_setzero_si128();
-        rgba32_packed_to_planar_16b_sse41(&rgb[rgb_pos..], &mut r, &mut g, &mut b);
+        rgba32_packed_to_planar_16b_sse41(&rgb_c[0..32], &mut r, &mut g, &mut b);
         convert_rgb_to_uv_sse41(&r, &g, &b, &mut u0, &mut v0);
-        rgba32_packed_to_planar_16b_sse41(&rgb[rgb_pos + 32..], &mut r, &mut g, &mut b);
+        rgba32_packed_to_planar_16b_sse41(&rgb_c[32..64], &mut r, &mut g, &mut b);
         convert_rgb_to_uv_sse41(&r, &g, &b, &mut u1, &mut v1);
-        store_16(_mm_packus_epi16(u0, u1), &mut u[uv_pos..]);
-        store_16(_mm_packus_epi16(v0, v1), &mut v[uv_pos..]);
-        uv_pos += 16;
-        rgb_pos += 2 * 32;
+        store_16(_mm_packus_epi16(u0, u1), u_c);
+        store_16(_mm_packus_epi16(v0, v1), v_c);
     }
-    if max_width < width {
-        // left-over
-        webp_convert_rgba32_to_uv_c(
-            &rgb[rgb_pos..],
-            &mut u[uv_pos..],
-            &mut v[uv_pos..],
-            width - max_width,
-        );
+    if !u_tail.is_empty() {
+        let rem = i32::try_from(u_tail.len()).expect("tail is shorter than 16 pixels");
+        webp_convert_rgba32_to_uv_c(rgb_tail, u_tail, v_tail, rem);
     }
 }
 

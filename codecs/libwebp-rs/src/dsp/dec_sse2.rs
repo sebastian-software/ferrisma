@@ -66,11 +66,12 @@
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
 //! 5. **One length check per block** (issue #77). `Put16_SSE2`,
-//!    `Put8x8uv_SSE2`, `VE4_SSE2`, `VE8uv_SSE2` and `DC16NoTop_SSE2` slice
-//!    the rows of their block (or the left column) once and index the rows
-//!    in that slice, so the per-row checks fold and the helpers inline into
-//!    their callers as in upstream's build. A short buffer then panics
-//!    before the first row is written; the bytes are unchanged.
+//!    `Put8x8uv_SSE2`, `TrueMotion_SSE2`, `VE4_SSE2`, `VE16_SSE2`, `HE16_SSE2`,
+//!    `DC16_SSE2`, `DC16NoTop_SSE2`, `VE8uv_SSE2`, `DC8uv_SSE2` and
+//!    `DC8uvNoTop_SSE2` slice the rows of their block (or the left column) once
+//!    and index the rows in that slice, so the per-row checks fold and the
+//!    helpers inline into their callers as in upstream's build. A short buffer
+//!    then panics before the first row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -1709,40 +1710,44 @@ fn to_short(v: i32) -> i16 {
 #[inline]
 fn true_motion_sse2(buf: &mut [u8], dst: usize, size: i32) {
     let top = dst - BPS_U;
-    let mut dst = dst;
     let zero = _mm_setzero_si128();
+    let corner = i32::from(buf[top - 1]);
     if size == 4 {
         let top_values = _mm_cvtsi32_si128(webp_mem_to_int32(&buf[top..]));
         let top_base = _mm_unpacklo_epi8(top_values, zero);
-        for _ in 0..4 {
-            let val = i32::from(buf[dst - 1]) - i32::from(buf[top - 1]);
+        // The 4 rows of the block plus the left column, checked once (deviation 5).
+        let block = &mut buf[dst - 1..][..3 * BPS_U + 5];
+        for j in 0..4 {
+            let row = j * BPS_U;
+            let val = i32::from(block[row]) - corner;
             let base = _mm_set1_epi16(to_short(val));
             let out = _mm_packus_epi16(_mm_add_epi16(base, top_base), zero);
-            webp_int32_to_mem(&mut buf[dst..], _mm_cvtsi128_si32(out));
-            dst += BPS_U;
+            webp_int32_to_mem(&mut block[row + 1..], _mm_cvtsi128_si32(out));
         }
     } else if size == 8 {
         let top_values = loadl_epi64(&buf[top..]);
         let top_base = _mm_unpacklo_epi8(top_values, zero);
-        for _ in 0..8 {
-            let val = i32::from(buf[dst - 1]) - i32::from(buf[top - 1]);
+        let block = &mut buf[dst - 1..][..7 * BPS_U + 9];
+        for j in 0..8 {
+            let row = j * BPS_U;
+            let val = i32::from(block[row]) - corner;
             let base = _mm_set1_epi16(to_short(val));
             let out = _mm_packus_epi16(_mm_add_epi16(base, top_base), zero);
-            storel_epi64(&mut buf[dst..], out);
-            dst += BPS_U;
+            storel_epi64(&mut block[row + 1..], out);
         }
     } else {
         let top_values = loadu_si128(&buf[top..]);
         let top_base_0 = _mm_unpacklo_epi8(top_values, zero);
         let top_base_1 = _mm_unpackhi_epi8(top_values, zero);
-        for _ in 0..16 {
-            let val = i32::from(buf[dst - 1]) - i32::from(buf[top - 1]);
+        let block = &mut buf[dst - 1..][..15 * BPS_U + 17];
+        for j in 0..16 {
+            let row = j * BPS_U;
+            let val = i32::from(block[row]) - corner;
             let base = _mm_set1_epi16(to_short(val));
             let out_0 = _mm_add_epi16(base, top_base_0);
             let out_1 = _mm_add_epi16(base, top_base_1);
             let out = _mm_packus_epi16(out_0, out_1);
-            storeu_si128(&mut buf[dst..], out);
-            dst += BPS_U;
+            storeu_si128(&mut block[row + 1..], out);
         }
     }
 }
@@ -1790,8 +1795,10 @@ pub(crate) fn tm16(buf: &mut [u8], dst: usize) {
 #[target_feature(enable = "sse2")]
 fn ve16_sse2(buf: &mut [u8], dst: usize) {
     let top = loadu_si128(&buf[dst - BPS_U..]);
+    // The 16 rows of the block from `dst`, checked once (deviation 5).
+    let block = &mut buf[dst..][..15 * BPS_U + 16];
     for j in 0..16 {
-        storeu_si128(&mut buf[dst + j * BPS_U..], top);
+        storeu_si128(&mut block[j * BPS_U..], top);
     }
 }
 
@@ -1806,11 +1813,12 @@ pub(crate) fn ve16(buf: &mut [u8], dst: usize) {
 /// horizontal
 #[target_feature(enable = "sse2")]
 fn he16_sse2(buf: &mut [u8], dst: usize) {
-    let mut dst = dst;
-    for _ in 0..16 {
-        let values = _mm_set1_epi8(buf[dst - 1].cast_signed());
-        storeu_si128(&mut buf[dst..], values);
-        dst += BPS_U;
+    // The 16 rows of the block plus the left column, checked once (deviation 5).
+    let block = &mut buf[dst - 1..][..15 * BPS_U + 17];
+    for j in 0..16 {
+        let row = j * BPS_U;
+        let values = _mm_set1_epi8(block[row].cast_signed());
+        storeu_si128(&mut block[row + 1..], values);
     }
 }
 
@@ -1852,9 +1860,10 @@ fn dc16_sse2(buf: &mut [u8], dst: usize) {
     let sad8x2 = _mm_sad_epu8(top, zero);
     // sum the two sads: sad8x2[0:1] + sad8x2[8:9]
     let sum = _mm_add_epi16(sad8x2, _mm_shuffle_epi32::<2>(sad8x2));
+    let left_col = &buf[dst - 1..][..=15 * BPS_U];
     let mut left = 0;
     for j in 0..16 {
-        left += i32::from(buf[dst - 1 + j * BPS_U]);
+        left += i32::from(left_col[j * BPS_U]);
     }
     {
         let dc = _mm_cvtsi128_si32(sum) + left + 16;
@@ -1965,9 +1974,10 @@ fn dc8uv_sse2(buf: &mut [u8], dst: usize) {
     let zero = _mm_setzero_si128();
     let top = loadl_epi64(&buf[dst - BPS_U..]);
     let sum = _mm_sad_epu8(top, zero);
+    let left_col = &buf[dst - 1..][..=7 * BPS_U];
     let mut left = 0;
     for j in 0..8 {
-        left += i32::from(buf[dst - 1 + j * BPS_U]);
+        left += i32::from(left_col[j * BPS_U]);
     }
     {
         let dc = _mm_cvtsi128_si32(sum) + left + 8;
@@ -2004,9 +2014,10 @@ pub(crate) fn dc8uv_no_left(buf: &mut [u8], dst: usize) {
 /// DC with no top samples
 #[target_feature(enable = "sse2")]
 fn dc8uv_no_top_sse2(buf: &mut [u8], dst: usize) {
+    let left_col = &buf[dst - 1..][..=7 * BPS_U];
     let mut dc0 = 4;
     for i in 0..8 {
-        dc0 += i32::from(buf[dst - 1 + i * BPS_U]);
+        dc0 += i32::from(left_col[i * BPS_U]);
     }
     put8x8uv_sse2(to_u8(dc0 >> 3), buf, dst);
 }
