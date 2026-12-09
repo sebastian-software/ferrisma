@@ -17,6 +17,20 @@
 // es1-qw-default: quant_weights_test.cc AllDefault: DequantMatricesSetCustom
 //   with kNumQuantTables Library<0> encodings, the roundtripped encodings,
 //   and DequantMatricesEncode's bytes of the result.
+// es1-qw-single TABLE: quant_weights_test.cc TestSingleQuantMatrix(TABLE)
+//   for DCT..AFV0 (TABLE in 0..10): DequantMatricesSetCustom and
+//   DequantMatricesEncode bytes.
+// es1-qw-raw: quant_weights_test.cc RAW: Rng(0) 3x32x32 matrix on DCT32X32,
+//   DequantMatricesSetCustom (with ModularFrameEncoder::AddQuantTable),
+//   decoded qtable/qtable_den and DequantMatricesEncode bytes.
+// es1-qw-uniform: quant_weights_test.cc DCTUniform: uniform quant 4.0 across
+//   all tables, DequantMatricesSetCustom, EnsureComputed(~0u),
+//   DequantMatricesSetCustomDC, DequantMatricesEncode bytes, and Matrix words.
+// es1-gray-ef PATH XSIZE YSIZE DIST_BITS: jxl_test.cc RoundtripGrayscale
+//   through jxl::test::EncodeFile (ImageBundle overload of EncodeFrame) on an
+//   8-bit grayscale sRGB raw fixture.
+// es1-some XSIZE YSIZE CHANNELS SEED DIST_BITS INTENSITY_BITS: public lossy
+//   VarDCT encode at e7 on jxl::test::GetSomeTestImage (uint16 big-endian).
 // es1-rt TYPE CHANNELS LOSSLESS CONTAINER: roundtrip_test.cc
 //   VerifyRoundtripCompression's encoder half at 63x129 for one interleaved
 //   frame of JxlDataType TYPE (GetTestImage<T> samples), every status the
@@ -55,17 +69,21 @@
 #include <utility>
 #include <vector>
 
+#include "lib/extras/codec_in_out.h"
 #include "lib/extras/enc/jxl.h"
 #include "lib/extras/packed_image.h"
+#include "lib/jxl/ac_strategy.h"
 #include "lib/jxl/base/random.h"
 #include "lib/jxl/base/span.h"
 #include "lib/jxl/base/status.h"
 #include "lib/jxl/coeff_order.h"
 #include "lib/jxl/coeff_order_fwd.h"
+#include "lib/jxl/color_encoding_internal.h"
 #include "lib/jxl/dec_bit_reader.h"
 #include "lib/jxl/enc_aux_out.h"
 #include "lib/jxl/enc_bit_writer.h"
 #include "lib/jxl/enc_coeff_order.h"
+#include "lib/jxl/enc_external_image.h"
 #include "lib/jxl/enc_modular.h"
 #include "lib/jxl/enc_params.h"
 #include "lib/jxl/enc_quant_weights.h"
@@ -73,6 +91,8 @@
 #include "lib/jxl/frame_header.h"
 #include "lib/jxl/image_metadata.h"
 #include "lib/jxl/quant_weights.h"
+#include "lib/jxl/test_image.h"
+#include "lib/jxl/test_utils.h"
 
 namespace {
 uint32_t Es1Bits(float v) { uint32_t b; std::memcpy(&b, &v, sizeof(b)); return b; }
@@ -347,6 +367,174 @@ bool EncoderStep1Command(const std::string& command, std::istringstream& in,
     writer.ZeroPadToByte();
     std::cout << " W " << int(encoded.code());
     Es1Hex(writer.GetSpan());
+    return true;
+  }
+  if (command == "es1-qw-single") {
+    // quant_weights_test.cc TestSingleQuantMatrix(kind) for DCT..AFV0.
+    size_t table_idx;
+    in >> table_idx;
+    std::vector<jxl::QuantEncoding> encodings(jxl::kNumQuantTables,
+                                              jxl::QuantEncoding::Library<0>());
+    encodings[table_idx] = jxl::DequantMatrices::Library()[table_idx];
+    auto mat = jxl::make_unique<jxl::DequantMatrices>();
+    auto metadata = jxl::make_unique<jxl::CodecMetadata>();
+    jxl::FrameHeader frame_header(metadata.get());
+    auto encoder_or = jxl::ModularFrameEncoder::Create(mm, frame_header, jxl::CompressParams{},
+                                                       false);
+    if (!encoder_or.ok()) throw std::runtime_error("ModularFrameEncoder");
+    auto encoder = std::move(encoder_or).value_();
+    const jxl::Status status = jxl::DequantMatricesSetCustom(mat.get(), encodings, encoder.get());
+    std::cout << "S " << int(status.code()) << ' ' << mat->encodings().size();
+    for (const jxl::QuantEncoding& e : mat->encodings()) Es1PrintEncoding(e);
+    jxl::BitWriter writer{mm};
+    const jxl::Status encoded =
+        jxl::DequantMatricesEncode(mm, *mat, &writer, jxl::LayerType::Header, nullptr, nullptr);
+    writer.ZeroPadToByte();
+    std::cout << " W " << int(encoded.code());
+    Es1Hex(writer.GetSpan());
+    return true;
+  }
+  if (command == "es1-qw-raw") {
+    // quant_weights_test.cc RAW: 3x32x32 matrix on DCT32X32 via Rng(0).
+    std::vector<jxl::QuantEncoding> encodings(jxl::kNumQuantTables,
+                                              jxl::QuantEncoding::Library<0>());
+    std::vector<int> matrix(3 * 32 * 32);
+    jxl::Rng rng(0);
+    for (int& v : matrix) v = rng.UniformI(1, 256);
+    jxl::QuantTable quant_table =
+        jxl::kAcStrategyToQuantTableMap[static_cast<size_t>(jxl::AcStrategyType::DCT32X32)];
+    size_t qt_idx = static_cast<size_t>(quant_table);
+    encodings[qt_idx] = jxl::QuantEncoding::RAW(std::move(matrix), 2);
+    auto mat = jxl::make_unique<jxl::DequantMatrices>();
+    auto metadata = jxl::make_unique<jxl::CodecMetadata>();
+    jxl::FrameHeader frame_header(metadata.get());
+    auto encoder_or = jxl::ModularFrameEncoder::Create(mm, frame_header, jxl::CompressParams{},
+                                                       false);
+    if (!encoder_or.ok()) throw std::runtime_error("ModularFrameEncoder");
+    auto encoder = std::move(encoder_or).value_();
+    const jxl::Status status = jxl::DequantMatricesSetCustom(mat.get(), encodings, encoder.get());
+    std::cout << "S " << int(status.code()) << ' ' << mat->encodings().size();
+    for (const jxl::QuantEncoding& e : mat->encodings()) Es1PrintEncoding(e);
+    const jxl::QuantEncoding& decoded = mat->encodings()[qt_idx];
+    std::cout << " Q " << (decoded.qraw.qtable ? decoded.qraw.qtable->size() : 0)
+              << ' ' << Es1Bits(decoded.qraw.qtable_den);
+    jxl::BitWriter writer{mm};
+    const jxl::Status encoded =
+        jxl::DequantMatricesEncode(mm, *mat, &writer, jxl::LayerType::Header, nullptr, nullptr);
+    writer.ZeroPadToByte();
+    std::cout << " W " << int(encoded.code());
+    Es1Hex(writer.GetSpan());
+    return true;
+  }
+  if (command == "es1-qw-uniform") {
+    // quant_weights_test.cc DCTUniform: uniform quant 4.0 across all tables.
+    constexpr float kUniformQuant = 4.0f;
+    float weights[3][2] = {{1.0f / kUniformQuant, 0},
+                           {1.0f / kUniformQuant, 0},
+                           {1.0f / kUniformQuant, 0}};
+    jxl::DctQuantWeightParams dct_params(weights);
+    std::vector<jxl::QuantEncoding> encodings(jxl::kNumQuantTables,
+                                              jxl::QuantEncoding::DCT(dct_params));
+    auto mat = jxl::make_unique<jxl::DequantMatrices>();
+    auto metadata = jxl::make_unique<jxl::CodecMetadata>();
+    jxl::FrameHeader frame_header(metadata.get());
+    auto encoder_or = jxl::ModularFrameEncoder::Create(mm, frame_header, jxl::CompressParams{},
+                                                       false);
+    if (!encoder_or.ok()) throw std::runtime_error("ModularFrameEncoder");
+    auto encoder = std::move(encoder_or).value_();
+    const jxl::Status st_custom =
+        jxl::DequantMatricesSetCustom(mat.get(), encodings, encoder.get());
+    const jxl::Status st_comp = mat->EnsureComputed(mm, ~0u);
+    const float dc_quant[3] = {1.0f / kUniformQuant, 1.0f / kUniformQuant, 1.0f / kUniformQuant};
+    const jxl::Status st_dc = jxl::DequantMatricesSetCustomDC(mm, mat.get(), dc_quant);
+    jxl::BitWriter writer{mm};
+    const jxl::Status st_enc =
+        jxl::DequantMatricesEncode(mm, *mat, &writer, jxl::LayerType::Header, nullptr, nullptr);
+    writer.ZeroPadToByte();
+    std::cout << "U " << int(st_custom.code()) << ' ' << int(st_comp.code()) << ' '
+              << int(st_dc.code()) << ' ' << int(st_enc.code());
+    for (size_t c = 0; c < 3; c++) {
+      std::cout << ' ' << Es1Bits(mat->InvDCQuant(c)) << ' ' << Es1Bits(mat->DCQuant(c));
+    }
+    for (size_t i = 0; i < jxl::AcStrategy::kNumValidStrategies; i++) {
+      auto kind = static_cast<jxl::AcStrategyType>(i);
+      std::cout << ' ' << Es1Bits(mat->Matrix(kind, 0)[0]);
+    }
+    for (size_t i = 0; i < 64; i++) {
+      std::cout << ' ' << Es1Bits(mat->Matrix(jxl::AcStrategyType::DCT, 0)[i]);
+    }
+    for (size_t i = 0; i < 256; i++) {
+      std::cout << ' ' << Es1Bits(mat->Matrix(jxl::AcStrategyType::DCT16X16, 0)[i]);
+    }
+    Es1Hex(writer.GetSpan());
+    return true;
+  }
+  if (command == "es1-gray-ef") {
+    // jxl_test.cc RoundtripGrayscale through test::EncodeFile (ImageBundle).
+    std::string path;
+    size_t xsize, ysize;
+    in >> path >> xsize >> ysize;
+    const float distance = Es1Float(in);
+    const std::vector<uint8_t> raw = es1_rt::ReadFile(path);
+    auto io = jxl::make_unique<jxl::CodecInOut>(mm);
+    if (!io->SetSize(xsize, ysize)) throw std::runtime_error("es1-gray-ef SetSize");
+    io->metadata.m.SetUintSamples(8);
+    io->metadata.m.color_encoding = jxl::ColorEncoding::SRGB(/*is_gray=*/true);
+    io->metadata.m.xyb_encoded = true;
+    const JxlPixelFormat format = {1, JXL_TYPE_UINT8, JXL_BIG_ENDIAN, 0};
+    if (!jxl::ConvertFromExternal(jxl::Bytes(raw.data(), raw.size()), xsize, ysize,
+                                  io->metadata.m.color_encoding, 8, format, nullptr, &io->Main(),
+                                  /*set_alpha=*/false)) {
+      throw std::runtime_error("es1-gray-ef ConvertFromExternal");
+    }
+    jxl::CompressParams cparams;
+    cparams.butteraugli_distance = distance;
+    std::vector<uint8_t> compressed;
+    const jxl::Status st = jxl::test::EncodeFile(cparams, io.get(), &compressed);
+    std::cout << "G " << int(st.code());
+    Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
+    return true;
+  }
+  if (command == "es1-some") {
+    // Public lossy VarDCT e7 encode of GetSomeTestImage (uint16 big-endian).
+    size_t xsize, ysize;
+    uint32_t channels;
+    uint16_t seed;
+    in >> xsize >> ysize >> channels >> seed;
+    const float distance = Es1Float(in);
+    const float intensity = Es1Float(in);
+    const std::vector<uint8_t> pixels =
+        jxl::test::GetSomeTestImage(xsize, ysize, channels, seed);
+    JxlEncoder* enc = JxlEncoderCreate(nullptr);
+    JxlBasicInfo info;
+    JxlEncoderInitBasicInfo(&info);
+    info.xsize = xsize;
+    info.ysize = ysize;
+    info.bits_per_sample = 16;
+    info.exponent_bits_per_sample = 0;
+    info.num_color_channels = channels;
+    info.num_extra_channels = 0;
+    info.alpha_bits = 0;
+    info.alpha_exponent_bits = 0;
+    info.intensity_target = intensity;
+    JxlColorEncoding color;
+    JxlColorEncodingSetToSRGB(&color, /*is_gray=*/channels == 1);
+    bool ok = enc != nullptr;
+    ok &= JxlEncoderSetBasicInfo(enc, &info) == JXL_ENC_SUCCESS;
+    ok &= JxlEncoderSetColorEncoding(enc, &color) == JXL_ENC_SUCCESS;
+    JxlEncoderFrameSettings* settings = JxlEncoderFrameSettingsCreate(enc, nullptr);
+    ok &= settings != nullptr;
+    ok &= JxlEncoderSetFrameDistance(settings, distance) == JXL_ENC_SUCCESS;
+    const JxlPixelFormat format = {channels, JXL_TYPE_UINT16, JXL_BIG_ENDIAN, 0};
+    ok &= JxlEncoderAddImageFrame(settings, &format, pixels.data(), pixels.size()) ==
+          JXL_ENC_SUCCESS;
+    JxlEncoderCloseInput(enc);
+    std::vector<uint8_t> compressed;
+    es1_rt::expectations_held = true;
+    es1_rt::EncodeWithEncoder(enc, &compressed);
+    JxlEncoderDestroy(enc);
+    std::cout << "T " << (ok && es1_rt::expectations_held);
+    Es1Hex(jxl::Bytes(compressed.data(), compressed.size()));
     return true;
   }
   if (command == "es1-rt") {

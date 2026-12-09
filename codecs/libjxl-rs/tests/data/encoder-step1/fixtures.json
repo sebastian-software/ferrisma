@@ -54,6 +54,23 @@
         "flower.u8": "73ba3050f1e237ede3f48c41721bf3927f94082a3ff68cb00eba7e8204a4a327",
         "flower.icc": "1007e9665d15b0a67fd18a2066dd66fd4255061742649dde626e9512ddaec30b"
       }
+    },
+    {
+      "name": "keong_macan_gray",
+      "source": "external/wesaturate/500px/cvo9xd_keong_macan_grayscale.png",
+      "source_sha256": "6c133157d191e70622872db3511178ff9ca11f34a689f743a65aaf4be4035ed0",
+      "source_size": [
+        500,
+        500
+      ],
+      "channels": 1,
+      "crop": [
+        128,
+        128
+      ],
+      "files": {
+        "keong_macan_gray.u8": "697dcfd34caa8d27e817b177a57e5e5985bdb8ff5b9cb490d957d39615232bc4"
+      }
     }
   ]
 }
