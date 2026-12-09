@@ -23,8 +23,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use moxcms::{
-    ColorProfile, DataColorSpace, Layout, RenderingIntent, ToneReprCurve, TransformF32Executor,
-    TransformOptions,
+    ColorProfile, DataColorSpace, Layout, ProfileClass, RenderingIntent, ToneReprCurve,
+    TransformF32Executor, TransformOptions,
 };
 
 use crate::color::AlphaMode;
@@ -1566,10 +1566,26 @@ fn build_moxcms_transform(
     decoder_cicp: Option<[u8; 4]>,
 ) -> Result<(Arc<TransformF32Executor>, bool), Error> {
     // The same bounded header check as the color contract (ADR-0015):
-    // moxcms 0.9.1 accepts a header whose declared size exceeds the data.
+    // moxcms accepts a header whose declared size exceeds the data.
     crate::color_contract::IccHeader::inspect(bytes)
         .map_err(|_| Error::UnsupportedColorEncoding)?;
     let src = ColorProfile::new_from_slice(bytes).map_err(|_| Error::UnsupportedColorEncoding)?;
+    // Only device and color-space profiles with a standard PCS (XYZ or Lab)
+    // can be connected to the linear-light sRGB destination. DeviceLink,
+    // Abstract, and Named profiles, as well as any non-XYZ/Lab PCS (for
+    // example a DeviceLink whose output space is RGB), must fail closed before
+    // transform construction rather than falling back to A2B0
+    // (ICC.1:2022 §8.10.2 c), ADR-0042).
+    if !matches!(
+        src.profile_class,
+        ProfileClass::InputDevice
+            | ProfileClass::DisplayDevice
+            | ProfileClass::OutputDevice
+            | ProfileClass::ColorSpace
+    ) || !matches!(src.pcs, DataColorSpace::Xyz | DataColorSpace::Lab)
+    {
+        return Err(Error::UnsupportedColorEncoding);
+    }
     // The profile describes the decoded channels or it is not used: a
     // gray profile is not an RGB profile, and the reverse.
     match (gray, src.color_space) {
@@ -3228,10 +3244,19 @@ mod tests {
         }
     }
 
-    /// Issue #211: real unsupported LUT profiles fail closed with their typed
-    /// errors: a CMYK LUT16 profile beside RGB samples returns
-    /// `IccColorSpaceMismatch`, and a `DeviceLink` (`link`) LUT16 profile
-    /// returns `UnsupportedColorEncoding`.
+    /// Issue #211 / #13: real and synthetic unsupported ICC profile classes,
+    /// PCS values, and color spaces fail closed with their typed errors:
+    /// - A CMYK LUT16 profile beside RGB samples returns
+    ///   `IccColorSpaceMismatch`.
+    /// - `DeviceLink` (`link`), `Abstract` (`abst`), and `Named` (`nmcl`)
+    ///   profile classes return `UnsupportedColorEncoding`, even when an
+    ///   `A2B0` LUT is present or the PCS is XYZ/Lab.
+    /// - Non-XYZ/Lab PCS values (`RGB `, `CMYK`, `GRAY`) return
+    ///   `UnsupportedColorEncoding`, even on a `DisplayDevice` (`mntr`)
+    ///   profile.
+    /// - Supported source classes (`InputDevice`, `DisplayDevice`,
+    ///   `OutputDevice`, `ColorSpace`) with XYZ or Lab PCS continue to
+    ///   succeed.
     #[test]
     fn unsupported_lut_profile_classes_and_color_spaces_fail_closed() {
         let cmyk_lut = include_bytes!("../tests/fixtures/icc/cmyk-lut16.icc").to_vec();
@@ -3245,6 +3270,77 @@ mod tests {
             signalled(devicelink_lut, None),
             Err(Error::UnsupportedColorEncoding),
             "DeviceLink LUT16 profile class"
+        );
+
+        let base_srgb = ColorProfile::new_srgb().encode().unwrap();
+        let base_lut16 = include_bytes!("../tests/fixtures/icc/adobe-rgb-lut16.icc").to_vec();
+        for (label, base) in [("matrix-shaper", &base_srgb), ("lut16", &base_lut16)] {
+            for (class_name, class_sig) in [
+                ("DeviceLink", *b"link"),
+                ("Abstract", *b"abst"),
+                ("Named", *b"nmcl"),
+            ] {
+                let mut profile = base.clone();
+                profile[12..16].copy_from_slice(&class_sig);
+                assert_eq!(
+                    signalled(profile, None),
+                    Err(Error::UnsupportedColorEncoding),
+                    "{label} with {class_name} class must fail closed"
+                );
+            }
+
+            // Abstract profile with standard ICC Lab data color space and Lab
+            // PCS must still fail closed as UnsupportedColorEncoding rather
+            // than IccColorSpaceMismatch.
+            let mut abstract_lab = base.clone();
+            abstract_lab[12..16].copy_from_slice(b"abst");
+            abstract_lab[16..20].copy_from_slice(b"Lab ");
+            abstract_lab[20..24].copy_from_slice(b"Lab ");
+            assert_eq!(
+                signalled(abstract_lab, None),
+                Err(Error::UnsupportedColorEncoding),
+                "{label} Abstract Lab->Lab profile must fail closed"
+            );
+
+            for (pcs_name, pcs_sig) in [
+                ("RGB", *b"RGB "),
+                ("CMYK", *b"CMYK"),
+                ("GRAY", *b"GRAY"),
+                ("Luv", *b"Luv "),
+            ] {
+                let mut profile = base.clone();
+                profile[20..24].copy_from_slice(&pcs_sig);
+                assert_eq!(
+                    signalled(profile, None),
+                    Err(Error::UnsupportedColorEncoding),
+                    "{label} with {pcs_name} PCS must fail closed"
+                );
+            }
+
+            for (class_name, class_sig) in [
+                ("InputDevice", *b"scnr"),
+                ("DisplayDevice", *b"mntr"),
+                ("OutputDevice", *b"prtr"),
+                ("ColorSpace", *b"spac"),
+            ] {
+                let mut profile = base.clone();
+                profile[12..16].copy_from_slice(&class_sig);
+                assert_eq!(
+                    signalled(profile, None),
+                    Ok(()),
+                    "{label} with {class_name} class and XYZ PCS must succeed"
+                );
+            }
+        }
+
+        // Valid DisplayDevice profile with Lab PCS continues to succeed.
+        let lab_pcs =
+            include_bytes!("../tests/fixtures/icc/sRGB_v4_ICC_preference_displayclass.icc")
+                .to_vec();
+        assert_eq!(
+            signalled(lab_pcs, None),
+            Ok(()),
+            "DisplayDevice LUT profile with Lab PCS must succeed"
         );
     }
 
