@@ -100,9 +100,8 @@ use core::arch::x86_64 as arch;
 use arch::{
     __m128i, _mm_add_epi32, _mm_and_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
     _mm_packus_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi32,
-    _mm_srli_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm_srli_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
 //------------------------------------------------------------------------------
@@ -324,34 +323,7 @@ pub(crate) fn vp8_planar_to24b_sse2(
 }
 
 // upstream: src/dsp/common_sse2.h VP8L32bToPlanar_SSE2
-/// Convert four packed four-channel buffers like argbargbargbargb... into the
-/// split channels aaaaa ... rrrr ... gggg .... bbbbb ......
-#[target_feature(enable = "sse2")]
-#[inline]
-pub(crate) fn vp8l32b_to_planar_sse2(
-    in0: &mut __m128i,
-    in1: &mut __m128i,
-    in2: &mut __m128i,
-    in3: &mut __m128i,
-) {
-    // Column-wise transpose.
-    let a0 = _mm_unpacklo_epi8(*in0, *in1);
-    let a1 = _mm_unpackhi_epi8(*in0, *in1);
-    let a2 = _mm_unpacklo_epi8(*in2, *in3);
-    let a3 = _mm_unpackhi_epi8(*in2, *in3);
-    let b0 = _mm_unpacklo_epi8(a0, a1);
-    let b1 = _mm_unpackhi_epi8(a0, a1);
-    let b2 = _mm_unpacklo_epi8(a2, a3);
-    let b3 = _mm_unpackhi_epi8(a2, a3);
-    // C0 = g7 g6 ... g1 g0 | b7 b6 ... b1 b0
-    // C1 = a7 a6 ... a1 a0 | r7 r6 ... r1 r0
-    let c0 = _mm_unpacklo_epi8(b0, b1);
-    let c1 = _mm_unpackhi_epi8(b0, b1);
-    let c2 = _mm_unpacklo_epi8(b2, b3);
-    let c3 = _mm_unpackhi_epi8(b2, b3);
-    // Gather the channels.
-    *in0 = _mm_unpackhi_epi64(c1, c3);
-    *in1 = _mm_unpacklo_epi64(c1, c3);
-    *in2 = _mm_unpackhi_epi64(c0, c2);
-    *in3 = _mm_unpacklo_epi64(c0, c2);
-}
+// No longer called after issue #77: `lossless_sse2::convert_bgra_to_rgb_sse2`
+// and `yuv_sse2::convert_argb_to_y/uv_sse2` operate directly on 32-bit pixels
+// to avoid LLVM lowering the 12-unpack byte transpose to large shuffle
+// sequences on baseline SSE2 without `pshufb`.

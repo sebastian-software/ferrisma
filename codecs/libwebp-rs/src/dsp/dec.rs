@@ -489,6 +489,20 @@ static VP8_PRED_LUMA16_NEON: [VP8PredFunc; 7] = [
     crate::dsp::dec_neon::dc16_no_top_left,
 ];
 
+// upstream: src/dsp/dec_sse2.c VP8DspInitSSE2 (the VP8PredLuma16 entries)
+/// `VP8PredLuma16` after `VP8DspInitSSE2`, matching upstream's table dispatch
+/// without bloating `vp8_pred_luma16` (issue #77).
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+static VP8_PRED_LUMA16_SSE2: [VP8PredFunc; 7] = [
+    crate::dsp::dec_sse2::dc16,
+    crate::dsp::dec_sse2::tm16,
+    crate::dsp::dec_sse2::ve16,
+    crate::dsp::dec_sse2::he16,
+    crate::dsp::dec_sse2::dc16_no_top,
+    crate::dsp::dec_sse2::dc16_no_left,
+    crate::dsp::dec_sse2::dc16_no_top_left,
+];
+
 // upstream: src/dsp/dec.c VP8PredLuma16
 /// Predicts the 16x16 luma block at `dst` with mode `mode` (C:
 /// `VP8PredLuma16[mode](dst)`).
@@ -501,20 +515,13 @@ pub fn vp8_pred_luma16(mode: i32, buf: &mut [u8], dst: usize) {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     {
         let features = crate::dsp::cpu::features();
-        if features.sse2 && features.sse4_1 && mode == 3 {
-            return crate::dsp::dec_sse41::he16(buf, dst);
-        }
         if features.sse2 {
-            match mode {
-                0 => return crate::dsp::dec_sse2::dc16(buf, dst),
-                1 => return crate::dsp::dec_sse2::tm16(buf, dst),
-                2 => return crate::dsp::dec_sse2::ve16(buf, dst),
-                3 => return crate::dsp::dec_sse2::he16(buf, dst),
-                4 => return crate::dsp::dec_sse2::dc16_no_top(buf, dst),
-                5 => return crate::dsp::dec_sse2::dc16_no_left(buf, dst),
-                6 => return crate::dsp::dec_sse2::dc16_no_top_left(buf, dst),
-                _ => {}
+            if mode == 3 && features.sse4_1 {
+                return crate::dsp::dec_sse41::he16(buf, dst);
             }
+            return VP8_PRED_LUMA16_SSE2[usize::try_from(mode).expect("a non-negative mode")](
+                buf, dst,
+            );
         }
     }
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]
@@ -801,6 +808,22 @@ static VP8_PRED_LUMA4_NEON: [VP8PredFunc; 10] = [
     hu4_c,
 ];
 
+// upstream: src/dsp/dec_sse2.c VP8DspInitSSE2 (the VP8PredLuma4 entries)
+/// `VP8PredLuma4` after `VP8DspInitSSE2` (issue #77).
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+static VP8_PRED_LUMA4_SSE2: [VP8PredFunc; 10] = [
+    dc4_c,
+    crate::dsp::dec_sse2::tm4,
+    crate::dsp::dec_sse2::ve4,
+    he4_c,
+    crate::dsp::dec_sse2::rd4,
+    crate::dsp::dec_sse2::vr4,
+    crate::dsp::dec_sse2::ld4,
+    crate::dsp::dec_sse2::vl4,
+    hd4_c,
+    hu4_c,
+];
+
 // upstream: src/dsp/dec.c VP8PredLuma4
 /// Predicts the 4x4 luma block at `dst` with mode `mode` (C:
 /// `VP8PredLuma4[mode](dst)`).
@@ -812,17 +835,10 @@ static VP8_PRED_LUMA4_NEON: [VP8PredFunc; 10] = [
 pub fn vp8_pred_luma4(mode: i32, buf: &mut [u8], dst: usize) {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        let features = crate::dsp::cpu::features();
-        if features.sse2 {
-            match mode {
-                1 => return crate::dsp::dec_sse2::tm4(buf, dst),
-                2 => return crate::dsp::dec_sse2::ve4(buf, dst),
-                4 => return crate::dsp::dec_sse2::rd4(buf, dst),
-                5 => return crate::dsp::dec_sse2::vr4(buf, dst),
-                6 => return crate::dsp::dec_sse2::ld4(buf, dst),
-                7 => return crate::dsp::dec_sse2::vl4(buf, dst),
-                _ => {}
-            }
+        if crate::dsp::cpu::features().sse2 {
+            return VP8_PRED_LUMA4_SSE2[usize::try_from(mode).expect("a non-negative mode")](
+                buf, dst,
+            );
         }
     }
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]
@@ -940,6 +956,19 @@ static VP8_PRED_CHROMA8_NEON: [VP8PredFunc; 7] = [
     crate::dsp::dec_neon::dc8uv_no_top_left,
 ];
 
+// upstream: src/dsp/dec_sse2.c VP8DspInitSSE2 (the VP8PredChroma8 entries)
+/// `VP8PredChroma8` after `VP8DspInitSSE2` (issue #77).
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+static VP8_PRED_CHROMA8_SSE2: [VP8PredFunc; 7] = [
+    crate::dsp::dec_sse2::dc8uv,
+    crate::dsp::dec_sse2::tm8uv,
+    crate::dsp::dec_sse2::ve8uv,
+    he8uv_c,
+    crate::dsp::dec_sse2::dc8uv_no_top,
+    crate::dsp::dec_sse2::dc8uv_no_left,
+    crate::dsp::dec_sse2::dc8uv_no_top_left,
+];
+
 // upstream: src/dsp/dec.c VP8PredChroma8
 /// Predicts the 8x8 chroma block at `dst` with mode `mode` (C:
 /// `VP8PredChroma8[mode](dst)`).
@@ -951,17 +980,10 @@ static VP8_PRED_CHROMA8_NEON: [VP8PredFunc; 7] = [
 pub fn vp8_pred_chroma8(mode: i32, buf: &mut [u8], dst: usize) {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        let features = crate::dsp::cpu::features();
-        if features.sse2 {
-            match mode {
-                0 => return crate::dsp::dec_sse2::dc8uv(buf, dst),
-                1 => return crate::dsp::dec_sse2::tm8uv(buf, dst),
-                2 => return crate::dsp::dec_sse2::ve8uv(buf, dst),
-                4 => return crate::dsp::dec_sse2::dc8uv_no_top(buf, dst),
-                5 => return crate::dsp::dec_sse2::dc8uv_no_left(buf, dst),
-                6 => return crate::dsp::dec_sse2::dc8uv_no_top_left(buf, dst),
-                _ => {}
-            }
+        if crate::dsp::cpu::features().sse2 {
+            return VP8_PRED_CHROMA8_SSE2[usize::try_from(mode).expect("a non-negative mode")](
+                buf, dst,
+            );
         }
     }
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]

@@ -500,6 +500,31 @@ static VP8L_PREDICTORS_ADD: [VP8LPredictorAddSubFunc; 16] = [
 /// `COPY_PREDICTOR_ARRAY` as well.
 static VP8L_PREDICTORS_ADD_C: [VP8LPredictorAddSubFunc; 16] = VP8L_PREDICTORS_ADD;
 
+// upstream: src/dsp/lossless_sse2.c VP8LDspInitSSE2 (VP8LPredictors entries)
+/// `VP8LPredictors` after `VP8LDspInitSSE2`. Modes 5..=10 keep the
+/// bit-identical SWAR C path on x86 (`lossless_sse2` deviation 7, issue #77)
+/// to avoid GP<->XMM crossings for a single 32-bit pixel; modes 11..=13 use
+/// SSE2.
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+static VP8L_PREDICTORS_SSE2: [VP8LPredictorFunc; 16] = [
+    vp8l_predictor0_c,
+    vp8l_predictor1_c,
+    vp8l_predictor2_c,
+    vp8l_predictor3_c,
+    vp8l_predictor4_c,
+    vp8l_predictor5_c,
+    vp8l_predictor6_c,
+    vp8l_predictor7_c,
+    vp8l_predictor8_c,
+    vp8l_predictor9_c,
+    vp8l_predictor10_c,
+    crate::dsp::lossless_sse2::predictor11,
+    crate::dsp::lossless_sse2::predictor12,
+    crate::dsp::lossless_sse2::predictor13,
+    vp8l_predictor0_c,
+    vp8l_predictor0_c,
+];
+
 // upstream: src/dsp/lossless.c VP8LPredictors
 /// Calls the predictor `VP8LPredictors[mode]`.
 ///
@@ -517,20 +542,8 @@ pub fn vp8l_predictors(
 ) -> u32 {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        let features = crate::dsp::cpu::features();
-        if features.sse2 {
-            match mode {
-                5 => return crate::dsp::lossless_sse2::predictor5(left, left_pos, top, top_pos),
-                6 => return crate::dsp::lossless_sse2::predictor6(left, left_pos, top, top_pos),
-                7 => return crate::dsp::lossless_sse2::predictor7(left, left_pos, top, top_pos),
-                8 => return crate::dsp::lossless_sse2::predictor8(left, left_pos, top, top_pos),
-                9 => return crate::dsp::lossless_sse2::predictor9(left, left_pos, top, top_pos),
-                10 => return crate::dsp::lossless_sse2::predictor10(left, left_pos, top, top_pos),
-                11 => return crate::dsp::lossless_sse2::predictor11(left, left_pos, top, top_pos),
-                12 => return crate::dsp::lossless_sse2::predictor12(left, left_pos, top, top_pos),
-                13 => return crate::dsp::lossless_sse2::predictor13(left, left_pos, top, top_pos),
-                _ => {}
-            }
+        if crate::dsp::cpu::features().sse2 {
+            return VP8L_PREDICTORS_SSE2[mode](left, left_pos, top, top_pos);
         }
     }
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]

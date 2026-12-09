@@ -68,6 +68,12 @@
 //!    tail has per-access checks and the compiler vectorizes the tail as
 //!    upstream's build does. A short buffer then panics before the row is
 //!    written; the bytes are unchanged.
+//! 6. **Direct ARGB-to-Y/UV `pmaddwd` without byte-unpack transpose** (issue
+//!    #77). `ConvertARGBToY_SSE2` and `ConvertARGBToUV_SSE2` extract `[B, R]`
+//!    and `[G, 0]` 16-bit pairs directly from the 32-bit ARGB lanes instead of
+//!    running `VP8L32bToPlanar_SSE2` (whose 12 byte unpacks LLVM lowers to
+//!    large shuffle sequences on baseline SSE2 without `pshufb`). All fixed-point
+//!    coefficients, intermediate widths and shifts match upstream identically.
 //!
 //! # Excluded undefined behavior
 //!
@@ -111,13 +117,14 @@ use arch::{
     __m128i, _mm_add_epi16, _mm_add_epi32, _mm_adds_epu16, _mm_and_si128, _mm_avg_epu8,
     _mm_cvtsi32_si128, _mm_madd_epi16, _mm_mulhi_epu16, _mm_or_si128, _mm_packs_epi32,
     _mm_packus_epi16, _mm_set_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
-    _mm_setzero_si128, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16,
-    _mm_sub_epi16, _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi64,
+    _mm_setzero_si128, _mm_shuffle_epi32, _mm_slli_epi16, _mm_slli_epi32, _mm_srai_epi16,
+    _mm_srai_epi32, _mm_srli_epi16, _mm_srli_epi32, _mm_srli_epi64, _mm_sub_epi16, _mm_subs_epu16,
+    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi64,
 };
 
 use crate::dsp::common_sse2::{
-    Lane, loadl_epi64, loadu_si128, storeu_si128, vp8_planar_to24b_sse2, vp8l32b_to_planar_sse2,
+    Lane, loadl_epi64, loadu_si128, storeu_si128, vp8_planar_to24b_sse2,
 };
 use crate::dsp::yuv::{
     YUV_FIX, YUV_HALF, store_u8, vp8_yuv_to_argb, vp8_yuv_to_bgr, vp8_yuv_to_bgra, vp8_yuv_to_rgb,
@@ -828,23 +835,8 @@ fn rgb24_packed_to_planar_sse2(rgb: &[u8], out: &mut [__m128i; 6]) {
 }
 
 // upstream: src/dsp/yuv_sse2.c RGB32PackedToPlanar_SSE2
-/// Convert 8 packed ARGB to r[], g[], b[]
-#[target_feature(enable = "sse2")]
-#[inline]
-fn rgb32_packed_to_planar_sse2(argb: &[u32], rgb: &mut [__m128i; 6]) {
-    let zero = _mm_setzero_si128();
-    let mut a0 = load_16(&argb[0..]);
-    let mut a1 = load_16(&argb[4..]);
-    let mut a2 = load_16(&argb[8..]);
-    let mut a3 = load_16(&argb[12..]);
-    vp8l32b_to_planar_sse2(&mut a0, &mut a1, &mut a2, &mut a3);
-    rgb[0] = _mm_unpacklo_epi8(a1, zero);
-    rgb[1] = _mm_unpackhi_epi8(a1, zero);
-    rgb[2] = _mm_unpacklo_epi8(a2, zero);
-    rgb[3] = _mm_unpackhi_epi8(a2, zero);
-    rgb[4] = _mm_unpacklo_epi8(a3, zero);
-    rgb[5] = _mm_unpackhi_epi8(a3, zero);
-}
+// Superseded by direct 32-bit lane `pmaddwd` in `convert_argb_to_y_sse2` and
+// `convert_argb_to_uv_sse2` (deviation 6).
 
 // upstream: src/dsp/yuv_sse2.c TRANSFORM
 /// This macro computes `(RG * MULT_RG + GB * MULT_GB + ROUNDER) >> DESCALE_FIX`
@@ -1033,6 +1025,27 @@ pub(crate) fn convert_bgr24_to_y(bgr: &[u8], y: &mut [u8], width: i32) {
     unsafe { convert_bgr24_to_y_sse2(bgr, y, width) }
 }
 
+/// Converts 4 packed ARGB `u32` pixels directly into 4 `i32` luma values
+/// without transposing through planar bytes (deviation 6).
+#[target_feature(enable = "sse2")]
+#[inline]
+fn argb4_to_y_sse2(
+    argb: __m128i,
+    mask_00ff_16: __m128i,
+    mask_00ff_32: __m128i,
+    k_br_y: __m128i,
+    k_g_y: __m128i,
+    k_half_y: __m128i,
+) -> __m128i {
+    let br = _mm_and_si128(argb, mask_00ff_16); // [B, R, ...] as u16
+    let br_sum = _mm_madd_epi16(br, k_br_y); // 6420*B + 16839*R
+    let g = _mm_and_si128(_mm_srli_epi32::<8>(argb), mask_00ff_32); // [G, 0, ...] as u16
+    let g_lo = _mm_madd_epi16(g, k_g_y); // (33059 - 16384)*G
+    let g_hi = _mm_slli_epi32::<14>(g); // 16384*G
+    let sum = _mm_add_epi32(_mm_add_epi32(br_sum, g_lo), _mm_add_epi32(g_hi, k_half_y));
+    _mm_srai_epi32::<YUV_FIX>(sum)
+}
+
 // upstream: src/dsp/yuv_sse2.c ConvertARGBToY_SSE2
 #[target_feature(enable = "sse2")]
 #[expect(
@@ -1046,19 +1059,52 @@ fn convert_argb_to_y_sse2(argb: &[u32], y: &mut [u8], width: i32) {
     let max_width = width & !15;
     let (argb_head, argb_tail) = argb[..width].split_at(max_width);
     let (y_head, y_tail) = y[..width].split_at_mut(max_width);
+    let mask_00ff_16 = _mm_set1_epi16(0x00ff);
+    let mask_00ff_32 = _mm_set1_epi32(0x0000_00ff);
+    let k_br_y = mk_cst_16(6420, 16839);
+    let k_g_y = mk_cst_16(33059 - 16384, 0);
+    let k_half_y = _mm_set1_epi32((16 << YUV_FIX) + YUV_HALF);
     for (argb_chunk, y_chunk) in argb_head
         .as_chunks::<16>()
         .0
         .iter()
         .zip(y_head.as_chunks_mut::<16>().0)
     {
-        let mut y0 = _mm_setzero_si128();
-        let mut y1 = _mm_setzero_si128();
-        let mut rgb = [_mm_setzero_si128(); 6];
-        rgb32_packed_to_planar_sse2(argb_chunk, &mut rgb);
-        convert_rgb_to_y_sse2(&rgb[0], &rgb[2], &rgb[4], &mut y0);
-        convert_rgb_to_y_sse2(&rgb[1], &rgb[3], &rgb[5], &mut y1);
-        store_16(_mm_packus_epi16(y0, y1), y_chunk);
+        let y0 = argb4_to_y_sse2(
+            load_16(&argb_chunk[0..4]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_y,
+            k_g_y,
+            k_half_y,
+        );
+        let y1 = argb4_to_y_sse2(
+            load_16(&argb_chunk[4..8]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_y,
+            k_g_y,
+            k_half_y,
+        );
+        let y2 = argb4_to_y_sse2(
+            load_16(&argb_chunk[8..12]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_y,
+            k_g_y,
+            k_half_y,
+        );
+        let y3 = argb4_to_y_sse2(
+            load_16(&argb_chunk[12..16]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_y,
+            k_g_y,
+            k_half_y,
+        );
+        let y01 = _mm_packs_epi32(y0, y1);
+        let y23 = _mm_packs_epi32(y2, y3);
+        store_16(_mm_packus_epi16(y01, y23), y_chunk);
     }
     for (&p, out) in argb_tail.iter().zip(y_tail) {
         // left-over
@@ -1078,27 +1124,49 @@ pub(crate) fn convert_argb_to_y(argb: &[u32], y: &mut [u8], width: i32) {
     unsafe { convert_argb_to_y_sse2(argb, y, width) }
 }
 
-// upstream: src/dsp/yuv_sse2.c HorizontalAddPack_SSE2
-/// Horizontal add (doubled) of two 16b values, result is 16b.
-/// in: A | B | C | D | ... -> out: 2*(A+B) | 2*(C+D) | ...
+/// Converts 8 packed ARGB `u32` pixels (4 horizontal pairs) directly into 4
+/// `i32` U samples and 4 `i32` V samples without planar transpose (deviation 6).
 #[target_feature(enable = "sse2")]
 #[inline]
-fn horizontal_add_pack_sse2(a: &__m128i, b: &__m128i, out: &mut __m128i) {
-    let k2 = _mm_set1_epi16(2);
-    let c = _mm_madd_epi16(*a, k2);
-    let d = _mm_madd_epi16(*b, k2);
-    *out = _mm_packs_epi32(c, d);
-}
+#[expect(clippy::too_many_arguments, reason = "hoisted SSE2 matrix constants")]
+fn argb8_to_uv_sse2(
+    a0: __m128i,
+    a1: __m128i,
+    mask_00ff_16: __m128i,
+    mask_00ff_32: __m128i,
+    k_br_u: __m128i,
+    k_g_u: __m128i,
+    k_br_v: __m128i,
+    k_g_v: __m128i,
+    k_half_uv: __m128i,
+) -> (__m128i, __m128i) {
+    let rb0 = _mm_and_si128(a0, mask_00ff_16);
+    let rb1 = _mm_and_si128(a1, mask_00ff_16);
+    let rb0_sum = _mm_add_epi16(rb0, _mm_srli_epi64::<32>(rb0));
+    let rb1_sum = _mm_add_epi16(rb1, _mm_srli_epi64::<32>(rb1));
+    let br_2x = _mm_slli_epi16::<1>(_mm_unpacklo_epi64(
+        _mm_shuffle_epi32::<0x08>(rb0_sum),
+        _mm_shuffle_epi32::<0x08>(rb1_sum),
+    ));
 
-/// `HorizontalAddPack_SSE2(&rgb[k], &rgb[k + 1], &rgb[k])` for k = 0, 2, 4,
-/// with the inputs read before the output is written (deviation 2).
-#[target_feature(enable = "sse2")]
-#[inline]
-fn horizontal_add_pack_planes(rgb: &mut [__m128i; 6]) {
-    for k in [0, 2, 4] {
-        let (a, b) = (rgb[k], rgb[k + 1]);
-        horizontal_add_pack_sse2(&a, &b, &mut rgb[k]);
-    }
+    let g0 = _mm_and_si128(_mm_srli_epi32::<8>(a0), mask_00ff_32);
+    let g1 = _mm_and_si128(_mm_srli_epi32::<8>(a1), mask_00ff_32);
+    let g0_sum = _mm_add_epi32(g0, _mm_srli_epi64::<32>(g0));
+    let g1_sum = _mm_add_epi32(g1, _mm_srli_epi64::<32>(g1));
+    let g_2x = _mm_slli_epi16::<1>(_mm_unpacklo_epi64(
+        _mm_shuffle_epi32::<0x08>(g0_sum),
+        _mm_shuffle_epi32::<0x08>(g1_sum),
+    ));
+
+    let u = _mm_srai_epi32::<{ YUV_FIX + 2 }>(_mm_add_epi32(
+        _mm_add_epi32(_mm_madd_epi16(br_2x, k_br_u), _mm_madd_epi16(g_2x, k_g_u)),
+        k_half_uv,
+    ));
+    let v = _mm_srai_epi32::<{ YUV_FIX + 2 }>(_mm_add_epi32(
+        _mm_add_epi32(_mm_madd_epi16(br_2x, k_br_v), _mm_madd_epi16(g_2x, k_g_v)),
+        k_half_uv,
+    ));
+    (u, v)
 }
 
 // upstream: src/dsp/yuv_sse2.c ConvertARGBToUV_SSE2
@@ -1119,6 +1187,13 @@ fn convert_argb_to_uv_sse2(
     let (argb_head, argb_tail) = argb[..width].split_at(max_width);
     let (u_head, u_tail) = u[..uv_width].split_at_mut(max_uv);
     let (v_head, v_tail) = v[..uv_width].split_at_mut(max_uv);
+    let mask_00ff_16 = _mm_set1_epi16(0x00ff);
+    let mask_00ff_32 = _mm_set1_epi32(0x0000_00ff);
+    let k_br_u = mk_cst_16(28800, -9719);
+    let k_g_u = mk_cst_16(-19081, 0);
+    let k_br_v = mk_cst_16(-4684, 28800);
+    let k_g_v = mk_cst_16(-24116, 0);
+    let k_half_uv = _mm_set1_epi32(((128 << YUV_FIX) + YUV_HALF) << 2);
     for ((argb_chunk, u_chunk), v_chunk) in argb_head
         .as_chunks::<32>()
         .0
@@ -1126,29 +1201,61 @@ fn convert_argb_to_uv_sse2(
         .zip(u_head.as_chunks_mut::<16>().0)
         .zip(v_head.as_chunks_mut::<16>().0)
     {
-        let mut rgb = [_mm_setzero_si128(); 6];
-        let mut u0 = _mm_setzero_si128();
-        let mut v0 = _mm_setzero_si128();
-        let mut u1 = _mm_setzero_si128();
-        let mut v1 = _mm_setzero_si128();
-        rgb32_packed_to_planar_sse2(&argb_chunk[0..16], &mut rgb);
-        horizontal_add_pack_planes(&mut rgb);
-        convert_rgb_to_uv_sse2(&rgb[0], &rgb[2], &rgb[4], &mut u0, &mut v0);
+        let (u0, v0) = argb8_to_uv_sse2(
+            load_16(&argb_chunk[0..4]),
+            load_16(&argb_chunk[4..8]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_u,
+            k_g_u,
+            k_br_v,
+            k_g_v,
+            k_half_uv,
+        );
+        let (u1, v1) = argb8_to_uv_sse2(
+            load_16(&argb_chunk[8..12]),
+            load_16(&argb_chunk[12..16]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_u,
+            k_g_u,
+            k_br_v,
+            k_g_v,
+            k_half_uv,
+        );
+        let (u2, v2) = argb8_to_uv_sse2(
+            load_16(&argb_chunk[16..20]),
+            load_16(&argb_chunk[20..24]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_u,
+            k_g_u,
+            k_br_v,
+            k_g_v,
+            k_half_uv,
+        );
+        let (u3, v3) = argb8_to_uv_sse2(
+            load_16(&argb_chunk[24..28]),
+            load_16(&argb_chunk[28..32]),
+            mask_00ff_16,
+            mask_00ff_32,
+            k_br_u,
+            k_g_u,
+            k_br_v,
+            k_g_v,
+            k_half_uv,
+        );
 
-        rgb32_packed_to_planar_sse2(&argb_chunk[16..32], &mut rgb);
-        horizontal_add_pack_planes(&mut rgb);
-        convert_rgb_to_uv_sse2(&rgb[0], &rgb[2], &rgb[4], &mut u1, &mut v1);
-
-        u0 = _mm_packus_epi16(u0, u1);
-        v0 = _mm_packus_epi16(v0, v1);
+        let mut u_out = _mm_packus_epi16(_mm_packs_epi32(u0, u1), _mm_packs_epi32(u2, u3));
+        let mut v_out = _mm_packus_epi16(_mm_packs_epi32(v0, v1), _mm_packs_epi32(v2, v3));
         if do_store == 0 {
             let prev_u = load_16(u_chunk);
             let prev_v = load_16(v_chunk);
-            u0 = _mm_avg_epu8(u0, prev_u);
-            v0 = _mm_avg_epu8(v0, prev_v);
+            u_out = _mm_avg_epu8(u_out, prev_u);
+            v_out = _mm_avg_epu8(v_out, prev_v);
         }
-        store_16(u0, u_chunk);
-        store_16(v0, v_chunk);
+        store_16(u_out, u_chunk);
+        store_16(v_out, v_chunk);
     }
     if !argb_tail.is_empty() {
         // left-over

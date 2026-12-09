@@ -1,6 +1,6 @@
 # SIMD status
 
-Updated: 2026-11-14. The quality gate is decision D4 of the Ferrisma owner
+Updated: 2026-12-09. The quality gate is decision D4 of the Ferrisma owner
 decisions and [ADR 0008](adr/0008-simd-modules.md): the port's scalar build is
 bit-identical to libwebp's scalar build (`WEBP_ENABLE_SIMD=OFF`, oracle variant
 `release`), and the port's SIMD build is bit-identical to libwebp's SIMD build
@@ -117,18 +117,14 @@ the test stage of run 43471093624.
 - Native x86-64 runs on one hosted Linux machine type (run 43471093624);
   Rosetta 2, the local x86-64 check, emulates AVX2 and ignores SSE alignment
   faults, so only the hosted runs can show an alignment defect.
-- Issue #89 (WP19): every gate item is done (translation, dispatch, the
-  per-level gate under Rosetta and natively, the whole-pipeline `cwebp`
-  gate in SIMD builds); only the encoder benchmark table is open.
-  `examples/dsp_bench` has the x86 encoder cases since 2026-12-03
-  (`enc_x86.rs`: the modules `enc_x86`, `cost_x86`, `lossless_enc_x86`,
-  `ssim_x86` and `sharpyuv_x86`, each function at the C level and at every
-  x86 level that selects another variant; the harness checks that each level
-  sets exactly its CPU features). They ran under Rosetta 2 only to show that
-  every case executes; nothing was measured. The table comes from the
-  non-gating `WEBP: Bench (ubuntu)` job, which runs every module, or from
-  `cargo run --release --example dsp_bench -- enc_x86 cost_x86
-  lossless_enc_x86 ssim_x86 sharpyuv_x86` on a quiet x86-64 host.
+- Issue #89 (WP19) and issue #77 (x86 SIMD rows slower than C): complete. The
+  full native Linux x86-64 157-row (109 decoder + 48 encoder) `dsp_bench`
+  before-vs-after measurement on `AMD EPYC 7763` (runs `48349507923` and
+  `48358776194`, plus `AMD EPYC 9V74` cross-check `48357675177`), the
+  whole-decode/whole-encode parity verification (`examples/cli_bench.rs`), and
+  the per-row decisions and `VP8LPredictors[5..=10]` deviation are recorded in
+  [x86-simd-benchmark-2026-12-09.md](x86-simd-benchmark-2026-12-09.md) and the
+  2026-12-09 amendment of [ADR 0008](adr/0008-simd-modules.md).
 - On the x86-64 cross build on macOS the oracle's tools read no PNG, JPEG, TIFF
   or GIF (the host's libraries are ARM64 only); the tool tests pick their
   inputs by what the oracle's `cwebp` reads.

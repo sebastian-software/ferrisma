@@ -45,8 +45,9 @@
 //!    `CollectHistogram_SSE41` calls `enc_sse2::f_transform_raw_sse2` directly
 //!    instead of dispatching `vp8f_transform` per 4x4 block (on x86
 //!    `VP8FTransform` has only an SSE2 implementation), packs the 16 clamped
-//!    `0..=31` bins to `[u8; 16]` with `_mm_packus_epi16` and masks the index
-//!    with `& 31`. The outputs are bit-identical.
+//!    `0..=31` bins with `_mm_packus_epi16` and extracts four `u32` words into
+//!    GP registers via `accum_packed_bins16` (avoiding stack store-to-load
+//!    forwarding stalls). The outputs are bit-identical.
 //!
 //! # Excluded undefined behavior
 //!
@@ -75,7 +76,7 @@ use arch::{
 use crate::dsp::common_sse2::{loadu_si128, storeu_si128, vp8_transpose_2_4x4_16b};
 use crate::dsp::dsp::{BPS, MAX_COEFF_THRESH, VP8Histogram};
 use crate::dsp::enc::{VP8_DSP_SCAN, vp8_set_histogram_data};
-use crate::dsp::enc_sse2::{f_transform_raw_sse2, load_4_bytes};
+use crate::dsp::enc_sse2::{accum_packed_bins16, f_transform_raw_sse2, load_4_bytes};
 use crate::enc::vp8i_enc::{MAX_LEVEL, QFIX, VP8Matrix};
 
 const BPS_U: usize = BPS as usize;
@@ -110,12 +111,7 @@ fn collect_histogram_sse41(
         let v1 = _mm_srai_epi16::<3>(abs1);
         let bin0 = _mm_min_epi16(v0, max_coeff_thresh);
         let bin1 = _mm_min_epi16(v1, max_coeff_thresh);
-        let mut packed_bins = [0_u8; 16];
-        storeu_si128(&mut packed_bins, _mm_packus_epi16(bin0, bin1));
-
-        for bin in packed_bins {
-            distribution[usize::from(bin) & 31] += 1;
-        }
+        accum_packed_bins16(&mut distribution, _mm_packus_epi16(bin0, bin1));
     }
     vp8_set_histogram_data(&distribution, histo);
 }

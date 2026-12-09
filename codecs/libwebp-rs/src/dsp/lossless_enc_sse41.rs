@@ -40,11 +40,15 @@
 //!    stride` is the index of the row.
 //! 3. **Macros** `CST_5b` and `MK_CST_16` are the functions of
 //!    `lossless_enc_sse2.rs`; `HorizontalSum_SSE41` is a function.
-//! 4. **One length check per row and exact-chunk iteration** (issue #77). All
-//!    SSE4.1 loops slice their input, output, and 256-bin histogram ranges
-//!    once and iterate exact chunks (`as_chunks` / `as_chunks_mut`), removing
-//!    per-access bounds checks inside the vector loops. A short buffer then
-//!    panics before the row is written; the bytes are unchanged.
+//! 4. **One length check per row, exact-chunk iteration, and packed GP
+//!    histogram indexing** (issue #77). All SSE4.1 loops slice their input,
+//!    output, and 256-bin histogram ranges once and iterate exact chunks
+//!    (`as_chunks` / `as_chunks_mut`), removing per-access bounds checks inside
+//!    the vector loops. `CollectColorBlueTransforms_SSE41` and
+//!    `CollectColorRedTransforms_SSE41` pack the four bin bytes per vector with
+//!    `_mm_shuffle_epi8` and transfer one `u32` via `_mm_cvtsi128_si32` instead
+//!    of four `_mm_extract_epi8` crossings. A short buffer then panics before
+//!    the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -62,10 +66,9 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_cvtsi128_si32, _mm_extract_epi8,
-    _mm_hadd_epi32, _mm_madd_epi16, _mm_mulhi_epi16, _mm_mullo_epi32, _mm_set_epi8, _mm_set_epi32,
-    _mm_set1_epi32, _mm_setr_epi8, _mm_shuffle_epi8, _mm_srli_epi32, _mm_srli_si128, _mm_sub_epi8,
-    _mm_sub_epi16,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_cvtsi128_si32, _mm_hadd_epi32,
+    _mm_madd_epi16, _mm_mulhi_epi16, _mm_mullo_epi32, _mm_set_epi8, _mm_set_epi32, _mm_set1_epi32,
+    _mm_setr_epi8, _mm_shuffle_epi8, _mm_srli_epi32, _mm_srli_si128, _mm_sub_epi8, _mm_sub_epi16,
 };
 
 use crate::dsp::common_sse2::{loadu_si128, storeu_si128};
@@ -134,15 +137,17 @@ fn row_start(y: i32, stride: i32) -> usize {
     usize::try_from(i64::from(y) * i64::from(stride)).expect("a tile row lies in its buffer")
 }
 
-/// `++histo[value]` for a byte that `_mm_extract_epi8` returned.
+/// Increments `histo` for four packed byte indices in a `u32` (deviation 4).
 #[inline]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "_mm_extract_epi8 returns a zero-extended byte"
-)]
-fn count(histo: &mut [u32; 256], value: i32) {
-    let index = (value as usize) & 0xff;
-    histo[index] = histo[index].wrapping_add(1);
+pub(crate) fn count4(histo: &mut [u32; 256], packed: u32) {
+    let i0 = (packed & 0xff) as usize;
+    histo[i0] = histo[i0].wrapping_add(1);
+    let i1 = ((packed >> 8) & 0xff) as usize;
+    histo[i1] = histo[i1].wrapping_add(1);
+    let i2 = ((packed >> 16) & 0xff) as usize;
+    histo[i2] = histo[i2].wrapping_add(1);
+    let i3 = (packed >> 24) as usize;
+    histo[i3] = histo[i3].wrapping_add(1);
 }
 
 // upstream: src/dsp/lossless_enc_sse41.c CollectColorBlueTransforms_SSE41
@@ -164,6 +169,7 @@ pub(crate) fn collect_color_blue_transforms_sse41(
     )]
     let mult = mk_cst_16(cst_5b(red_to_blue as u8) + 256, cst_5b(green_to_blue as u8));
     let perm = _mm_setr_epi8(-1, 1, -1, 2, -1, 5, -1, 6, -1, 9, -1, 10, -1, 13, -1, 14);
+    let pack = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     let vec_w = usize::try_from(tile_width).unwrap_or(0) & !3;
     if vec_w >= 4 && tile_height > 0 {
         let histo_bins: &mut [u32; 256] = (&mut histo[..256])
@@ -172,26 +178,15 @@ pub(crate) fn collect_color_blue_transforms_sse41(
         for y in 0..tile_height {
             let src = row_start(y, stride);
             let chunks = argb[src..][..vec_w].as_chunks::<4>().0;
-            let A1 = loadu_si128(&chunks[0]);
-            let B1 = _mm_shuffle_epi8(A1, perm);
-            let C1 = _mm_mulhi_epi16(B1, mult);
-            let D1 = _mm_sub_epi16(A1, C1);
-            let mut E = _mm_add_epi16(_mm_srli_epi32::<16>(D1), D1);
-            for chunk in &chunks[1..] {
-                let A2 = loadu_si128(chunk);
-                count(histo_bins, _mm_extract_epi8::<0>(E));
-                let B2 = _mm_shuffle_epi8(A2, perm);
-                count(histo_bins, _mm_extract_epi8::<4>(E));
-                let C2 = _mm_mulhi_epi16(B2, mult);
-                count(histo_bins, _mm_extract_epi8::<8>(E));
-                let D2 = _mm_sub_epi16(A2, C2);
-                count(histo_bins, _mm_extract_epi8::<12>(E));
-                E = _mm_add_epi16(_mm_srli_epi32::<16>(D2), D2);
+            for chunk in chunks {
+                let A = loadu_si128(chunk);
+                let B = _mm_shuffle_epi8(A, perm);
+                let C = _mm_mulhi_epi16(B, mult);
+                let D = _mm_sub_epi16(A, C);
+                let E = _mm_add_epi16(_mm_srli_epi32::<16>(D), D);
+                let packed = _mm_cvtsi128_si32(_mm_shuffle_epi8(E, pack)).cast_unsigned();
+                count4(histo_bins, packed);
             }
-            count(histo_bins, _mm_extract_epi8::<0>(E));
-            count(histo_bins, _mm_extract_epi8::<4>(E));
-            count(histo_bins, _mm_extract_epi8::<8>(E));
-            count(histo_bins, _mm_extract_epi8::<12>(E));
         }
     }
     let left_over = tile_width & 3;
@@ -226,6 +221,7 @@ pub(crate) fn collect_color_red_transforms_sse41(
     )]
     let mult = mk_cst_16(0, cst_5b(green_to_red as u8));
     let mask_g = _mm_set1_epi32(0x0000_ff00);
+    let pack = _mm_setr_epi8(2, 6, 10, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     let vec_w = usize::try_from(tile_width).unwrap_or(0) & !3;
     if vec_w >= 4 && tile_height > 0 {
         let histo_bins: &mut [u32; 256] = (&mut histo[..256])
@@ -234,24 +230,14 @@ pub(crate) fn collect_color_red_transforms_sse41(
         for y in 0..tile_height {
             let src = row_start(y, stride);
             let chunks = argb[src..][..vec_w].as_chunks::<4>().0;
-            let A1 = loadu_si128(&chunks[0]);
-            let B1 = _mm_and_si128(A1, mask_g);
-            let C1 = _mm_madd_epi16(B1, mult);
-            let mut D = _mm_sub_epi16(A1, C1);
-            for chunk in &chunks[1..] {
-                let A2 = loadu_si128(chunk);
-                count(histo_bins, _mm_extract_epi8::<2>(D));
-                let B2 = _mm_and_si128(A2, mask_g);
-                count(histo_bins, _mm_extract_epi8::<6>(D));
-                let C2 = _mm_madd_epi16(B2, mult);
-                count(histo_bins, _mm_extract_epi8::<10>(D));
-                count(histo_bins, _mm_extract_epi8::<14>(D));
-                D = _mm_sub_epi16(A2, C2);
+            for chunk in chunks {
+                let A = loadu_si128(chunk);
+                let B = _mm_and_si128(A, mask_g);
+                let C = _mm_madd_epi16(B, mult);
+                let D = _mm_sub_epi16(A, C);
+                let packed = _mm_cvtsi128_si32(_mm_shuffle_epi8(D, pack)).cast_unsigned();
+                count4(histo_bins, packed);
             }
-            count(histo_bins, _mm_extract_epi8::<2>(D));
-            count(histo_bins, _mm_extract_epi8::<6>(D));
-            count(histo_bins, _mm_extract_epi8::<10>(D));
-            count(histo_bins, _mm_extract_epi8::<14>(D));
         }
     }
     let left_over = tile_width & 3;

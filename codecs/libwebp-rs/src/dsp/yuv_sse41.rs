@@ -55,13 +55,16 @@
 //! 3. **Panics on short buffers** come at the vector access, before or after
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3).
-//! 4. **One length check per row and exact-chunk iteration** (issue #77).
-//!    `ConvertRGB24ToY_SSE41`, `ConvertBGR24ToY_SSE41`,
+//! 4. **One length check per row, exact-chunk iteration, and direct ARGB->Y
+//!    matrix** (issue #77). `ConvertRGB24ToY_SSE41`, `ConvertBGR24ToY_SSE41`,
 //!    `ConvertARGBToY_SSE41`, `ConvertARGBToUV_SSE41` and
 //!    `ConvertRGBA32ToUV_SSE41` slice their row inputs and outputs once and
 //!    iterate exact chunks (`as_chunks` / `as_chunks_mut`), removing
-//!    per-access bounds checks inside the vector loops. A short buffer then
-//!    panics before the row is written; the bytes are unchanged.
+//!    per-access bounds checks inside the vector loops. `ConvertARGBToY_SSE41`
+//!    evaluates the BT.601 luma matrix directly on packed 32-bit ARGB words via
+//!    `_mm_shuffle_epi8` (`[G, G]`) and `_mm_madd_epi16` (`16530 + 16529 =
+//!    33059`) instead of transposing through 6 planar registers. A short buffer
+//!    then panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -90,12 +93,12 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_adds_epu16, _mm_avg_epu8, _mm_cvtsi32_si128,
-    _mm_madd_epi16, _mm_mulhi_epu16, _mm_or_si128, _mm_packs_epi32, _mm_packus_epi16, _mm_set_epi8,
-    _mm_set_epi16, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8,
-    _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16, _mm_sub_epi16, _mm_subs_epu16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
-    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_adds_epu16, _mm_and_si128, _mm_avg_epu8,
+    _mm_cvtsi32_si128, _mm_madd_epi16, _mm_mulhi_epu16, _mm_or_si128, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_set_epi8, _mm_set_epi16, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16,
+    _mm_sub_epi16, _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi64,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
 use crate::dsp::common_sse2::{Lane, loadl_epi64, loadu_si128, storeu_si128};
@@ -762,6 +765,26 @@ pub(crate) fn convert_bgr24_to_y(bgr: &[u8], y: &mut [u8], width: i32) {
     unsafe { convert_bgr24_to_y_sse41(bgr, y, width) }
 }
 
+/// Converts 4 packed ARGB `u32` pixels directly into 4 `i32` luma values
+/// without transposing through planar bytes (issue #77).
+#[target_feature(enable = "sse4.1")]
+#[inline]
+fn argb4_to_y_sse41(
+    argb: __m128i,
+    mask_00ff_16: __m128i,
+    shuf_gg: __m128i,
+    k_br_y: __m128i,
+    k_gg_y: __m128i,
+    k_half_y: __m128i,
+) -> __m128i {
+    let br = _mm_and_si128(argb, mask_00ff_16); // [B, R, ...] as u16
+    let br_sum = _mm_madd_epi16(br, k_br_y); // 6420*B + 16839*R
+    let gg = _mm_shuffle_epi8(argb, shuf_gg); // [G, G, ...] as u16
+    let g_sum = _mm_madd_epi16(gg, k_gg_y); // (16530 + 16529)*G = 33059*G
+    let sum = _mm_add_epi32(_mm_add_epi32(br_sum, g_sum), k_half_y);
+    _mm_srai_epi32::<YUV_FIX>(sum)
+}
+
 // upstream: src/dsp/yuv_sse41.c ConvertARGBToY_SSE41
 #[target_feature(enable = "sse4.1")]
 #[expect(
@@ -773,19 +796,52 @@ fn convert_argb_to_y_sse41(argb: &[u32], y: &mut [u8], width: i32) {
     let max_width = w & !15;
     let (argb_head, argb_tail) = argb[..w].split_at(max_width);
     let (y_head, y_tail) = y[..w].split_at_mut(max_width);
+    let mask_00ff_16 = _mm_set1_epi16(0x00ff);
+    let shuf_gg = _mm_set_epi8(-1, 13, -1, 13, -1, 9, -1, 9, -1, 5, -1, 5, -1, 1, -1, 1);
+    let k_br_y = mk_cst_16(6420, 16839);
+    let k_gg_y = mk_cst_16(16530, 16529);
+    let k_half_y = _mm_set1_epi32((16 << YUV_FIX) + YUV_HALF);
     for (argb_c, y_c) in argb_head
         .as_chunks::<16>()
         .0
         .iter()
         .zip(y_head.as_chunks_mut::<16>().0)
     {
-        let mut y0 = _mm_setzero_si128();
-        let mut y1 = _mm_setzero_si128();
-        let mut rgb = [_mm_setzero_si128(); 6];
-        rgb32_packed_to_planar_sse41(argb_c, &mut rgb);
-        convert_rgb_to_y_sse41(&rgb[0], &rgb[2], &rgb[4], &mut y0);
-        convert_rgb_to_y_sse41(&rgb[1], &rgb[3], &rgb[5], &mut y1);
-        store_16(_mm_packus_epi16(y0, y1), y_c);
+        let y0 = argb4_to_y_sse41(
+            load_16(&argb_c[0..4]),
+            mask_00ff_16,
+            shuf_gg,
+            k_br_y,
+            k_gg_y,
+            k_half_y,
+        );
+        let y1 = argb4_to_y_sse41(
+            load_16(&argb_c[4..8]),
+            mask_00ff_16,
+            shuf_gg,
+            k_br_y,
+            k_gg_y,
+            k_half_y,
+        );
+        let y2 = argb4_to_y_sse41(
+            load_16(&argb_c[8..12]),
+            mask_00ff_16,
+            shuf_gg,
+            k_br_y,
+            k_gg_y,
+            k_half_y,
+        );
+        let y3 = argb4_to_y_sse41(
+            load_16(&argb_c[12..16]),
+            mask_00ff_16,
+            shuf_gg,
+            k_br_y,
+            k_gg_y,
+            k_half_y,
+        );
+        let y01 = _mm_packs_epi32(y0, y1);
+        let y23 = _mm_packs_epi32(y2, y3);
+        store_16(_mm_packus_epi16(y01, y23), y_c);
     }
     for (&p, out) in argb_tail.iter().zip(y_tail) {
         *out = store_u8(vp8rgb_to_y(

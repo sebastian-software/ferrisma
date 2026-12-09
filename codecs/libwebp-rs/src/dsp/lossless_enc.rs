@@ -935,15 +935,24 @@ pub static PREFIX_ENCODE_EXTRA_BITS_VALUE: [u8; 512] = [
     109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
 ];
 
-// upstream: src/dsp/lossless_enc.c FastSLog2Slow_C
-/// `v * log2(v)` in fixed point for `v` of at least `LOG_LOOKUP_IDX_MAX`. Only
-/// the branch that uses `BitsLog2Floor` is translated: GCC and Clang define the
-/// builtin, so `WEBP_HAVE_SLOW_CLZ_CTZ` is unset.
+/// Cold `f64::ln` fallback of [`fast_s_log2_slow_c`] for counts `>= 65536`, kept
+/// out of line so hot entropy loops do not spill registers around `libm::log`.
+#[cold]
+#[inline(never)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "the C conversion of the rounded double to uint64_t"
 )]
+fn fast_s_log2_huge(v: u32) -> u64 {
+    (LOG_2_RECIPROCAL_FIXED_DOUBLE * f64::from(v) * f64::from(v).ln() + 0.5) as u64
+}
+
+// upstream: src/dsp/lossless_enc.c FastSLog2Slow_C
+/// `v * log2(v)` in fixed point for `v` of at least `LOG_LOOKUP_IDX_MAX`. Only
+/// the branch that uses `BitsLog2Floor` is translated: GCC and Clang define the
+/// builtin, so `WEBP_HAVE_SLOW_CLZ_CTZ` is unset.
+#[inline]
 fn fast_s_log2_slow_c(mut v: u32) -> u64 {
     debug_assert!(v >= LOG_LOOKUP_IDX_MAX.cast_unsigned());
     if v < APPROX_LOG_WITH_CORRECTION_MAX.cast_unsigned() {
@@ -960,12 +969,33 @@ fn fast_s_log2_slow_c(mut v: u32) -> u64 {
         let correction = LOG_2_RECIPROCAL_FIXED.wrapping_mul(orig_v & u64::from(y - 1));
         orig_v
             .wrapping_mul(
-                u64::from(LOG2_TABLE[v as usize]).wrapping_add(log_cnt << LOG_2_PRECISION_BITS),
+                u64::from(LOG2_TABLE[(v & 0xff) as usize])
+                    .wrapping_add(log_cnt << LOG_2_PRECISION_BITS),
             )
             .wrapping_add(correction)
     } else {
-        (LOG_2_RECIPROCAL_FIXED_DOUBLE * f64::from(v) * f64::from(v).ln() + 0.5) as u64
+        fast_s_log2_huge(v)
     }
+}
+
+/// Branchless `v * log2(v)` fixed-point evaluation for `0 <= v < 65536`,
+/// bit-identical to [`vp8l_fast_s_log2`].
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[inline]
+pub(crate) fn fast_s_log2_u16_branchless(v: u32) -> u64 {
+    debug_assert!(v < APPROX_LOG_WITH_CORRECTION_MAX.cast_unsigned());
+    let orig_v = u64::from(v);
+    // For v >= 256, `v | 256` has the exact same leading zero count as `v`
+    // (16..=23), so `log_cnt = bits_log2_floor(v) - 7 = 24 - lz` is in 1..=8.
+    let log_cnt = u64::from(24 - (v | 256).leading_zeros());
+    let idx = ((v >> log_cnt) & 0xff) as usize;
+    let rem_mask = (1_u64 << log_cnt) - 1;
+    let correction = LOG_2_RECIPROCAL_FIXED.wrapping_mul(orig_v & rem_mask);
+    let slow = orig_v
+        .wrapping_mul(u64::from(LOG2_TABLE[idx]).wrapping_add(log_cnt << LOG_2_PRECISION_BITS))
+        .wrapping_add(correction);
+    let small = S_LOG2_TABLE[(v & 0xff) as usize];
+    if v < 256 { small } else { slow }
 }
 
 // upstream: src/dsp/lossless_enc.c FastLog2Slow_C

@@ -25,8 +25,9 @@
 //! without the suffix, which the dispatch function calls after testing
 //! `features().sse2`. `VP8LDspInitSSE2` assigns:
 //!
-//! - `VP8LPredictors[5..14]`: `predictor5` to `predictor13`, behind
-//!   `vp8l_predictors`;
+//! - `VP8LPredictors[11..14]`: `predictor11` to `predictor13`, behind
+//!   `vp8l_predictors` (modes 5..10 keep the bit-identical SWAR C path per
+//!   deviation 7);
 //! - `VP8LPredictorsAdd[0..14]`: `predictor_add0` to `predictor_add13`,
 //!   behind `vp8l_predictors_add` (`VP8LPredictorsAdd_C` keeps the C
 //!   functions);
@@ -87,6 +88,18 @@
 //!    bit-identical to the 16-bit shift-and-pack form for all byte inputs).
 //!    Overlapping non-equal layouts fall back to the indexed loops. A short
 //!    buffer then panics before the row is written; the bytes are unchanged.
+//! 7. **Single-pixel average predictors, direct SSE2 color converters, and
+//!    1-cycle `PredictorAdd1_SSE2` carry** (issue #77). On x86, single-pixel
+//!    `VP8LPredictors[5..=10]` (`Average2`/`Average3`/`Average4`) keep the
+//!    bit-identical GP SWAR C implementations in `src/dsp/lossless.rs` instead
+//!    of paying GP-to-XMM-to-GP domain-crossing latency for one pixel; modes
+//!    11..=13 remain on SSE2. `ConvertBGRAToRGBA4444_SSE2`,
+//!    `ConvertBGRAToRGB565_SSE2` and `ConvertBGRAToRGB_SSE2` pack 8 pixels
+//!    directly from 32-bit lanes (matching `ConvertBGRAToBGR_SSE2` for RGB)
+//!    instead of running byte-unpack planar transposes, which LLVM lowers to
+//!    large shuffle sequences on baseline SSE2 without `pshufb`.
+//!    `PredictorAdd1_SSE2` broadcasts the 4-pixel chunk total off the
+//!    loop-carried dependency chain so `prev` advances with a single `_mm_add_epi8`.
 //!
 //! # Excluded undefined behavior
 //!
@@ -118,20 +131,19 @@ use arch::{
     __m128i, _mm_add_epi8, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8,
     _mm_cmpgt_epi16, _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_mulhi_epi16,
     _mm_or_si128, _mm_packs_epi32, _mm_packus_epi16, _mm_sad_epu8, _mm_set_epi32, _mm_set1_epi8,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_shufflehi_epi16, _mm_shufflelo_epi16,
-    _mm_slli_epi16, _mm_slli_si128, _mm_srai_epi16, _mm_srli_epi16, _mm_srli_epi32, _mm_srli_epi64,
-    _mm_srli_si128, _mm_sub_epi8, _mm_sub_epi16, _mm_subs_epu8, _mm_unpackhi_epi8,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm_xor_si128,
+    _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_shufflehi_epi16,
+    _mm_shufflelo_epi16, _mm_slli_epi16, _mm_slli_epi32, _mm_slli_si128, _mm_srai_epi16,
+    _mm_srli_epi16, _mm_srli_epi32, _mm_srli_epi64, _mm_srli_si128, _mm_sub_epi8, _mm_sub_epi16,
+    _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpackhi_epi32, _mm_unpacklo_epi8, _mm_unpacklo_epi32,
+    _mm_xor_si128,
 };
 
-use crate::dsp::common_sse2::{
-    loadu_si128, storel_epi64, storeu_si128, vp8_planar_to24b_sse2, vp8l32b_to_planar_sse2,
-};
+use crate::dsp::common_sse2::{loadu_si128, storel_epi64, storeu_si128};
 use crate::dsp::lossless::{
     VP8LMultipliers, vp8l_add_green_to_blue_and_red_c, vp8l_convert_bgra_to_bgr_c,
     vp8l_convert_bgra_to_rgb_c, vp8l_convert_bgra_to_rgb565_c, vp8l_convert_bgra_to_rgba_c,
-    vp8l_convert_bgra_to_rgba4444_c, vp8l_predictors_add_c, vp8l_transform_color_inverse_c,
+    vp8l_convert_bgra_to_rgba4444_c, vp8l_predictor5_c, vp8l_predictor6_c, vp8l_predictor7_c,
+    vp8l_predictors_add_c, vp8l_transform_color_inverse_c,
 };
 use crate::dsp::lossless_common::vp8l_add_pixels;
 use crate::webp::format_constants::ARGB_BLACK;
@@ -265,98 +277,10 @@ fn average2_bytes(a0: __m128i, a1: __m128i, ones: __m128i) -> __m128i {
     _mm_sub_epi8(avg1, one)
 }
 
-// upstream: src/dsp/lossless_sse2.c Average2_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn average2_sse2(a0: u32, a1: u32) -> u32 {
-    let ones = _mm_set1_epi8(1);
-    let v = average2_bytes(
-        _mm_cvtsi32_si128(a0.cast_signed()),
-        _mm_cvtsi32_si128(a1.cast_signed()),
-        ones,
-    );
-    _mm_cvtsi128_si32(v).cast_unsigned()
-}
-
-// upstream: src/dsp/lossless_sse2.c Average3_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn average3_sse2(a0: u32, a1: u32, a2: u32) -> u32 {
-    // ((a0 + a2) >> 1 + a1) >> 1 using two 8-bit exact floor-averages
-    // (deviation 6): identical to 16-bit unpack/shift/pack for all bytes.
-    let ones = _mm_set1_epi8(1);
-    let v0 = _mm_cvtsi32_si128(a0.cast_signed());
-    let v1 = _mm_cvtsi32_si128(a1.cast_signed());
-    let v2 = _mm_cvtsi32_si128(a2.cast_signed());
-    let avg1 = average2_bytes(v0, v2, ones);
-    let avg2 = average2_bytes(avg1, v1, ones);
-    _mm_cvtsi128_si32(avg2).cast_unsigned()
-}
-
-// upstream: src/dsp/lossless_sse2.c Average4_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn average4_sse2(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
-    let ones = _mm_set1_epi8(1);
-    let avg1 = average2_bytes(
-        _mm_cvtsi32_si128(a0.cast_signed()),
-        _mm_cvtsi32_si128(a1.cast_signed()),
-        ones,
-    );
-    let avg2 = average2_bytes(
-        _mm_cvtsi32_si128(a2.cast_signed()),
-        _mm_cvtsi32_si128(a3.cast_signed()),
-        ones,
-    );
-    let avg3 = average2_bytes(avg1, avg2, ones);
-    _mm_cvtsi128_si32(avg3).cast_unsigned()
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor5_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor5_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    let t = &top[top_pos..][..2];
-    average3_sse2(left[left_pos], t[0], t[1])
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor6_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor6_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average2_sse2(left[left_pos], top[top_pos - 1])
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor7_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor7_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    average2_sse2(left[left_pos], top[top_pos])
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor8_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor8_sse2(_left: &[u32], _left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    let t = &top[top_pos - 1..][..2];
-    average2_sse2(t[0], t[1])
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor9_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor9_sse2(_left: &[u32], _left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    let t = &top[top_pos..][..2];
-    average2_sse2(t[0], t[1])
-}
-
-// upstream: src/dsp/lossless_sse2.c Predictor10_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn predictor10_sse2(left: &[u32], left_pos: usize, top: &[u32], top_pos: usize) -> u32 {
-    let t = &top[top_pos - 1..][..3];
-    average4_sse2(left[left_pos], t[0], t[1], t[2])
-}
+// upstream: src/dsp/lossless_sse2.c Predictor5_SSE2..Predictor10_SSE2
+// Not selected on x86 (deviation 7): the single-pixel Average2/Average3/Average4
+// predictors stay on the bit-identical SWAR C path in `src/dsp/lossless.rs` to
+// avoid GP<->XMM crossings for a single 32-bit pixel.
 
 // upstream: src/dsp/lossless_sse2.c Predictor11_SSE2
 #[target_feature(enable = "sse2")]
@@ -400,12 +324,6 @@ macro_rules! predictor_entry {
     };
 }
 
-predictor_entry!(predictor5, predictor5_sse2, 5);
-predictor_entry!(predictor6, predictor6_sse2, 6);
-predictor_entry!(predictor7, predictor7_sse2, 7);
-predictor_entry!(predictor8, predictor8_sse2, 8);
-predictor_entry!(predictor9, predictor9_sse2, 9);
-predictor_entry!(predictor10, predictor10_sse2, 10);
 predictor_entry!(predictor11, predictor11_sse2, 11);
 predictor_entry!(predictor12, predictor12_sse2, 12);
 predictor_entry!(predictor13, predictor13_sse2, 13);
@@ -508,10 +426,10 @@ pub(crate) fn predictor_add1_sse2(
                     let shift1 = _mm_slli_si128::<8>(sum0);
                     // a | a + b | a + b + c | a + b + c + d
                     let sum1 = _mm_add_epi8(sum0, shift1);
-                    let res = _mm_add_epi8(sum1, prev);
-                    storeu_si128(chunk, res);
-                    // replicate prev output on the four lanes
-                    prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                    let delta = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(sum1);
+                    storeu_si128(chunk, _mm_add_epi8(sum1, prev));
+                    // Advance prev off the store/shuffle path (deviation 7).
+                    prev = _mm_add_epi8(prev, delta);
                 }
                 done = true;
             } else {
@@ -529,9 +447,10 @@ pub(crate) fn predictor_add1_sse2(
                         let sum0 = _mm_add_epi8(src, shift0);
                         let shift1 = _mm_slli_si128::<8>(sum0);
                         let sum1 = _mm_add_epi8(sum0, shift1);
-                        let res = _mm_add_epi8(sum1, prev);
-                        storeu_si128(d, res);
-                        prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                        let delta =
+                            _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(sum1);
+                        storeu_si128(d, _mm_add_epi8(sum1, prev));
+                        prev = _mm_add_epi8(prev, delta);
                     }
                     done = true;
                 }
@@ -545,9 +464,9 @@ pub(crate) fn predictor_add1_sse2(
                 let sum0 = _mm_add_epi8(src, shift0);
                 let shift1 = _mm_slli_si128::<8>(sum0);
                 let sum1 = _mm_add_epi8(sum0, shift1);
-                let res = _mm_add_epi8(sum1, prev);
-                storeu_si128(&mut data[out_pos + i..], res);
-                prev = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(res);
+                let delta = _mm_shuffle_epi32::<{ 3 | (3 << 2) | (3 << 4) | (3 << 6) }>(sum1);
+                storeu_si128(&mut data[out_pos + i..], _mm_add_epi8(sum1, prev));
+                prev = _mm_add_epi8(prev, delta);
                 i += 4;
             }
         }
@@ -777,7 +696,7 @@ pub(crate) fn predictor_add5_sse2(
         }
     }
     for x in 0..n {
-        let pred = predictor5_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        let pred = vp8l_predictor5_c(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
         data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
     }
 }
@@ -872,7 +791,7 @@ pub(crate) fn predictor_add6_sse2(
         }
     }
     for x in 0..n {
-        let pred = predictor6_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        let pred = vp8l_predictor6_c(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
         data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
     }
 }
@@ -934,7 +853,7 @@ pub(crate) fn predictor_add7_sse2(
         }
     }
     for x in 0..n {
-        let pred = predictor7_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
+        let pred = vp8l_predictor7_c(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
         data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
     }
 }
@@ -1869,41 +1788,50 @@ pub(crate) fn transform_color_inverse(
 // upstream: src/dsp/lossless_sse2.c ConvertBGRAToRGB_SSE2
 #[target_feature(enable = "sse2")]
 fn convert_bgra_to_rgb_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
+    // Swap R/B per 32-bit pixel (dropping A) and pack 8 pixels into 24 bytes
+    // with overlapping 8-byte stores, matching ConvertBGRAToBGR_SSE2 (deviation 7).
+    let red_blue_mask = _mm_set1_epi32(0x00ff_00ff);
+    let green_mask = _mm_set1_epi32(0x0000_ff00);
+    let mask_lo32 = _mm_set_epi32(0, -1, 0, -1);
     let n = usize::try_from(num_pixels).unwrap_or(0);
-    let vec_n = n & !31;
-    let (src_head, src_tail) = src[..n].split_at(vec_n);
-    let (dst_head, dst_tail) = dst[..3 * n].split_at_mut(3 * vec_n);
-
-    for (s, d) in src_head
-        .as_chunks::<32>()
-        .0
-        .iter()
-        .zip(dst_head.as_chunks_mut::<96>().0)
-    {
-        // Load the BGRA buffers.
-        let mut in0 = loadu_si128(&s[0..4]);
-        let mut in1 = loadu_si128(&s[4..8]);
-        let mut in2 = loadu_si128(&s[8..12]);
-        let mut in3 = loadu_si128(&s[12..16]);
-        let mut in4 = loadu_si128(&s[16..20]);
-        let mut in5 = loadu_si128(&s[20..24]);
-        let mut in6 = loadu_si128(&s[24..28]);
-        let mut in7 = loadu_si128(&s[28..32]);
-        vp8l32b_to_planar_sse2(&mut in0, &mut in1, &mut in2, &mut in3);
-        vp8l32b_to_planar_sse2(&mut in4, &mut in5, &mut in6, &mut in7);
-        // At this points, in1/in5 contains red only, in2/in6 green only ...
-        // Pack the colors in 24b RGB.
-        vp8_planar_to24b_sse2(&mut in1, &mut in5, &mut in2, &mut in6, &mut in3, &mut in7);
-        storeu_si128(&mut d[0..16], in1);
-        storeu_si128(&mut d[16..32], in5);
-        storeu_si128(&mut d[32..48], in2);
-        storeu_si128(&mut d[48..64], in6);
-        storeu_si128(&mut d[64..80], in3);
-        storeu_si128(&mut d[80..96], in7);
+    let end = 3 * n;
+    let src = &src[..n];
+    let dst = &mut dst[..end];
+    // The last storel_epi64 below writes 8 bytes starting at offset 18.
+    let blocks = if end >= 26 { (end - 2) / 24 } else { 0 };
+    let vec_n = 8 * blocks;
+    for (k, s) in src[..vec_n].as_chunks::<8>().0.iter().enumerate() {
+        let bgra0 = loadu_si128(&s[0..4]);
+        let bgra4 = loadu_si128(&s[4..8]);
+        let rb0 = _mm_and_si128(bgra0, red_blue_mask); // B 0 R 0
+        let rb4 = _mm_and_si128(bgra4, red_blue_mask);
+        let g0 = _mm_and_si128(bgra0, green_mask); // 0 G 0 0
+        let g4 = _mm_and_si128(bgra4, green_mask);
+        let br0 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 0, 1) }>(_mm_shufflelo_epi16::<
+            { mm_shuffle(2, 3, 0, 1) },
+        >(rb0)); // R 0 B 0
+        let br4 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 0, 1) }>(_mm_shufflelo_epi16::<
+            { mm_shuffle(2, 3, 0, 1) },
+        >(rb4));
+        let px0 = _mm_or_si128(br0, g0); // R G B 0 | R G B 0 | ...
+        let px4 = _mm_or_si128(br4, g4);
+        let a0l = _mm_and_si128(px0, mask_lo32); // rgb0 | 0 | rgb2 | 0
+        let a4l = _mm_and_si128(px4, mask_lo32);
+        let a0h = _mm_andnot_si128(mask_lo32, px0); // 0 | rgb1 | 0 | rgb3
+        let a4h = _mm_andnot_si128(mask_lo32, px4);
+        let c0 = _mm_or_si128(a0l, _mm_srli_epi64::<8>(a0h)); // rgb0rgb1 00 | rgb2rgb3 00
+        let c4 = _mm_or_si128(a4l, _mm_srli_epi64::<8>(a4h));
+        let c2 = _mm_srli_si128::<8>(c0);
+        let c6 = _mm_srli_si128::<8>(c4);
+        let d = &mut dst[24 * k..24 * k + 26];
+        storel_epi64(&mut d[0..8], c0);
+        storel_epi64(&mut d[6..14], c2);
+        storel_epi64(&mut d[12..20], c4);
+        storel_epi64(&mut d[18..26], c6);
     }
     // left-overs
-    if !src_tail.is_empty() {
-        vp8l_convert_bgra_to_rgb_c(src_tail, rem_i32(src_tail.len()), dst_tail);
+    if vec_n < n {
+        vp8l_convert_bgra_to_rgb_c(&src[vec_n..], rem_i32(n - vec_n), &mut dst[24 * blocks..]);
     }
 }
 
@@ -1959,8 +1887,12 @@ pub(crate) fn convert_bgra_to_rgba(src: &[u32], num_pixels: i32, dst: &mut [u8])
 // upstream: src/dsp/lossless_sse2.c ConvertBGRAToRGBA4444_SSE2
 #[target_feature(enable = "sse2")]
 fn convert_bgra_to_rgba4444_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mask_0x0f = _mm_set1_epi8(0x0f);
-    let mask_0xf0 = _mm_set1_epi8(0xf0_u8.cast_signed());
+    // Direct 16-bit lane extraction without byte-unpack transpose (deviation 7).
+    // Each u32 pixel [B, G, R, A] is two u16 lanes [G:B, A:R]:
+    //   p >>u16 12          -> [0x000G, 0x000A]
+    //   swap16(p & 0x00f0)  -> [0x00R0, 0x00B0]
+    //   or + packus_epi16   -> [rg0, ba0, ..., rg7, ba7]
+    let mask_00f0 = _mm_set1_epi16(0x00f0);
     let n = usize::try_from(num_pixels).unwrap_or(0);
     let vec_n = n & !7;
     let (src_head, src_tail) = src[..n].split_at(vec_n);
@@ -1971,23 +1903,21 @@ fn convert_bgra_to_rgba4444_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
         .iter()
         .zip(dst_head.as_chunks_mut::<16>().0)
     {
-        let bgra0 = loadu_si128(&s[0..4]); // bgra0|bgra1|bgra2|bgra3
-        let bgra4 = loadu_si128(&s[4..8]); // bgra4|bgra5|bgra6|bgra7
-        let v0l = _mm_unpacklo_epi8(bgra0, bgra4); // b0b4g0g4r0r4a0a4...
-        let v0h = _mm_unpackhi_epi8(bgra0, bgra4); // b2b6g2g6r2r6a2a6...
-        let v1l = _mm_unpacklo_epi8(v0l, v0h); // b0b2b4b6g0g2g4g6...
-        let v1h = _mm_unpackhi_epi8(v0l, v0h); // b1b3b5b7g1g3g5g7...
-        let v2l = _mm_unpacklo_epi8(v1l, v1h); // b0...b7 | g0...g7
-        let v2h = _mm_unpackhi_epi8(v1l, v1h); // r0...r7 | a0...a7
-        let ga0 = _mm_unpackhi_epi64(v2l, v2h); // g0...g7 | a0...a7
-        let rb0 = _mm_unpacklo_epi64(v2h, v2l); // r0...r7 | b0...b7
-        let ga1 = _mm_srli_epi16::<4>(ga0); // g0-|g1-|...|a6-|a7-
-        let rb1 = _mm_and_si128(rb0, mask_0xf0); // -r0|-r1|...|-b6|-a7
-        let ga2 = _mm_and_si128(ga1, mask_0x0f); // g0-|g1-|...|a6-|a7-
-        let rgba0 = _mm_or_si128(ga2, rb1); // rg0..rg7 | ba0..ba7
-        let rgba1 = _mm_srli_si128::<8>(rgba0); // ba0..ba7 | 0
-        let rgba = _mm_unpacklo_epi8(rgba0, rgba1); // rgba0...rgba7
-        storeu_si128(d, rgba);
+        let p0 = loadu_si128(&s[0..4]);
+        let p1 = loadu_si128(&s[4..8]);
+        let ga0 = _mm_srli_epi16::<12>(p0);
+        let ga1 = _mm_srli_epi16::<12>(p1);
+        let br0 = _mm_and_si128(p0, mask_00f0);
+        let br1 = _mm_and_si128(p1, mask_00f0);
+        let rb0 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 0, 1) }>(_mm_shufflelo_epi16::<
+            { mm_shuffle(2, 3, 0, 1) },
+        >(br0));
+        let rb1 = _mm_shufflehi_epi16::<{ mm_shuffle(2, 3, 0, 1) }>(_mm_shufflelo_epi16::<
+            { mm_shuffle(2, 3, 0, 1) },
+        >(br1));
+        let rgba0 = _mm_or_si128(rb0, ga0);
+        let rgba1 = _mm_or_si128(rb1, ga1);
+        storeu_si128(d, _mm_packus_epi16(rgba0, rgba1));
     }
     // left-overs
     if !src_tail.is_empty() {
@@ -2005,11 +1935,13 @@ pub(crate) fn convert_bgra_to_rgba4444(src: &[u32], num_pixels: i32, dst: &mut [
 
 // upstream: src/dsp/lossless_sse2.c ConvertBGRAToRGB565_SSE2
 #[target_feature(enable = "sse2")]
-#[expect(clippy::similar_names, reason = "the C mask names")]
 fn convert_bgra_to_rgb565_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
-    let mask_0xe0 = _mm_set1_epi8(0xe0_u8.cast_signed());
-    let mask_0xf8 = _mm_set1_epi8(0xf8_u8.cast_signed());
-    let mask_0x07 = _mm_set1_epi8(0x07);
+    // Direct 32-bit lane extraction into [rg, gb] u16 lanes (0..=255) + packus_epi16
+    // without byte-unpack transpose (deviation 7).
+    let mask_r = _mm_set1_epi32(0x0000_00f8);
+    let mask_g_hi = _mm_set1_epi32(0x0000_0007);
+    let mask_g_lo = _mm_set1_epi32(0x00e0_0000);
+    let mask_b = _mm_set1_epi32(0x001f_0000);
     let n = usize::try_from(num_pixels).unwrap_or(0);
     let vec_n = n & !7;
     let (src_head, src_tail) = src[..n].split_at(vec_n);
@@ -2020,27 +1952,27 @@ fn convert_bgra_to_rgb565_sse2(src: &[u32], num_pixels: i32, dst: &mut [u8]) {
         .iter()
         .zip(dst_head.as_chunks_mut::<16>().0)
     {
-        let bgra0 = loadu_si128(&s[0..4]); // bgra0|bgra1|bgra2|bgra3
-        let bgra4 = loadu_si128(&s[4..8]); // bgra4|bgra5|bgra6|bgra7
-        let v0l = _mm_unpacklo_epi8(bgra0, bgra4); // b0b4g0g4r0r4a0a4...
-        let v0h = _mm_unpackhi_epi8(bgra0, bgra4); // b2b6g2g6r2r6a2a6...
-        let v1l = _mm_unpacklo_epi8(v0l, v0h); // b0b2b4b6g0g2g4g6...
-        let v1h = _mm_unpackhi_epi8(v0l, v0h); // b1b3b5b7g1g3g5g7...
-        let v2l = _mm_unpacklo_epi8(v1l, v1h); // b0...b7 | g0...g7
-        let v2h = _mm_unpackhi_epi8(v1l, v1h); // r0...r7 | a0...a7
-        let ga0 = _mm_unpackhi_epi64(v2l, v2h); // g0...g7 | a0...a7
-        let rb0 = _mm_unpacklo_epi64(v2h, v2l); // r0...r7 | b0...b7
-        let rb1 = _mm_and_si128(rb0, mask_0xf8); // -r0..-r7|-b0..-b7
-        let g_lo1 = _mm_srli_epi16::<5>(ga0);
-        let g_lo2 = _mm_and_si128(g_lo1, mask_0x07); // g0-...g7-|xx (3b)
-        let g_hi1 = _mm_slli_epi16::<3>(ga0);
-        let g_hi2 = _mm_and_si128(g_hi1, mask_0xe0); // -g0...-g7|xx (3b)
-        let b0 = _mm_srli_si128::<8>(rb1); // -b0...-b7|0
-        let rg1 = _mm_or_si128(rb1, g_lo2); // gr0...gr7|xx
-        let b1 = _mm_srli_epi16::<3>(b0);
-        let gb1 = _mm_or_si128(b1, g_hi2); // bg0...bg7|xx
-        let rgba = _mm_unpacklo_epi8(rg1, gb1); // bgrb0...bgrb7
-        storeu_si128(d, rgba);
+        let p0 = loadu_si128(&s[0..4]);
+        let p1 = loadu_si128(&s[4..8]);
+        let rg0 = _mm_or_si128(
+            _mm_and_si128(_mm_srli_epi32::<16>(p0), mask_r),
+            _mm_and_si128(_mm_srli_epi32::<13>(p0), mask_g_hi),
+        );
+        let gb0 = _mm_or_si128(
+            _mm_and_si128(_mm_slli_epi32::<11>(p0), mask_g_lo),
+            _mm_and_si128(_mm_slli_epi32::<13>(p0), mask_b),
+        );
+        let rg1 = _mm_or_si128(
+            _mm_and_si128(_mm_srli_epi32::<16>(p1), mask_r),
+            _mm_and_si128(_mm_srli_epi32::<13>(p1), mask_g_hi),
+        );
+        let gb1 = _mm_or_si128(
+            _mm_and_si128(_mm_slli_epi32::<11>(p1), mask_g_lo),
+            _mm_and_si128(_mm_slli_epi32::<13>(p1), mask_b),
+        );
+        let out0 = _mm_or_si128(rg0, gb0);
+        let out1 = _mm_or_si128(rg1, gb1);
+        storeu_si128(d, _mm_packus_epi16(out0, out1));
     }
     // left-overs
     if !src_tail.is_empty() {
