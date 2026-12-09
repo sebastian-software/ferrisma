@@ -5,13 +5,21 @@
 use core::ffi::c_void;
 
 use aom::av1__common__cfl::{
-    cfl_get_luma_subsampling_420_hbd_c, cfl_get_luma_subsampling_420_lbd_c,
-    cfl_get_luma_subsampling_422_hbd_c, cfl_get_luma_subsampling_422_lbd_c,
-    cfl_get_luma_subsampling_444_hbd_c, cfl_get_luma_subsampling_444_lbd_c,
-    cfl_get_predict_hbd_fn_c, cfl_get_predict_lbd_fn_c, cfl_get_subtract_average_fn_c,
     cfl_predict_hbd_fn, cfl_predict_lbd_fn, cfl_subsample_hbd_fn, cfl_subsample_lbd_fn,
-    cfl_subtract_average_fn,
+    cfl_subtract_average_fn, TX_SIZE,
 };
+
+extern "C-unwind" {
+    fn cfl_get_luma_subsampling_420_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    fn cfl_get_luma_subsampling_420_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    fn cfl_get_luma_subsampling_422_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    fn cfl_get_luma_subsampling_422_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    fn cfl_get_luma_subsampling_444_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    fn cfl_get_luma_subsampling_444_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    fn cfl_get_predict_hbd_fn_c(tx_size: TX_SIZE) -> cfl_predict_hbd_fn;
+    fn cfl_get_predict_lbd_fn_c(tx_size: TX_SIZE) -> cfl_predict_lbd_fn;
+    fn cfl_get_subtract_average_fn_c(tx_size: TX_SIZE) -> cfl_subtract_average_fn;
+}
 #[cfg(target_arch = "x86_64")]
 use aom::av1__common__convolve::WienerConvolveParams;
 #[cfg(target_arch = "aarch64")]
@@ -3034,6 +3042,59 @@ fn run_restoration(rec: &mut GoldenRecorder) {
             }
         }
         rec.record_exact("restoration/selfguided_lbd", s, &simd);
+
+        let eval_sgr_hbd = |func: SgrFn| -> String {
+            let mut rnd = ACMRandom::new();
+            let mut in16 = vec![0u16; (STRIDE * ROWS) as usize];
+            let mut flt0 = vec![0i32; 64 * 64];
+            let mut flt1 = vec![0i32; 64 * 64];
+            let mut h = Sha256::new();
+            for &bd in &[8, 10, 12] {
+                let mask = ((1u32 << bd) - 1) as u16;
+                for v in in16.iter_mut() {
+                    *v = rnd.rand16() & mask;
+                }
+                for &eps in &[0, 5, 11, 15] {
+                    flt0.fill(0);
+                    flt1.fill(0);
+                    // SAFETY: CONVERT_TO_BYTEPTR of padded 96x96 u16 input; 64x64 flt0/flt1 at stride 64.
+                    let rc = unsafe {
+                        func(
+                            to_byteptr_const(in16.as_ptr().add(ORIG)),
+                            32,
+                            24,
+                            STRIDE,
+                            flt0.as_mut_ptr(),
+                            flt1.as_mut_ptr(),
+                            64,
+                            eps,
+                            bd,
+                            1,
+                        )
+                    };
+                    h.update_i32_val(rc);
+                    for r in 0..24 {
+                        h.update_i32_le(&flt0[r * 64..r * 64 + 32]);
+                        h.update_i32_le(&flt1[r * 64..r * 64 + 32]);
+                    }
+                }
+            }
+            h.finalize_hex()
+        };
+        let s_hbd = eval_sgr_hbd(av1_selfguided_restoration_c);
+        let mut simd_hbd = Vec::new();
+        #[cfg(target_arch = "aarch64")]
+        simd_hbd.push(("neon", eval_sgr_hbd(av1_selfguided_restoration_neon)));
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::is_x86_feature_detected!("sse4.1") {
+                simd_hbd.push(("sse4.1", eval_sgr_hbd(av1_selfguided_restoration_sse4_1)));
+            }
+            if std::is_x86_feature_detected!("avx2") {
+                simd_hbd.push(("avx2", eval_sgr_hbd(av1_selfguided_restoration_avx2)));
+            }
+        }
+        rec.record_exact("restoration/selfguided_hbd", s_hbd, &simd_hbd);
     }
 }
 

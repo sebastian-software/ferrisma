@@ -7,7 +7,7 @@
   "execution_coverage_claimed_by_this_review": false,
   "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
   "translation_manifest_sha256": "cc4740154131bcbe832dc48be83b57e109cd38eb5513e8f548ddf95cd858ba4a",
-  "dsp_golden_sha256": "20cc34c5a8f508a5d26aa7c4cbc036114163e943f73b79d01109beb800cf4ca6",
+  "dsp_golden_sha256": "41665e4af6f34b9ea4587ad74e43b1454443ef3e50cd656a73d7aa04c83fcdc9",
   "inline_and_template_roles": {
     "original_test_cc_inputs": 149,
     "verified_included_test_headers": 20,
@@ -476,7 +476,7 @@
     "check_aom_oracles_distinct_subjects": 68,
     "check_aom_oracles_original_cases": 1098,
     "check_aom_oracles_supplementary_cases": 839,
-    "dsp_golden_cases_total": 162,
+    "dsp_golden_cases_total": 189,
     "registered_sources": [
       {
         "source": "test/convolve_test.cc",
