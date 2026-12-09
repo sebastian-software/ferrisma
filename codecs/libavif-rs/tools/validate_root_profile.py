@@ -113,6 +113,12 @@ def _is_asan_library(name):
     )
 
 
+def _archive_path(entry):
+    if entry.endswith(')') and '(' in entry:
+        return entry.rsplit('(', 1)[0]
+    return entry
+
+
 def gnu_link_map_owners(path):
     """Read GNU ld --cref definition owners and loaded objects."""
     text = Path(path).read_text(errors='surrogateescape')
@@ -120,12 +126,21 @@ def gnu_link_map_owners(path):
         raise SystemExit(f'GNU consumer ownership requires a link map with --cref: {path}')
     owners, objects = {}, set()
     for line in text.split('Cross Reference Table\n', 1)[1].splitlines():
-        if not line or line[:1].isspace():
+        if not line:
             continue
-        fields = line.split(None, 1)
-        if len(fields) == 2 and fields[0] != 'Symbol':
-            owners[fields[0]] = fields[1].strip()
-            objects.add(fields[1].strip())
+        if line[:1].isspace():
+            stripped = line.strip()
+            if stripped:
+                objects.add(stripped)
+            continue
+        # GNU ld --cref demangles C++ and Rust symbols by default, so the
+        # symbol column may contain spaces and parentheses; the defining
+        # object or archive(member) path is always the trailing token.
+        fields = line.rsplit(None, 1)
+        if len(fields) == 2 and fields != ['Symbol', 'File']:
+            symbol, owner = fields
+            owners[symbol] = owner
+            objects.add(owner)
     objects.update(re.findall(r'^LOAD (.+)$', text, re.M))
     return owners, objects
 
@@ -300,13 +315,13 @@ def runtime_linked(path, runtime=None):
     if link_map.is_file():
         owners, objects = gnu_link_map_owners(link_map)
         owner = owners.get('__asan_init') or owners.get('___asan_init')
-        if not owner or '(' not in owner:
+        if not owner or not owner.endswith(')') or '(' not in owner:
             return False
-        if Path(owner.split('(', 1)[0]).resolve() != expected:
+        if (link_map.parent / _archive_path(owner)).resolve() != expected:
             return False
         for entry in objects:
-            archive = entry.split('(', 1)[0]
-            if _is_asan_library(archive) and Path(archive).resolve() != expected:
+            archive = _archive_path(entry)
+            if _is_asan_library(archive) and (link_map.parent / archive).resolve() != expected:
                 return False
     return True
 
