@@ -140,12 +140,12 @@ static mut nodes: crate::platform::Aligned16<C2RustUnnamed_0> = crate::platform:
 
 @unittest.skipUnless(shutil.which("clang"), "clang is required for live AST/IR probe tests")
 class AbiProbeClangTest(unittest.TestCase):
-    def _run_unit(self, c_source, rust_source, module="m", extra_flags=()):
+    def _run_unit(self, c_source, rust_source, module="m", extra_flags=(), std="-std=gnu11"):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             src = td / "unit.c"
             src.write_text(c_source)
-            flags = ["clang", "-std=gnu11", *extra_flags]
+            flags = ["clang", std, *extra_flags]
             ast = json.loads(
                 subprocess.check_output(
                     flags + ["-Xclang", "-ast-dump=json", "-fsyntax-only", str(src)],
@@ -538,6 +538,89 @@ pub union C2RustUnnamed {
         self.assertEqual(expected["m::C2RustUnnamed.alignment"], 4)
         self.assertEqual(expected["m::C2RustUnnamed.as_float"], 0)
         self.assertEqual(expected["m::C2RustUnnamed.as_int32"], 0)
+
+    def test_bitfield_probes_compile_under_strict_c99_and_missing_prototypes_errors(self):
+        # Mirrors dav1d's ipred_prepare_tmpl.c (probe-4.c) compiled with meson's
+        # strict warning-as-error flags (-std=c99 -Wstrict-prototypes
+        # -Werror=missing-prototypes -Werror=missing-variable-declarations).
+        c_src = """
+#include <stdint.h>
+static const struct {
+    uint8_t needs_left : 1;
+    uint8_t needs_top : 1;
+    uint8_t needs_topleft : 1;
+    uint8_t needs_topright : 1;
+    uint8_t needs_bottomleft : 1;
+} av1_intra_prediction_edges[2] = {
+    { .needs_top = 1, .needs_left = 1 },
+    { .needs_bottomleft = 1 },
+};
+"""
+        rust_src = """
+#[derive(Copy, Clone, BitfieldStruct)]
+#[repr(C)]
+pub struct C2RustUnnamed {
+    #[bitfield(name = "needs_left", ty = "uint8_t", bits = "0..=0")]
+    #[bitfield(name = "needs_top", ty = "uint8_t", bits = "1..=1")]
+    #[bitfield(name = "needs_topleft", ty = "uint8_t", bits = "2..=2")]
+    #[bitfield(name = "needs_topright", ty = "uint8_t", bits = "3..=3")]
+    #[bitfield(name = "needs_bottomleft", ty = "uint8_t", bits = "4..=4")]
+    pub needs_left_needs_top_needs_topleft_needs_topright_needs_bottomleft: [u8; 1],
+}
+static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
+    needs_left_needs_top_needs_topleft_needs_topright_needs_bottomleft: [0; 1],
+}; 2];
+"""
+        strict_flags = (
+            "-Wall",
+            "-Wextra",
+            "-Wundef",
+            "-Werror=vla",
+            "-Wstrict-prototypes",
+            "-Werror=missing-prototypes",
+            "-Werror=missing-variable-declarations",
+            "-Wshorten-64-to-32",
+            "-fvisibility=hidden",
+            "-ffp-contract=off",
+            "-O0",
+            "-g",
+        )
+        plan, _, expected, _, bf_checks = self._run_unit(
+            c_src, rust_src, extra_flags=strict_flags, std="-std=c99"
+        )
+        self.assertEqual(plan["skipped"], [])
+        self.assertEqual(plan["checked_records"], 1)
+        self.assertEqual(plan["anonymous_records"], 1)
+        self.assertEqual(plan["bitfield_records"], 1)
+        self.assertGreater(bf_checks, 0)
+        self.assertEqual(expected["m::C2RustUnnamed.size"], 1)
+        self.assertEqual(expected["m::C2RustUnnamed.alignment"], 1)
+        self.assertEqual(expected["m::C2RustUnnamed.needs_left=1.bytes[0..1]"], 1)
+        self.assertEqual(expected["m::C2RustUnnamed.needs_top=1.bytes[0..1]"], 2)
+        self.assertEqual(expected["m::C2RustUnnamed.needs_topleft=1.bytes[0..1]"], 4)
+        self.assertEqual(expected["m::C2RustUnnamed.needs_topright=1.bytes[0..1]"], 8)
+        self.assertEqual(expected["m::C2RustUnnamed.needs_bottomleft=1.bytes[0..1]"], 16)
+
+    def test_emit_c_bitfield_probes_declares_prototypes_for_external_functions(self):
+        case = abi_probe.BitfieldCase(
+            label="m::S.flag=1",
+            c_type="struct S",
+            c_field="flag",
+            rust_module="m",
+            rust_type="S",
+            rust_field_path=[],
+            rust_bf_name="flag",
+            is_signed=False,
+            is_bool=False,
+            value=1,
+            span_start=0,
+            span_len=1,
+            chunks=[(0, 1, "abi_bf_bytes_0_0")],
+            read_fn="abi_bf_read_0",
+        )
+        emitted = abi_probe.emit_c_bitfield_probes([case])
+        self.assertIn("unsigned long long abi_bf_bytes_0_0(void);\nunsigned long long abi_bf_bytes_0_0(void) {", emitted)
+        self.assertIn("unsigned long long abi_bf_read_0(void);\nunsigned long long abi_bf_read_0(void) {", emitted)
 
 
 if __name__ == "__main__":
