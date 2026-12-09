@@ -24,8 +24,9 @@
 //! `features().sse4_1` hold, before the SSE2 variant. `VP8EncDspInitSSE41`
 //! assigns `VP8CollectHistogram`, `VP8EncQuantizeBlock`,
 //! `VP8EncQuantize2Blocks`, `VP8EncQuantizeBlockWHT`, `VP8TDisto4x4` and
-//! `VP8TDisto16x16`. `CollectHistogram_SSE41` calls the `VP8FTransform`
-//! pointer, which is `vp8f_transform` here.
+//! `VP8TDisto16x16`. `CollectHistogram_SSE41` calls
+//! `enc_sse2::f_transform_raw_sse2` directly (since `VP8FTransform` has no
+//! SSE4.1 override on x86; deviation 5).
 //!
 //! # Deviations from upstream
 //!
@@ -36,6 +37,16 @@
 //! 4. **`TTransform_SSE41`** loads 16 bytes of the first three rows and 8 of
 //!    the last, and uses the low four of each; the translation loads the four
 //!    it uses (`enc_sse2.rs`, deviation 5). The results are the same.
+//! 5. **Hoisted block bounds, in-register reductions and direct DCT in
+//!    `CollectHistogram_SSE41`** (issue #77). `TTransform_SSE41`,
+//!    `Disto16x16_SSE41`, `DoQuantizeBlock_SSE41` and `Quantize2Blocks_SSE41`
+//!    slice their blocks once so per-row and per-half bounds checks fold, and
+//!    `TTransform_SSE41` sums its four 32-bit lanes in registers.
+//!    `CollectHistogram_SSE41` calls `enc_sse2::f_transform_raw_sse2` directly
+//!    instead of dispatching `vp8f_transform` per 4x4 block (on x86
+//!    `VP8FTransform` has only an SSE2 implementation), packs the 16 clamped
+//!    `0..=31` bins to `[u8; 16]` with `_mm_packus_epi16` and masks the index
+//!    with `& 31`. The outputs are bit-identical.
 //!
 //! # Excluded undefined behavior
 //!
@@ -53,17 +64,18 @@ use core::arch::x86_64 as arch;
 
 use arch::{
     __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_cmpeq_epi8, _mm_cvtepu8_epi16,
-    _mm_madd_epi16, _mm_min_epi16, _mm_movemask_epi8, _mm_mulhi_epu16, _mm_mullo_epi16,
-    _mm_or_si128, _mm_packs_epi16, _mm_packs_epi32, _mm_set_epi8, _mm_set1_epi16,
-    _mm_setzero_si128, _mm_shuffle_epi8, _mm_sign_epi16, _mm_srai_epi16, _mm_srai_epi32,
-    _mm_sub_epi16, _mm_sub_epi32, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm_cvtsi128_si32, _mm_madd_epi16, _mm_min_epi16, _mm_movemask_epi8, _mm_mulhi_epu16,
+    _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi16, _mm_packs_epi32, _mm_packus_epi16,
+    _mm_set_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sign_epi16,
+    _mm_srai_epi16, _mm_srai_epi32, _mm_srli_si128, _mm_sub_epi16, _mm_sub_epi32,
+    _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64,
 };
 
 use crate::dsp::common_sse2::{loadu_si128, storeu_si128, vp8_transpose_2_4x4_16b};
 use crate::dsp::dsp::{BPS, MAX_COEFF_THRESH, VP8Histogram};
-use crate::dsp::enc::{VP8_DSP_SCAN, vp8_set_histogram_data, vp8f_transform};
-use crate::dsp::enc_sse2::load_4_bytes;
+use crate::dsp::enc::{VP8_DSP_SCAN, vp8_set_histogram_data};
+use crate::dsp::enc_sse2::{f_transform_raw_sse2, load_4_bytes};
 use crate::enc::vp8i_enc::{MAX_LEVEL, QFIX, VP8Matrix};
 
 const BPS_U: usize = BPS as usize;
@@ -88,32 +100,21 @@ fn collect_histogram_sse41(
     let max_coeff_thresh = _mm_set1_epi16(MAX_COEFF_THRESH as i16);
     let mut distribution = [0_i32; MAX_COEFF_THRESH as usize + 1];
     for j in start_block..end_block {
-        let mut out = [0_i16; 16];
         let scan = VP8_DSP_SCAN[j as usize] as usize;
+        let (out0, out1) = f_transform_raw_sse2(&ref_[scan..], &pred[scan..]);
 
-        vp8f_transform(&ref_[scan..], &pred[scan..], &mut out);
+        // Convert coefficients to bin (packed to 16 u8s in 0..=31).
+        let abs0 = _mm_abs_epi16(out0);
+        let abs1 = _mm_abs_epi16(out1);
+        let v0 = _mm_srai_epi16::<3>(abs0);
+        let v1 = _mm_srai_epi16::<3>(abs1);
+        let bin0 = _mm_min_epi16(v0, max_coeff_thresh);
+        let bin1 = _mm_min_epi16(v1, max_coeff_thresh);
+        let mut packed_bins = [0_u8; 16];
+        storeu_si128(&mut packed_bins, _mm_packus_epi16(bin0, bin1));
 
-        // Convert coefficients to bin (within out[]).
-        {
-            // Load.
-            let out0 = loadu_si128(&out);
-            let out1 = loadu_si128(&out[8..]);
-            // v = abs(out) >> 3
-            let abs0 = _mm_abs_epi16(out0);
-            let abs1 = _mm_abs_epi16(out1);
-            let v0 = _mm_srai_epi16::<3>(abs0);
-            let v1 = _mm_srai_epi16::<3>(abs1);
-            // bin = min(v, MAX_COEFF_THRESH)
-            let bin0 = _mm_min_epi16(v0, max_coeff_thresh);
-            let bin1 = _mm_min_epi16(v1, max_coeff_thresh);
-            // Store.
-            storeu_si128(&mut out, bin0);
-            storeu_si128(&mut out[8..], bin1);
-        }
-
-        // Convert coefficients to bin.
-        for &bin in &out {
-            distribution[bin as usize] += 1;
+        for bin in packed_bins {
+            distribution[usize::from(bin) & 31] += 1;
         }
     }
     vp8_set_histogram_data(&distribution, histo);
@@ -132,7 +133,8 @@ fn collect_histogram_sse41(
 #[target_feature(enable = "sse4.1")]
 #[expect(non_snake_case, reason = "the C names inA, inB, A_b0 and the others")]
 fn ttransform_sse41(inA: &[u8], inB: &[u8], w: &[u16; 16]) -> i32 {
-    let mut sum = [0_i32; 4];
+    let inA = &inA[..3 * BPS_U + 4];
+    let inB = &inB[..3 * BPS_U + 4];
     let mut tmp_0;
     let mut tmp_1;
     let mut tmp_2;
@@ -140,7 +142,7 @@ fn ttransform_sse41(inA: &[u8], inB: &[u8], w: &[u16; 16]) -> i32 {
 
     // Load and combine inputs.
     {
-        let inA_0 = load_4_bytes(inA);
+        let inA_0 = load_4_bytes(&inA[0..]);
         let inA_1 = load_4_bytes(&inA[BPS_U..]);
         let inA_2 = load_4_bytes(&inA[2 * BPS_U..]);
         // In SSE4.1, with gcc 4.8 at least (maybe other versions),
@@ -148,7 +150,7 @@ fn ttransform_sse41(inA: &[u8], inB: &[u8], w: &[u16; 16]) -> i32 {
         // of inA and inB, _mm_loadl_epi64 is still used not to have an out of
         // bound read.
         let inA_3 = load_4_bytes(&inA[3 * BPS_U..]);
-        let inB_0 = load_4_bytes(inB);
+        let inB_0 = load_4_bytes(&inB[0..]);
         let inB_1 = load_4_bytes(&inB[BPS_U..]);
         let inB_2 = load_4_bytes(&inB[2 * BPS_U..]);
         let inB_3 = load_4_bytes(&inB[3 * BPS_U..]);
@@ -227,13 +229,11 @@ fn ttransform_sse41(inA: &[u8], inB: &[u8], w: &[u16; 16]) -> i32 {
         B_b0 = _mm_add_epi32(B_b0, B_b2);
 
         // difference of weighted sums
-        A_b2 = _mm_sub_epi32(A_b0, B_b0);
-        storeu_si128(&mut sum, A_b2);
+        let diff = _mm_sub_epi32(A_b0, B_b0);
+        let sum2 = _mm_add_epi32(diff, _mm_srli_si128::<8>(diff));
+        let sum1 = _mm_add_epi32(sum2, _mm_srli_si128::<4>(sum2));
+        _mm_cvtsi128_si32(sum1)
     }
-    sum[0]
-        .wrapping_add(sum[1])
-        .wrapping_add(sum[2])
-        .wrapping_add(sum[3])
 }
 
 // upstream: src/dsp/enc_sse41.c Disto4x4_SSE41
@@ -247,6 +247,8 @@ fn disto4x4_sse41(a: &[u8], b: &[u8], w: &[u16; 16]) -> i32 {
 #[target_feature(enable = "sse4.1")]
 #[expect(non_snake_case, reason = "the C name D")]
 fn disto16x16_sse41(a: &[u8], b: &[u8], w: &[u16; 16]) -> i32 {
+    let a = &a[..15 * BPS_U + 16];
+    let b = &b[..15 * BPS_U + 16];
     let mut D = 0;
     for y in (0..16 * BPS_U).step_by(4 * BPS_U) {
         for x in (0..16).step_by(4) {
@@ -301,6 +303,8 @@ fn do_quantize_block_sse41(
     sharpen: Option<&[u16; 16]>,
     mtx: &VP8Matrix,
 ) -> i32 {
+    let input = &mut input[..16];
+    let out = &mut out[..16];
     let max_coeff_2047 = _mm_set1_epi16(MAX_LEVEL as i16);
     let zero = _mm_setzero_si128();
     let mut out0;
@@ -308,8 +312,8 @@ fn do_quantize_block_sse41(
     let packed_out;
 
     // Load all inputs.
-    let mut in0 = loadu_si128(input);
-    let mut in8 = loadu_si128(&input[8..]);
+    let mut in0 = loadu_si128(&input[0..8]);
+    let mut in8 = loadu_si128(&input[8..16]);
     let iq0 = loadu_si128(&mtx.iq);
     let iq8 = loadu_si128(&mtx.iq[8..]);
     let q0 = loadu_si128(&mtx.q);
@@ -371,8 +375,8 @@ fn do_quantize_block_sse41(
     in0 = _mm_mullo_epi16(out0, q0);
     in8 = _mm_mullo_epi16(out8, q8);
 
-    storeu_si128(input, in0);
-    storeu_si128(&mut input[8..], in8);
+    storeu_si128(&mut input[0..8], in0);
+    storeu_si128(&mut input[8..16], in8);
 
     // zigzag the output before storing it. The re-ordering is:
     //    0 1 2 3 4 5 6 7 | 8  9 10 11 12 13 14 15
@@ -391,8 +395,8 @@ fn do_quantize_block_sse41(
         let tmp_8 = _mm_shuffle_epi8(out8, kCst_8); // extract #8
         let out_z0 = _mm_or_si128(tmp_lo, tmp_8);
         let out_z8 = _mm_or_si128(tmp_hi, tmp_7);
-        storeu_si128(out, out_z0);
-        storeu_si128(&mut out[8..], out_z8);
+        storeu_si128(&mut out[0..8], out_z0);
+        storeu_si128(&mut out[8..16], out_z8);
         packed_out = _mm_packs_epi16(out_z0, out_z8);
     }
 
@@ -415,9 +419,11 @@ fn quantize_block_wht_sse41(input: &mut [i16], out: &mut [i16], mtx: &VP8Matrix)
 // upstream: src/dsp/enc_sse41.c Quantize2Blocks_SSE41
 #[target_feature(enable = "sse4.1")]
 fn quantize2_blocks_sse41(input: &mut [i16], out: &mut [i16], mtx: &VP8Matrix) -> i32 {
+    let input = &mut input[..32];
+    let out = &mut out[..32];
     let sharpen = &mtx.sharpen;
-    let mut nz = do_quantize_block_sse41(input, out, Some(sharpen), mtx);
-    nz |= do_quantize_block_sse41(&mut input[16..], &mut out[16..], Some(sharpen), mtx) << 1;
+    let mut nz = do_quantize_block_sse41(&mut input[0..16], &mut out[0..16], Some(sharpen), mtx);
+    nz |= do_quantize_block_sse41(&mut input[16..32], &mut out[16..32], Some(sharpen), mtx) << 1;
     nz
 }
 

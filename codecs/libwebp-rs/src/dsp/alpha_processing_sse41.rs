@@ -32,6 +32,11 @@
 //!    reads or writes, so a short buffer panics at that slice index, possibly
 //!    before or after other writes than the scalar function makes
 //!    (`common_sse2.rs`, deviation 3). Valid inputs never reach it.
+//! 3. **One length check per row and exact-chunk iteration** (issue #77).
+//!    `ExtractAlpha_SSE41` slices each row's input and alpha output once and
+//!    iterates exact 64-byte / 16-byte chunks, removing per-access bounds
+//!    checks inside the vector loop. A short buffer then panics before the row
+//!    is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -95,26 +100,31 @@ fn extract_alpha_sse41(
     let mut all_alphas = all_0xff;
     let argb_stride = stride(argb_stride);
     let alpha_stride = stride(alpha_stride);
+    let w = usize::try_from(width).unwrap_or(0);
+    if w == 0 {
+        return true;
+    }
 
     // We must be able to access 3 extra bytes after the last written byte
     // 'src[4 * width - 4]', because we don't know if alpha is the first or the
     // last byte of the quadruplet.
-    let limit = (width - 1) & !15;
+    let limit = (w - 1) & !15;
+    let row_bytes = 4 * w - 3;
     let k_cst_alpha0 = _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 12, 8, 4, 0);
     let k_cst_alpha1 = _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 12, 8, 4, 0, -1, -1, -1, -1);
     let k_cst_alpha2 = _mm_set_epi8(-1, -1, -1, -1, 12, 8, 4, 0, -1, -1, -1, -1, -1, -1, -1, -1);
     let k_cst_alpha3 = _mm_set_epi8(12, 8, 4, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     for j in 0..idx(height.max(0)) {
-        let argb = &argb[j * argb_stride..];
-        let alpha = &mut alpha[j * alpha_stride..];
-        let mut src = 0;
-        let mut i = 0;
-        while i < limit {
+        let argb_row = &argb[j * argb_stride..][..row_bytes];
+        let alpha_row = &mut alpha[j * alpha_stride..][..w];
+        let argb_chunks = argb_row[..4 * limit].as_chunks::<64>().0;
+        let alpha_chunks = alpha_row[..limit].as_chunks_mut::<16>().0;
+        for (src_c, dst_c) in argb_chunks.iter().zip(alpha_chunks) {
             // load 64 argb bytes
-            let a0 = loadu_si128(&argb[src..src + 16]);
-            let a1 = loadu_si128(&argb[src + 16..src + 32]);
-            let a2 = loadu_si128(&argb[src + 32..src + 48]);
-            let a3 = loadu_si128(&argb[src + 48..src + 64]);
+            let a0 = loadu_si128(&src_c[0..16]);
+            let a1 = loadu_si128(&src_c[16..32]);
+            let a2 = loadu_si128(&src_c[32..48]);
+            let a3 = loadu_si128(&src_c[48..64]);
             let b0 = _mm_shuffle_epi8(a0, k_cst_alpha0);
             let b1 = _mm_shuffle_epi8(a1, k_cst_alpha1);
             let b2 = _mm_shuffle_epi8(a2, k_cst_alpha2);
@@ -123,17 +133,14 @@ fn extract_alpha_sse41(
             let c1 = _mm_or_si128(b2, b3);
             let d0 = _mm_or_si128(c0, c1);
             // store
-            storeu_si128(&mut alpha[idx(i)..idx(i) + 16], d0);
+            storeu_si128(dst_c, d0);
             // accumulate sixteen alpha 'and' in parallel
             all_alphas = _mm_and_si128(all_alphas, d0);
-            src += 64;
-            i += 16;
         }
-        while i < width {
-            let alpha_value = u32::from(argb[4 * idx(i)]);
-            alpha[idx(i)] = low_byte(alpha_value);
+        for i in limit..w {
+            let alpha_value = u32::from(argb_row[4 * i]);
+            alpha_row[i] = low_byte(alpha_value);
             alpha_and &= alpha_value;
-            i += 1;
         }
     }
     // Combine the sixteen alpha 'and' into an 8-bit mask.

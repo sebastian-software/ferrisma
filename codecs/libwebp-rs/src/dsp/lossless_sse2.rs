@@ -72,16 +72,21 @@
 //!    other writes than in the scalar translation (`common_sse2.rs`,
 //!    deviation 3); a converter's output must hold the bytes of
 //!    `num_pixels` pixels, which the vector stores write in blocks.
-//! 6. **One length check per row and disjoint slice splits** (issue #77). The
-//!    one-pixel predictors slice their `top` neighborhood once; the batch
-//!    predictors, `AddGreenToBlueAndRed_SSE2`, `TransformColorInverse_SSE2`
-//!    and the five BGRA converters slice their input, upper and output ranges
-//!    once (splitting `data` around the output slice via `split_at_mut` when
-//!    the inputs are in place or disjoint, as in the decoder) and iterate
-//!    exact chunks, keeping `left` in a register for predictors 5, 6, 7 and
-//!    13. Overlapping non-equal layouts fall back to the indexed loops. A
-//!    short buffer then panics before the row is written; the bytes are
-//!    unchanged.
+//! 6. **One length check per row, disjoint slice splits, and XMM-resident
+//!    sequential predictors** (issue #77). The one-pixel predictors slice their
+//!    `top` neighborhood once; the batch predictors, `AddGreenToBlueAndRed_SSE2`,
+//!    `TransformColorInverse_SSE2` and the five BGRA converters slice their
+//!    input, upper and output ranges once (splitting `data` around the output
+//!    slice via `split_at_mut` when the inputs are in place or disjoint, as in
+//!    the decoder) and iterate exact chunks. `PredictorAdd5_SSE2`,
+//!    `PredictorAdd6_SSE2`, `PredictorAdd7_SSE2` and `PredictorAdd13_SSE2`
+//!    keep the loop-carried `left` pixel in an XMM register and perform the
+//!    mod-256 pixel addition with `_mm_add_epi8` over 4-pixel chunks instead of
+//!    bouncing `left` between GP and XMM registers via `vp8l_add_pixels` on
+//!    every pixel (`Average3` uses two 8-bit `average2` steps, which is
+//!    bit-identical to the 16-bit shift-and-pack form for all byte inputs).
+//!    Overlapping non-equal layouts fall back to the indexed loops. A short
+//!    buffer then panics before the row is written; the bytes are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -250,62 +255,61 @@ fn average2_m128i(a0: &__m128i, a1: &__m128i, avg: &mut __m128i) {
     *avg = _mm_sub_epi8(avg1, one);
 }
 
-// upstream: src/dsp/lossless_sse2.c Average2_uint32_SSE2
+/// Value-returning `(a0 + a1) >> 1` per unsigned byte lane using a hoisted
+/// `ones = _mm_set1_epi8(1)` constant.
 #[target_feature(enable = "sse2")]
 #[inline]
-fn average2_uint32_sse2(a0: u32, a1: u32, avg: &mut __m128i) {
-    // (a + b) >> 1 = ((a + b + 1) >> 1) - ((a ^ b) & 1)
-    let ones = _mm_set1_epi8(1);
-    let a0 = _mm_cvtsi32_si128(a0.cast_signed());
-    let a1 = _mm_cvtsi32_si128(a1.cast_signed());
+fn average2_bytes(a0: __m128i, a1: __m128i, ones: __m128i) -> __m128i {
     let avg1 = _mm_avg_epu8(a0, a1);
     let one = _mm_and_si128(_mm_xor_si128(a0, a1), ones);
-    *avg = _mm_sub_epi8(avg1, one);
-}
-
-// upstream: src/dsp/lossless_sse2.c Average2_uint32_16_SSE2
-#[target_feature(enable = "sse2")]
-#[inline]
-fn average2_uint32_16_sse2(a0: u32, a1: u32) -> __m128i {
-    let zero = _mm_setzero_si128();
-    let a0 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(a0.cast_signed()), zero);
-    let a1 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(a1.cast_signed()), zero);
-    let sum = _mm_add_epi16(a1, a0);
-    _mm_srli_epi16::<1>(sum)
+    _mm_sub_epi8(avg1, one)
 }
 
 // upstream: src/dsp/lossless_sse2.c Average2_SSE2
 #[target_feature(enable = "sse2")]
 #[inline]
 fn average2_sse2(a0: u32, a1: u32) -> u32 {
-    let mut output = _mm_setzero_si128();
-    average2_uint32_sse2(a0, a1, &mut output);
-    _mm_cvtsi128_si32(output).cast_unsigned()
+    let ones = _mm_set1_epi8(1);
+    let v = average2_bytes(
+        _mm_cvtsi32_si128(a0.cast_signed()),
+        _mm_cvtsi32_si128(a1.cast_signed()),
+        ones,
+    );
+    _mm_cvtsi128_si32(v).cast_unsigned()
 }
 
 // upstream: src/dsp/lossless_sse2.c Average3_SSE2
 #[target_feature(enable = "sse2")]
 #[inline]
 fn average3_sse2(a0: u32, a1: u32, a2: u32) -> u32 {
-    let zero = _mm_setzero_si128();
-    let avg1 = average2_uint32_16_sse2(a0, a2);
-    let a1 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(a1.cast_signed()), zero);
-    let sum = _mm_add_epi16(avg1, a1);
-    let avg2 = _mm_srli_epi16::<1>(sum);
-    let a2 = _mm_packus_epi16(avg2, avg2);
-    _mm_cvtsi128_si32(a2).cast_unsigned()
+    // ((a0 + a2) >> 1 + a1) >> 1 using two 8-bit exact floor-averages
+    // (deviation 6): identical to 16-bit unpack/shift/pack for all bytes.
+    let ones = _mm_set1_epi8(1);
+    let v0 = _mm_cvtsi32_si128(a0.cast_signed());
+    let v1 = _mm_cvtsi32_si128(a1.cast_signed());
+    let v2 = _mm_cvtsi32_si128(a2.cast_signed());
+    let avg1 = average2_bytes(v0, v2, ones);
+    let avg2 = average2_bytes(avg1, v1, ones);
+    _mm_cvtsi128_si32(avg2).cast_unsigned()
 }
 
 // upstream: src/dsp/lossless_sse2.c Average4_SSE2
 #[target_feature(enable = "sse2")]
 #[inline]
 fn average4_sse2(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
-    let avg1 = average2_uint32_16_sse2(a0, a1);
-    let avg2 = average2_uint32_16_sse2(a2, a3);
-    let sum = _mm_add_epi16(avg2, avg1);
-    let avg3 = _mm_srli_epi16::<1>(sum);
-    let a0 = _mm_packus_epi16(avg3, avg3);
-    _mm_cvtsi128_si32(a0).cast_unsigned()
+    let ones = _mm_set1_epi8(1);
+    let avg1 = average2_bytes(
+        _mm_cvtsi32_si128(a0.cast_signed()),
+        _mm_cvtsi32_si128(a1.cast_signed()),
+        ones,
+    );
+    let avg2 = average2_bytes(
+        _mm_cvtsi32_si128(a2.cast_signed()),
+        _mm_cvtsi32_si128(a3.cast_signed()),
+        ones,
+    );
+    let avg3 = average2_bytes(avg1, avg2, ones);
+    _mm_cvtsi128_si32(avg3).cast_unsigned()
 }
 
 // upstream: src/dsp/lossless_sse2.c Predictor5_SSE2
@@ -654,6 +658,42 @@ generate_predictor_1!(4, predictor_add4_sse2, -1);
 // Due to averages with integers, values cannot be accumulated in parallel for
 // predictors 5 to 7.
 
+/// One sequential pixel step of `PredictorAdd5_SSE2` keeping `l` in XMM.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn do_pred5(l: &mut __m128i, t: __m128i, tr: __m128i, src: __m128i, ones: __m128i) -> u32 {
+    let avg_ltr = average2_bytes(*l, tr, ones);
+    let pred = average2_bytes(avg_ltr, t, ones);
+    *l = _mm_add_epi8(src, pred);
+    _mm_cvtsi128_si32(*l).cast_unsigned()
+}
+
+/// Processes one 4-pixel block of `PredictorAdd5_SSE2`.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn pred5_block_sse2(
+    l: &mut __m128i,
+    mut t: __m128i,
+    mut tr: __m128i,
+    mut src: __m128i,
+    ones: __m128i,
+    out: &mut [u32; 4],
+) {
+    out[0] = do_pred5(l, t, tr, src, ones);
+    t = _mm_srli_si128::<4>(t);
+    tr = _mm_srli_si128::<4>(tr);
+    src = _mm_srli_si128::<4>(src);
+    out[1] = do_pred5(l, t, tr, src, ones);
+    t = _mm_srli_si128::<4>(t);
+    tr = _mm_srli_si128::<4>(tr);
+    src = _mm_srli_si128::<4>(src);
+    out[2] = do_pred5(l, t, tr, src, ones);
+    t = _mm_srli_si128::<4>(t);
+    tr = _mm_srli_si128::<4>(tr);
+    src = _mm_srli_si128::<4>(src);
+    out[3] = do_pred5(l, t, tr, src, ones);
+}
+
 // upstream: src/dsp/lossless_sse2.c PredictorAdd5_SSE2
 #[target_feature(enable = "sse2")]
 pub(crate) fn predictor_add5_sse2(
@@ -674,26 +714,63 @@ pub(crate) fn predictor_add5_sse2(
         let (before, rest) = data.split_at_mut(out_pos);
         let (out_slice, after) = rest.split_at_mut(n);
         if let Some(upper) = read_disjoint(before, after, out_end, upper_pos, n + 1) {
-            let mut left = before[out_pos - 1];
-            let top = &upper[..n];
-            let top_right = &upper[1..];
+            let ones = _mm_set1_epi8(1);
+            let mut l = _mm_cvtsi32_si128(before[out_pos - 1].cast_signed());
+            let (top_chunks, top_tail) = upper[..n].as_chunks::<4>();
+            let (tr_chunks, tr_tail) = upper[1..].as_chunks::<4>();
             if in_pos == out_pos {
-                for (px, (&t, &tr)) in out_slice.iter_mut().zip(top.iter().zip(top_right)) {
-                    let pred = average3_sse2(left, t, tr);
-                    left = vp8l_add_pixels(*px, pred);
-                    *px = left;
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for ((t_c, tr_c), d) in top_chunks.iter().zip(tr_chunks).zip(out_chunks) {
+                    pred5_block_sse2(
+                        &mut l,
+                        loadu_si128(t_c),
+                        loadu_si128(tr_c),
+                        loadu_si128(d),
+                        ones,
+                        d,
+                    );
+                }
+                for (px, (&t, &tr)) in out_tail.iter_mut().zip(top_tail.iter().zip(tr_tail)) {
+                    *px = do_pred5(
+                        &mut l,
+                        _mm_cvtsi32_si128(t.cast_signed()),
+                        _mm_cvtsi32_si128(tr.cast_signed()),
+                        _mm_cvtsi32_si128((*px).cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
             if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
-                for ((out_px, &in_px), (&t, &tr)) in out_slice
-                    .iter_mut()
-                    .zip(in_slice)
-                    .zip(top.iter().zip(top_right))
+                let (in_chunks, in_tail) = in_slice.as_chunks::<4>();
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for (((s, t_c), tr_c), d) in in_chunks
+                    .iter()
+                    .zip(top_chunks)
+                    .zip(tr_chunks)
+                    .zip(out_chunks)
                 {
-                    let pred = average3_sse2(left, t, tr);
-                    left = vp8l_add_pixels(in_px, pred);
-                    *out_px = left;
+                    pred5_block_sse2(
+                        &mut l,
+                        loadu_si128(t_c),
+                        loadu_si128(tr_c),
+                        loadu_si128(s),
+                        ones,
+                        d,
+                    );
+                }
+                for ((out_px, &in_px), (&t, &tr)) in out_tail
+                    .iter_mut()
+                    .zip(in_tail)
+                    .zip(top_tail.iter().zip(tr_tail))
+                {
+                    *out_px = do_pred5(
+                        &mut l,
+                        _mm_cvtsi32_si128(t.cast_signed()),
+                        _mm_cvtsi32_si128(tr.cast_signed()),
+                        _mm_cvtsi32_si128(in_px.cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
@@ -703,6 +780,38 @@ pub(crate) fn predictor_add5_sse2(
         let pred = predictor5_sse2(data, (out_pos + x).wrapping_sub(1), data, upper_pos + x);
         data[out_pos + x] = vp8l_add_pixels(data[in_pos + x], pred);
     }
+}
+
+/// One sequential pixel step of `PredictorAdd6_SSE2` / `PredictorAdd7_SSE2`
+/// keeping `l` in XMM.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn do_pred_avg2(l: &mut __m128i, other: __m128i, src: __m128i, ones: __m128i) -> u32 {
+    let pred = average2_bytes(*l, other, ones);
+    *l = _mm_add_epi8(src, pred);
+    _mm_cvtsi128_si32(*l).cast_unsigned()
+}
+
+/// Processes one 4-pixel block of `PredictorAdd6_SSE2` / `PredictorAdd7_SSE2`.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn pred_avg2_block_sse2(
+    l: &mut __m128i,
+    mut other: __m128i,
+    mut src: __m128i,
+    ones: __m128i,
+    out: &mut [u32; 4],
+) {
+    out[0] = do_pred_avg2(l, other, src, ones);
+    other = _mm_srli_si128::<4>(other);
+    src = _mm_srli_si128::<4>(src);
+    out[1] = do_pred_avg2(l, other, src, ones);
+    other = _mm_srli_si128::<4>(other);
+    src = _mm_srli_si128::<4>(src);
+    out[2] = do_pred_avg2(l, other, src, ones);
+    other = _mm_srli_si128::<4>(other);
+    src = _mm_srli_si128::<4>(src);
+    out[3] = do_pred_avg2(l, other, src, ones);
 }
 
 // upstream: src/dsp/lossless_sse2.c PredictorAdd6_SSE2
@@ -726,20 +835,37 @@ pub(crate) fn predictor_add6_sse2(
         let (before, rest) = data.split_at_mut(out_pos);
         let (out_slice, after) = rest.split_at_mut(n);
         if let Some(tl_slice) = read_disjoint(before, after, out_end, tl_pos, n) {
-            let mut left = before[out_pos - 1];
+            let ones = _mm_set1_epi8(1);
+            let mut l = _mm_cvtsi32_si128(before[out_pos - 1].cast_signed());
+            let (tl_chunks, tl_tail) = tl_slice.as_chunks::<4>();
             if in_pos == out_pos {
-                for (px, &tl) in out_slice.iter_mut().zip(tl_slice) {
-                    let pred = average2_sse2(left, tl);
-                    left = vp8l_add_pixels(*px, pred);
-                    *px = left;
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for (tl_c, d) in tl_chunks.iter().zip(out_chunks) {
+                    pred_avg2_block_sse2(&mut l, loadu_si128(tl_c), loadu_si128(d), ones, d);
+                }
+                for (px, &tl) in out_tail.iter_mut().zip(tl_tail) {
+                    *px = do_pred_avg2(
+                        &mut l,
+                        _mm_cvtsi32_si128(tl.cast_signed()),
+                        _mm_cvtsi32_si128((*px).cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
             if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
-                for ((out_px, &in_px), &tl) in out_slice.iter_mut().zip(in_slice).zip(tl_slice) {
-                    let pred = average2_sse2(left, tl);
-                    left = vp8l_add_pixels(in_px, pred);
-                    *out_px = left;
+                let (in_chunks, in_tail) = in_slice.as_chunks::<4>();
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for ((s, tl_c), d) in in_chunks.iter().zip(tl_chunks).zip(out_chunks) {
+                    pred_avg2_block_sse2(&mut l, loadu_si128(tl_c), loadu_si128(s), ones, d);
+                }
+                for ((out_px, &in_px), &tl) in out_tail.iter_mut().zip(in_tail).zip(tl_tail) {
+                    *out_px = do_pred_avg2(
+                        &mut l,
+                        _mm_cvtsi32_si128(tl.cast_signed()),
+                        _mm_cvtsi32_si128(in_px.cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
@@ -771,20 +897,37 @@ pub(crate) fn predictor_add7_sse2(
         let (before, rest) = data.split_at_mut(out_pos);
         let (out_slice, after) = rest.split_at_mut(n);
         if let Some(t_slice) = read_disjoint(before, after, out_end, upper_pos, n) {
-            let mut left = before[out_pos - 1];
+            let ones = _mm_set1_epi8(1);
+            let mut l = _mm_cvtsi32_si128(before[out_pos - 1].cast_signed());
+            let (t_chunks, t_tail) = t_slice.as_chunks::<4>();
             if in_pos == out_pos {
-                for (px, &t) in out_slice.iter_mut().zip(t_slice) {
-                    let pred = average2_sse2(left, t);
-                    left = vp8l_add_pixels(*px, pred);
-                    *px = left;
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for (t_c, d) in t_chunks.iter().zip(out_chunks) {
+                    pred_avg2_block_sse2(&mut l, loadu_si128(t_c), loadu_si128(d), ones, d);
+                }
+                for (px, &t) in out_tail.iter_mut().zip(t_tail) {
+                    *px = do_pred_avg2(
+                        &mut l,
+                        _mm_cvtsi32_si128(t.cast_signed()),
+                        _mm_cvtsi32_si128((*px).cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
             if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
-                for ((out_px, &in_px), &t) in out_slice.iter_mut().zip(in_slice).zip(t_slice) {
-                    let pred = average2_sse2(left, t);
-                    left = vp8l_add_pixels(in_px, pred);
-                    *out_px = left;
+                let (in_chunks, in_tail) = in_slice.as_chunks::<4>();
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for ((s, t_c), d) in in_chunks.iter().zip(t_chunks).zip(out_chunks) {
+                    pred_avg2_block_sse2(&mut l, loadu_si128(t_c), loadu_si128(s), ones, d);
+                }
+                for ((out_px, &in_px), &t) in out_tail.iter_mut().zip(in_tail).zip(t_tail) {
+                    *out_px = do_pred_avg2(
+                        &mut l,
+                        _mm_cvtsi32_si128(t.cast_signed()),
+                        _mm_cvtsi32_si128(in_px.cast_signed()),
+                        ones,
+                    );
                 }
                 return;
             }
@@ -903,10 +1046,9 @@ generate_predictor_2!(9, predictor_add9_sse2, 1);
 #[target_feature(enable = "sse2")]
 #[inline]
 fn do_pred10(l: &mut __m128i, tl: &__m128i, avg_ttr: &__m128i, src: &__m128i) -> u32 {
-    let mut avg_ltl = _mm_setzero_si128();
-    let mut avg = _mm_setzero_si128();
-    average2_m128i(l, tl, &mut avg_ltl);
-    average2_m128i(avg_ttr, &avg_ltl, &mut avg);
+    let ones = _mm_set1_epi8(1);
+    let avg_ltl = average2_bytes(*l, *tl, ones);
+    let avg = average2_bytes(*avg_ttr, avg_ltl, ones);
     *l = _mm_add_epi8(avg, *src);
     _mm_cvtsi128_si32(*l).cast_unsigned()
 }
@@ -1315,6 +1457,60 @@ pub(crate) fn predictor_add12_sse2(
     }
 }
 
+/// One sequential pixel step of `PredictorAdd13_SSE2` keeping unpacked `l` in XMM.
+#[target_feature(enable = "sse2")]
+#[inline]
+fn do_pred13(l: &mut __m128i, t: __m128i, tl: __m128i, src: __m128i, zero: __m128i) -> u32 {
+    let avg = _mm_srli_epi16::<1>(_mm_add_epi16(t, *l));
+    let a1 = _mm_sub_epi16(avg, tl);
+    let bgt_a = _mm_cmpgt_epi16(tl, avg);
+    let a2 = _mm_sub_epi16(a1, bgt_a);
+    let a3 = _mm_srai_epi16::<1>(a2);
+    let a4 = _mm_add_epi16(avg, a3);
+    let pred = _mm_packus_epi16(a4, a4);
+    let res = _mm_add_epi8(src, pred);
+    let out = _mm_cvtsi128_si32(res).cast_unsigned();
+    *l = _mm_unpacklo_epi8(res, zero);
+    out
+}
+
+/// Processes one 4-pixel block of `PredictorAdd13_SSE2`.
+#[target_feature(enable = "sse2")]
+#[inline]
+#[expect(clippy::similar_names, reason = "the C names T_lo and TL_lo")]
+fn pred13_block_sse2(
+    l: &mut __m128i,
+    zero: __m128i,
+    t: __m128i,
+    tl: __m128i,
+    mut src: __m128i,
+    out: &mut [u32; 4],
+) {
+    let t_lo = _mm_unpacklo_epi8(t, zero);
+    let t_hi = _mm_unpackhi_epi8(t, zero);
+    let tl_lo = _mm_unpacklo_epi8(tl, zero);
+    let tl_hi = _mm_unpackhi_epi8(tl, zero);
+    out[0] = do_pred13(l, t_lo, tl_lo, src, zero);
+    src = _mm_srli_si128::<4>(src);
+    out[1] = do_pred13(
+        l,
+        _mm_srli_si128::<8>(t_lo),
+        _mm_srli_si128::<8>(tl_lo),
+        src,
+        zero,
+    );
+    src = _mm_srli_si128::<4>(src);
+    out[2] = do_pred13(l, t_hi, tl_hi, src, zero);
+    src = _mm_srli_si128::<4>(src);
+    out[3] = do_pred13(
+        l,
+        _mm_srli_si128::<8>(t_hi),
+        _mm_srli_si128::<8>(tl_hi),
+        src,
+        zero,
+    );
+}
+
 // Due to averages with integers, values cannot be accumulated in parallel for
 // predictors 13.
 // upstream: src/dsp/lossless_sse2.c PredictorAdd13_SSE2
@@ -1338,26 +1534,68 @@ pub(crate) fn predictor_add13_sse2(
         let (before, rest) = data.split_at_mut(out_pos);
         let (out_slice, after) = rest.split_at_mut(n);
         if let Some(upper) = read_disjoint(before, after, out_end, tl_pos, n + 1) {
-            let mut left = before[out_pos - 1];
-            let top_left = &upper[..n];
-            let top = &upper[1..];
+            let zero = _mm_setzero_si128();
+            let mut l =
+                _mm_unpacklo_epi8(_mm_cvtsi32_si128(before[out_pos - 1].cast_signed()), zero);
+            let (left_top_chunks, left_top_tail) = upper[..n].as_chunks::<4>();
+            let (top_chunks, top_tail) = upper[1..].as_chunks::<4>();
             if in_pos == out_pos {
-                for (px, (&t, &tl)) in out_slice.iter_mut().zip(top.iter().zip(top_left)) {
-                    let pred = clamped_add_subtract_half_sse2(left, t, tl);
-                    left = vp8l_add_pixels(*px, pred);
-                    *px = left;
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for ((tl_c, t_c), d) in left_top_chunks.iter().zip(top_chunks).zip(out_chunks) {
+                    pred13_block_sse2(
+                        &mut l,
+                        zero,
+                        loadu_si128(t_c),
+                        loadu_si128(tl_c),
+                        loadu_si128(d),
+                        d,
+                    );
+                }
+                for (px, (&t, &tl)) in out_tail.iter_mut().zip(top_tail.iter().zip(left_top_tail)) {
+                    let top16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t.cast_signed()), zero);
+                    let left_top16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(tl.cast_signed()), zero);
+                    *px = do_pred13(
+                        &mut l,
+                        top16,
+                        left_top16,
+                        _mm_cvtsi32_si128((*px).cast_signed()),
+                        zero,
+                    );
                 }
                 return;
             }
             if let Some(in_slice) = read_disjoint(before, after, out_end, in_pos, n) {
-                for ((out_px, &in_px), (&t, &tl)) in out_slice
-                    .iter_mut()
-                    .zip(in_slice)
-                    .zip(top.iter().zip(top_left))
+                let (in_chunks, in_tail) = in_slice.as_chunks::<4>();
+                let (out_chunks, out_tail) = out_slice.as_chunks_mut::<4>();
+                for (((s, tl_c), t_c), d) in in_chunks
+                    .iter()
+                    .zip(left_top_chunks)
+                    .zip(top_chunks)
+                    .zip(out_chunks)
                 {
-                    let pred = clamped_add_subtract_half_sse2(left, t, tl);
-                    left = vp8l_add_pixels(in_px, pred);
-                    *out_px = left;
+                    pred13_block_sse2(
+                        &mut l,
+                        zero,
+                        loadu_si128(t_c),
+                        loadu_si128(tl_c),
+                        loadu_si128(s),
+                        d,
+                    );
+                }
+                for ((out_px, &in_px), (&t, &tl)) in out_tail
+                    .iter_mut()
+                    .zip(in_tail)
+                    .zip(top_tail.iter().zip(left_top_tail))
+                {
+                    let top16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t.cast_signed()), zero);
+                    let left_top16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(tl.cast_signed()), zero);
+                    *out_px = do_pred13(
+                        &mut l,
+                        top16,
+                        left_top16,
+                        _mm_cvtsi32_si128(in_px.cast_signed()),
+                        zero,
+                    );
                 }
                 return;
             }

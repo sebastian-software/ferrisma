@@ -32,6 +32,10 @@
 //!    `res->costs` the cost table of `src/enc/cost_enc.rs`, whose `row` is the
 //!    C `costs[n][ctx]`, as in `src/dsp/cost.rs`.
 //! 3. **Assertions** are `debug_assert!` (ADR 0003).
+//! 4. **One length check per block** (issue #77). `SetResidualCoeffs_SSE2` and
+//!    `GetResidualCost_SSE2` slice the 16 coefficients once (`&coeffs[..16]`)
+//!    before the two SSE2 loads so both loads fold into one check. A short
+//!    buffer then panics before either load; the results are unchanged.
 //!
 //! # Excluded undefined behavior
 //!
@@ -61,8 +65,9 @@ use crate::utils::utils::bits_log2_floor;
 // upstream: src/dsp/cost_sse2.c SetResidualCoeffs_SSE2
 #[target_feature(enable = "sse2")]
 fn set_residual_coeffs_sse2<'a>(coeffs: &'a [i16], res: &mut VP8Residual<'a>) {
-    let c0 = loadu_si128(coeffs);
-    let c1 = loadu_si128(&coeffs[8..]);
+    let c = &coeffs[..16];
+    let c0 = loadu_si128(&c[0..8]);
+    let c1 = loadu_si128(&c[8..16]);
     // Use SSE2 to compare 16 values with a single instruction.
     let zero = _mm_setzero_si128();
     let m0 = _mm_packs_epi16(c0, c1);
@@ -74,7 +79,7 @@ fn set_residual_coeffs_sse2<'a>(coeffs: &'a [i16], res: &mut VP8Residual<'a>) {
     let mask: u32 = 0x0000_ffff ^ _mm_movemask_epi8(m1).cast_unsigned();
     // The position of the most significant non-zero bit indicates the position of
     // the last non-zero value.
-    debug_assert!(res.first == 0 || coeffs[0] == 0);
+    debug_assert!(res.first == 0 || c[0] == 0);
     res.last = if mask != 0 { bits_log2_floor(mask) } else { -1 };
     res.coeffs = coeffs;
 }
@@ -120,8 +125,9 @@ fn get_residual_cost_sse2(ctx0: i32, res: &VP8Residual<'_>) -> i32 {
         let zero = _mm_setzero_si128();
         let kCst2 = _mm_set1_epi8(2);
         let kCst67 = _mm_set1_epi8(MAX_VARIABLE_LEVEL as i8);
-        let c0 = loadu_si128(res.coeffs);
-        let c1 = loadu_si128(&res.coeffs[8..]);
+        let coeffs = &res.coeffs[..16];
+        let c0 = loadu_si128(&coeffs[0..8]);
+        let c1 = loadu_si128(&coeffs[8..16]);
         let D0 = _mm_sub_epi16(zero, c0);
         let D1 = _mm_sub_epi16(zero, c1);
         let E0 = _mm_max_epi16(c0, D0); // abs(v), 16b
