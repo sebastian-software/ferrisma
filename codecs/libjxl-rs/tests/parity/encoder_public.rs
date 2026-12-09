@@ -3152,3 +3152,8 @@ mod encoder_streaming;
 #[path = "encoder_progressive.rs"]
 mod encoder_progressive;
 // end encoder step 9 progressive encoding
+
+// encoder step 10 animation, layers and multi-frame input (issue #109)
+#[path = "encoder_animation.rs"]
+mod encoder_animation;
+// end encoder step 10 animation, layers and multi-frame input
