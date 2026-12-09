@@ -1,0 +1,90 @@
+# Upstream libavif ComplianceWarden C++ bitstream-compliance suite linked against
+# the Rust libavif-rs archive (issue #154).
+name: 'AVIF: ComplianceWarden'
+'on':
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Rust and CMake build profile
+        type: choice
+        options:
+        - release
+        - debug
+        default: release
+      include_upstream_gtest:
+        description: Also build and run upstream libavif GTest regression binaries linked with ComplianceWarden
+        type: boolean
+        default: true
+  schedule:
+    - cron: '0 5 * * 0'
+  pull_request:
+    paths:
+      - codecs/libavif-rs/tools/run_compliance_warden.py
+      - codecs/libavif-rs/tools/compliance-warden.cmake
+      - codecs/libavif-rs/tests/ports/compliance_warden_test.py
+      - codecs/libavif-rs/tools/local-dependencies.cmake
+      - codecs/libavif-rs/tools/rust-library.cmake
+      - codecs/libavif-rs/upstream/libavif/src/compliance.cc
+      - codecs/libavif-rs/upstream/libavif/ext/compliance_warden.sh
+      - .github/workflows/avif-compliance-warden.yml
+permissions:
+  contents: read
+concurrency:
+  group: avif-compliance-warden-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  compliance-warden-linux:
+    name: 'AVIF ComplianceWarden: Linux x86-64'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CW_PROFILE: ${{ inputs.profile || 'release' }}
+      CW_INCLUDE_UPSTREAM_GTEST: ${{ github.event_name == 'workflow_dispatch' && inputs.include_upstream_gtest == false && 'false' || 'true' }}
+    defaults:
+      run:
+        working-directory: codecs/libavif-rs
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install native Linux build dependencies
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y \
+            binutils cmake g++ ninja-build pkg-config \
+            libpng-dev libjpeg-dev libxml2-dev
+          rustup show active-toolchain
+          g++ --version
+          cmake --version
+      - name: Verify upstream provenance and ComplianceWarden runner unit tests
+        run: |
+          python3 tools/verify_upstream.py --tracked
+          python3 -m unittest discover -s tests/ports -p 'compliance_warden_test.py' -v
+          cargo fetch --locked
+      - name: Build, verify Rust linkage, and run ComplianceWarden suite
+        run: |
+          extra_args=()
+          if [ "$CW_INCLUDE_UPSTREAM_GTEST" != "true" ]; then
+            extra_args+=(--no-upstream-gtest)
+          fi
+          python3 tools/run_compliance_warden.py \
+            --fetch-deps \
+            --profile "$CW_PROFILE" \
+            --jobs 2 \
+            "${extra_args[@]}"
+      - name: Preserve ComplianceWarden summary, logs, and linkage evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: avif-compliance-warden-linux-${{ inputs.profile || 'release' }}
+          path: |
+            codecs/libavif-rs/build/compliance-warden-*/compliance-warden-summary.json
+            codecs/libavif-rs/build/compliance-warden-*/logs/
+            codecs/libavif-rs/build/compliance-warden-*/cmake-build/CMakeCache.txt
+            codecs/libavif-rs/build/compliance-warden-*/cmake-build/compile_commands.json
+            codecs/libavif-rs/build/compliance-warden-*/cmake-build/*.map
+            codecs/libavif-rs/build/compliance-warden-*/cmake-build/tests/*.map
+          if-no-files-found: warn
+          retention-days: 30
