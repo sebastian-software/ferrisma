@@ -2,11 +2,19 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 // Genuine public encoder files and the pristine extracted DecodeFile observer.
 #include <jxl/encode.h>
+#if !defined(ORACLE_HWY_DISPATCH)
+// Dispatch variants do not serve the scalar suite's vd-srgb requests:
+// dec_modular.cc's foreach_target already ran in this TU (sample_conversion.cc),
+// leaving HWY_NAMESPACE at the static baseline target (and HWY_TARGET_TOGGLE
+// set when the number of non-static targets is odd, as on Linux AArch64 NEON).
+// No SIMD test sends vd-srgb/vd-srgb-high; an unknown command fails loudly.
 #include "lib/jxl/cms/transfer_functions-inl.h"
+#endif
 jxl::Status EFVarDctOneShot(JxlMemoryManager*,const jxl::CompressParams&,
     const jxl::CodecMetadata&,jxl::JxlEncoderChunkedFrameAdapter&,std::vector<uint8_t>&);
 bool VarDctImageCommand(const std::string& command, std::istringstream& in,
                        JxlMemoryManager* mm) {
+#if !defined(ORACLE_HWY_DISPATCH)
   if (command == "vd-srgb" || command == "vd-srgb-high") {
     uint32_t bits; in >> bits; float v; memcpy(&v, &bits, 4);
     const hwy::HWY_NAMESPACE::ScalableTag<float> d;
@@ -14,6 +22,7 @@ bool VarDctImageCommand(const std::string& command, std::istringstream& in,
     auto out=command=="vd-srgb-high"?jxl::HWY_NAMESPACE::TF_SRGB().EncodedFromDisplay(d,input):jxl::HWY_NAMESPACE::FastLinearToSRGB(d,input);
     std::cout << SCBits<uint32_t>(hwy::HWY_NAMESPACE::GetLane(out)); return true;
   }
+#endif
   if (command == "vd-encode" || command == "vd-encode-raw" || command == "vd-encode-effects" || command == "vd-encode-splines") {
     uint32_t w,h,depth; bool gray,alpha,gab,progressive; int effort; std::string hex;
     in >> w >> h >> gray >> alpha >> depth >> effort >> gab >> progressive;

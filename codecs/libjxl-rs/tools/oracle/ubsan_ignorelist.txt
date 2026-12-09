@@ -1,0 +1,11 @@
+# Upstream libjxl enc_fast_lossless.cc:974 calls
+# memcpy(output, writer.data.get() + bw_pos, full_byte_count) when a BitWriter
+# has bytes_written == 0 and data == nullptr (full_byte_count == 0). On glibc,
+# memcpy declares __attribute__((nonnull)), which trips UBSan's
+# nonnull-attribute check even for a 0-byte copy.
+#
+# Scope the suppression to nonnull-attribute in JxlFastLosslessWriteOutput
+# only; every other ASan and UBSan check stays active and non-recovering across
+# the entire oracle, including the rest of enc_fast_lossless.cc.
+[nonnull-attribute]
+fun:*JxlFastLosslessWriteOutput*
