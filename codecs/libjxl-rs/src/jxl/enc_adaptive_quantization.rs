@@ -5,7 +5,10 @@
 //! InitialQuantDC, InitialQuantField with AdaptiveQuantizationMap and
 //! Blur1x1Masking, AdjustQuantField, TileDistMap, RoundtripImage,
 //! FindBestQuantization, FindBestQuantizationMaxError, and FindBestQuantizer.
-//! Debug heat map dumps remain omitted.
+//! NEON/AVX2 SIMD dispatch lives in `enc_adaptive_quantization_simd.rs`
+//! (AVX-512/SVE tracked in #245). Debug heat-map dumps (`WantDebugOutput`)
+//! are available in `enc_debug_image.rs`; public debug-callback wiring is
+//! tracked in #106.
 //!
 //! Highway's scalar Mul is a double product narrowed to binary32, which is the
 //! correctly rounded binary32 product; MulAdd, Add, Div and Sqrt are separate

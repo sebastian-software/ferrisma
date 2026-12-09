@@ -1,24 +1,25 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! ModularStreamId storage, constructors, and index mapping from
-//! lib/jxl/dec_modular.h, and sample conversion from lib/jxl/dec_modular.cc.
-//! ModularFrameDecoder storage, Init, DecodeGlobalInfo, and MaybeDropFullImage
-//! retain their complete source control flow. DecodeGroup, image-to-pipeline
-//! conversion use the original null-pool/simple-pipeline configuration;
-//! FinalizeDecoding runs its transforms and groups on the frame's pool: the
-//! transforms' row tasks serialized by `run_on_pool_exclusive`, the group
-//! tasks concurrently through `run_on_pool_shared` (port ADR 0003,
-//! "Concurrent decoder tasks"), as DecodeGroup's are in the frame decoder,
-//! which reads `ModularGroupContext` and defers its full-image writes to
-//! `PendingGroupWrite`. VarDCT DC and AC metadata decoding preserve their reached
-//! dequantization, context, strategy, sharpness, and sigma updates. Full decoder
-//! state orchestration and debug descriptions remain
-//! unported. The three Highway
-//! kernels retain the one-lane scalar configuration; disjoint row slices replace
-//! restrict pointers. Custom-float shifts retain source caller preconditions.
-//! Kind retains raw fixed-underlying-type enum values: the source switch leaves
-//! an unknown kind's initialized index at zero. All size_t arithmetic wraps.
+//! ModularStreamId storage, constructors, index mapping, and `debug_string`
+//! from `lib/jxl/dec_modular.{h,cc}`, and sample conversion from
+//! `lib/jxl/dec_modular.cc`. ModularFrameDecoder storage, Init,
+//! DecodeGlobalInfo, and MaybeDropFullImage retain their complete source
+//! control flow. DecodeGroup and image-to-pipeline conversion support both the
+//! simple and low-memory pipelines (`dec_frame.rs` / `decode.rs` own full
+//! decoder state orchestration); FinalizeDecoding runs its transforms and
+//! groups on the frame's pool: the transforms' row tasks serialized by
+//! `run_on_pool_exclusive`, the group tasks concurrently through
+//! `run_on_pool_shared` (port ADR 0003, "Concurrent decoder tasks"), as
+//! DecodeGroup's are in the frame decoder, which reads `ModularGroupContext`
+//! and defers its full-image writes to `PendingGroupWrite`. VarDCT DC and AC
+//! metadata decoding preserve their reached dequantization, context, strategy,
+//! sharpness, and sigma updates. The three Highway kernels keep their one-lane
+//! scalar paths here and dispatch to NEON/AVX2 via `dec_modular_simd`
+//! (AVX-512/SVE tracked in #245); disjoint row slices replace restrict
+//! pointers. Custom-float shifts retain source caller preconditions. Kind
+//! retains raw fixed-underlying-type enum values: the source switch leaves an
+//! unknown kind's initialized index at zero. All size_t arithmetic wraps.
 
 use super::ac_strategy::{AcStrategy, AcStrategyType};
 use super::base::bits::ceil_log2_nonzero;
@@ -273,6 +274,35 @@ impl ModularStreamId {
     }
     pub fn num(frame_dim: &FrameDimensions, passes: usize) -> usize {
         Self::modular_ac(0, passes).id(frame_dim)
+    }
+    /// Source `ModularStreamId::DebugString()` from `lib/jxl/dec_modular.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from(match self.kind {
+            ModularStreamKind::GLOBAL_DATA => "ModularGlobal",
+            ModularStreamKind::VAR_DCT_DC => "VarDCTDC",
+            ModularStreamKind::MODULAR_DC => "ModularDC",
+            ModularStreamKind::AC_METADATA => "ACMeta",
+            ModularStreamKind::QUANT_TABLE => "QuantTable",
+            ModularStreamKind::MODULAR_AC => "ModularAC",
+            _ => "",
+        });
+        if matches!(
+            self.kind,
+            ModularStreamKind::VAR_DCT_DC
+                | ModularStreamKind::MODULAR_DC
+                | ModularStreamKind::AC_METADATA
+                | ModularStreamKind::MODULAR_AC
+        ) {
+            let _ = write!(out, " group {}", self.group_id);
+        }
+        if self.kind == ModularStreamKind::MODULAR_AC {
+            let _ = write!(out, " pass {}", self.pass_id);
+        }
+        if self.kind == ModularStreamKind::QUANT_TABLE {
+            let _ = write!(out, " {}", self.quant_table_id);
+        }
+        out
     }
 }
 

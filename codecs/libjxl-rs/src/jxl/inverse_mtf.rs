@@ -2,7 +2,8 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! Scalar Highway specialization of `lib/jxl/inverse_mtf-inl.h` (one lane).
-//! Optimized SIMD specializations remain unported.
+//! Vector SIMD specializations are not required on the current context-map
+//! hot path (AVX-512/SVE and remaining vector targets are tracked in #245).
 
 fn move_to_front(v: &mut [u8], index: u8) {
     let value = v[usize::from(index)];

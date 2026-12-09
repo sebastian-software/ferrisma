@@ -1,11 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Existing Highway scalar inverse RCT from modular/transform/rct.cc.
-//! Rows run through RunOnPool: a null pool runs them in ascending task order;
-//! a runner's tasks are serialized by `run_on_pool_exclusive`. SIMD targets
-//! remain unported. Disjoint row borrows retain the source's
-//! load-all-inputs-before-stores rule for in-place permutations.
+//! Highway scalar inverse RCT from `lib/jxl/modular/transform/rct.cc`.
+//! Rows run through `RunOnPool`: a null pool runs them in ascending task order;
+//! a runner's tasks are serialized by `run_on_pool_exclusive`. NEON and AVX2
+//! SIMD paths live in `rct_simd.rs` (AVX-512/SVE tracked in #245). Disjoint
+//! row borrows retain the source's load-all-inputs-before-stores rule for
+//! in-place permutations.
 
 use super::super::modular_image::{Channel, Image, Pixel};
 use super::transform::check_equal_channels;

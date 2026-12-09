@@ -1,10 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! CompressParams, defaults, setters, and predicates from lib/jxl/enc_params.h.
+//! CompressParams, defaults, setters, and predicates from `lib/jxl/enc_params.h`.
 //! Non-owning spline/progressive inputs borrow their callers. CMS/debug function
-//! pointers remain non-owning descriptors; this module never invokes them.
-//! Safe initial CMS/opaque storage has no source meaning before assignment.
+//! pointers remain non-owning descriptors; debug image dump execution lives in
+//! `enc_debug_image.rs` (public `JxlEncoderSetDebugImageCallback` registration
+//! is tracked in #106). Safe initial CMS/opaque storage has no source meaning
+//! before assignment.
 
 use super::base::override_option::Override;
 use super::cms_interface::JxlCmsInterface;
@@ -18,7 +20,8 @@ use super::modular::options::ModularOptions;
 use super::splines::SplineDataView;
 use std::ffi::{c_char, c_void};
 
-// lib/include/jxl/encode.h's callback carrier. Execution remains unported.
+// `lib/include/jxl/encode.h`'s debug image callback carrier; invoked by
+// `enc_debug_image.rs` (public C API setter tracked in #106).
 pub type JxlDebugImageCallback = unsafe extern "C" fn(
     *mut c_void,
     *const c_char,

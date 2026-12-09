@@ -1,11 +1,13 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Scalar state, parameter fields/decoding, scaling, matrix getters and the
-//! encoder's field selection (ComputeGlobalScaleAndQuant, SetQuantFieldRect,
-//! SetQuantField, SetQuant) from lib/jxl/quantizer.{h,cc}. The diagnostic
-//! DumpQuantizationMap remains unported. The source's enclosing matrix pointer
-//! is reified as a same-owner borrow at each operation; see ADR 0003.
+//! Scalar state, parameter fields/decoding, scaling, matrix getters,
+//! diagnostic formatting (`format_quantization_map`), and the encoder's field
+//! selection (ComputeGlobalScaleAndQuant, SetQuantFieldRect, SetQuantField,
+//! SetQuant) from `lib/jxl/quantizer.{h,cc}`. `format_quantization_map`
+//! returns the formatted output of upstream `DumpQuantizationMap` without
+//! forcing stdout writes. The source's enclosing matrix pointer is reified as
+//! a same-owner borrow at each operation; see ADR 0003.
 //!
 //! The three `x * inv_global_scale_ + 0.5f` expressions are llvm.fmuladd
 //! sites of the original object (tools/encoder_heuristics_contraction.json):
@@ -330,5 +332,28 @@ impl Quantizer {
     pub fn clear_dc_mul(&mut self) {
         self.mul_dc.fill(1.0);
         self.inv_mul_dc.fill(1.0);
+    }
+
+    /// Formatted counterpart of `Quantizer::DumpQuantizationMap` from
+    /// `lib/jxl/quantizer.cc`.
+    pub fn format_quantization_map(&self, raw_quant_field: &ImageI) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "Global scale: {} ({:.7})\nDC quant: {}",
+            self.global_scale,
+            f64::from(self.global_scale) / f64::from(GLOBAL_SCALE_DENOM),
+            self.quant_dc,
+        );
+        out.push_str("AC quantization Map:\n");
+        for y in 0..raw_quant_field.ysize() {
+            let row = raw_quant_field.row(y);
+            for &val in &row[..raw_quant_field.xsize()] {
+                let _ = write!(out, " {val:3}");
+            }
+            out.push('\n');
+        }
+        out
     }
 }

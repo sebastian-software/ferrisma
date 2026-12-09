@@ -1,12 +1,13 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Copy/fill, padded copy, border mirroring and the WrapMirror/WrapUnchanged
-//! modes from lib/jxl/image_ops.h, plus
-//! block padding and both downsampling overloads from image_ops.cc.
-//! Explicit names distinguish source overloads. Other header-only numeric image
-//! operations remain unported. Slices replace row pointers and memcpy without
-//! changing float operation order or observing uninitialized allocation padding.
+//! Copy/fill, padded copy, border mirroring (`WrapMirror` / `WrapUnchanged`),
+//! `lin_comb_f32`, `scale_image_f32`, and `image_min_max_f32` from
+//! `lib/jxl/image_ops.h`, plus block padding and both downsampling overloads
+//! from `lib/jxl/image_ops.cc`. Explicit names distinguish source overloads.
+//! Unreached header-only template arithmetic helpers from `image_ops.h` are
+//! omitted. Slices replace row pointers and memcpy without changing float
+//! operation order or observing uninitialized allocation padding.
 
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};

@@ -1,8 +1,9 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! SpeedTier, signature bytes and the pass-count bound from `lib/jxl/common.h`.
-//! Other shared constants remain unported.
+//! `SpeedTier`, codestream/container signature bytes, and `MAX_NUM_PASSES`
+//! from `lib/jxl/common.h`. Upstream C++ build-flag macros and unused shared
+//! helper templates from `common.h` are omitted unless reached by ported units.
 
 pub const MAX_NUM_PASSES: usize = 11;
 pub const JXL_SIGNATURE_BOX: [u8; 12] = [

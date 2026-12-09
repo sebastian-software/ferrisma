@@ -1,8 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Pixel, endianness, and bit-depth descriptors from `lib/include/jxl/types.h`.
-//! Other public C API types remain unported.
+//! Pixel, endianness, and bit-depth descriptors (`JxlDataType`,
+//! `JxlEndianness`, `JxlPixelFormat`, `JxlBitDepth`) from
+//! `lib/include/jxl/types.h`. Other public C API type headers are mapped in
+//! their own modules (`codestream_header.rs`, `color_encoding.rs`,
+//! `cms_interface.rs`, `memory_manager.rs`, `decode.rs`, `encode.rs`); the
+//! remaining encoder C ABI exports are tracked in issue #105.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]

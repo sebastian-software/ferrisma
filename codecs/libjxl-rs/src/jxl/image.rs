@@ -1,10 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Planar storage from lib/jxl/image.{h,cc}. Planes own initialized aligned
+//! Planar storage from `lib/jxl/image.{h,cc}`. Planes own initialized aligned
 //! memory from their memory manager; sealed numeric samples allow safe typed
-//! views of those bytes. Rows expose physical padding, while xsize remains the
-//! valid sample count. MSan-only padding instrumentation remains unported.
+//! views of those bytes. Rows expose physical padding, while `xsize` remains
+//! the valid sample count. Upstream's MSan-only padding poison annotations
+//! (`msan::PoisonMemory` / `msan::UnpoisonMemory`) are C++-sanitizer-only
+//! stubs and are not applicable in safe zero-initialized Rust storage.
 
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr, bytes_per_row};

@@ -1,10 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Ported bundles and field APIs from `lib/jxl/image_metadata.{h,cc}`.
-//! Strings retain arbitrary bytes. Preserve default-visitor side effects,
-//! field order, unsigned offsets, and state changes before failed visits.
-//! Diagnostic strings and ExtraFieldsDefault remain unported.
+//! Ported bundles, field APIs, and `debug_string` diagnostic formatters from
+//! `lib/jxl/image_metadata.{h,cc}`. Strings retain arbitrary bytes. Preserve
+//! default-visitor side effects, field order, unsigned offsets, and state
+//! changes before failed visits. Upstream's `ImageMetadata::ExtraFieldsDefault`
+//! is declared in `image_metadata.h` without a definition in `image_metadata.cc`
+//! and is intentionally omitted.
 
 use super::base::matrix_ops::Matrix3x3;
 use super::base::status::{Status, StatusCode};
@@ -531,6 +533,83 @@ impl ImageMetadata {
     pub fn get_orientation(&self) -> Orientation {
         Orientation(self.orientation)
     }
+
+    /// Source `ImageMetadata::DebugString()` from `lib/jxl/image_metadata.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = self.bit_depth.debug_string();
+        if self.modular_16_bit_buffer_sufficient {
+            out.push_str(" (modular 16)");
+        }
+        out.push_str(if self.xyb_encoded {
+            " xyb encoded"
+        } else {
+            " orig profile"
+        });
+        out.push(' ');
+        out.push_str(&self.color_encoding.description());
+        if self.num_extra_channels > 0 {
+            out.push_str(" extra channels:");
+            for i in 0..self.num_extra_channels as usize {
+                let _ = write!(out, " ({})", self.extra_channel_info[i].debug_string());
+                if i + 1 < self.num_extra_channels as usize {
+                    out.push(',');
+                }
+            }
+        }
+        if self.have_preview {
+            let _ = write!(
+                out,
+                " preview: {}x{}",
+                self.preview_size.xsize(),
+                self.preview_size.ysize()
+            );
+        }
+        if self.orientation != 1 {
+            let _ = write!(out, " orientation: {}", self.orientation);
+        }
+        out
+    }
+}
+impl BitDepth {
+    /// Source `BitDepth::DebugString()` from `lib/jxl/image_metadata.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        out.push(if self.floating_point_sample { 'F' } else { 'U' });
+        let _ = write!(out, "{}", self.bits_per_sample);
+        if self.floating_point_sample {
+            let _ = write!(out, ".{}", self.exponent_bits_per_sample);
+        }
+        out
+    }
+}
+impl ExtraChannelInfo {
+    /// Source `ExtraChannelInfo::DebugString()` from `lib/jxl/image_metadata.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let kind = match self.channel_type {
+            ExtraChannel::ALPHA => "Alpha",
+            ExtraChannel::DEPTH => "Depth",
+            ExtraChannel::SPOT_COLOR => "Spot",
+            ExtraChannel::SELECTION_MASK => "Mask",
+            ExtraChannel::BLACK => "Black",
+            ExtraChannel::CFA => "CFA",
+            ExtraChannel::THERMAL => "Thermal",
+            _ => "Unknown",
+        };
+        let mut out = String::from(kind);
+        if self.channel_type == ExtraChannel::ALPHA && self.alpha_associated {
+            out.push_str("(premul)");
+        }
+        let _ = write!(
+            out,
+            " {} shift: {}",
+            self.bit_depth.debug_string(),
+            self.dim_shift
+        );
+        out
+    }
 }
 #[derive(Clone, Default)]
 pub struct CodecMetadata {
@@ -572,6 +651,16 @@ impl CodecMetadata {
         } else {
             self.m.preview_size.ysize()
         }
+    }
+
+    /// Source `CodecMetadata::DebugString()` from `lib/jxl/image_metadata.cc`.
+    pub fn debug_string(&self) -> String {
+        format!(
+            "{}x{} {}",
+            self.size.xsize(),
+            self.size.ysize(),
+            self.m.debug_string()
+        )
     }
 }
 pub fn read_image_metadata(reader: &mut BitReader<'_>, metadata: &mut ImageMetadata) -> Status {

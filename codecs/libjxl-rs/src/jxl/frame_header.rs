@@ -1,9 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Ported from `lib/jxl/frame_header.{h,cc}`. Metadata pointers become optional
-//! shared borrows. Byte names, field order, conditional state, and partial
-//! writes remain explicit. Diagnostic string formatting remains unported.
+//! Ported from `lib/jxl/frame_header.{h,cc}`, including `debug_string`
+//! diagnostic formatters for `YCbCrChromaSubsampling`, `BlendingInfo`,
+//! `Passes`, and `FrameHeader`. Metadata pointers become optional shared
+//! borrows. Byte names, field order, conditional state, and partial writes
+//! remain explicit.
 
 use super::base::status::{Status, StatusCode};
 use super::common::MAX_NUM_PASSES;
@@ -155,6 +157,26 @@ impl YCbCrChromaSubsampling {
             && self.h_shift(1) == 0
             && self.v_shift(1) == 0
     }
+
+    /// Source `YCbCrChromaSubsampling::DebugString()` from `frame_header.h`.
+    pub fn debug_string(&self) -> String {
+        if self.is_444() {
+            return "444".to_string();
+        }
+        if self.is_420() {
+            return "420".to_string();
+        }
+        if self.is_422() {
+            return "422".to_string();
+        }
+        if self.is_440() {
+            return "440".to_string();
+        }
+        format!(
+            "cs{}{}{}",
+            self.channel_mode[0], self.channel_mode[1], self.channel_mode[2]
+        )
+    }
 }
 impl Fields for YCbCrChromaSubsampling {
     fn visit_fields(&mut self, visitor: &mut dyn Visitor) -> Status {
@@ -212,6 +234,35 @@ impl Default for BlendingInfo {
         };
         bundle::init(&mut value);
         value
+    }
+}
+impl BlendingInfo {
+    /// Source `BlendingInfo::DebugString()` from `lib/jxl/frame_header.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from(match self.mode {
+            BlendMode::REPLACE => "Replace",
+            BlendMode::ADD => "Add",
+            BlendMode::BLEND => "Blend",
+            BlendMode::ALPHA_WEIGHTED_ADD => "AlphaWeightedAdd",
+            _ => "Mul",
+        });
+        if self.nonserialized_num_extra_channels > 0
+            && (self.mode == BlendMode::BLEND || self.mode == BlendMode::ALPHA_WEIGHTED_ADD)
+        {
+            let _ = write!(
+                out,
+                ",alpha={},clamp={}",
+                self.alpha_channel,
+                u8::from(self.clamp)
+            );
+        } else if self.mode == BlendMode::MUL {
+            let _ = write!(out, ",clamp={}", u8::from(self.clamp));
+        }
+        if self.mode != BlendMode::REPLACE || self.nonserialized_is_partial_frame {
+            let _ = write!(out, ",source={}", self.source);
+        }
+        out
     }
 }
 impl Fields for BlendingInfo {
@@ -407,6 +458,32 @@ impl Passes {
             }
         }
         result
+    }
+
+    /// Source `Passes::DebugString()` from `lib/jxl/frame_header.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("p={}", self.num_passes);
+        if self.num_downsample != 0 {
+            out.push_str(",ds=");
+            for i in 0..self.num_downsample as usize {
+                let _ = write!(out, "{}:{}", self.last_pass[i], self.downsample[i]);
+                if i + 1 < self.num_downsample as usize {
+                    out.push(';');
+                }
+            }
+        }
+        let num_passes = (self.num_passes as usize).min(MAX_NUM_PASSES);
+        if self.shift[..num_passes].iter().any(|&s| s != 0) {
+            out.push_str(",shifts=");
+            for (i, &shift) in self.shift.iter().enumerate().take(num_passes) {
+                let _ = write!(out, "{shift}");
+                if i + 1 < num_passes {
+                    out.push(';');
+                }
+            }
+        }
+        out
     }
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -787,6 +864,117 @@ impl Fields for FrameHeader<'_> {
     }
 }
 pub const ORDER_ENC: U32Enc = U32Enc::new(val(0x5f), val(0x13), val(0), bits(13));
+impl FrameHeader<'_> {
+    /// Source `FrameHeader::DebugString()` from `lib/jxl/frame_header.cc`.
+    pub fn debug_string(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        out.push_str(if self.encoding == FrameEncoding::VAR_DCT {
+            "VarDCT"
+        } else {
+            "Modular"
+        });
+        out.push(',');
+        out.push_str(match self.frame_type {
+            FrameType::REGULAR => "Regular",
+            FrameType::DC => "DC",
+            FrameType::REFERENCE_ONLY => "Reference",
+            _ => "SkipProgressive",
+        });
+        if self.frame_type == FrameType::DC {
+            let _ = write!(out, "(lv{})", self.dc_level);
+        }
+        if self.flags != 0 {
+            out.push(',');
+            let mut remaining = self.flags as u32;
+            for (flag, name) in [
+                (FLAG_NOISE as u32, "Noise"),
+                (FLAG_PATCHES as u32, "Patches"),
+                (FLAG_SPLINES as u32, "Splines"),
+                (FLAG_USE_DC_FRAME as u32, "UseDcFrame"),
+                (
+                    FLAG_SKIP_ADAPTIVE_DC_SMOOTHING as u32,
+                    "SkipAdaptiveDCSmoothing",
+                ),
+            ] {
+                if (self.flags as u32 & flag) != 0 {
+                    remaining &= !flag;
+                    out.push_str(name);
+                    if remaining != 0 {
+                        out.push('|');
+                    }
+                }
+            }
+        }
+        out.push(',');
+        out.push_str(match self.color_transform {
+            ColorTransform::XYB => "XYB",
+            ColorTransform::YCBCR => "YCbCr",
+            _ => "None",
+        });
+        if self.encoding == FrameEncoding::MODULAR {
+            let _ = write!(out, ",shift={}", self.group_size_shift);
+        } else if self.color_transform == ColorTransform::XYB {
+            let _ = write!(out, ",qm={};{}", self.x_qm_scale, self.b_qm_scale);
+        }
+        if self.frame_type != FrameType::REFERENCE_ONLY {
+            let _ = write!(out, ",{}", self.passes.debug_string());
+        }
+        if self.custom_size_or_origin {
+            let _ = write!(
+                out,
+                ",xs={},ys={}",
+                self.frame_size.xsize, self.frame_size.ysize
+            );
+            if self.frame_type == FrameType::REGULAR
+                || self.frame_type == FrameType::SKIP_PROGRESSIVE
+            {
+                let _ = write!(
+                    out,
+                    ",x0={},y0={}",
+                    self.frame_origin.x0, self.frame_origin.y0
+                );
+            }
+        }
+        if self.upsampling > 1 {
+            let _ = write!(out, ",up={}", self.upsampling);
+        }
+        if self.loop_filter.gab {
+            out.push_str(",Gaborish");
+        }
+        if self.loop_filter.epf_iters > 0 {
+            let _ = write!(out, ",epf={}", self.loop_filter.epf_iters);
+        }
+        if self.animation_frame.duration > 0 {
+            let _ = write!(out, ",dur={}", self.animation_frame.duration);
+        }
+        if self.frame_type == FrameType::REGULAR || self.frame_type == FrameType::SKIP_PROGRESSIVE {
+            out.push(',');
+            out.push_str(&self.blending_info.debug_string());
+            for (i, ec) in self.extra_channel_blending_info.iter().enumerate() {
+                out.push(if i == 0 { '[' } else { ';' });
+                out.push_str(&ec.debug_string());
+                if i + 1 == self.extra_channel_blending_info.len() {
+                    out.push(']');
+                }
+            }
+        }
+        if self.save_as_reference > 0 {
+            let _ = write!(out, ",ref={}", self.save_as_reference);
+        }
+        out.push(',');
+        out.push_str(if self.save_before_color_transform {
+            "before"
+        } else {
+            "after"
+        });
+        out.push_str("_ct");
+        if self.is_last {
+            out.push_str(",last");
+        }
+        out
+    }
+}
 pub fn read_frame_header(reader: &mut BitReader<'_>, frame: &mut FrameHeader<'_>) -> Status {
     bundle::read(reader, frame)
 }

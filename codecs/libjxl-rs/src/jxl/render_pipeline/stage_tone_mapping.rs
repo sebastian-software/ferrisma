@@ -1,8 +1,10 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-//! Complete one-lane ToneMappingStage/factory from stage_tone_mapping.cc.
-//! Borrowed row descriptors replace restrict pointers; scalar MSan annotations
-//! have zero-sized tails. General SIMD specializations remain unported.
+//! Complete one-lane ToneMappingStage/factory from
+//! `lib/jxl/render_pipeline/stage_tone_mapping.cc`. Borrowed row descriptors
+//! replace restrict pointers; scalar MSan annotations have zero-sized tails.
+//! NEON and AVX2 SIMD stages live in `stage_tone_mapping_simd.rs` (AVX-512/SVE
+//! tracked in #245).
 use super::render_pipeline_stage::{
     RenderPipelineChannelMode as Mode, RenderPipelineStage, RowBuffers, RowInfo, Settings,
 };

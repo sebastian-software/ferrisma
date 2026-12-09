@@ -2,9 +2,10 @@
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
 //! PassDefinition, ProgressiveMode, and splitter configuration/InitPasses from
-//! lib/jxl/enc_progressive_split.h, and SplitACCoefficients<int32_t> from
-//! enc_progressive_split.cc. Preserve unsigned narrowing and untouched reused
-//! Passes array entries.
+//! `lib/jxl/enc_progressive_split.h`, and `SplitACCoefficients<int32_t>` from
+//! `lib/jxl/enc_progressive_split.cc`. Preserve unsigned narrowing and
+//! untouched reused `Passes` array entries. Full multi-pass progressive
+//! encoder integration is tracked in issue #110 (Encoder step 9).
 
 use super::ac_strategy::AcStrategy;
 use super::base::status::{Status, StatusCode};

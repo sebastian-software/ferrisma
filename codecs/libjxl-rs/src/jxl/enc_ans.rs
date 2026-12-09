@@ -1,9 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Ported from `enc_ans.{h,cc}` with normalization and orchestration in private
-//! companion modules. Token bitfields use a packed integer. The debug-only
-//! ANS fuzzer setter remains unported; ordinary release behavior is retained.
+//! Ported from `lib/jxl/enc_ans.{h,cc}` with normalization and orchestration
+//! in private companion modules (`enc_ans_histogram`, `enc_entropy`). Token
+//! bitfields use a packed integer. Upstream's compile-time debug-only ANS
+//! fuzzer setter (`JXL_FUZZER`) is a C++-fuzzing-only stub and is
+//! intentionally omitted; ordinary release behavior is retained.
 
 use super::ans_params::{ANS_LOG_TAB_SIZE, ANS_SIGNATURE};
 use super::base::bits::ceil_log2_nonzero;
@@ -11,6 +13,7 @@ use super::base::status::Status;
 use super::dec_ans::{HybridUintConfig, LZ77Params};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
+use super::memory_manager_internal::MemoryManagerPtr;
 
 pub use super::enc_entropy::{build_and_encode_histograms, encode_histograms};
 
@@ -129,6 +132,20 @@ impl EntropyEncodingData {
         histogram: &super::enc_ans_params::Histogram,
         writer: Option<&mut BitWriter>,
     ) -> super::base::status::StatusOr<usize> {
+        let memory_manager = writer
+            .as_deref()
+            .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
+        self.build_and_store_ans_encoding_data_in(memory_manager, strategy, histogram, writer)
+    }
+
+    /// Source `EntropyEncodingData::BuildAndStoreANSEncodingData(memory_manager, ...)`.
+    pub fn build_and_store_ans_encoding_data_in(
+        &mut self,
+        memory_manager: MemoryManagerPtr,
+        strategy: super::enc_ans_params::ANSHistogramStrategy,
+        histogram: &super::enc_ans_params::Histogram,
+        writer: Option<&mut BitWriter>,
+    ) -> super::base::status::StatusOr<usize> {
         use super::ans_common::{Entry, init_alias_table};
         use super::ans_params::ANS_MAX_ALPHABET_SIZE;
         use super::base::status::StatusCode;
@@ -158,7 +175,7 @@ impl EntropyEncodingData {
                 build_and_store_huffman_tree(&histo, &mut depths, &mut bits, writer)?;
                 cost = writer.bits_written() - start;
             } else {
-                let mut tmp_writer = BitWriter::new();
+                let mut tmp_writer = BitWriter::new_in(memory_manager);
                 tmp_writer.with_max_bits(
                     8 * size + 8,
                     LayerType::Header,

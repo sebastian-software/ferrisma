@@ -1,9 +1,10 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Frame subsampling/color selection from lib/jxl/jpeg/enc_jpeg_data.cc.
-//! Encoder ICC/blob detection, Brotli payload serialization, and the remaining
-//! encoder are unported. The JPEGData field bundle is in jpeg_data_fields.
+//! Frame subsampling/color selection from `lib/jxl/jpeg/enc_jpeg_data.cc`.
+//! Encoder ICC/blob detection, Brotli payload serialization (#108), and
+//! `ParseJPG`/JPEG-recompression encoding are tracked in issue #107 (Encoder
+//! step 12). The `JPEGData` field bundle is in `jpeg_data_fields`.
 
 use super::jpeg_data::JpegData;
 use crate::jxl::base::status::{Status, StatusCode};

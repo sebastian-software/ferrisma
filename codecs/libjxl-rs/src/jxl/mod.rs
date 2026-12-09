@@ -61,6 +61,7 @@ pub mod enc_comparator;
 pub mod enc_context_map;
 pub mod enc_convolve_separable5;
 pub mod enc_convolve_separable5_simd;
+pub mod enc_debug_image;
 pub mod enc_detect_dots;
 pub mod enc_detect_dots_simd;
 pub mod enc_dot_dictionary;

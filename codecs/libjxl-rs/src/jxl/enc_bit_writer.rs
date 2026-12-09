@@ -4,7 +4,10 @@
 //! Ported from `lib/jxl/enc_bit_writer.{h,cc}`.
 //! Owned stack indices replace allotment parent pointers; closures receive an
 //! exclusive writer borrow. `new` allocates natively; `new_in` takes the
-//! source's memory manager. See ADR 0003.
+//! source's `JxlMemoryManager` (`MemoryManagerPtr`) and routes all storage
+//! growth, shrinking, and OOM failure reporting through `PaddedBytes`. Full
+//! encoder-wide memory-manager propagation across frame/heuristic owners is
+//! tracked separately in issue #106. See ADR 0003.
 
 use super::base::status::{Status, StatusCode};
 use super::enc_aux_out::{AuxOut, LayerType};

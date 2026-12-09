@@ -1,10 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Original scalar inverse/metadata/defaults from modular/transform/squeeze.h
-//! and squeeze.cc. RunOnPool tasks retain eight-row / 64-column spans; a
-//! runner's tasks are serialized by `run_on_pool_exclusive`. SIMD
-//! specializations remain unported. Owned output channels replace pointer
+//! Original scalar inverse/metadata/defaults from
+//! `lib/jxl/modular/transform/squeeze.{h,cc}`. `RunOnPool` tasks retain
+//! eight-row / 64-column spans; a runner's tasks are serialized by
+//! `run_on_pool_exclusive`. NEON and AVX2 SIMD paths live in `squeeze_simd.rs`
+//! (AVX-512/SVE tracked in #245). Owned output channels replace pointer
 //! aliases and move into the image at the source checkpoints.
 
 use super::squeeze_params::SqueezeParams;

@@ -36,10 +36,11 @@
 //!   for a nonnull buffer. A channel whose format was never set reports a
 //!   zero format (the source's is indeterminate there; it is only read
 //!   before a request that returns null).
-//! - JPEG input and CopyOutput remain unported. WriteBoxHeader (declared
-//!   here, defined in encode.cc), AppendBoxHeader and MakeContainerHeader
-//!   write into byte slices and vectors (encoder container); the
-//!   frame-index-box methods are in `encode.rs`.
+//! - JPEG input (`#107`) and `CopyOutput` (`#105`/`#109`) remain tracked in
+//!   their encoder expansion issues. WriteBoxHeader (declared here, defined in
+//!   encode.cc), AppendBoxHeader and MakeContainerHeader write into byte
+//!   slices and vectors (encoder container); the frame-index-box methods are
+//!   in `encode.rs`.
 
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::codestream_header::{JxlBlendInfo, JxlFrameHeader};

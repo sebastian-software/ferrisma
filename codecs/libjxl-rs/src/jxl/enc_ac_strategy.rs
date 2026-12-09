@@ -7,9 +7,11 @@
 //! MultiBlockTransformCrossesVerticalBoundary, EstimateEntropy,
 //! FindBest8x8Transform, TryMergeAcs, SetEntropyForTransform,
 //! AcsSquare/AcsVerticalSplit/AcsHorizontalSplit and
-//! FindBestFirstLevelDivisionForSquare. The JXL_DEBUG_AC_STRATEGY image dump
-//! (TypeColor, TypeMask, DumpAcStrategy) is disabled at the pinned revision
-//! and unported.
+//! FindBestFirstLevelDivisionForSquare. Upstream's compile-time disabled
+//! `JXL_DEBUG_AC_STRATEGY` C++ debug dump macro (`TypeColor`, `TypeMask`,
+//! `DumpAcStrategy`) is inactive at the pinned revision and intentionally
+//! omitted. NEON/AVX2 SIMD dispatch lives in `enc_ac_strategy_simd.rs`
+//! (AVX-512/SVE tracked in #245).
 //!
 //! ACSConfig's row pointers into the caller's planes become the borrows of
 //! [`AcsPlanes`], which ProcessRect receives for the owners passed to Init:
