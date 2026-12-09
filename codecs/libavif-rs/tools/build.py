@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import shlex
 import sys
@@ -42,6 +43,58 @@ def dependencies(fetch, dependency_root=ROOT):
             raise SystemExit(f"Unexpected {name} revision: {actual}; expected {revision}")
 
 
+def has_debug_symbols(flags):
+    return any(flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags)
+
+
+def verify_baseline_reference(build, profile, noncontracting_fp=True):
+    """Verify the original C baseline matches its declared Debug/Release profile."""
+    expected_build_type = 'Debug' if profile == 'debug' else 'Release'
+    cache_path = build / 'CMakeCache.txt'
+    commands_path = build / 'compile_commands.json'
+    settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', cache_path.read_text(), re.M))
+    if settings.get('CMAKE_BUILD_TYPE') != expected_build_type:
+        raise SystemExit(
+            f'The original C baseline CMAKE_BUILD_TYPE ({settings.get("CMAKE_BUILD_TYPE")}) '
+            f'does not match the requested {profile} profile ({expected_build_type})'
+        )
+    if noncontracting_fp and '-ffp-contract=off' not in shlex.split(settings.get('CMAKE_C_FLAGS', '')):
+        raise SystemExit('The original C baseline lacks the ADR 0024 -ffp-contract=off contract')
+    entries = [entry for entry in json.loads(commands_path.read_text()) if 'avif_obj.dir' in entry['command']]
+    if not entries:
+        raise SystemExit('The original C baseline compiled no libavif translation units')
+    debug_symbols = True
+    for entry in entries:
+        flags = shlex.split(entry['command'])[1:]
+        if any('rust_archive_anchor' in flag for flag in flags):
+            raise SystemExit(f'Unexpected Rust archive anchor in C baseline: {entry["file"]}')
+        if noncontracting_fp and '-ffp-contract=off' not in flags:
+            raise SystemExit(f'The original C baseline unit lacks -ffp-contract=off: {entry["file"]}')
+        if ('-DNDEBUG' in flags) != (profile == 'release'):
+            raise SystemExit(
+                f'The original C baseline preprocessor flags disagree with the {profile} profile (NDEBUG mismatch): '
+                f'{entry["file"]}'
+            )
+        unit_debug = has_debug_symbols(flags)
+        if profile == 'debug' and not unit_debug:
+            raise SystemExit(f'The original C Debug baseline unit lacks debug symbols (-g): {entry["file"]}')
+        debug_symbols = debug_symbols and unit_debug
+    return {
+        'profile': profile,
+        'cmake_build_type': expected_build_type,
+        'noncontracting_fp': noncontracting_fp,
+        'ndebug_defined': profile == 'release',
+        'assertions_enabled': profile == 'debug',
+        'debug_symbols': debug_symbols,
+        'original_translation_units': len(entries),
+        'c_compiler': settings.get('CMAKE_C_COMPILER', ''),
+        'c_flags': settings.get('CMAKE_C_FLAGS', ''),
+        'c_flags_profile': settings.get(f'CMAKE_C_FLAGS_{profile.upper()}', ''),
+        'compile_commands_sha256': hashlib.sha256(commands_path.read_bytes()).hexdigest(),
+        'cmake_cache_sha256': hashlib.sha256(cache_path.read_bytes()).hexdigest(),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("implementation", choices=["baseline", "port"])
@@ -51,9 +104,10 @@ def main():
                         help="Link the original C baseline to this complete pinned portable AOM reference")
     parser.add_argument("--native-dependency-root", type=Path, default=ROOT,
                         help="Read existing pinned test dependencies and optional engines from this checkout")
-    parser.add_argument("--debug", action="store_true", help="Test unoptimized Rust with the same upstream Release configuration")
+    parser.add_argument("--debug", action="store_true",
+                        help="Build unoptimized Rust and the matching original Debug C reference/consumers")
     parser.add_argument("--upstream-debug", action="store_true",
-                        help="Use original Debug C preprocessing as well as unoptimized Rust; requires --debug")
+                        help="Explicitly confirm original Debug C preprocessing (implied by --debug)")
     parser.add_argument("--root-references", type=Path,
                         help="Use the pinned original dav1d/SharpYUV archives from build_root_references.py")
     parser.add_argument("--root-profile", type=Path,
@@ -73,6 +127,7 @@ def main():
     args = parser.parse_args()
     if args.upstream_debug and not args.debug:
         parser.error('--upstream-debug requires --debug')
+    c_profile = 'debug' if args.debug else 'release'
     if args.root_profile and (args.implementation != 'port' or args.compiler_default_diagnostic or args.avm):
         parser.error('--root-profile requires port consumers with a generated AV1 codec closure; AVM is separate')
     if args.production_profile and (args.implementation != 'port' or args.root_profile or args.asan):
@@ -83,8 +138,6 @@ def main():
         if not args.production_profile:
             parser.error('Linux production consumers must name the generated profile they validate; '
                          'sanitized consumers use --root-profile')
-        if args.debug != args.upstream_debug:
-            parser.error('The Linux production Debug profile uses original Debug preprocessing; add --upstream-debug')
     if args.asan and args.debug:
         parser.error('The sanitizer configuration uses original Release preprocessing')
     if args.instrumented_aom_reference and (args.implementation != 'baseline' or not args.asan):
@@ -95,7 +148,7 @@ def main():
         expected_target = ('aarch64-apple-darwin' if sys.platform == 'darwin' and platform.machine() == 'arm64'
                            else 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' and platform.machine() == 'x86_64'
                            else None)
-        expected_profile = 'debug' if args.upstream_debug else 'release'
+        expected_profile = c_profile
         if (record['target'] != expected_target or record['profile'] != expected_profile
                 or record['original_dav1d_units'] != 51 or record['original_sharpyuv_units'] != 7):
             raise SystemExit('Original root references have a different target, C profile, or source closure')
@@ -110,7 +163,7 @@ def main():
         if args.implementation != 'baseline' or args.asan:
             parser.error('--aom-reference-build requires a nonsanitized original C baseline; ASan needs a separately instrumented AOM reference')
         args.aom_reference_build = args.aom_reference_build.resolve()
-        profile = 'debug' if args.debug else 'release'
+        profile = c_profile
         from build_aom import LIBRARY_UNITS, library_entries
         reference = json.loads((args.aom_reference_build / 'reference-profile.json').read_text())
         reference_platform = 'macos' if sys.platform == 'darwin' else 'linux'
@@ -145,7 +198,7 @@ def main():
             parser.error('--build-dir must stay inside this checkout\'s build directory')
     command = [
         "cmake", "-S", ROOT / "upstream/libavif", "-B", build, "-G", "Ninja",
-        "-DCMAKE_BUILD_TYPE=" + ('Debug' if args.upstream_debug else 'Release'), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        "-DCMAKE_BUILD_TYPE=" + c_profile.title(), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         "-DCMAKE_C_FLAGS=" + numeric_flags,
         "-DBUILD_SHARED_LIBS=OFF", "-DAVIF_BUILD_TESTS=ON", "-DAVIF_BUILD_APPS=ON",
         "-DAVIF_CODEC_AOM=SYSTEM", "-DAVIF_CODEC_DAV1D=SYSTEM", f"-DAVIF_LIBYUV={'SYSTEM' if args.libyuv else 'OFF'}",
@@ -202,8 +255,7 @@ def main():
         generated = validate_profile(args.root_profile.resolve(), target_triple)
         sanitizer = 'address' if args.asan else None
         variant = '-'.join(features) or 'default'
-        if (generated['preprocessing_profile'] != ('debug' if args.debug else 'release')
-                or args.debug != args.upstream_debug or generated['variant'] != variant):
+        if generated['preprocessing_profile'] != c_profile or generated['variant'] != variant:
             parser.error('The isolated Rust root profile must match original C preprocessing and container features')
         run(['python3', ROOT / 'tools/check_root_profile.py', args.root_profile.resolve(), '--build',
              *(['--sanitizer', sanitizer] if sanitizer else [])])
@@ -250,6 +302,18 @@ def main():
         command += [f"-DLIBAVIF_RS_ARCHIVE={archive}"]
     run(command)
     run(["cmake", "--build", build, "-j", args.jobs])
+    if args.implementation == "baseline":
+        reference_record = verify_baseline_reference(
+            build, c_profile, noncontracting_fp=not args.compiler_default_diagnostic
+        )
+        reference_record.update(
+            variant="-".join(features) or "default",
+            features=features,
+            sanitizer="address" if args.asan else None,
+            aom_reference_build=str(args.aom_reference_build) if args.aom_reference_build else None,
+            root_references=str(root_references) if root_references else None,
+        )
+        (build / "reference-profile.json").write_text(json.dumps(reference_record, indent=2) + "\n")
     if args.implementation == "port":
         entries = json.loads((build / "compile_commands.json").read_text())
         library = [entry["file"] for entry in entries if "avif_obj.dir" in entry["command"]]

@@ -18,3 +18,18 @@ per-target cases, dynamic skips, XML, logs, binary identities, and configuration
 Keep nightly concurrency separate from PR cancellation. The separate long
 original AOM video suite retains ADR 0048's complete Release and focused Debug
 policy; ordinary root CI does not restart exhaustive unoptimized AOM matrices.
+
+## Amendment log
+
+- 2026-12-09 (issue #145) — Close the remaining root Debug-vs-Release fallback
+  gap: `tools/build.py --debug` always uses matching original C Debug
+  preprocessing (`CMAKE_BUILD_TYPE=Debug`, no `-DNDEBUG`, `-g`,
+  `-ffp-contract=off`) rather than defaulting to C Release preprocessing
+  (`--upstream-debug` remains accepted as an explicit confirmation).
+  `tools/validate_root_profile.py` and `tools/check_abi.py` verify matching
+  C/Rust CMake build types, `NDEBUG` status, debug symbols, and ADR 0024
+  noncontracting flags, recording `c_reference` provenance in validation
+  summaries. `.github/workflows/avif-root.yml` adds a `tier: debug` dispatch
+  option covering matching Debug-reference parity across all 6 Linux production
+  variants and all 4 macOS isolated container variants alongside `profile: both`
+  in `nightly`/`deep`/`all`.

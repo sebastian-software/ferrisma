@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Reject incomplete, modified, and cross-target generated root evidence."""
 import copy
+import io
 import json
+from contextlib import redirect_stderr
 from pathlib import Path
 import platform
 import shlex
@@ -14,9 +16,11 @@ from unittest.mock import patch
 REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
 import check_root_profile as subject
+import build as root_build
 import build_root_references as reference
 import check_aom_root_linkage as linkage
 import root_pipeline as pipeline
+import root_production
 import validate_root_profile as validator
 import root_variants
 
@@ -584,6 +588,253 @@ class SanitizerReferenceGuards(unittest.TestCase):
                                     cwd=REPOSITORY, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('complete original suite', result.stderr)
+
+
+class DebugReferenceGuards(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+
+    def make_build(self, name, profile='debug', units=28, c_flags='-ffp-contract=off',
+                   extra_unit_flags=(), drop_flag=None, build_type=None, include_ref_profile=False):
+        build = self.root / name
+        build.mkdir(parents=True, exist_ok=True)
+        resolved_build_type = build_type if build_type is not None else ('Debug' if profile == 'debug' else 'Release')
+        profile_flags = ['-g'] if profile == 'debug' else ['-O3', '-DNDEBUG']
+        (build / 'CMakeCache.txt').write_text(
+            f'CMAKE_BUILD_TYPE:STRING={resolved_build_type}\n'
+            f'CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang\n'
+            f'CMAKE_C_FLAGS:STRING={c_flags}\n'
+            f'CMAKE_C_FLAGS_DEBUG:STRING=-g\n'
+            f'CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n'
+        )
+        entries = []
+        for index in range(units):
+            source = f'/original/src/unit{index}.c'
+            flags = ['-I' + str(build / 'include'), *shlex.split(c_flags), *profile_flags, *extra_unit_flags]
+            if drop_flag and index == 0 and drop_flag in flags:
+                flags.remove(drop_flag)
+            entries.append(dict(
+                directory=str(build),
+                file=source,
+                command=shlex.join(['/usr/bin/clang', *flags, '-o', f'CMakeFiles/avif_obj.dir/src/unit{index}.c.o', '-c', source]),
+            ))
+        (build / 'compile_commands.json').write_text(json.dumps(entries))
+        if include_ref_profile:
+            record = root_build.verify_baseline_reference(build, profile)
+            (build / 'reference-profile.json').write_text(json.dumps(record, indent=2) + '\n')
+        return build
+
+    def test_baseline_reference_verification_accepts_noncontracting_debug_reference(self):
+        baseline = self.make_build('baseline-debug', profile='debug', include_ref_profile=True)
+        record = root_build.verify_baseline_reference(baseline, 'debug')
+        self.assertEqual(record['profile'], 'debug')
+        self.assertEqual(record['cmake_build_type'], 'Debug')
+        self.assertTrue(record['noncontracting_fp'])
+        self.assertFalse(record['ndebug_defined'])
+        self.assertTrue(record['assertions_enabled'])
+        self.assertTrue(record['debug_symbols'])
+        self.assertEqual(record['original_translation_units'], 28)
+
+    def test_baseline_reference_verification_rejects_mismatched_or_incomplete_debug_flags(self):
+        # Release CMake build type rejected for Debug.
+        release_type = self.make_build('baseline-wrong-type', profile='debug', build_type='Release')
+        with self.assertRaisesRegex(SystemExit, 'CMAKE_BUILD_TYPE'):
+            root_build.verify_baseline_reference(release_type, 'debug')
+        # -DNDEBUG in a Debug unit is rejected.
+        with_ndebug = self.make_build('baseline-ndebug', profile='debug', extra_unit_flags=['-DNDEBUG'])
+        with self.assertRaisesRegex(SystemExit, 'NDEBUG mismatch'):
+            root_build.verify_baseline_reference(with_ndebug, 'debug')
+        # Missing -g debug symbols in a Debug unit is rejected.
+        no_symbols = self.make_build('baseline-no-g', profile='debug', drop_flag='-g')
+        with self.assertRaisesRegex(SystemExit, 'debug symbols'):
+            root_build.verify_baseline_reference(no_symbols, 'debug')
+        # -g0 disables debug symbols and is rejected for Debug.
+        g0_only = self.make_build('baseline-g0', profile='debug', drop_flag='-g', extra_unit_flags=['-g0'])
+        with self.assertRaisesRegex(SystemExit, 'debug symbols'):
+            root_build.verify_baseline_reference(g0_only, 'debug')
+        # Missing ADR 0024 -ffp-contract=off is rejected.
+        contracting = self.make_build('baseline-contract', profile='debug', c_flags='')
+        with self.assertRaisesRegex(SystemExit, '-ffp-contract=off'):
+            root_build.verify_baseline_reference(contracting, 'debug')
+
+    def test_build_cli_debug_implies_matching_c_debug_references_without_upstream_debug_flag(self):
+        target = 'aarch64-apple-darwin' if platform.system() == 'Darwin' else 'x86_64-unknown-linux-gnu'
+        (self.root / 'reference-profile.json').write_text(json.dumps(dict(
+            target=target, profile='release', original_dav1d_units=51, original_sharpyuv_units=7)))
+        for implementation in ['baseline', 'port']:
+            with self.subTest(implementation=implementation):
+                cmd = [sys.executable, str(REPOSITORY / 'tools/build.py'), implementation,
+                       '--debug', '--root-references', str(self.root)]
+                if implementation == 'port':
+                    cmd += ['--root-profile', str(self.root / 'manifest.json')]
+                result = subprocess.run(cmd, cwd=REPOSITORY, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('different target, C profile, or source closure', result.stdout + result.stderr)
+
+    def test_validate_c_reference_accepts_matching_debug_and_release_and_records_provenance(self):
+        for profile, expected_build_type, expected_ndebug in [('debug', 'Debug', False), ('release', 'Release', True)]:
+            with self.subTest(profile=profile):
+                baseline = self.make_build(f'c-{profile}', profile=profile, include_ref_profile=True)
+                port = self.make_build(f'rust-{profile}', profile=profile)
+                record = dict(preprocessing_profile=profile, original_translation_units=28)
+                provenance = validator.verify_c_reference(baseline, port, record)
+                self.assertEqual(provenance['preprocessing_profile'], profile)
+                self.assertEqual(provenance['cmake_build_type'], expected_build_type)
+                self.assertEqual(provenance['port_cmake_build_type'], expected_build_type)
+                self.assertTrue(provenance['noncontracting_fp'])
+                self.assertEqual(provenance['ndebug_defined'], expected_ndebug)
+                self.assertEqual(provenance['assertions_enabled'], not expected_ndebug)
+                self.assertEqual(provenance['debug_symbols'], profile == 'debug')
+                self.assertEqual(provenance['original_translation_units'], 28)
+                self.assertEqual(provenance['compile_commands_sha256'], subject.digest(baseline / 'compile_commands.json'))
+                self.assertEqual(provenance['cmake_cache_sha256'], subject.digest(baseline / 'CMakeCache.txt'))
+                self.assertEqual(provenance['port_cmake_cache_sha256'], subject.digest(port / 'CMakeCache.txt'))
+
+    def test_validate_c_reference_rejects_release_vs_debug_mismatches(self):
+        debug_baseline = self.make_build('c-debug-ok', profile='debug', include_ref_profile=True)
+        debug_port = self.make_build('rust-debug-ok', profile='debug')
+        release_baseline = self.make_build('c-release-ok', profile='release', include_ref_profile=True)
+        release_port = self.make_build('rust-release-ok', profile='release')
+        debug_record = dict(preprocessing_profile='debug', original_translation_units=28)
+        release_record = dict(preprocessing_profile='release', original_translation_units=28)
+
+        # Debug profile paired with Release C baseline is rejected.
+        with self.assertRaisesRegex(SystemExit, 'CMAKE_BUILD_TYPE'):
+            validator.verify_c_reference(release_baseline, debug_port, debug_record)
+        # Debug profile paired with Release Rust consumer CMake build is rejected.
+        with self.assertRaisesRegex(SystemExit, 'Rust consumer CMAKE_BUILD_TYPE'):
+            validator.verify_c_reference(debug_baseline, release_port, debug_record)
+        # Release profile paired with Debug C baseline is rejected.
+        with self.assertRaisesRegex(SystemExit, 'CMAKE_BUILD_TYPE'):
+            validator.verify_c_reference(debug_baseline, release_port, release_record)
+        # Debug baseline with Release-preprocessed -DNDEBUG unit is rejected.
+        mixed_ndebug = self.make_build('c-debug-ndebug', profile='debug', extra_unit_flags=['-DNDEBUG'])
+        with self.assertRaisesRegex(SystemExit, 'NDEBUG mismatch'):
+            validator.verify_c_reference(mixed_ndebug, debug_port, debug_record)
+        # Debug baseline without debug symbols (-g) is rejected.
+        no_g = self.make_build('c-debug-no-g', profile='debug', drop_flag='-g')
+        with self.assertRaisesRegex(SystemExit, 'debug symbols'):
+            validator.verify_c_reference(no_g, debug_port, debug_record)
+        # Rust consumer without ADR 0024 -ffp-contract=off is rejected.
+        contracting_port = self.make_build('rust-debug-contract', profile='debug', c_flags='')
+        with self.assertRaisesRegex(SystemExit, '-ffp-contract=off'):
+            validator.verify_c_reference(debug_baseline, contracting_port, debug_record)
+        # Tampered reference-profile.json disagreeing on profile is rejected.
+        bad_ref = self.make_build('c-debug-bad-ref', profile='debug', include_ref_profile=True)
+        tampered = json.loads((bad_ref / 'reference-profile.json').read_text())
+        tampered['profile'] = 'release'
+        (bad_ref / 'reference-profile.json').write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(SystemExit, 'reference-profile.json'):
+            validator.verify_c_reference(bad_ref, debug_port, debug_record)
+
+    def test_isolated_proof_rejects_release_vs_debug_mismatch(self):
+        manifest = self.root / 'manifest.json'
+        manifest.write_text('{"preprocessing_profile": "debug"}')
+        artifact = self.root / 'libavif.a'
+        artifact.write_bytes(b'archive')
+        record = dict(generation_target='aarch64-apple-darwin', preprocessing_profile='debug', variant='default')
+        valid_proof = dict(
+            target='aarch64-apple-darwin',
+            profile='debug',
+            rust_profile='debug',
+            debug_assertions=True,
+            variant='default',
+            sanitizer=None,
+            translation_manifest_sha256=subject.digest(manifest),
+            artifacts={'libavif.a': dict(path=str(artifact), sha256=subject.digest(artifact))},
+        )
+        validator.verify_isolated_proof(valid_proof, manifest, record)
+        for field, bad_value in [('profile', 'release'), ('rust_profile', 'release'), ('debug_assertions', False)]:
+            with self.subTest(field=field):
+                bad = dict(valid_proof, **{field: bad_value})
+                with self.assertRaisesRegex(SystemExit, 'isolated native root build proof'):
+                    validator.verify_isolated_proof(bad, manifest, record)
+
+    def test_production_proof_rejects_macos_debug_with_release_manifest(self):
+        manifest = REPOSITORY / 'translations/root-macos-release-default.json'
+        with self.assertRaisesRegex(SystemExit, 'differs from the native profile preprocessing'):
+            root_production.record_build(self.root, 'debug', [], ['cargo', 'build'], manifest, root_production.MACOS)
+        proof = dict(
+            package='ferrisma-libavif',
+            target=root_production.MACOS,
+            rust_profile='debug',
+            debug_assertions=True,
+            variant='default',
+            artifacts={},
+            compiled_sources={},
+            root_profile=dict(manifest_sha256=subject.digest(manifest), preprocessing_profile='release'),
+        )
+        with self.assertRaisesRegex(SystemExit, 'production build proof differs'):
+            root_production.verify_build(proof, manifest, root_production.MACOS)
+
+    def test_pipeline_plans_matching_debug_reference_on_macos_and_linux(self):
+        for system, machine, native, triple, package in [
+            ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin', 'profile'),
+            ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu', 'production'),
+        ]:
+            with self.subTest(native=native, package=package):
+                args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
+                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke', '--package', package,
+                     '--variant', 'default', '--clang-include', '/clang/include', '--jobs', '2'],
+                    system=system, machine=machine,
+                )
+                self.assertEqual((resolved_native, resolved_triple), (native, triple))
+                plan = dict((phase, commands) for phase, profile, commands in pipeline.plan_commands(
+                    args, selected, engines, resolved_native, resolved_triple) if profile == 'debug')
+                self.assertEqual(list(plan), ['references', 'generate', 'consumers', 'validate'])
+                refs = f'build/root-references-{triple}-debug'
+                baseline = f'build/root-c-{native}-debug-default'
+                candidate = f'build/root-rust-{"production-" if package == "production" else ""}{native}-debug-default'
+                manifest = f'translations/root-{native}-debug-default.json'
+                self.assertIn(['python3', 'tools/build_root_references.py', '--jobs', 2, '--debug'], plan['references'])
+                self.assertIn(['python3', 'tools/build_aom.py', '--jobs', 2, '--library-only', '--debug'], plan['references'])
+                self.assertIn(['python3', 'tools/build.py', 'baseline', '--fetch-deps', '--jobs', 2, '--debug',
+                               '--upstream-debug', '--aom-reference-build', 'build/aom-native-debug',
+                               '--root-references', refs, '--build-dir', baseline], plan['references'])
+                self.assertIn(['python3', 'tools/transpile_root.py', '--build', baseline, '--profile', 'debug',
+                               '--variant', 'default', '--clang-include', Path('/clang/include')], plan['generate'])
+                self.assertEqual(plan['consumers'], [[
+                    'python3', 'tools/build.py', 'port', '--jobs', 2, '--debug', '--upstream-debug',
+                    '--root-references', refs,
+                    '--production-profile' if package == 'production' else '--root-profile', manifest,
+                    '--build-dir', candidate,
+                ]])
+                self.assertEqual(plan['validate'], [[
+                    'python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
+                    '--root-profile', manifest, '--tier', 'smoke', '--jobs', 2,
+                    *(['--production'] if package == 'production' else []),
+                ]])
+
+    def test_pipeline_rejects_macos_production_debug_with_isolated_guidance(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit):
+            pipeline.parse_args(
+                ['--phase', 'validate', '--profile', 'debug', '--tier', 'full',
+                 '--package', 'production', '--clang-include', '/clang/include'],
+                system='Darwin', machine='arm64',
+            )
+        self.assertIn('--package profile --profile debug', stderr.getvalue())
+
+    def test_check_abi_rejects_release_c_build_paired_with_debug_profile(self):
+        release_baseline = self.make_build('abi-c-release', profile='release')
+        native = 'macos' if platform.system() == 'Darwin' else 'linux'
+        manifest = REPOSITORY / f'translations/root-{native}-debug-default.json'
+        record = json.loads(manifest.read_text())
+        work = subject.profile_work(record)
+        created_cargo = not (work / 'Cargo.toml').is_file()
+        if created_cargo:
+            work.mkdir(parents=True, exist_ok=True)
+            (work / 'Cargo.toml').write_text('[package]\nname = "fixture"\nversion = "0.0.0"\n')
+            self.addCleanup(lambda: (work / 'Cargo.toml').unlink(missing_ok=True))
+        result = subprocess.run(
+            [sys.executable, str(REPOSITORY / 'tools/check_abi.py'),
+             '--build', str(release_baseline), '--root-profile', str(manifest)],
+            cwd=REPOSITORY, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CMAKE_BUILD_TYPE', result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

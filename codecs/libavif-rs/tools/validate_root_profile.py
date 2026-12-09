@@ -130,11 +130,103 @@ def gnu_link_map_owners(path):
     return owners, objects
 
 
+def parse_cmake_cache(cache_text):
+    return dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', cache_text, re.M))
+
+
+def has_debug_symbols(flags):
+    return any(flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags)
+
+
+def verify_c_reference(baseline, port, record, sanitizer=None, generating=None):
+    """Verify both C baseline and Rust consumer builds match the profile's C preprocessing."""
+    profile = record.get('preprocessing_profile')
+    if profile not in ('debug', 'release'):
+        raise SystemExit(f'Unsupported preprocessing profile: {profile}')
+    expected_build_type = 'Debug' if profile == 'debug' else 'Release'
+    units = record['original_translation_units']
+    generating = baseline if generating is None else generating
+
+    generating_cache = parse_cmake_cache((generating / 'CMakeCache.txt').read_text())
+    baseline_cache = parse_cmake_cache((baseline / 'CMakeCache.txt').read_text())
+    port_cache = parse_cmake_cache((port / 'CMakeCache.txt').read_text())
+
+    for label, cache in [('original C reference', generating_cache),
+                         ('C baseline', baseline_cache),
+                         ('Rust consumer', port_cache)]:
+        actual_build_type = cache.get('CMAKE_BUILD_TYPE')
+        if actual_build_type != expected_build_type:
+            raise SystemExit(
+                f'The {label} CMAKE_BUILD_TYPE ({actual_build_type}) '
+                f'does not match the {profile} preprocessing profile ({expected_build_type})'
+            )
+        if '-ffp-contract=off' not in shlex.split(cache.get('CMAKE_C_FLAGS', '')):
+            raise SystemExit(f'The {label} lacks the ADR 0024 -ffp-contract=off contract')
+
+    commands = library_commands(generating, units=units)
+    debug_symbols = True
+    for source, flags in commands.items():
+        if '-ffp-contract=off' not in flags or any('rust_archive_anchor' in flag for flag in flags):
+            raise SystemExit(f'The original C unit violates the noncontracting C reference contract: {source}')
+        if ('-DNDEBUG' in flags) != (profile == 'release'):
+            raise SystemExit(
+                f'The original C unit preprocessor flags disagree with the {profile} profile (NDEBUG mismatch): {source}'
+            )
+        unit_debug = has_debug_symbols(flags)
+        if profile == 'debug' and not unit_debug:
+            raise SystemExit(f'The original C Debug reference unit lacks debug symbols (-g): {source}')
+        debug_symbols = debug_symbols and unit_debug
+
+    ref_profile_path = baseline / 'reference-profile.json'
+    if ref_profile_path.is_file():
+        ref_profile = json.loads(ref_profile_path.read_text())
+        if (ref_profile.get('profile') != profile
+                or ref_profile.get('cmake_build_type') != expected_build_type
+                or ref_profile.get('noncontracting_fp') is not True
+                or ref_profile.get('ndebug_defined') != (profile == 'release')
+                or ref_profile.get('assertions_enabled') != (profile == 'debug')
+                or ref_profile.get('original_translation_units') != units
+                or (profile == 'debug' and ref_profile.get('debug_symbols') is not True)):
+            raise SystemExit('The C baseline reference-profile.json disagrees with the validated profile')
+
+    return dict(
+        preprocessing_profile=profile,
+        cmake_build_type=expected_build_type,
+        port_cmake_build_type=expected_build_type,
+        noncontracting_fp=True,
+        ndebug_defined=profile == 'release',
+        assertions_enabled=profile == 'debug',
+        debug_symbols=debug_symbols,
+        original_translation_units=units,
+        c_compiler=generating_cache.get('CMAKE_C_COMPILER', ''),
+        c_flags=generating_cache.get('CMAKE_C_FLAGS', ''),
+        c_flags_profile=generating_cache.get(f'CMAKE_C_FLAGS_{profile.upper()}', ''),
+        compile_commands_sha256=digest(generating / 'compile_commands.json'),
+        cmake_cache_sha256=digest(generating / 'CMakeCache.txt'),
+        port_cmake_cache_sha256=digest(port / 'CMakeCache.txt'),
+    )
+
+
+def verify_isolated_proof(proof, manifest, record, sanitizer=None):
+    """Require the isolated Rust build proof to match the manifest and preprocessing profile."""
+    if (proof.get('translation_manifest_sha256') != digest(manifest)
+            or proof.get('sanitizer') != sanitizer
+            or proof.get('profile') != record['preprocessing_profile']
+            or proof.get('target') != record['generation_target']
+            or proof.get('variant') != record['variant']
+            or ('rust_profile' in proof and proof['rust_profile'] != record['preprocessing_profile'])
+            or ('debug_assertions' in proof and proof['debug_assertions'] != (record['preprocessing_profile'] == 'debug'))):
+        raise SystemExit('The isolated native root build proof differs from the current translation')
+    for item in proof['artifacts'].values():
+        if digest(Path(item['path'])) != item['sha256']:
+            raise SystemExit('The isolated native root artifact changed after its build')
+
+
 def check_engine_cache(cache_text, variant, dependency_root=None):
     """Verify CMakeCache.txt selects the declared optional engines from build/deps."""
     deps = (Path(dependency_root) if dependency_root is not None else ROOT).resolve() / 'build/deps'
     selected_engines = root_variants.engines(variant)
-    settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', cache_text, re.M))
+    settings = parse_cmake_cache(cache_text)
     for engine, setting in root_variants.CMAKE_OPTIONS.items():
         if settings.get(setting) != ('SYSTEM' if engine in selected_engines else 'OFF'):
             raise SystemExit(f'The sanitized consumer engine configuration differs: {setting}')
@@ -267,6 +359,7 @@ def main():
         raise SystemExit('The original root reference differs from the generated profile compilation database')
     if digest(generating / 'CMakeCache.txt') != record['original_cmake_cache_sha256']:
         raise SystemExit('The original root reference configuration differs from the generated profile')
+    c_reference = verify_c_reference(baseline, port, record, sanitizer=args.sanitizer, generating=generating)
     sanitizer_record = None
     if args.sanitizer:
         units = record['original_translation_units']
@@ -311,11 +404,7 @@ def main():
         proof = production
     else:
         proof = json.loads((profile_work(record, args.sanitizer) / 'summary.json').read_text())
-        if proof['translation_manifest_sha256'] != digest(manifest) or proof.get('sanitizer') != args.sanitizer:
-            raise SystemExit('The isolated native root build proof differs from the current translation')
-        for item in proof['artifacts'].values():
-            if digest(Path(item['path'])) != item['sha256']:
-                raise SystemExit('The isolated native root artifact changed after its build')
+        verify_isolated_proof(proof, manifest, record, args.sanitizer)
     parent = port / 'root-validation'
     parent.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix=args.tier + '-', dir=parent))
@@ -379,6 +468,8 @@ def main():
     for implementation, build in [('c', baseline), ('rust', port)]:
         for name in ['CMakeCache.txt', 'compile_commands.json']:
             snapshots[build / name] = output / 'configuration' / implementation / name
+    if (baseline / 'reference-profile.json').is_file():
+        snapshots[baseline / 'reference-profile.json'] = output / 'configuration/c/reference-profile.json'
     snapshots[port / 'aom-root-linkage.json'] = output / 'configuration/linkage.json'
     for source, destination in snapshots.items():
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -386,6 +477,7 @@ def main():
     evidence = [path for path in output.rglob('*') if path.is_file()]
     summary.write_text(json.dumps(dict(target=record['generation_target'], profile=record['preprocessing_profile'],
         variant=record['variant'], tier=args.tier, complete_original_root_suite=args.tier == 'full',
+        c_reference=c_reference,
         **({'sanitizer_parity': sanitizer_record} if sanitizer_record else {}),
         all_features_acceptance_claimed=False, production_target_admission_claimed=False,
         **({'production_package': dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],

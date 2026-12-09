@@ -24,6 +24,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import shlex
 import subprocess
 
 from abi_probe import (
@@ -94,6 +96,26 @@ def main():
             parser.error('Build the isolated native root profile before probing its ABI')
         rust_profile = generated['preprocessing_profile']
         work = ROOT / f'build/abi-{target}-{rust_profile}-{generated["variant"]}'
+    if args.root_profile or args.production_profile:
+        expected_build_type = 'Debug' if rust_profile == 'debug' else 'Release'
+        cache_path = args.build / 'CMakeCache.txt'
+        if not cache_path.is_file():
+            raise SystemExit(f'Missing original C reference CMakeCache.txt: {cache_path}')
+        cache = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', cache_path.read_text(), re.M))
+        if cache.get('CMAKE_BUILD_TYPE') != expected_build_type:
+            raise SystemExit(
+                f'ABI probe C reference CMAKE_BUILD_TYPE ({cache.get("CMAKE_BUILD_TYPE")}) '
+                f'differs from the {rust_profile} profile ({expected_build_type})'
+            )
+        for entry in entries:
+            entry_flags = shlex.split(entry['command'])[1:]
+            if '-ffp-contract=off' not in entry_flags:
+                raise SystemExit(f'ABI probe C reference lacks -ffp-contract=off: {entry["file"]}')
+            if ('-DNDEBUG' in entry_flags) != (rust_profile == 'release'):
+                raise SystemExit(
+                    f'ABI probe C reference preprocessor flags disagree with {rust_profile} (NDEBUG mismatch): '
+                    f'{entry["file"]}'
+                )
     work.mkdir(parents=True, exist_ok=True)
     expected, rust_fns, skipped = [], [], []
     checked_records = anonymous_records = bitfield_records = bitfield_checks = 0
@@ -189,6 +211,8 @@ def main():
     if differences:
         raise SystemExit("ABI layout mismatch:\n" + "\n".join(differences))
     report = {
+        "profile": rust_profile,
+        "cmake_build_type": "Debug" if rust_profile == "debug" else "Release",
         "records": checked_records,
         "anonymous_records": anonymous_records,
         "bitfield_records": bitfield_records,

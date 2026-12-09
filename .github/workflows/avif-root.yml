@@ -6,19 +6,26 @@
 # (`mini`, `extended-pixi`, `mini-extended-pixi`), and macOS AddressSanitizer
 # parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run weekly
 # in `deep` (and `all` runs every variant on manual dispatch).
+# Issue #145 (libavif-rs ADRs 0024, 0050, 0054): every `profile: both` and
+# `profile: debug` job compares Rust Debug against the matching noncontracting
+# C Debug reference (`CMAKE_BUILD_TYPE=Debug`, `-ffp-contract=off`, no
+# `-DNDEBUG`, debug symbols `-g`), rejecting mismatched Release-vs-Debug
+# pairing. `tier: debug` dispatches the dedicated matching Debug-reference
+# matrix across all 6 Linux production variants and all 4 macOS isolated
+# container variants.
 name: 'AVIF: Root platform validation'
 'on':
   workflow_dispatch:
     inputs:
       tier:
-        description: 'Validation tier: nightly (Linux all + macOS default), deep (Linux optional-engine ASan + extra macOS variants + macOS ASan), or all'
+        description: 'Validation tier: nightly (Linux all + macOS default), deep (Linux optional-engine ASan + extra macOS variants + macOS ASan), debug (matching C Debug reference parity only), or all'
         type: choice
-        options: [nightly, deep, all]
+        options: [nightly, deep, debug, all]
         default: nightly
   workflow_call:
     inputs:
       tier:
-        description: 'Validation tier: nightly, deep, or all'
+        description: 'Validation tier: nightly, deep, debug, or all'
         type: string
         default: nightly
 permissions:
@@ -28,7 +35,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux-nightly:
-    if: (inputs.tier || 'nightly') != 'deep'
+    if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -47,8 +54,28 @@ jobs:
       tier: full
       package: production
     name: 'AVIF: linux-nightly'
+  linux-debug-reference:
+    if: (inputs.tier || 'nightly') == 'debug'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant:
+        - default
+        - mini
+        - extended-pixi
+        - mini-extended-pixi
+        - libgav1-rav1e-svt-libyuv
+        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
+    uses: ./.github/workflows/avif-root-translate-linux.yml
+    with:
+      profile: debug
+      variant: ${{ matrix.variant }}
+      tier: full
+      package: production
+    name: 'AVIF: linux-debug-reference'
   linux-asan-nightly:
-    if: (inputs.tier || 'nightly') != 'deep'
+    if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -66,7 +93,7 @@ jobs:
       sanitizer: address
     name: 'AVIF: linux-asan-nightly'
   linux-asan-deep:
-    if: (inputs.tier || 'nightly') != 'nightly'
+    if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -82,6 +109,7 @@ jobs:
       sanitizer: address
     name: 'AVIF: linux-asan-deep'
   macos-nightly:
+    if: (inputs.tier || 'nightly') != 'debug'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -93,8 +121,29 @@ jobs:
       profile: both
       variant: ${{ matrix.variant }}
       tier: full
+      package: profile
     name: 'AVIF: macos-nightly'
+  macos-debug-reference:
+    if: (inputs.tier || 'nightly') == 'debug'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant:
+        - default
+        - mini
+        - extended-pixi
+        - mini-extended-pixi
+    uses: ./.github/workflows/avif-root-translate-linux.yml
+    with:
+      runner: macos-26
+      profile: debug
+      variant: ${{ matrix.variant }}
+      tier: full
+      package: profile
+    name: 'AVIF: macos-debug-reference'
   macos-production-nightly:
+    if: (inputs.tier || 'nightly') != 'debug'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -109,7 +158,7 @@ jobs:
       package: production
     name: 'AVIF: macos-production-nightly'
   macos-asan-deep:
-    if: (inputs.tier || 'nightly') != 'nightly'
+    if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
     strategy:
       fail-fast: false
       max-parallel: 2

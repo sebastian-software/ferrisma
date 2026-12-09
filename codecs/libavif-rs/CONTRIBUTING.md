@@ -388,20 +388,34 @@ python3 tools/validate_root_profile.py --baseline build/root-c-linux-release-def
   --root-profile translations/root-linux-release-default.json --tier full --jobs 2
 ```
 
-Use the Debug counterparts plus `--debug --upstream-debug` for both the original
-C and the Rust consumers. `tools/root_pipeline.py` runs the same phases and
-documents the AddressSanitizer, engine-variant, and production-package options.
-The `smoke` tier selects eight original test executables; the `full` tier
-requires every registration from the native CMake inventory and the exact ordered
-original GoogleTest cases. With `--package production` both tiers link the
-consumers to the real package.
+Use the Debug counterparts with `--debug` (or `--debug --upstream-debug`, where
+`--debug` always selects matching noncontracting original C Debug preprocessing:
+`CMAKE_BUILD_TYPE=Debug`, `-ffp-contract=off`, no `-DNDEBUG`, and debug symbols
+`-g`, recording `reference-profile.json`) for both the original C and the Rust
+consumers. `tools/validate_root_profile.py`, `tools/check_abi.py`, and
+`tools/root_production.py` enforce exact Release-vs-Release and Debug-vs-Debug
+reference pairing (rejecting mismatched Release-vs-Debug C references, missing
+`-ffp-contract=off`, missing `-g` in Debug, or mismatched `NDEBUG` flags) and
+record the exact C reference configuration under `c_reference` in
+`root-validation/*/summary.json`. `tools/root_pipeline.py` runs the same phases
+and documents the AddressSanitizer, engine-variant, and production-package
+options. On macOS ARM64, Debug parity runs via the isolated profile
+(`--package profile --profile debug`), while the macOS production crate
+(`src/modules.rs`) remains Release-only until it adopts `debug_assertions`
+selection like Linux (ADR 0054). The `smoke` tier selects eight original test
+executables; the `full` tier requires every registration from the native CMake
+inventory and the exact ordered original GoogleTest cases. With
+`--package production` both tiers link the consumers to the real package.
 
 The nightly AVIF run calls
 [`avif-root.yml`](../../.github/workflows/avif-root.yml) with `tier: nightly`,
 running the `full` tier for all six Linux production configurations (in Release
-and Debug), all four Linux container configurations under AddressSanitizer in
-Release, and the `default` macOS ARM64 isolated and production configurations.
-The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
+and Debug against their matching C Release and C Debug references), all four
+Linux container configurations under AddressSanitizer in Release, and the
+`default` macOS ARM64 isolated (Release and Debug) and production (Release)
+configurations. Dispatching `tier: debug` runs the dedicated matching C Debug
+reference matrix across all six Linux production configurations and all four
+macOS isolated container configurations. The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
 optional-engine AddressSanitizer parity (`linux-asan-deep`:
 `libgav1-rav1e-svt-libyuv` and `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
 in Release, ADRs 0052 and 0053), the remaining macOS ARM64 isolated container
