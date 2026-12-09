@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # rust-toolchain.toml pins the nightly the AOM writer needs (ADR-0026).
       - name: Activate the pinned toolchain
         run: rustup show active-toolchain
@@ -21,9 +21,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libvips-tools time
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26.14.0"
       - name: Install pinned Sharp for a non-parity AVIF comparison
         run: npm install --prefix "$RUNNER_TEMP/m1-sharp" --no-audit --no-fund sharp@0.34.5
       - name: Check comparator crop geometry against Sharp
@@ -36,7 +36,7 @@ jobs:
         run: bash scripts/m1-performance-smoke.sh
       - name: Attach smoke metrics and environment
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-performance-smoke
           path: |

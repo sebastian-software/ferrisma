@@ -23,7 +23,7 @@ jobs:
       CXX: ${{ startsWith(inputs.runner, 'macos-') && 'clang++' || 'clang++-16' }}
       CARGO_BUILD_JOBS: '2'
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Install native Linux reference tools
@@ -78,7 +78,7 @@ jobs:
         python3 tools/check_aom_abi.py
         python3 tools/check_aom_abi.py --release
     - name: Preserve the exact binaries and inventories for every shard
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-original-binaries
         retention-days: 7
@@ -255,10 +255,10 @@ jobs:
       AOM_SHARDS: ${{ matrix.shards }}
       AOM_INDEX: ${{ matrix.index }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         path: codecs/libavif-rs/build
@@ -277,7 +277,7 @@ jobs:
         python3 tools/run_aom_paired_shard.py "${aom_profile_args[@]}" --program "$AOM_PROGRAM" --shards "$AOM_SHARDS" --index "$AOM_INDEX"
     - name: Preserve cases, diagnostics, and fixture provenance even after failure
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-original-shard-${{ matrix.profile }}-${{ matrix.program }}-${{ matrix.index }}
         retention-days: 7
@@ -296,10 +296,10 @@ jobs:
     if: ${{ always() && !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ inputs.runner }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: aom-original-binaries
         path: codecs/libavif-rs/build
@@ -331,7 +331,7 @@ jobs:
         exit "$aom_failed"
     - name: Preserve complete-suite acceptance results
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-original-results
         retention-days: 7

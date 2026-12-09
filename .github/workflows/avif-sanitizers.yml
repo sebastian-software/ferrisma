@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Run sanitizer runner unit tests and Linux dry-run plan
@@ -72,7 +72,7 @@ jobs:
             --summary-out codecs/libavif-rs/build/sanitizers-dry-run/sanitizer-summary.json > /dev/null
       - name: Preserve dry-run plan artifact
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avif-sanitizers-dry-run-plan
           path: codecs/libavif-rs/build/sanitizers-dry-run/sanitizer-summary.json
@@ -102,7 +102,7 @@ jobs:
       REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
       INCLUDE_VMAF: ${{ github.event_name == 'workflow_dispatch' && inputs.include_vmaf || true }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Linux Clang toolchain and rust-src for -Zbuild-std
@@ -132,7 +132,7 @@ jobs:
             "${vmaf_args[@]}"
       - name: Preserve sanitizer summary, logs, and link maps
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avif-sanitizers-linux-${{ matrix.sanitizer }}
           path: |
@@ -155,7 +155,7 @@ jobs:
       REQUESTED_CRATE: ${{ inputs.crate || 'all' }}
       REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Linux Clang toolchain and rust-src for MSan -Zbuild-std
@@ -179,7 +179,7 @@ jobs:
             --jobs 2
       - name: Preserve MSan summary, logs, and link maps
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: avif-sanitizers-linux-memory
           path: |

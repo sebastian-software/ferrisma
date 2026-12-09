@@ -9,7 +9,7 @@ name: 'AVIF: Portable dav1d'
         options:
         - all
         - ubuntu-24.04
-        - macos-15
+        - macos-26
         default: all
       tier:
         description: Bounded API checks, the complete original corpus, or Linux ASan fault parity
@@ -42,10 +42,10 @@ jobs:
       max-parallel: 2
       matrix:
         include: |-
-          ${{ fromJSON(inputs.runner == 'macos-15' && '[{"runner":"macos-15","architecture":"arm64","simd":"neon"}]' ||
+          ${{ fromJSON(inputs.runner == 'macos-26' && '[{"runner":"macos-26","architecture":"arm64","simd":"neon"}]' ||
               inputs.runner == 'ubuntu-24.04' && '[{"runner":"ubuntu-24.04","architecture":"x86_64","simd":"avx2"}]' ||
               (github.event_name == 'pull_request' || github.event_name == 'push') && '[{"runner":"ubuntu-24.04","architecture":"x86_64","simd":"avx2"}]' ||
-              '[{"runner":"ubuntu-24.04","architecture":"x86_64","simd":"avx2"},{"runner":"macos-15","architecture":"arm64","simd":"neon"}]') }}
+              '[{"runner":"ubuntu-24.04","architecture":"x86_64","simd":"avx2"},{"runner":"macos-26","architecture":"arm64","simd":"neon"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -54,7 +54,7 @@ jobs:
         && 'full' || 'smoke') }}
       SIMD_LEVEL: ${{ matrix.simd }}
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Prepare native reference tools
@@ -143,7 +143,7 @@ jobs:
         PY
     - name: Preserve native comparison evidence
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: dav1d-${{ matrix.runner }}-${{ matrix.architecture }}
         path: |
@@ -166,7 +166,7 @@ jobs:
       run:
         working-directory: codecs/libavif-rs
   linux-fault-asan:
-    if: inputs.tier == 'linux-fault-asan' || (inputs.tier == 'full' && inputs.runner != 'macos-15')
+    if: inputs.tier == 'linux-fault-asan' || (inputs.tier == 'full' && inputs.runner != 'macos-26')
     name: 'AVIF dav1d: Linux ASan fault parity'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -175,7 +175,7 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       DAV1D_NINJA_JOBS: '2'
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Prepare the portable C Release reference
@@ -190,7 +190,7 @@ jobs:
       run: python3 tools/check_dav1d_faults.py --asan
     - name: Preserve sanitizer evidence
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: dav1d-linux-fault-asan
         path: |

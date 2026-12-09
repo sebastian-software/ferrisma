@@ -22,7 +22,7 @@ jobs:
       LLVM_CONFIG_PATH: /usr/bin/llvm-config-16
       LIBCLANG_PATH: /usr/lib/llvm-16/lib
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Install the pinned translation toolchain
@@ -76,7 +76,7 @@ jobs:
         python3 tools/check_dav1d_faults.py --debug
     - name: Preserve generated source and reference configuration
       if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: dav1d-linux-generated
         path: |
