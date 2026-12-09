@@ -598,6 +598,12 @@ HEAVY_TESTS = [
     "encoder_public::encoder_container::public_encoder_output_mode_2_gate_257x2049_matches_original",
     "enc_public_streaming_gate_2049x257_matches_the_original_target",
     "enc_public_streaming_gate_257x2049_matches_the_original_target",
+    "encoder_public::encoder_streaming::public_encoder_streaming_buffering_product_768_matches_original",
+    "encoder_public::encoder_streaming::public_encoder_streaming_buffering_product_1024_matches_original",
+    "encoder_public::encoder_streaming::public_encoder_streaming_buffering_product_2049x257_matches_original",
+    "encoder_public::encoder_streaming::public_encoder_streaming_buffering_product_257x2049_matches_original",
+    "encoder_public::encoder_streaming::upstream_jxl_test_vardct_streaming_same_pixels_match_original",
+    "enc_public_streaming_step2_gate_matches_the_original_target",
 ]
 
 # Test tiers (ADR-0027, amendment 2026-11-17; owner decisions D1 to D4 of
@@ -721,6 +727,10 @@ RUNNER_GATE_FAMILIES = [
     "encoder_public::encoder_lossless::public_encoder_lossless_streaming_takes_the_original_streaming_path",
     "encoder_public::encoder_alpha_extra::public_encoder_vardct_dim_shift_and_ec_resampling_match_original",
     "encoder_public::encoder_alpha_extra::public_encoder_vardct_alpha_efforts_and_black_channel_match_original",
+    "encoder_public::encoder_streaming::public_encoder_permute_groups_centerfirst_matches_original",
+    "encoder_public::encoder_streaming::upstream_encode_test_output_mode_comparison_matches_original",
+    "encoder_public::encoder_streaming::upstream_jxl_test_vardct_streaming_same_pixels_match_original",
+    "encoder_public::encoder_streaming::public_encoder_streaming_suite_fast_lossless_and_bitdepth_match_original",
 ]
 
 
