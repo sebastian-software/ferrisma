@@ -4,7 +4,7 @@
     {
       "id": "mountain",
       "scene_id": "wikimedia-mountain-he-huan",
-      "input_id": "mountain-24mp-jpeg-srgb-icc",
+      "input_id": "mountain-24mp-jpeg-untagged",
       "path": "ferrisma-mountain.jpg",
       "sha256": "e1c73ee88188b350464d0b63599301c84585fc2ca0345416d84293f0fa5ba13b",
       "source": "https://commons.wikimedia.org/wiki/File:Grandiose_Landscape_of_Mountain_He-Huan(WDPA_9287)_by_WEI-FU-KUO_04.jpg",
@@ -16,13 +16,13 @@
       "upright_height": 4000,
       "megapixels": 24.0,
       "orientation": 1,
-      "color_profile": "srgb-icc",
-      "description": "6000x4000 JPEG, orientation 1, sRGB ICC; independent 24 MP photograph by Weifukuo"
+      "color_profile": "none-assume-srgb",
+      "description": "6000x4000 JPEG, orientation 1, no APP2 ICC (EXIF ColorSpace sRGB); independent 24 MP photograph by Weifukuo"
     },
     {
       "id": "deer",
       "scene_id": "wikimedia-deer-koneswaram",
-      "input_id": "deer-24mp-jpeg-srgb-icc",
+      "input_id": "deer-24mp-jpeg-untagged",
       "path": "ferrisma-deer.jpg",
       "sha256": "64b54177c256b9bbb00d41f3678fd4a467aa3e8f8daa98722efb2cdf7d5d5e43",
       "source": "https://commons.wikimedia.org/wiki/File:Deer_with_their_friend_myna_bird_at_Koneswaram_temple,_Trincomalee.jpg",
@@ -34,8 +34,8 @@
       "upright_height": 4000,
       "megapixels": 24.0,
       "orientation": 1,
-      "color_profile": "srgb-icc",
-      "description": "6000x4000 JPEG, orientation 1, sRGB ICC; independent 24 MP photograph by J.Hamsalojan"
+      "color_profile": "none-assume-srgb",
+      "description": "6000x4000 JPEG, orientation 1, no APP2 ICC (EXIF ColorSpace sRGB); independent 24 MP photograph by J.Hamsalojan"
     },
     {
       "id": "elcito",
@@ -61,7 +61,7 @@
       "lane_id": "mountain",
       "image_id": "mountain",
       "scene_id": "wikimedia-mountain-he-huan",
-      "input_id": "mountain-24mp-jpeg-srgb-icc",
+      "input_id": "mountain-24mp-jpeg-untagged",
       "crop_id": "full",
       "crop_rect": null,
       "output_size": [1600, 1067],
@@ -73,7 +73,7 @@
       "lane_id": "deer",
       "image_id": "deer",
       "scene_id": "wikimedia-deer-koneswaram",
-      "input_id": "deer-24mp-jpeg-srgb-icc",
+      "input_id": "deer-24mp-jpeg-untagged",
       "crop_id": "full",
       "crop_rect": null,
       "output_size": [1600, 1067],

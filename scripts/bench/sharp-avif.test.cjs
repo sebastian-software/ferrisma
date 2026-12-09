@@ -29,3 +29,29 @@ test("comparator extracts the requested upright pixels before resizing", async (
   const bad = spawnSync(process.execPath, [script, input, output, "4", "4", "crop=1,2,0,4"], { encoding: "utf8" });
   assert.notEqual(bad.status, 0);
 });
+
+test("convert-two-step preserves pixels and non_srgb_icc refuses icc=ignore", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ferrisma-sharp-icc-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const input = path.join(dir, "input.png");
+  const output = path.join(dir, "output.png");
+  const pixels = Buffer.alloc(4 * 4 * 3);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 19) % 256;
+  await sharp(pixels, { raw: { width: 4, height: 4, channels: 3 } }).png().toFile(input);
+  const script = path.join(__dirname, "sharp-avif.cjs");
+  const ok = spawnSync(
+    process.execPath,
+    [script, input, output, "4", "4", "space=srgb", "icc=convert-two-step", "non_srgb_icc=1"],
+    { encoding: "utf8" },
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  const actual = await sharp(output).raw().toBuffer();
+  assert.deepEqual(actual, pixels);
+  const refused = spawnSync(
+    process.execPath,
+    [script, input, output, "4", "4", "icc=ignore", "non_srgb_icc=1"],
+    { encoding: "utf8" },
+  );
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /refusing icc=ignore/);
+});

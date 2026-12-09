@@ -117,14 +117,13 @@ if [[ -n "$crop" ]]; then
 fi
 
 # 3. Color profile handling (explicitly convert embedded ICC when requested).
+icc_imported=0
 if [[ "$icc" == "convert" ]]; then
   if vipsheader -f icc-profile-data "$cur" >/dev/null 2>&1; then
     next="$tmp/step3.v"
     vips icc_import "$cur" "$next" --embedded --pcs xyz --intent relative
     cur="$next"
-    next="$tmp/step3b.v"
-    vips colourspace "$cur" "$next" srgb
-    cur="$next"
+    icc_imported=1
   fi
 fi
 
@@ -132,6 +131,10 @@ fi
 if [[ "$space" == "linear" ]]; then
   next="$tmp/step4.v"
   vips colourspace "$cur" "$next" scrgb
+  cur="$next"
+elif [[ "$icc_imported" -eq 1 ]]; then
+  next="$tmp/step4.v"
+  vips colourspace "$cur" "$next" srgb
   cur="$next"
 fi
 
@@ -159,13 +162,15 @@ vips colourspace "$cur" "$next" srgb
 cur="$next"
 
 # 7. Encode output (PNG for resize-only ceiling, AVIF via heifsave otherwise).
+# Strip metadata/ICC with --keep none to match Ferrisma and Sharp output semantics.
 if [[ "${output##*.}" == "png" ]]; then
-  vips pngsave "$cur" "$output" --compression 1
+  vips pngsave "$cur" "$output" --compression 1 --keep none
 else
   vips heifsave "$cur" "$output" \
     --compression av1 \
     --Q "$quality" \
     --effort "$effort" \
     --subsample-mode "$subsample_mode" \
-    --bitdepth "$bitdepth"
+    --bitdepth "$bitdepth" \
+    --keep none
 fi
