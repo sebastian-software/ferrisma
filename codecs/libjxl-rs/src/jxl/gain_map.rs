@@ -112,6 +112,26 @@ const _: () = {
     assert!(offset_of!(JxlGainMapBundle, gain_map) == 152);
 };
 
+// The layout of the pinned header on 32-bit ILP32 / wasm32 targets, splitting
+// between 4-byte `f64` field alignment (System V i386) and 8-byte `f64` field
+// alignment (ARM EABI, wasm32, Windows 32-bit MSVC).
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    const ALIGN64: usize = align_of::<f64>();
+    assert!(ALIGN64 == 4 || ALIGN64 == 8);
+    assert!(size_of::<JxlGainMapBundle>() == if ALIGN64 == 8 { 136 } else { 120 });
+    assert!(align_of::<JxlGainMapBundle>() == ALIGN64);
+    assert!(offset_of!(JxlGainMapBundle, jhgm_version) == 0);
+    assert!(offset_of!(JxlGainMapBundle, gain_map_metadata_size) == 2);
+    assert!(offset_of!(JxlGainMapBundle, gain_map_metadata) == 4);
+    assert!(offset_of!(JxlGainMapBundle, has_color_encoding) == 8);
+    assert!(offset_of!(JxlGainMapBundle, color_encoding) == if ALIGN64 == 8 { 16 } else { 12 });
+    assert!(offset_of!(JxlGainMapBundle, alt_icc_size) == if ALIGN64 == 8 { 120 } else { 104 });
+    assert!(offset_of!(JxlGainMapBundle, alt_icc) == if ALIGN64 == 8 { 124 } else { 108 });
+    assert!(offset_of!(JxlGainMapBundle, gain_map_size) == if ALIGN64 == 8 { 128 } else { 112 });
+    assert!(offset_of!(JxlGainMapBundle, gain_map) == if ALIGN64 == 8 { 132 } else { 116 });
+};
+
 /// `jxl::SafeAdd<uint64_t>`.
 fn safe_add(a: u64, b: u64, sum: &mut u64) -> bool {
     *sum = a.wrapping_add(b);

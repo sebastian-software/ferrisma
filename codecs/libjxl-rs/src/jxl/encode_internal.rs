@@ -765,7 +765,17 @@ impl JxlEncoderQueuedInput {
 
 pub const SMALL_BOX_HEADER_SIZE: usize = 8;
 pub const LARGE_BOX_HEADER_SIZE: usize = 16;
-pub const LARGE_BOX_CONTENT_SIZE_THRESHOLD: usize = 0x1_0000_0000 - SMALL_BOX_HEADER_SIZE;
+// Compute the threshold in `u64`, matching upstream
+// `static constexpr size_t kLargeBoxContentSizeThreshold = 0x100000000ull - kSmallBoxHeaderSize;`.
+// The result (`0xFFFF_FFF8`) fits in both 32-bit and 64-bit `usize`, whereas
+// an untyped `0x1_0000_0000` literal overflows 32-bit `usize` before subtraction.
+pub const LARGE_BOX_CONTENT_SIZE_THRESHOLD: usize =
+    (0x1_0000_0000_u64 - SMALL_BOX_HEADER_SIZE as u64) as usize;
+const _: () = {
+    assert!(
+        LARGE_BOX_CONTENT_SIZE_THRESHOLD as u64 == 0x1_0000_0000_u64 - SMALL_BOX_HEADER_SIZE as u64
+    );
+};
 
 // encoder container
 /// WriteBoxHeader (defined in encode.cc): writes the header of a box with

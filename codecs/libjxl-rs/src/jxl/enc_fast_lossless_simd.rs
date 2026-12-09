@@ -11,6 +11,7 @@
 //! Both NEON and AVX2 use `CHUNK_SIZE = 16` (`kLogChunkSize = 4`), matching the
 //! upstream `FJXL_NEON` and `FJXL_AVX2` targets. AVX-512 stays off (ADR-0041).
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use super::enc_fast_lossless::{
     DepthKind, FastBitWriter, FastLosslessBackend, FastLosslessKernel, PrefixCode,
     fill_row_g8_tail, fill_row_g16_tail, fill_row_ga8_tail, fill_row_ga16_tail, fill_row_rgb8_tail,

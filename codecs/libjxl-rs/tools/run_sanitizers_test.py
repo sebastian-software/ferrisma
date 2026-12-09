@@ -58,10 +58,20 @@ class RunSanitizersTest(unittest.TestCase):
 
     def test_resolve_c_abi_targets_all_subset_and_invalid(self) -> None:
         all_targets = rs.resolve_c_abi_targets(None)
+        self.assertEqual(len(all_targets), 11)
         self.assertIn("x86_64-pc-windows-msvc", all_targets)
         self.assertIn("aarch64-pc-windows-msvc", all_targets)
         self.assertIn("i686-unknown-linux-gnu", all_targets)
+        self.assertIn("armv7-unknown-linux-gnueabihf", all_targets)
         self.assertIn("wasm32-unknown-unknown", all_targets)
+        for target in all_targets:
+            spec = rs.C_ABI_TARGET_BY_NAME[target]
+            self.assertEqual(
+                spec["expected_status"],
+                "pass",
+                f"{target} must be expected to pass",
+            )
+            self.assertIsNone(spec["expected_error_marker"])
         self.assertEqual(
             rs.resolve_c_abi_targets(["x86_64-pc-windows-msvc,i686-unknown-linux-gnu"]),
             ["x86_64-pc-windows-msvc", "i686-unknown-linux-gnu"],

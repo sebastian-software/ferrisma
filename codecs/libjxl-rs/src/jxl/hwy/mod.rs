@@ -436,6 +436,10 @@ pub trait Kernel {
     fn run<D: SimdF32>(self, d: D) -> Self::Output;
 }
 #[inline]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(unused_variables)
+)]
 pub fn dispatch<K: Kernel>(target: Target, kernel: K) -> K::Output {
     match target {
         #[cfg(target_arch = "aarch64")]

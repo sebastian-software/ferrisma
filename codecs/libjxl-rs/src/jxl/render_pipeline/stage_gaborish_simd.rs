@@ -144,6 +144,10 @@ impl RenderPipelineStage for GaborishStageSimd {
 }
 
 /// `GetGaborishStage` instantiated for one SIMD target.
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(unreachable_code)
+)]
 pub fn get_gaborish_stage_simd(
     lf: &LoopFilter,
     target: Target,

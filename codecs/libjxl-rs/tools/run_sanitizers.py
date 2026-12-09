@@ -13,7 +13,7 @@ Supports:
   aliasing, custom allocators, and multithreaded runner synchronization)
 - `--check-c-abi-targets` cross-target compilation & compile-time layout verification
   beyond 64-bit Linux and macOS (Windows MSVC/GNU x86-64/ARM64, Linux ARM64/RISC-V64,
-  and 32-bit ILP32/wasm32 blocker tracking)
+  and 32-bit ILP32/wasm32 targets)
 - `--fuzz-smoke` bounded local/CI smoke check for the root `jxl_decode` target and
   `codecs/libjxl-rs/fuzz` driver tests.
 """
@@ -276,23 +276,23 @@ C_ABI_TARGET_SPECS: tuple[dict[str, object], ...] = (
     {
         "target": "i686-unknown-linux-gnu",
         "tier": "32-bit ILP32",
-        "expected_status": "known-blocker",
-        "expected_error_marker": "LARGE_BOX_CONTENT_SIZE_THRESHOLD",
-        "notes": "32-bit Linux x86 (SysV i386, f64 align=4): blocked by E0080 at encode_internal.rs:767.",
+        "expected_status": "pass",
+        "expected_error_marker": None,
+        "notes": "32-bit Linux x86 (SysV i386, f64/u64 field align=4); all 16 struct layout assertions.",
     },
     {
         "target": "armv7-unknown-linux-gnueabihf",
         "tier": "32-bit ILP32",
-        "expected_status": "known-blocker",
-        "expected_error_marker": "LARGE_BOX_CONTENT_SIZE_THRESHOLD",
-        "notes": "32-bit Linux ARMv7 (ARM EABI, f64 align=8): blocked by E0080 at encode_internal.rs:767.",
+        "expected_status": "pass",
+        "expected_error_marker": None,
+        "notes": "32-bit Linux ARMv7 (ARM EABI, f64/u64 field align=8); all 16 struct layout assertions.",
     },
     {
         "target": "wasm32-unknown-unknown",
         "tier": "32-bit wasm32",
-        "expected_status": "known-blocker",
-        "expected_error_marker": "LARGE_BOX_CONTENT_SIZE_THRESHOLD",
-        "notes": "32-bit WebAssembly (f64 align=8): blocked by E0080 at encode_internal.rs:767.",
+        "expected_status": "pass",
+        "expected_error_marker": None,
+        "notes": "32-bit WebAssembly (f64/u64 field align=8); all 16 struct layout assertions.",
     },
 )
 

@@ -341,6 +341,10 @@ impl RenderPipelineStage for UpsamplingStageSimd {
 /// `GetUpsamplingStage(memory_manager, ups_factors, c, shift)` instantiated
 /// for one SIMD target; the caller checks `shift` as the dispatching
 /// wrapper does.
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(unreachable_code)
+)]
 pub fn get_upsampling_stage_simd(
     memory_manager: MemoryManagerPtr,
     factors: &CustomTransformData,
