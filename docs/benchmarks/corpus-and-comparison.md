@@ -1,12 +1,18 @@
 # Corpus and reproducible comparison inputs
 
 This inventory extends the historical [M2 comparison](M2-sharp-comparison.md);
-it does not replace or update its measurements. The indicative, loaded-host
+it does not replace or update its measurements. The latest quality-matched
+comparison record with **Butteraugli** as the second quality opinion,
+non-sRGB ICC verification, completed per-stage and preset-sweep tables, and
+batch throughput is in
+[quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md).
+The indicative, loaded-host
 [v1.0 baseline of 2026-11-12](v1.0-baseline-2026-11-12.md) uses this corpus
 for interleaved encoder, decoder and Sharp timings. The question for a new run is
-how current Ferrisma and Sharp compare on a specified output geometry, color
-intent, and matched visual quality. Results are limited to the measured files,
-implementations, presets, and host. There are no new timing results here.
+how current Ferrisma, Sharp, standalone libvips (`scripts/bench/vips-avif.sh`),
+and upstream `avifenc` (`scripts/bench/avifenc-ref.sh`) compare on a specified
+output geometry, color intent, and matched visual quality. Results are limited
+to the measured files, implementations, presets, and host.
 Per-codec timings of each workspace port against the original it translates
 (scalar, SIMD and all threads, decision D2) are in the
 [three-column record of 2026-11-17](v1.0-three-column-2026-11-17.md) (and
@@ -87,7 +93,12 @@ A partial transfer fails the hash check. Resume it with `curl --continue-at -`
 using the same URL and output path, then verify again. Never use a failed hash
 as a benchmark input. The JPEG is not checked in; select one of the optional large-image lanes below.
 
-The inventory does **not** contain an independent 48 MP photograph.
+The inventory does **not** contain an independent 48 MP photograph; its
+independent originals bracket 48 MP at 42.2 MP (`elcito`) and 60.2 MP (`beach`).
+All three corpus manifests (`corpus.json`, `corpus-photos.json`,
+`corpus-large.json`) separate `scene_id`, `input_id`, and `crop_id`, and
+`scripts/bench/corpus.cjs` rejects any derived crop lane that claims
+`independent_input_photo: true` or `proves_partial_decode: true`.
 The optional `beach-24` and `beach-48` lanes select native-pixel regions of the
 same original: respectively `(1752, 1168, 6000, 4000)` and
 `(752, 168, 8000, 6000)` as upright `(x, y, width, height)`. Both pipelines
@@ -99,18 +110,26 @@ resizes to 1600×1200; the other two resize to 1600×1067.
 
 ## Comparison and retained evidence
 
-The existing `compare-sharp.py` remains the compatibility harness; its default
-is the four fixed historical image cases. `prepare` verifies the pinned dog and flower
-bytes, builds the CLI and independent `quality-match` scorer, and prepares the
-references. `match` measures output sizes and SSIMULACRA2 against an independent
-linear-light Lanczos3 reference; it records the hashes of inputs, references,
-binaries, scripts, and Sharp versions in `match-provenance.json`. `time` refuses
-an incomplete, changed, or non-bracketing match. It independently rescores the
-retained output and requires it to be within 0.1 SSIMULACRA2 of the matched
-nearest output and within 0.5 of the shared target. A completed
-`time-provenance.json` binds the CSV hash and expected and actual lane counts;
-an interrupted or failed run remains marked incomplete. Ferrisma's rav1e speed
-is explicitly 6 in this lane; the preset sweep chooses its speed separately.
+The existing `compare-sharp.py` remains the comparison harness; its default
+is the four fixed historical image cases, with selectable comparators via
+`COMPARE_TOOLS` (`ferrisma`, `sharp`, `vips`, `avifenc`; default `ferrisma,sharp`).
+`prepare` verifies the pinned dog and flower bytes, builds the CLI and
+`quality-match` scorer, and prepares the references (falling back to
+`magick` + `quality-match` when Sharp is not selected). `match` measures output
+sizes, **SSIMULACRA2**, and **Butteraugli** (max-norm `L_inf` and 3-norm `L3`
+via `ferrisma-libjxl`'s bit-exact Butteraugli port, `intensity_target = 80.0`
+nits) against an independent linear-light Lanczos3 reference; it records the
+hashes of inputs, references, binaries, scripts, scorer limits, scene/input/crop
+metadata, and tool availability in `match-provenance.json`. `time` refuses an
+incomplete, changed, or non-bracketing match (or retains rejected/unbracketed/
+unavailable cells in `rejected-cells.json` when `COMPARE_RETAIN_REJECTED=1`,
+without ever widening the `0.1` repeatability or `0.5` SSIMULACRA2 tolerances).
+`icc-check` tests non-sRGB ICC inputs (Display P3 and Adobe RGB) and verifies
+that ignoring a non-sRGB profile is refused by the harness and comparator scripts.
+A completed `time-provenance.json` binds the CSV hash and expected and actual
+lane counts; an interrupted or failed run remains marked incomplete. Ferrisma
+encodes AVIF with its workspace libavif/AOM writer at speed 6 by default; the
+preset sweep measures speeds 4, 6, 8, and 10 separately.
 
 Run the setup and phases from the checkout with a compatible Sharp installation
 and the other prerequisites in the [historical method](M2-sharp-comparison.md):
@@ -142,25 +161,31 @@ The independent reference decodes and crops before its own linear-light resize.
 Run timing only on a quiet machine, record power and background-load conditions,
 and repeat with an alternate lane order before interpreting small differences.
 This harness currently uses a fixed order, one warmup, and the specified number
-of process samples. `time.csv` reports median (p50), nearest-rank p95, input,
-reference and final output SHA-256, output bytes, shared target, actual
-SSIMULACRA2 and their difference, exact argument
-array, and process peak RSS from a separate invocation. At 20 samples p95 is the
-19th sorted value; such a small sample does not characterize tail behavior.
-Retain the raw Hyperfine JSON, matching TSV and provenance JSON, output files,
-references, tool versions, machine details, and the exact commands alongside
-any report. Process wall time includes startup and I/O; peak RSS is not an
-allocation count and its sampling run is not one of the timed samples.
+of process samples. `time.csv` reports median (p50), nearest-rank p95, raw wall-clock samples,
+input, reference and final output SHA-256, output bytes, shared target, actual
+SSIMULACRA2 and their difference, Butteraugli max and 3-norm distances, exact
+argument array, and process peak RSS from a separate invocation. At 20 samples
+p95 is the 19th sorted value; such a small sample does not characterize tail
+behavior. Retain the raw Hyperfine JSON, matching TSV and provenance JSON,
+output files, references, tool versions, machine details, and the exact commands
+alongside any report. Process wall time includes startup and I/O; peak RSS is
+not an allocation count and its sampling run is not one of the timed samples.
 
 The `time` mode requires matching evidence produced by this version of the
-harness. Missing Sharp, Hyperfine, the scorer, or another required tool fails the
-relevant mode. A successful mode does not prove fairness: check output geometry,
-ICC conversion, orientation, alpha, bit depth, subsampling, quality ceilings,
-and preset differences before comparing. The current scorer supports opaque
-sRGB RGB only, not alpha compositing or arbitrary ICC transforms. The historical
-Sharp workaround ignores the dog photo's sRGB profile and does not generalize to
-other profiles. The alpha fixture is inventoried but is not part of an automated
-quality-matched lane. The historical 8-bit Sharp
-versus 10-bit Ferrisma AVIF distinction and the independent scorer's decoder
-bias remain material. There is no separate libvips or libavif-encoder comparison
-in this lane.
+harness. Missing Hyperfine, the scorer, or a selected comparator fails the
+relevant mode (or records unavailable third-party comparators explicitly in
+`rejected-cells.json` when `COMPARE_RETAIN_REJECTED=1`). A successful mode does
+not prove fairness: check output geometry, ICC conversion, orientation, alpha,
+bit depth, subsampling, quality ceilings, and preset differences before
+comparing (`output-semantics.json` captures `heif-info` and `ffprobe` checks).
+The current scorer supports opaque sRGB RGB only, not alpha compositing or
+arbitrary ICC transforms. The historical Sharp `ignoreIcc` workaround applies
+only to verified sRGB profiles and is refused by the harness and comparator
+scripts on non-sRGB ICC inputs (use `icc=convert-two-step` in `sharp-avif.cjs`
+or `icc=convert` in `vips-avif.sh` / `avifenc-ref.sh`). The alpha fixture is
+inventoried as correctness-only and is rejected by the RGB scorer. The
+historical 8-bit Sharp versus 10-bit Ferrisma AVIF distinction and the
+independent scorer's decoder bias remain material. Standalone libvips CLI
+support lives in `scripts/bench/vips-avif.sh` (`COMPARE_TOOLS=ferrisma,vips`),
+and an upstream C `avifenc` reference lane lives in
+`scripts/bench/avifenc-ref.sh` (`COMPARE_TOOLS=ferrisma,avifenc`).

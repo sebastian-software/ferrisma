@@ -179,6 +179,102 @@ class ComparisonContract(unittest.TestCase):
                 self.assertIn("docs/benchmarks/encoder-adoption.md", result.stderr)
                 self.assertFalse((Path(tmp) / "out").exists())
 
+    def test_score_both_parses_ssimulacra2_and_butteraugli_and_rejects_bad_values(self):
+        with patch.object(bench, "run", return_value="a.avif\t1234\t75.125\t1.4321\t0.6543\n"):
+            rows = bench.score_both("ref", ["a.avif"])
+            self.assertEqual(rows, [("a.avif", 1234, 75.125, 1.4321, 0.6543)])
+        for bad in ("a.avif\t1234\t75.0\tnan\t0.5\n", "a.avif\t1234\t75.0\t-0.1\t0.5\n", "a.avif\t1234\t75.0\n"):
+            with patch.object(bench, "run", return_value=bad):
+                with self.assertRaises(ValueError):
+                    bench.score_both("ref", ["a.avif"])
+
+    def test_non_srgb_icc_policy_refuses_ignore_profile_workaround(self):
+        with self.assertRaisesRegex(ValueError, "refusing icc=ignore"):
+            bench.validate_icc_policy("non-srgb-icc", "sharp", "ignore")
+        with self.assertRaisesRegex(ValueError, "refusing icc=ignore"):
+            bench.validate_icc_policy("non-srgb-icc", "vips", "ignore")
+        with self.assertRaisesRegex(ValueError, "--use-rendered-icc"):
+            bench.validate_icc_policy("non-srgb-icc", "ferrisma", "--assume-srgb")
+        # Valid non-sRGB ICC handling passes:
+        bench.validate_icc_policy("non-srgb-icc", "sharp", "convert-two-step")
+        bench.validate_icc_policy("non-srgb-icc", "vips", "convert")
+        bench.validate_icc_policy("non-srgb-icc", "ferrisma", "--use-rendered-icc")
+        # Verified sRGB ICC profile still permits historical Sharp ignore workaround:
+        bench.validate_icc_policy("srgb-icc", "sharp", "ignore")
+
+    def test_vips_and_avifenc_commands_carry_geometry_crop_and_icc(self):
+        image = ("beach-24", "beach.jpg", "--use-rendered-icc", "ignore", 1600, 1067, 1)
+        vips = bench.config_cmd("vips", 1, "420", image, Path("corpus"), 55, "out.avif")
+        self.assertEqual(vips[0], bench.VIPS_AVIF)
+        self.assertIn("quality=55", vips)
+        self.assertIn("threads=1", vips)
+        self.assertIn("chroma=420", vips)
+        self.assertIn("crop=1752,1168,6000,4000", vips)
+        avifenc = bench.config_cmd("avifenc", 0, "444", image, Path("corpus"), 80, "out.avif")
+        self.assertEqual(avifenc[0], bench.AVIFENC_REF)
+        self.assertIn("quality=80", avifenc)
+        self.assertIn("icc=convert", avifenc)
+        self.assertIn("crop=1752,1168,6000,4000", avifenc)
+
+    def test_collect_cell_outcomes_retains_rejected_and_unavailable_cells_without_widening(self):
+        image = ("dog", "dog.jpg", "--use-rendered-icc", "ignore", 1600, 2133, 6)
+        configs = [
+            ("ferrisma", "ferrisma-all-444", 0, "444"),
+            ("ferrisma", "ferrisma-all-420", 0, "420"),
+            ("sharp", "sharp-all-444", 0, "444"),
+            ("vips", "vips-all-444", 0, "444"),
+        ]
+        matched = {
+            ("dog", "A", "ferrisma-all-444"): {
+                "status": "ok", "target_score": "75.0", "score_below": "74.5",
+                "score_above": "75.2", "score_nearest": "75.2", "q_nearest": "80",
+            },
+            ("dog", "A", "ferrisma-all-420"): {
+                "status": "unreachable", "target_score": "75.0", "score_below": "71.0",
+                "score_above": "-", "score_nearest": "71.0", "q_nearest": "95",
+            },
+            ("dog", "A", "sharp-all-444"): {
+                "status": "ok", "target_score": "75.0", "score_below": "74.0",
+                "score_above": "76.2", "score_nearest": "76.2", "q_nearest": "62",
+            },
+        }
+        tools = {
+            "ferrisma": {"available": True},
+            "sharp": {"available": True},
+            "vips": {"available": False, "reason": "vips CLI not found on PATH"},
+        }
+        with patch.object(bench, "IMAGES", [image]), patch.object(bench, "CONFIGS", configs):
+            valid, retained = bench.collect_cell_outcomes(matched, tools)
+        self.assertEqual([v[2] for v in valid], ["ferrisma-all-444"])
+        by_cfg = {c["config"]: c for c in retained}
+        self.assertEqual(by_cfg["ferrisma-all-420"]["status"], "unreachable")
+        self.assertEqual(by_cfg["sharp-all-444"]["status"], "rejected")
+        self.assertIn("tolerance not widened", by_cfg["sharp-all-444"]["reason"])
+        self.assertEqual(by_cfg["vips-all-444"]["status"], "unavailable")
+
+    def test_image_meta_separates_scene_input_and_crop_identities(self):
+        beach = bench.IMAGE_META["beach"]
+        crop24 = bench.IMAGE_META["beach-24"]
+        crop48 = bench.IMAGE_META["beach-48"]
+        self.assertEqual(beach["scene_id"], crop24["scene_id"])
+        self.assertEqual(beach["input_id"], crop48["input_id"])
+        self.assertEqual(beach["crop_id"], "full")
+        self.assertTrue(beach["independent_input_photo"])
+        for crop in (crop24, crop48):
+            self.assertNotEqual(crop["crop_id"], "full")
+            self.assertFalse(crop["independent_input_photo"])
+            self.assertTrue(crop["derived_from_full_input"])
+            self.assertFalse(crop["proves_partial_decode"])
+
+    def test_shell_comparators_refuse_ignore_icc_on_non_srgb_input(self):
+        for script in (bench.VIPS_AVIF, bench.AVIFENC_REF):
+            res = subprocess.run(
+                [str(script), "in.jpg", "out.avif", "100", "100", "icc=ignore", "non_srgb_icc=1"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("refusing icc=ignore", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
