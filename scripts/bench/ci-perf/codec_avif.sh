@@ -65,7 +65,10 @@
 #
 # Outputs in $OUT: avif-build.json (cmake/meson flags, compiler, versions,
 # SIMD/asm configuration of both sides), avif-inputs.json,
-# avif-<op>-<size>.json (run_interleaved.py) and avif-checks.json
+# avif-<op>-<size>.json (run_interleaved.py), avif-x86-speed7-simd.json
+# (x86-64 only, when AVIF_X86_SPEED7=1: interleaved speed-7 SSE4.1 vs AVX2
+# comparison on the encode sizes, kept without a top-level "plan" key so
+# three_column.py does not ingest it), and avif-checks.json
 # (encoder byte identity per size and candidate; decoded RGB
 # identity between C aom, C dav1d and the port).
 #
@@ -476,7 +479,7 @@ for size in $ENCODE_SIZES; do
     "$(candidate "c:t1" "$WORK/enc-c-t1-$size.avif" "$(meta c b 1 "photo$size.bmp" "$ENC_NOTE; libaom release, D6 scope")" \
       "$C_ENC" "$bmp" "$WORK/enc-c-t1-$size.avif" "${args[@]}" --threads=1)" \
     "$(candidate "c:tN" "$WORK/enc-c-tN-$size.avif" "$(meta c c "$NCPU" "photo$size.bmp" "$ENC_NOTE; libaom release, D6 scope, all CPUs")" \
-      "$C_ENC" "$bmp" "$WORK/enc-c-tN-$size.avif" "${args[@]}" --threads=$NCPU)" \
+      "$C_ENC" "$bmp" "$WORK/enc-c-tN-$size.avif" "${args[@]}" --threads="$NCPU")" \
     "$(candidate "port:t1" "$WORK/enc-port-t1-$size.avif" "$(meta port port 1 "photo$size.bmp" "$ENC_NOTE; libavif-rs encode_still")" \
       "$P_ENC" "$bmp" "$WORK/enc-port-t1-$size.avif" "${args[@]}" --threads=1)"
   python3 -I "$ROOT/scripts/bench/ci-perf/run_interleaved.py" "$WORK/plan-encode-$size.json" \
@@ -508,6 +511,100 @@ for size in "${SIZE_LIST[@]}"; do
   python3 -I "$ROOT/scripts/bench/ci-perf/run_interleaved.py" "$WORK/plan-decode-$size.json" \
     "$OUT/avif-decode-$size.json"
 done
+
+# 4b. x86-64 AOM speed 7: SSE4.1 vs AVX2 vs scalar comparison (issue #277).
+# CDEF dispatches at SSE4.1 below AVX2 (c23ad9da). Uses the same encode master
+# and repetitions on one thread, restricting both libaom and ferrisma-libaom via
+# AOM_SIMD_CAPS=0x13f (MMX..SSE4.2 without AVX/AVX2/AVX-512) and checking the
+# port's actual runtime RTCD dispatch with --report-rtcd. Output is written to
+# $OUT/avif-x86-speed7-simd.json without a top-level "plan" key so
+# three_column.py keeps the standard three-column table unchanged.
+AVIF_X86_SPEED7=${AVIF_X86_SPEED7:-1}
+if [[ "$MACHINE" == x86_64 && "$AVIF_X86_SPEED7" == 1 ]]; then
+  unset AOM_SIMD_CAPS AOM_SIMD_CAPS_MASK
+  SSE4_CAPS=0x13f
+  RTCD_PORT_AVX2=$("$P_ENC" "$WORK/tiny.bmp" "$WORK/tiny-port-avx2.avif" --speed=7 --report-rtcd | sed -n 's/^rtcd=//p')
+  RTCD_PORT_SSE41=$(AOM_SIMD_CAPS="$SSE4_CAPS" "$P_ENC" "$WORK/tiny.bmp" "$WORK/tiny-port-sse41.avif" --speed=7 --report-rtcd | sed -n 's/^rtcd=//p')
+  RTCD_PORT_SCALAR=$(AOM_SIMD_CAPS_MASK=0 "$P_ENC" "$WORK/tiny.bmp" "$WORK/tiny-port-c.avif" --speed=7 --report-rtcd | sed -n 's/^rtcd=//p')
+  S7_NOTE="encode_us = avifEncoderWrite only; one encode per process; 10-bit 4:4:4 q75 s7, 1 thread"
+  OP=encode-speed7-x86
+  for size in $ENCODE_SIZES; do
+    args=(--quality=75 --speed=7 --depth=10 --yuv444 --threads=1)
+    bmp=$WORK/photo$size.bmp
+    plan "$WORK/plan-speed7-$size.json" "avif/encode-speed7/photo$size" \
+      "$(candidate "c-scalar:t1" "$WORK/s7-c-scalar-t1-$size.avif" "$(meta c a 1 "photo$size.bmp" "$S7_NOTE; libaom AOM_TARGET_CPU=generic")" \
+        "$C_ENC_SCALAR" "$bmp" "$WORK/s7-c-scalar-t1-$size.avif" "${args[@]}")" \
+      "$(CANDIDATE_ENV="{\"AOM_SIMD_CAPS\": \"$SSE4_CAPS\"}" candidate "c-sse4.1:t1" "$WORK/s7-c-sse41-t1-$size.avif" "$(meta c sse4.1 1 "photo$size.bmp" "$S7_NOTE; libaom release, AOM_SIMD_CAPS=$SSE4_CAPS")" \
+        "$C_ENC" "$bmp" "$WORK/s7-c-sse41-t1-$size.avif" "${args[@]}")" \
+      "$(candidate "c-avx2:t1" "$WORK/s7-c-avx2-t1-$size.avif" "$(meta c b 1 "photo$size.bmp" "$S7_NOTE; libaom release, D6 scope (AVX2)")" \
+        "$C_ENC" "$bmp" "$WORK/s7-c-avx2-t1-$size.avif" "${args[@]}")" \
+      "$(CANDIDATE_ENV='{"AOM_SIMD_CAPS_MASK": "0"}' candidate "port-c:t1" "$WORK/s7-port-c-t1-$size.avif" "$(meta port port-c 1 "photo$size.bmp" "$S7_NOTE; libavif-rs, AOM_SIMD_CAPS_MASK=0 ($RTCD_PORT_SCALAR)")" \
+        "$P_ENC" "$bmp" "$WORK/s7-port-c-t1-$size.avif" "${args[@]}")" \
+      "$(CANDIDATE_ENV="{\"AOM_SIMD_CAPS\": \"$SSE4_CAPS\"}" candidate "port-sse4.1:t1" "$WORK/s7-port-sse41-t1-$size.avif" "$(meta port port-sse4.1 1 "photo$size.bmp" "$S7_NOTE; libavif-rs, AOM_SIMD_CAPS=$SSE4_CAPS ($RTCD_PORT_SSE41)")" \
+        "$P_ENC" "$bmp" "$WORK/s7-port-sse41-t1-$size.avif" "${args[@]}")" \
+      "$(candidate "port-avx2:t1" "$WORK/s7-port-avx2-t1-$size.avif" "$(meta port port 1 "photo$size.bmp" "$S7_NOTE; libavif-rs, runtime detected ($RTCD_PORT_AVX2)")" \
+        "$P_ENC" "$bmp" "$WORK/s7-port-avx2-t1-$size.avif" "${args[@]}")"
+    python3 -I "$ROOT/scripts/bench/ci-perf/run_interleaved.py" "$WORK/plan-speed7-$size.json" \
+      "$WORK/avif-x86-speed7-$size.json"
+  done
+  python3 -I - "$OUT/avif-x86-speed7-simd.json" "$WORK" "$ENCODE_SIZES" \
+    "$SSE4_CAPS" "$RTCD_PORT_AVX2" "$RTCD_PORT_SSE41" "$RTCD_PORT_SCALAR" "$RTCD_C" <<'EOF'
+import hashlib, json, sys
+from pathlib import Path
+out, work, sizes, sse4_caps, rtcd_avx2, rtcd_sse41, rtcd_c_port, rtcd_c = sys.argv[1:]
+work = Path(work)
+def digest(name):
+    p = work / name
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+results = {}
+for size in sizes.split():
+    raw = json.loads((work / f"avif-x86-speed7-{size}.json").read_text())
+    file_map = {
+        "c-scalar:t1": f"s7-c-scalar-t1-{size}.avif",
+        "c-sse4.1:t1": f"s7-c-sse41-t1-{size}.avif",
+        "c-avx2:t1": f"s7-c-avx2-t1-{size}.avif",
+        "port-c:t1": f"s7-port-c-t1-{size}.avif",
+        "port-sse4.1:t1": f"s7-port-sse41-t1-{size}.avif",
+        "port-avx2:t1": f"s7-port-avx2-t1-{size}.avif",
+    }
+    hashes = {k: digest(v) for k, v in file_map.items()}
+    byte_sizes = {k: ((work / v).stat().st_size if hashes[k] else None) for k, v in file_map.items()}
+    port_hashes = [hashes[k] for k in ("port-c:t1", "port-sse4.1:t1", "port-avx2:t1") if hashes[k]]
+    all_hashes = [h for h in hashes.values() if h]
+    results[f"photo{size}"] = {
+        "complete": raw.get("complete", False),
+        "platform": raw.get("platform"),
+        "machine": raw.get("machine"),
+        "cpus": raw.get("cpus"),
+        "uptime_before": raw.get("uptime_before"),
+        "uptime_after": raw.get("uptime_after"),
+        "summary": raw.get("summary", {}),
+        "byte_identity": {
+            "sha256": hashes,
+            "bytes": byte_sizes,
+            "port_levels_identical": len(port_hashes) == 3 and len(set(port_hashes)) == 1,
+            "all_six_identical": len(all_hashes) == 6 and len(set(all_hashes)) == 1,
+        },
+        "samples": raw.get("samples", []),
+    }
+record = {
+    "codec": "avif",
+    "experiment": "aom-speed7-x86-sse41-vs-avx2",
+    "settings": "10-bit 4:4:4 quality=75 speed=7 threads=1 (avifEncoderWrite only)",
+    "aom_simd_caps_sse41": sse4_caps,
+    "rtcd": {
+        "c-avx2:t1": rtcd_c,
+        "c-sse4.1:t1": f"upstream-release(AOM_SIMD_CAPS={sse4_caps})",
+        "c-scalar:t1": "upstream-generic(AOM_TARGET_CPU=generic)",
+        "port-avx2:t1": rtcd_avx2,
+        "port-sse4.1:t1": rtcd_sse41,
+        "port-c:t1": rtcd_c_port,
+    },
+    "results": results,
+}
+Path(out).write_text(json.dumps(record, indent=2) + "\n")
+EOF
+fi
 
 # 5. Correctness side-checks (recorded, never fatal).
 python3 -I - "$OUT/avif-checks.json" "$WORK" "$SIZES" "$ENCODE_SIZES" <<'EOF'
