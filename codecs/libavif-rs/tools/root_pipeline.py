@@ -67,9 +67,11 @@ def parse_args(argv=None, system=None, machine=None):
     if production and native == 'linux' and args.variant not in root_variants.LINUX_PRODUCTION:
         parser.error('The production package admits no Linux profile for this configuration; validate it isolated first')
     if production and native == 'macos' and args.profile != 'release':
-        # The macOS package compiles its accepted Release-preprocessed sources
-        # in both Cargo profiles; this harness has no matching Debug reference.
-        parser.error('macOS production consumers compare original Release preprocessing')
+        # The macOS production crate (src/modules.rs) has no debug_assertions
+        # profile switch yet; macOS Debug parity compares against the matching
+        # C Debug reference through the isolated profile (`--package profile`).
+        parser.error('macOS production consumers currently admit only Release; '
+                     'use --package profile --profile debug for matching macOS Debug parity')
     return args, selected, engines, native, triple
 
 

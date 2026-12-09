@@ -98,8 +98,7 @@ def record_build(target_dir, rust_profile, features, command, manifest, target):
     variant = '-'.join(features) or 'default'
     if record['variant'] != variant:
         raise SystemExit('The production features differ from the generated native profile')
-    if record['preprocessing_profile'] != rust_profile and not (
-            target == MACOS and record['preprocessing_profile'] == 'release'):
+    if record['preprocessing_profile'] != rust_profile:
         raise SystemExit('The production Rust profile differs from the native profile preprocessing')
     output = Path(target_dir) / rust_profile
     suffix = '.so' if target == LINUX else '.dylib'
@@ -120,6 +119,9 @@ def verify_build(proof, manifest, target):
     from check_root_profile import validate_profile
     record = validate_profile(Path(manifest).resolve(), target)
     if (proof.get('package') != 'ferrisma-libavif' or proof.get('target') != target
+            or proof.get('rust_profile') != record['preprocessing_profile']
+            or proof.get('debug_assertions') != (record['preprocessing_profile'] == 'debug')
+            or proof['root_profile'].get('preprocessing_profile') != record['preprocessing_profile']
             or proof['root_profile']['manifest_sha256'] != digest(manifest) or proof['variant'] != record['variant']):
         raise SystemExit('The production build proof differs from the current native profile')
     for item in proof['artifacts'].values():

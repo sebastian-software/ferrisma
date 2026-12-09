@@ -20,3 +20,14 @@ primary reference or weaken its exact comparison gate. The earlier contracting
 comparison remains historical evidence. Re-run the native Debug/Release corpus,
 original WebP consumers, and affected libavif integration profiles before
 recording acceptance under this contract.
+
+## Amendment log
+
+- 2026-12-09 (issue #145) — Enforce matching noncontracting C Debug references
+  for root Rust Debug builds: `tools/build.py --debug` now defaults to
+  `CMAKE_BUILD_TYPE=Debug` with `-ffp-contract=off`, no `-DNDEBUG`, and debug
+  symbols (`-g`), writing `reference-profile.json` for every C baseline.
+  `tools/validate_root_profile.py`, `tools/check_abi.py`, and
+  `tools/root_production.py` reject mismatched Release-vs-Debug reference
+  pairing or missing `-ffp-contract=off` and record the verified C reference
+  provenance (`c_reference`) in each validation `summary.json`.

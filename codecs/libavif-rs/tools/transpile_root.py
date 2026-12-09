@@ -163,6 +163,10 @@ def main():
             raise SystemExit('Use the complete noncontracting original C reference, never a Rust consumer build')
         if ('-DNDEBUG' in flags) != (args.profile == 'release'):
             raise SystemExit('The actual original C assertion configuration differs from the declared profile')
+        if args.profile == 'debug' and not any(
+            flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags
+        ):
+            raise SystemExit('The original C Debug reference lacks debug symbols (-g)')
     work = ROOT / f'build/root-translate-{native}-{args.profile}-{args.variant}'
     work.mkdir(parents=True, exist_ok=True)
     database = work / 'compile_commands.json'

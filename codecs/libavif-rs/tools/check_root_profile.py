@@ -169,9 +169,14 @@ def main():
     if record['variant'] != 'default':
         command += ['--features', root_variants.cargo_features(record['variant'])]
     subprocess.run(command, cwd=ROOT, check=True, env=environment)
-    proof = dict(target=target, profile=record['preprocessing_profile'], variant=record['variant'],
+    proof = dict(target=target, profile=record['preprocessing_profile'],
+                 rust_profile=record['preprocessing_profile'],
+                 debug_assertions=record['preprocessing_profile'] == 'debug',
+                 variant=record['variant'],
                  complete_source_profile_typechecked=True, native_execution_acceptance_claimed=False,
                  translation_manifest_sha256=digest(args.manifest), units=len(record['units']),
+                 **({key: record[key] for key in ['original_compile_commands_sha256', 'original_cmake_cache_sha256']
+                     if key in record}),
                  **({'native_engine_links': links} if links else {}))
     if args.build:
         suffix = '.so' if target == 'x86_64-unknown-linux-gnu' else '.dylib'

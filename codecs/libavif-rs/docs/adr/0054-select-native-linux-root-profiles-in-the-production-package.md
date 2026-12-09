@@ -60,3 +60,15 @@ selector includes this way to the same tracked file
 (`check_root_profile.link_manifest_includes`). Unit hashes and selector hashes
 are unchanged. Another owned file in a translated module is declared the same
 way. Working decision 2026-11-13 (delegated, revisable by the owner).
+
+## Amendment: strict Release/Debug proof matching (2026-12-09, issue #145)
+
+Remove the historical macOS carve-out in `tools/root_production.py` that
+allowed a Cargo Debug production build to be recorded against a
+Release-preprocessed profile manifest, and verify `rust_profile`,
+`debug_assertions`, and `root_profile.preprocessing_profile` in
+`verify_build()`. On macOS ARM64, the production crate (`src/modules.rs`)
+remains Release-only until it adopts a `debug_assertions` selector matching
+Linux; macOS Debug parity runs against the matching C Debug reference through
+the isolated native Debug profile (`tools/root_pipeline.py --package profile
+--profile debug`).
