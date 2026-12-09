@@ -155,31 +155,26 @@ fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
 /// The admitted profile of the public encoder (ADR 0001), decided on the
 /// resolved parameters at the point where EncodeFrame chooses
 /// EncodeFrameStreaming or EncodeFrameOneShot. A Modular request is decided
-/// by `admitted_lossless_profile`; the lossy profile is:
+/// by `admitted_modular_profile`; the lossy VarDCT profile admits:
 ///
-/// - effort 7 (kSquirrel), VarDCT with XYB (`uses_original_profile = false`)
-///   or original-profile (`uses_original_profile = true`,
+/// - efforts 1–11 (with effort 11 redirected to Glacier for lossy and effort 1
+///   to Thunder), VarDCT with XYB (`uses_original_profile = false`) or
+///   original-profile (`uses_original_profile = true`,
 ///   `color_transform = NONE`) at distances from kMinButteraugliDistance (0.05)
-///   to below kMinButteraugliForDots (3.0), the default 1.0 included;
+///   upward, with dots, patches, noise, Gaborish, EPF, resampling, progressive
+///   AC/DC, and default or center-first group ordering;
 /// - gray, RGB or CMYK with any enum color encoding or ICC profile, with the
 ///   extra channels of [`admitted_extra_channels`];
-/// - one frame, the last one, displayed at full size, without crop,
-///   blending, duration, timecode or name (a reference slot only on the last
-///   frame), in an image without animation or preview;
+/// - single-frame stills, multi-frame animations, layered stills, cropped
+///   frames with arbitrary offsets/sizes, blending modes and extra-channel
+///   blend info, reference slots (`save_as_reference`), durations, timecodes,
+///   frame names, and preview frames (`is_preview` / `have_preview`);
 /// - the default memory manager, with or without a parallel runner;
-/// - default perceptual, progressive, dot, noise, Gaborish, EPF, resampling
-///   and group-order options, and the patches option at its default or off.
-///   With patches at the default, content that FindTextLikePatches turns into
-///   patches returns [`FrameAdmission::PatchDictionary`]; with
-///   `JXL_ENC_FRAME_SETTING_PATCHES` = 0 every image encodes;
-/// - any size, on the one-shot path (at most 8 groups, or buffering 0) or on
-///   the streaming path, in output modes 0, 1 and 2.
+/// - any size, on the one-shot path or on the streaming path, in output modes
+///   0, 1 and 2 (plus internal `-1`).
 ///
-/// Settings whose branches are translated but not yet compared with the
-/// original (other efforts, option overrides) are outside the profile too:
-/// the gate sits at EncodeFrame's path choice, before the first untranslated
-/// branch, and widens only with oracle evidence (ADR 0001, amendment of
-/// 2026-11-12).
+/// Unported boundaries (custom memory managers and debug-image callbacks) keep
+/// their admission checkpoint until translated (ADR 0001).
 pub fn admitted_frame_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
@@ -197,32 +192,10 @@ pub fn admitted_frame_profile(
         );
     }
     let m = &metadata.m;
-    let (expected_xsize, expected_ysize) = if cparams.already_downsampled {
-        let factor = cparams.resampling.max(1) as usize;
-        (
-            metadata.xsize().div_ceil(factor),
-            metadata.ysize().div_ceil(factor),
-        )
-    } else {
-        (metadata.xsize(), metadata.ysize())
-    };
-    let is_regular_frame = frame_info.is_last
-        && !frame_info.is_preview
-        && frame_info.frame_type == FrameType::REGULAR
+    let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
         && frame_info.dc_level == 0
-        // A last frame cannot be referenced (FrameHeader::CanBeReferenced), so
-        // save_as_reference changes only its own header field: the extras PNG
-        // decoder sets it for a still image (jxl_test.cc, encoder step 1).
         && !frame_info.save_before_color_transform
-        && frame_info.ib_needs_color_transform
-        && frame_info.origin.x0 == 0
-        && frame_info.origin.y0 == 0
-        && !frame_info.blend
-        && frame_info.duration == 0
-        && frame_info.timecode == 0
-        && frame_info.name.is_empty()
-        && frame_data.xsize() == expected_xsize
-        && frame_data.ysize() == expected_ysize;
+        && frame_info.ib_needs_color_transform;
     let is_dc_frame = frame_info.frame_type == FrameType::DC
         && (1..=2).contains(&frame_info.dc_level)
         && frame_info.save_before_color_transform
@@ -245,7 +218,6 @@ pub fn admitted_frame_profile(
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
-        && !m.have_preview
         && (is_regular_frame || is_dc_frame)
         // A stripped alpha channel keeps its input channel in the adapter;
         // CopyExtraChannels reads only the metadata's extra channels.
@@ -266,15 +238,17 @@ fn admitted_extra_channels(m: &ImageMetadata) -> bool {
     m.num_extra_channels as usize == m.extra_channel_info.len()
 }
 
-/// The admitted general Modular profile (encoder step 5, issue #114):
-/// lossless (`d = 0`) and lossy Modular at efforts 2–11 (with effort 1
-/// redirected to Thunder when not handled by fast lossless), every predictor
-/// and tree option, global/local/channel/lossy/delta palettes, RCT search,
-/// Squeeze and `responsive`, `modular_group_size_shift`, `uses_original_profile`
-/// (`ColorTransform::NONE`) and XYB (`ColorTransform::XYB`), custom bit depths,
-/// float lossless, extra channels, patches, Gaborish/EPF overrides, one-shot
-/// and streaming, output modes 0–2 (and internal `-1`), plus internal
-/// `FrameType::REFERENCE_ONLY` patch reference frames.
+/// The admitted general Modular profile (encoder step 5, issue #114; widened
+/// for multi-frame, animation, layers, crops and preview frames in step 10,
+/// issue #109): lossless (`d = 0`) and lossy Modular at efforts 2–11 (with
+/// effort 1 redirected to Thunder when not handled by fast lossless), every
+/// predictor and tree option, global/local/channel/lossy/delta palettes, RCT
+/// search, Squeeze and `responsive`, `modular_group_size_shift`,
+/// `uses_original_profile` (`ColorTransform::NONE`) and XYB
+/// (`ColorTransform::XYB`), custom bit depths, float lossless, extra channels,
+/// patches, Gaborish/EPF overrides, one-shot and streaming, output modes 0–2
+/// (and internal `-1`), multi-frame/animation/layer/crop/preview frames, plus
+/// internal `FrameType::REFERENCE_ONLY` patch reference frames and DC frames.
 fn admitted_modular_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
@@ -283,29 +257,10 @@ fn admitted_modular_profile(
     default_memory_manager: bool,
 ) -> bool {
     let m = &metadata.m;
-    let (expected_xsize, expected_ysize) = if cparams.already_downsampled {
-        let factor = cparams.resampling.max(1) as usize;
-        (
-            metadata.xsize().div_ceil(factor),
-            metadata.ysize().div_ceil(factor),
-        )
-    } else {
-        (metadata.xsize(), metadata.ysize())
-    };
-    let is_regular_frame = frame_info.is_last
-        && !frame_info.is_preview
-        && frame_info.frame_type == FrameType::REGULAR
+    let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
         && frame_info.dc_level == 0
         && !frame_info.save_before_color_transform
-        && frame_info.ib_needs_color_transform
-        && frame_info.origin.x0 == 0
-        && frame_info.origin.y0 == 0
-        && !frame_info.blend
-        && frame_info.duration == 0
-        && frame_info.timecode == 0
-        && frame_info.name.is_empty()
-        && frame_data.xsize() == expected_xsize
-        && frame_data.ysize() == expected_ysize;
+        && frame_info.ib_needs_color_transform;
     let is_patch_reference_frame = frame_info.frame_type == FrameType::REFERENCE_ONLY
         && frame_info.save_before_color_transform
         && !frame_info.ib_needs_color_transform
@@ -335,7 +290,6 @@ fn admitted_modular_profile(
         && (-1..=2).contains(&cparams.output_mode)
         && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
-        && !m.have_preview
         && (is_regular_frame || is_patch_reference_frame || is_dc_frame)
         && frame_data.channels().len() > m.num_extra_channels as usize
 }

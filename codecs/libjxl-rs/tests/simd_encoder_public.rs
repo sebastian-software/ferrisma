@@ -1568,6 +1568,194 @@ fn enc_public_progressive_matches_the_original_target() {
 }
 
 #[test]
+fn enc_public_animation_matches_the_original_target() {
+    let mut requests = Vec::new();
+    let sched = output_schedule(128 * 128 * 4 * 2 + 16384);
+
+    // 1. Multi-frame lossy VarDCT animations (RGB8 with timecodes/loops,
+    // RGBA8 with alpha blending & references, Gray+Alpha16 BE, RGBA float32).
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "Bw:32,h:24,anim:1,tn:1000,td:1,nl:2,tc:1 G0 s- d0,{} \
+             h0,100,66051,0,0,0,0,0,0,0,0,0,0,0,1 a0,3,2,0,0,2304,1,32,24 \
+             h0,250,66052,0,0,0,0,0,0,0,0,0,0,0,1 a0,3,2,0,0,2304,2,32,24 \
+             h0,500,66053,0,1,0,0,0,0,0,0,0,0,0,0 a0,3,2,0,0,2304,3,32,24 Z {sched} S",
+            bits(1.0),
+        ),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "Bw:24,h:20,ec:1,ab:8,anim:1,tn:30,td:1001 G0 s- d0,{} \
+             h0,33,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,4,2,0,0,1920,10,24,20 \
+             h0,67,0,0,0,0,0,0,0,0,2,1,0,1,1 a0,4,2,0,0,1920,11,24,20 \
+             h0,100,0,0,1,0,0,0,0,0,2,1,0,0,0 a0,4,2,0,0,1920,12,24,20 Z {sched} S",
+            bits(1.2),
+        ),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "L10 Bw:16,h:12,bits:32,exp:8,ec:1,ab:32,aexp:8,anim:1,tn:60,td:1 g0 s- d0,{} \
+             h0,10,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,4,0,0,0,3072,18,16,12 \
+             h0,20,0,0,1,0,0,0,0,0,2,1,0,0,0 a0,4,0,0,0,3072,19,16,12 Z {sched} S",
+            bits(1.0),
+        ),
+    ));
+
+    // 2. Lossless Modular animation (effort 2 and effort 7) + multi-frame still.
+    for effort in [2i64, 7] {
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:20,h:16,ec:1,ab:8,orig:1,anim:1,tn:100,td:1 G0 s- y0,1 o0,0,{effort} \
+                 h0,12,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,4,2,0,0,1280,10,20,16 \
+                 h0,24,0,0,1,0,0,0,0,0,2,1,0,0,0 a0,4,2,0,0,1280,11,20,16 Z {sched} S"
+            ),
+        ));
+    }
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "Bw:16,h:16,orig:1 G0 s- y0,1 o0,0,1 \
+             a0,3,2,0,0,768,1,16,16 a0,3,2,0,0,768,2,16,16 Z {sched} S"
+        ),
+    ));
+
+    // 3. Cropped frames (positive, overhanging, negative larger-than-canvas),
+    // blend modes (REPLACE/ADD/BLEND/MULADD/MUL), extra-channel blend info,
+    // reference slots 1 & 2, and frame names.
+    for (orig, mode_ops) in [(0u8, format!("d0,{}", bits(1.0))), (1, "y0,1".to_string())] {
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:48,h:40,ec:1,ab:8,orig:{orig},anim:1,tn:100,td:1 G0 s- {mode_ops} \
+                 h0,10,0,0,0,0,0,0,0,0,0,0,0,0,1 N0,62617365 a0,4,2,0,0,7680,10,48,40 \
+                 h0,15,0,0,0,1,10,8,20,16,2,1,0,1,2 t0,0,3,1,0,0 N0,63726f70 a0,4,2,0,0,1280,11,20,16 \
+                 h0,20,0,0,1,1,-8,-6,64,52,4,2,0,1,0 a0,4,2,0,0,13312,12,64,52 Z {sched} S"
+            ),
+        ));
+    }
+
+    // 4. Mixed settings per frame (lossless + lossy VarDCT + lossy Modular),
+    // JxlEncoderSetFrameBitDepth, JxlEncoderSetUpsamplingMode, and multi-frame jxli.
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "U1 Bw:32,h:32,ec:1,ab:8,orig:1,anim:1,tn:100,td:1 G0 \
+             s- y0,1 o0,0,7 o0,31,1 h0,10,0,0,0,0,0,0,0,0,0,0,0,0,1 \
+             s- y1,0 d1,{} o1,0,5 h1,20,0,0,0,1,4,4,24,24,2,1,0,0,1 \
+             s1 o2,11,1 d2,{} o2,0,3 o2,31,1 h2,30,0,0,1,0,0,0,0,0,0,0,0,0,0 \
+             a0,4,2,0,0,4096,10,32,32 \
+             a1,4,2,0,0,2304,11,24,24 \
+             a2,4,2,0,0,4096,12,32,32 Z {sched} S",
+            bits(1.5),
+            bits(2.0),
+        ),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "Bw:32,h:32 G0 u2,0 s- d0,{} o0,2,2 a0,3,2,0,0,3072,2,32,32 Z {sched} S",
+            bits(1.0),
+        ),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "Bw:20,h:16,bits:10,ec:1,ab:10,orig:1,anim:1,tn:10,td:1 G0 \
+             s- y0,1 W0,0,0,0 h0,10,0,0,0,0,0,0,0,0,0,0,0,0,0 \
+             s0 W1,1,0,0 h1,20,0,0,1,0,0,0,0,0,0,0,0,0,0 \
+             a0,4,3,0,0,2560,18,20,16 a1,4,3,0,0,2560,19,20,16 Z {sched} S"
+        ),
+    ));
+
+    // 5. Cross-frame animation patches (`patches = 1` + `save_as_reference = 1`).
+    {
+        let make_glyphs = |w: usize, h: usize, variant: usize| -> String {
+            let mut out = vec![240u8; w * h * 3];
+            let glyphs: [[u8; 6]; 4] = [
+                [0b111110, 0b100010, 0b100010, 0b111110, 0b100010, 0b100010],
+                [0b111100, 0b100010, 0b111100, 0b100010, 0b100010, 0b111100],
+                [0b011110, 0b100000, 0b100000, 0b100000, 0b100000, 0b011110],
+                [0b111110, 0b100000, 0b111100, 0b100000, 0b100000, 0b111110],
+            ];
+            for row in 0..(h - 12) / 12 {
+                for col in 0..(w - 12) / 12 {
+                    let g_idx = (row * 3 + col + variant) % glyphs.len();
+                    let y0 = 6 + row * 12;
+                    let x0 = 6 + col * 12;
+                    for (dy, &bits_row) in glyphs[g_idx].iter().enumerate() {
+                        for dx in 0..6 {
+                            if (bits_row >> (5 - dx)) & 1 != 0 {
+                                let base = ((y0 + dy) * w + (x0 + dx)) * 3;
+                                out[base] = 20 + (g_idx as u8) * 10;
+                                out[base + 1] = 18;
+                                out[base + 2] = 30;
+                            }
+                        }
+                    }
+                }
+            }
+            driver::hex(&out)
+        };
+        let p0 = make_glyphs(128, 128, 0);
+        let p1 = make_glyphs(96, 96, 1);
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:128,h:128,anim:1,tn:100,td:1 G0 s- d0,{} o0,8,1 \
+                 h0,50,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,3,2,0,0,49152,x{p0} \
+                 h0,50,0,0,1,1,16,16,96,96,0,1,0,0,0 a0,3,2,0,0,27648,x{p1} Z {sched} S",
+                bits(1.0),
+            ),
+        ));
+    }
+
+    // 6. Streaming multi-frame animation (> 8 groups: 768x768, output_mode 2).
+    {
+        let size = 768 * 768 * 3;
+        requests.push(run(
+            0,
+            0,
+            &format!(
+                "U1 Bw:768,h:768,anim:1,tn:10,td:1 G0 s- d0,{} o0,34,2 o0,40,2 w0,0,0,0 \
+                 h0,5,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,3,2,0,0,{size},2,768,768 \
+                 h0,10,0,0,1,0,0,0,0,0,0,0,0,0,0 a0,3,2,0,0,{size},3,768,768 Z i r S",
+                bits(1.0),
+            ),
+        ));
+    }
+
+    // 7. Error paths preserving partial output (`save_as_reference = 3`,
+    // invalid extra-channel blend source).
+    requests.push(run(
+        0,
+        0,
+        &format!(
+            "U1 Bw:16,h:16,anim:1,tn:10,td:1 G0 s- d0,{} \
+             h0,10,0,0,0,0,0,0,0,0,0,0,0,0,1 a0,3,2,0,0,768,1,16,16 \
+             h0,20,0,0,1,0,0,0,0,0,0,0,0,0,3 a0,3,2,0,0,768,2,16,16 Z p4096 S",
+            bits(1.0),
+        ),
+    ));
+
+    let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
+    lossy_gate("animation", requests, &expected);
+}
+
+#[test]
 fn enc_public_lossy_patches_off_and_extra_channels_match_the_original_target() {
     let expected: Vec<&str> = LOSSY_SITES.iter().chain(ALPHA_SITES).copied().collect();
     lossy_gate(
