@@ -24,6 +24,7 @@ pub mod context_map;
 pub mod default_memory;
 pub mod dictionary;
 pub mod distance;
+pub mod enc;
 pub mod huffman;
 pub mod huffman_reader;
 pub mod instance;
