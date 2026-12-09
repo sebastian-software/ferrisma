@@ -48,6 +48,7 @@ use super::common::JXL_SIGNATURE_BOX;
 use super::enc_fast_lossless::JxlFastLosslessFrameState;
 use super::enc_params::CompressParams;
 use super::encode::{JxlChunkedFrameInputSource, JxlEncoderOutputProcessor};
+use super::jpeg::jpeg_data::JpegData;
 use super::memory_manager::JxlMemoryManager;
 use super::memory_manager_internal::{MemoryManagerPtr, MemoryManagerUniquePtr};
 use super::padded_bytes::PaddedBytes;
@@ -235,6 +236,7 @@ pub struct JxlEncoderChunkedFrameAdapter<'a> {
     ysize: usize,
     input_source: Option<JxlChunkedFrameInputSource>,
     channels: Vec<FrameInputChannel<'a>>,
+    jpeg_data: Option<Box<JpegData>>,
 }
 impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
     pub fn new(xs: usize, ys: usize, num_extra_channels: usize) -> Self {
@@ -246,7 +248,20 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
             ysize: ys,
             input_source: None,
             channels,
+            jpeg_data: None,
         }
+    }
+    pub fn set_jpeg_data(&mut self, jpeg_data: Box<JpegData>) {
+        self.jpeg_data = Some(jpeg_data);
+    }
+    pub fn is_jpeg(&self) -> bool {
+        self.jpeg_data.is_some()
+    }
+    pub fn jpeg_data(&self) -> Option<&JpegData> {
+        self.jpeg_data.as_deref()
+    }
+    pub fn take_jpeg_data(&mut self) -> Option<Box<JpegData>> {
+        self.jpeg_data.take()
     }
     /// SetInputSource.
     ///
@@ -429,6 +444,7 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
                     }
                 })
                 .collect(),
+            jpeg_data: self.jpeg_data,
         }
     }
     pub fn get_color_channels_pixel_format(&self) -> JxlPixelFormat {

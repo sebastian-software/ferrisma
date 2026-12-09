@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <ostream>
@@ -576,6 +577,21 @@ class Driver {
         }
         o << JxlEncoderAddImageFrame(Settings(f[0]), &format, null ? nullptr : pixels.data(),
                                      size);
+        break;
+      }
+      case 'j': {
+        std::vector<uint8_t> jpeg;
+        if (f[1] == "-") {
+          // Empty input.
+        } else if (!f[1].empty() && f[1][0] == '@') {
+          std::ifstream in(f[1].substr(1), std::ios::binary);
+          if (!in) throw std::runtime_error("cannot open jpeg fixture: " + f[1].substr(1));
+          jpeg.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        } else {
+          jpeg = Unhex(f[1]);
+        }
+        o << JxlEncoderAddJPEGFrame(Settings(f[0]), jpeg.empty() ? nullptr : jpeg.data(),
+                                    jpeg.size());
         break;
       }
       case 'E': {

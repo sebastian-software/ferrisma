@@ -40,7 +40,7 @@
 //! enc_frame.cc sites are in ComputeNoiseParams' noise estimate, the JPEG
 //! transcoding path, and ParamsPostInit (already mapped in `enc_frame.rs`).
 
-use super::ac_strategy::AcStrategyImage;
+use super::ac_strategy::{AcStrategy, AcStrategyImage, AcStrategyType};
 use super::base::bits::ceil_log2_nonzero;
 use super::base::data_parallel::{
     ThreadPool, run_on_pool_exclusive, run_on_pool_exclusive_no_init,
@@ -50,12 +50,15 @@ use super::base::libcpp_sort;
 use super::base::override_option::{Override, apply_override};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
-use super::chroma_from_luma::ColorCorrelationMap;
+use super::chroma_from_luma::{
+    CFL_FIXED_POINT_PRECISION, CFL_FIXED_POINT_RATIO_MAX, COLOR_TILE_DIM_IN_BLOCKS,
+    ColorCorrelation, ColorCorrelationMap, DEFAULT_COLOR_FACTOR,
+};
 use super::cms_interface::JxlCmsInterface;
 use super::coeff_order::COEFF_ORDER_MAX_SIZE;
-use super::coeff_order_fwd::CoeffOrder;
+use super::coeff_order_fwd::{CoeffOrder, NUM_ORDERS};
 use super::common::SpeedTier;
-use super::dct_util::{AcType, ConstAcPtr};
+use super::dct_util::{AcImage, AcPtrMut, AcType, ConstAcPtr};
 use super::dec_external_image::{convert_float_channels_to_buffer, convert_float_to_buffer};
 use super::dec_modular::ModularStreamId;
 use super::enc_ans::EntropyEncodingData;
@@ -86,7 +89,10 @@ use super::enc_noise::{encode_noise, get_noise_parameter};
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::enc_patch_dictionary::PatchDictionaryEncoder;
 use super::enc_photon_noise::simulate_photon_noise;
-use super::enc_quant_weights::{dequant_matrices_encode, dequant_matrices_encode_dc};
+use super::enc_quant_weights::{
+    dequant_matrices_encode, dequant_matrices_encode_dc, dequant_matrices_set_custom,
+    dequant_matrices_set_custom_dc,
+};
 use super::enc_splines::encode_splines;
 use super::enc_toc::{write_toc_permutation, write_toc_sizes};
 use super::enc_xyb::to_xyb_with_cms;
@@ -98,20 +104,25 @@ use super::encode_internal::{
 use super::base::byte_order::store_be32;
 use super::encode_internal::{LARGE_BOX_HEADER_SIZE, make_box_type, write_box_header};
 use super::fields::u32_coder::can_encode;
-use super::frame_dimensions::{BLOCK_DIM, FrameDimensions, GROUP_DIM_IN_BLOCKS};
+use super::frame_dimensions::{
+    BLOCK_DIM, DCT_BLOCK_SIZE, FrameDimensions, GROUP_DIM, GROUP_DIM_IN_BLOCKS,
+};
 use super::frame_header::{
     ColorTransform, FLAG_NOISE, FLAG_PATCHES, FLAG_SPLINES, FLAG_USE_DC_FRAME, FrameEncoding,
-    FrameHeader, FrameType, ORDER_ENC,
+    FrameHeader, FrameType, ORDER_ENC, jpeg_order,
 };
 use super::image::{Image3, Image3F, Plane};
 use super::image_bundle::ImageBundle;
 use super::image_metadata::{CodecMetadata, ExtraChannel, ImageMetadata, Orientation};
 use super::image_ops::{
-    copy_image_to, copy_rect3_to, downsample_image, downsample_image3,
-    pad_image_to_block_multiple_in_place,
+    copy_image_to, copy_rect3_to, downsample_image, downsample_image3, fill_image,
+    pad_image_to_block_multiple_in_place, zero_fill_image, zero_fill_image3,
 };
+use super::jpeg::jpeg_data::JpegData;
 use super::modular::options::{Predictor, TreeMode};
 use super::noise::{NUM_NOISE_POINTS, NoiseParams};
+use super::quant_weights::{NUM_QUANT_TABLES, QuantEncoding};
+use super::quantizer::{GLOBAL_SCALE_DENOM, Quantizer, ZERO_BIAS_DEFAULT};
 use super::toc::{ac_group_index, num_toc_entries};
 
 /// kNumFixedHistograms from enc_ans.h.
@@ -211,7 +222,7 @@ pub fn admitted_frame_profile(
         && !cparams.modular_mode
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
-        && cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE
+        && (cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE || frame_data.is_jpeg())
         && (0..=2).contains(&cparams.progressive_dc)
         && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
         // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
@@ -760,6 +771,443 @@ pub fn compute_ar_heuristics_entry(
 }
 
 /// ComputeVarDCTEncodingData.
+///
+/// # Safety
+/// `FindAvgIndexOfSumMaximum` from `lib/jxl/enc_frame.cc`.
+fn find_avg_index_of_sum_maximum<const L: usize>(array: &[i32]) -> (i32, i32) {
+    const { assert!(L > 0, "Empty arrays have undefined maximum") };
+    let mut maxval = 0i32;
+    let mut val = 0i32;
+    let mut maxidx_begin = 0i32;
+    let mut maxidx_end = 0i32;
+    for (i, &entry) in array.iter().enumerate().take(L) {
+        val += entry;
+        if val > maxval {
+            maxval = val;
+            maxidx_begin = i as i32;
+        }
+        if val == maxval {
+            maxidx_end = i as i32;
+        }
+    }
+    ((maxidx_begin + maxidx_end + 1) >> 1, maxval)
+}
+
+/// `ComputeJPEGTranscodingData` from `lib/jxl/enc_frame.cc`.
+#[expect(
+    clippy::needless_range_loop,
+    reason = "Keep the source coordinate and table index loops."
+)]
+fn compute_jpeg_transcoding_data(
+    jpeg_data: &JpegData,
+    frame_header: &FrameHeader<'_>,
+    pool: Option<&ThreadPool>,
+    enc_modular: &mut ModularFrameEncoder<'_>,
+    enc_state: &mut PassesEncoderState<'_>,
+) -> Status {
+    let memory_manager = enc_state.shared.memory_manager();
+    let frame_dim = enc_state.shared.frame_dim;
+    let xsize = frame_dim.xsize_padded;
+    let ysize = frame_dim.ysize_padded;
+    let xsize_blocks = frame_dim.xsize_blocks;
+    let ysize_blocks = frame_dim.ysize_blocks;
+
+    // No-op chroma from luma.
+    enc_state.shared.cmap = ColorCorrelationMap::create(xsize, ysize, false)?;
+    enc_state.shared.ac_strategy.fill_dct8_full();
+    fill_image(0u8, &mut enc_state.shared.epf_sharpness);
+
+    enc_state.coeffs.clear();
+    let num_passes = enc_state.passes.len();
+    while enc_state.coeffs.len() < num_passes {
+        let coeffs = AcImage::make_in(
+            memory_manager,
+            AcType::I32,
+            GROUP_DIM * GROUP_DIM,
+            frame_dim.num_groups,
+        )?;
+        enc_state.coeffs.push(Some(coeffs));
+    }
+
+    // Convert JPEG quantization table to a Quantizer object.
+    let mut dcquantization = [0.0f32; 3];
+    let mut qe = vec![QuantEncoding::library::<0>(); NUM_QUANT_TABLES as usize];
+    let jpeg_c_map = jpeg_order(
+        frame_header.color_transform,
+        jpeg_data.components.len() == 1,
+    );
+
+    let mut qt = vec![0i32; DCT_BLOCK_SIZE * 3];
+    let mut qt_dc = [0i32; 3];
+    for c in 0..3 {
+        let jpeg_c = jpeg_c_map[c] as usize;
+        let quant = &jpeg_data.quant[jpeg_data.components[jpeg_c].quant_idx as usize].values;
+        dcquantization[c] = (255.0f32 * 8.0f32) / (quant[0] as f32);
+        for y in 0..8 {
+            for x in 0..8 {
+                // JPEG XL transposes the DCT, JPEG doesn't.
+                qt[DCT_BLOCK_SIZE * c + 8 * x + y] = quant[8 * y + x];
+            }
+        }
+        qt_dc[c] = qt[DCT_BLOCK_SIZE * c];
+    }
+    dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &dcquantization)?;
+    let dcquantization_r = [
+        1.0f32 / dcquantization[0],
+        1.0f32 / dcquantization[1],
+        1.0f32 / dcquantization[2],
+    ];
+
+    // Not transposed.
+    let mut scaled_qtable = vec![0i32; DCT_BLOCK_SIZE * 3];
+    for c in 0..3 {
+        for y in 0..8 {
+            for x in 0..8 {
+                let coeffpos = y * 8 + x;
+                let ratio = (1i32 << CFL_FIXED_POINT_PRECISION) * qt[DCT_BLOCK_SIZE + coeffpos]
+                    / qt[DCT_BLOCK_SIZE * c + coeffpos];
+                if ratio > CFL_FIXED_POINT_RATIO_MAX {
+                    return Err(StatusCode::GenericError);
+                }
+                scaled_qtable[DCT_BLOCK_SIZE * c + 8 * x + y] = ratio;
+            }
+        }
+    }
+
+    qe[AcStrategyType::DCT.0 as usize] = QuantEncoding::raw(&qt, 0);
+    dequant_matrices_set_custom(&mut enc_state.shared.matrices, &qe, enc_modular)?;
+
+    // Ensure that InvGlobalScale() is 1.
+    enc_state.shared.quantizer =
+        Quantizer::with_values(&enc_state.shared.matrices, 1, GLOBAL_SCALE_DENOM);
+    // Recompute MulDC() and InvMulDC().
+    enc_state
+        .shared
+        .quantizer
+        .recompute_from_global_scale(&enc_state.shared.matrices);
+
+    // Per-block dequant scaling should be 1.
+    let inv_global_scale = enc_state.shared.quantizer.inv_global_scale() as i32;
+    fill_image(inv_global_scale, &mut enc_state.shared.raw_quant_field);
+
+    let jpeg_row = |c: usize, y: usize| -> &[i16] {
+        let comp = &jpeg_data.components[jpeg_c_map[c] as usize];
+        let start = comp.width_in_blocks as usize * DCT_BLOCK_SIZE * y;
+        &comp.coeffs[start..]
+    };
+
+    let dc_zero = frame_header.color_transform == ColorTransform::YCBCR;
+    // Compute chroma-from-luma for AC (doesn't seem to be useful for DC).
+    if frame_header.chroma_subsampling.is_444()
+        && enc_state.cparams.force_cfl_jpeg_recompression
+        && jpeg_data.components.len() == 3
+    {
+        for c in [0usize, 2] {
+            let k_scale = f32::from(DEFAULT_COLOR_FACTOR);
+            let k_offset = 127i32;
+            let k_base = if c == 0 {
+                enc_state.shared.cmap.base().y_to_x_ratio(0)
+            } else {
+                enc_state.shared.cmap.base().y_to_b_ratio(0)
+            };
+            // Just epsilon less for better rounding.
+            let k_zero_thresh = k_scale * ZERO_BIAS_DEFAULT[c] * 0.9999f32;
+            let map = if c == 0 {
+                &mut enc_state.shared.cmap.ytox_map
+            } else {
+                &mut enc_state.shared.cmap.ytob_map
+            };
+            let map_ysize = map.ysize();
+            let scaled_qtable_ref: &[i32] = &scaled_qtable;
+            let process_row = |map: &mut Plane<i8>, task: u32, _thread: usize| -> Status {
+                let ty = task as usize;
+                let map_xsize = map.xsize();
+                let row_out = map.row_mut(ty);
+                for tx in 0..map_xsize {
+                    let y0 = ty * COLOR_TILE_DIM_IN_BLOCKS;
+                    let x0 = tx * COLOR_TILE_DIM_IN_BLOCKS;
+                    let y1 = frame_dim
+                        .ysize_blocks
+                        .min((ty + 1) * COLOR_TILE_DIM_IN_BLOCKS);
+                    let x1 = frame_dim
+                        .xsize_blocks
+                        .min((tx + 1) * COLOR_TILE_DIM_IN_BLOCKS);
+                    let mut d_num_zeros = [0i32; 257];
+                    for y in y0..y1 {
+                        let row_m = jpeg_row(1, y);
+                        let row_s = jpeg_row(c, y);
+                        for x in x0..x1 {
+                            for coeffpos in 1..DCT_BLOCK_SIZE {
+                                let scaled_m = f32::from(row_m[x * DCT_BLOCK_SIZE + coeffpos])
+                                    * (1.0f32 / (1u32 << CFL_FIXED_POINT_PRECISION) as f32)
+                                    * (scaled_qtable_ref[64 * c + coeffpos] as f32);
+                                // Two front-end fmuladd sites in enc_frame.cc 932:66 & 933:30.
+                                let offset_minus_base =
+                                    mul_add_f32(-k_base, k_scale, k_offset as f32);
+                                let scaled_s = mul_add_f32(
+                                    k_scale,
+                                    f32::from(row_s[x * DCT_BLOCK_SIZE + coeffpos]),
+                                    offset_minus_base * scaled_m,
+                                );
+                                if scaled_m.abs() > 1e-8f32 {
+                                    let (mut from, mut to) = if scaled_m > 0.0 {
+                                        (
+                                            (scaled_s - k_zero_thresh) / scaled_m,
+                                            (scaled_s + k_zero_thresh) / scaled_m,
+                                        )
+                                    } else {
+                                        (
+                                            (scaled_s + k_zero_thresh) / scaled_m,
+                                            (scaled_s - k_zero_thresh) / scaled_m,
+                                        )
+                                    };
+                                    if from < 0.0 {
+                                        from = 0.0;
+                                    }
+                                    if to > 255.0 {
+                                        to = 255.0;
+                                    }
+                                    if from <= to {
+                                        d_num_zeros[from.ceil() as usize] += 1;
+                                        d_num_zeros[(to + 1.0).floor() as usize] -= 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let (best, best_sum) = find_avg_index_of_sum_maximum::<256>(&d_num_zeros);
+                    let mut offset_sum = 0i32;
+                    for i in 0..=(k_offset as usize) {
+                        offset_sum += d_num_zeros[i];
+                    }
+                    row_out[tx] = 0;
+                    if best_sum > offset_sum + 1 {
+                        row_out[tx] = (best - k_offset) as i8;
+                    }
+                }
+                Ok(())
+            };
+            // SAFETY: `run_on_pool_exclusive_no_init` serializes access to `map`
+            // and joins all runner threads before returning.
+            unsafe {
+                run_on_pool_exclusive_no_init(pool, 0, map_ysize as u32, map, process_row)?;
+            }
+        }
+    }
+
+    let mut dc = Image3F::create_in(xsize_blocks, ysize_blocks, memory_manager)?;
+    if !frame_header.chroma_subsampling.is_444() {
+        zero_fill_image3(&mut dc);
+        for coeff in &mut enc_state.coeffs {
+            if let Some(coeff) = coeff.as_deref_mut() {
+                coeff.zero_fill();
+            }
+        }
+    }
+    // JPEG DC is from -1024 to 1023.
+    let mut dc_counts = vec![0usize; 2048];
+    let mut total_dc = [0usize; 3];
+    let force_cfl = enc_state.cparams.force_cfl_jpeg_recompression;
+    let is_444 = frame_header.chroma_subsampling.is_444();
+    let dct_acs = AcStrategy::from_raw_strategy(AcStrategyType::DCT);
+    for c in [1usize, 0, 2] {
+        if jpeg_data.components.len() == 1 && c != 1 {
+            for coeff in &mut enc_state.coeffs {
+                if let Some(coeff) = coeff.as_deref_mut() {
+                    coeff.zero_fill_plane(c);
+                }
+            }
+            zero_fill_image(dc.plane_mut(c));
+            // Ensure no division by 0.
+            total_dc[c] = 1;
+            continue;
+        }
+        let hshift = frame_header.chroma_subsampling.h_shift(c);
+        let vshift = frame_header.chroma_subsampling.v_shift(c);
+        let map = if c == 0 {
+            &enc_state.shared.cmap.ytox_map
+        } else {
+            &enc_state.shared.cmap.ytob_map
+        };
+        for group_index in 0..frame_dim.num_groups {
+            let gx = group_index % frame_dim.xsize_groups;
+            let gy = group_index / frame_dim.xsize_groups;
+            let mut pass_rows: Vec<&mut [i32]> = enc_state
+                .coeffs
+                .iter_mut()
+                .map(|coeff| {
+                    match coeff
+                        .as_deref_mut()
+                        .expect("allocated AC storage")
+                        .plane_row_mut(c, group_index, 0)
+                    {
+                        AcPtrMut::I32(row) => row,
+                        AcPtrMut::I16(_) => unreachable!("JPEG transcoding uses i32 AC storage"),
+                    }
+                })
+                .collect();
+            let mut block = [0i32; 64];
+            let by_end = ysize_blocks.min((gy + 1) * GROUP_DIM_IN_BLOCKS);
+            let bx_end = xsize_blocks.min((gx + 1) * GROUP_DIM_IN_BLOCKS);
+            for by in (gy * GROUP_DIM_IN_BLOCKS)..by_end {
+                if ((by >> vshift) << vshift) != by {
+                    continue;
+                }
+                let inputjpeg = jpeg_row(c, by >> vshift);
+                let use_cfl = c != 1 && force_cfl && is_444;
+                let inputjpeg_y = if use_cfl { jpeg_row(1, by) } else { &[] };
+                let fdc = dc.plane_row_mut(c, by >> vshift);
+                let cm = map.row(by / COLOR_TILE_DIM_IN_BLOCKS);
+                for bx in (gx * GROUP_DIM_IN_BLOCKS)..bx_end {
+                    if ((bx >> hshift) << hshift) != bx {
+                        continue;
+                    }
+                    let base = (bx >> hshift) * DCT_BLOCK_SIZE;
+                    let idc = if dc_zero {
+                        i32::from(inputjpeg[base])
+                    } else {
+                        i32::from(inputjpeg[base]) + 1024 / qt_dc[c]
+                    };
+                    if c == 1 {
+                        let bucket = ((idc.wrapping_add(1024)) as u32).min(2047) as usize;
+                        dc_counts[bucket] += 1;
+                    }
+                    total_dc[c] += 1;
+                    fdc[bx >> hshift] = (idc as f32) * dcquantization_r[c];
+                    if !use_cfl {
+                        for y in 0..8 {
+                            for x in 0..8 {
+                                block[x * 8 + y] = i32::from(inputjpeg[base + y * 8 + x]);
+                            }
+                        }
+                    } else {
+                        let scale = ColorCorrelation::ratio_jpeg(i32::from(
+                            cm[bx / COLOR_TILE_DIM_IN_BLOCKS],
+                        ));
+                        for y in 0..8 {
+                            for x in 0..8 {
+                                let coeffpos = y * 8 + x;
+                                let y_val = i32::from(inputjpeg_y[DCT_BLOCK_SIZE * bx + coeffpos]);
+                                let q_chroma = i32::from(inputjpeg[DCT_BLOCK_SIZE * bx + coeffpos]);
+                                // Fixed-point multiply of CfL scale with quant table ratio
+                                // first, and Y value second.
+                                let coeff_scale = (scale
+                                    * scaled_qtable[DCT_BLOCK_SIZE * c + coeffpos]
+                                    + (1 << (CFL_FIXED_POINT_PRECISION - 1)))
+                                    >> CFL_FIXED_POINT_PRECISION;
+                                let cfl_factor = (y_val * coeff_scale
+                                    + (1 << (CFL_FIXED_POINT_PRECISION - 1)))
+                                    >> CFL_FIXED_POINT_PRECISION;
+                                let qcr = q_chroma - cfl_factor;
+                                block[x * 8 + y] = qcr;
+                            }
+                        }
+                    }
+                    enc_state.progressive_splitter.split_ac_coefficients(
+                        &block,
+                        dct_acs,
+                        bx,
+                        by,
+                        &mut pass_rows,
+                    );
+                    for row in &mut pass_rows {
+                        let tail = std::mem::take(row);
+                        *row = &mut tail[DCT_BLOCK_SIZE..];
+                    }
+                }
+            }
+        }
+    }
+
+    {
+        let block_ctx_map = &mut enc_state.shared.block_ctx_map;
+        for threshold in &mut block_ctx_map.dc_thresholds {
+            threshold.clear();
+        }
+        // Use more contexts for larger and higher quality images.
+        let qt_sum = (qt[1] + qt[2] + qt[3] + qt[4] + qt[5]) as u32;
+        let num_thresholds =
+            (ceil_log2_nonzero(total_dc[1]) as i32 - ceil_log2_nonzero(qt_sum) as i32 - 7)
+                .clamp(1, 7) as usize;
+        // Up to 8 buckets, based on luma only.
+        let mut cumsum = 0usize;
+        let mut cut = total_dc[1] / (num_thresholds + 1);
+        for (j, &count) in dc_counts.iter().enumerate() {
+            cumsum += count;
+            if cumsum > cut {
+                block_ctx_map.dc_thresholds[1].push(j as i32 - 1025);
+                cut =
+                    total_dc[1] * (block_ctx_map.dc_thresholds[1].len() + 1) / (num_thresholds + 1);
+            }
+        }
+        let num_dc_ctxs = block_ctx_map.dc_thresholds[1].len() + 1;
+        block_ctx_map.num_dc_ctxs = num_dc_ctxs;
+
+        let num_orders = usize::from(NUM_ORDERS);
+        block_ctx_map.ctx_map.clear();
+        block_ctx_map
+            .ctx_map
+            .resize(3 * num_orders * num_dc_ctxs, 0);
+        for i in 0..num_dc_ctxs {
+            // Luma: one context per luma DC bucket.
+            block_ctx_map.ctx_map[i] = i as u8;
+            if jpeg_data.components.len() == 1 {
+                // Grayscale -> one context for all chroma.
+                block_ctx_map.ctx_map[num_orders * num_dc_ctxs + i] = num_dc_ctxs as u8;
+                block_ctx_map.ctx_map[2 * num_orders * num_dc_ctxs + i] = num_dc_ctxs as u8;
+            } else {
+                // Color -> multiple contexts per chroma component.
+                block_ctx_map.ctx_map[num_orders * num_dc_ctxs + i] = (num_dc_ctxs + i / 2) as u8;
+                block_ctx_map.ctx_map[2 * num_orders * num_dc_ctxs + i] =
+                    (num_dc_ctxs + (num_dc_ctxs - 1) / 2 + 1 + i / 2) as u8;
+            }
+        }
+        block_ctx_map.num_ctxs =
+            usize::from(block_ctx_map.ctx_map.iter().copied().max().unwrap_or(0)) + 1;
+        if block_ctx_map.num_ctxs > 16 {
+            return Err(StatusCode::GenericError);
+        }
+    }
+
+    // Disable DC frame for now.
+    let num_dc_groups = enc_state.shared.frame_dim.num_dc_groups;
+    let mut state = (&mut *enc_modular, &mut *enc_state);
+    let compute_dc_coeffs =
+        |state: &mut (&mut ModularFrameEncoder<'_>, &mut PassesEncoderState<'_>),
+         group_index: u32,
+         _thread: usize|
+         -> Status {
+            let group_index = group_index as usize;
+            let r = state.1.shared.frame_dim.dc_group_rect(group_index);
+            state.0.add_var_dct_dc(
+                frame_header,
+                &dc,
+                r,
+                group_index,
+                /*nl_dc=*/ false,
+                state.1,
+                /*jpeg_transcode=*/ true,
+            )?;
+            state
+                .0
+                .add_ac_metadata(r, group_index, /*jpeg_transcode=*/ true, state.1)?;
+            Ok(())
+        };
+    // SAFETY: `run_on_pool_exclusive_no_init` serializes access to `state`
+    // and joins all runner threads before returning.
+    unsafe {
+        run_on_pool_exclusive_no_init(
+            pool,
+            0,
+            num_dc_groups as u32,
+            &mut state,
+            compute_dc_coeffs,
+        )?;
+    }
+    Ok(())
+}
+
+/// `ComputeVarDCTEncodingData` from `lib/jxl/enc_frame.cc`.
 ///
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
@@ -1322,6 +1770,7 @@ unsafe fn compute_encoding_data<'m>(
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
+    jpeg_data: Option<&JpegData>,
     x0: usize,
     y0: usize,
     xsize: usize,
@@ -1421,16 +1870,18 @@ unsafe fn compute_encoding_data<'m>(
         )?);
     }
     let mut has_interleaved_alpha = false;
-    copy_color_channels(
-        frame_data,
-        patch_rect,
-        frame_info,
-        &metadata.m,
-        pool,
-        &mut color,
-        alpha_idx.map(|i| &mut extra_channels[i]),
-        &mut has_interleaved_alpha,
-    )?;
+    if jpeg_data.is_none() {
+        copy_color_channels(
+            frame_data,
+            patch_rect,
+            frame_info,
+            &metadata.m,
+            pool,
+            &mut color,
+            alpha_idx.map(|i| &mut extra_channels[i]),
+            &mut has_interleaved_alpha,
+        )?;
+    }
     copy_extra_channels(
         frame_data,
         patch_rect,
@@ -1444,49 +1895,51 @@ unsafe fn compute_encoding_data<'m>(
     enc_state.cparams = cparams.clone();
 
     let mut linear_storage: Option<Image3F> = None;
-    if mutable_frame_header.color_transform == ColorTransform::XYB
-        && frame_info.ib_needs_color_transform
-    {
-        if mutable_frame_header.encoding == FrameEncoding::VAR_DCT
-            && cparams.speed_tier <= SpeedTier::Kitten
+    if jpeg_data.is_none() {
+        if mutable_frame_header.color_transform == ColorTransform::XYB
+            && frame_info.ib_needs_color_transform
         {
-            linear_storage = Some(Image3F::create_in(
-                patch_rect.xsize(),
-                patch_rect.ysize(),
-                memory_manager,
-            )?);
+            if mutable_frame_header.encoding == FrameEncoding::VAR_DCT
+                && cparams.speed_tier <= SpeedTier::Kitten
+            {
+                linear_storage = Some(Image3F::create_in(
+                    patch_rect.xsize(),
+                    patch_rect.ysize(),
+                    memory_manager,
+                )?);
+            }
+            // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+            unsafe {
+                to_xyb_with_cms(
+                    &c_enc,
+                    metadata.m.intensity_target(),
+                    black_idx.map(|i| &extra_channels[i]),
+                    pool,
+                    &mut color,
+                    cms,
+                    linear_storage.as_mut(),
+                )
+            }?;
+        } else {
+            // Nothing to do: original-profile RGB/CMYK/gray (`ColorTransform::NONE`),
+            // YCbCr, or a special frame already in XYB.
         }
-        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
-        unsafe {
-            to_xyb_with_cms(
-                &c_enc,
-                metadata.m.intensity_target(),
-                black_idx.map(|i| &extra_channels[i]),
-                pool,
-                &mut color,
-                cms,
-                linear_storage.as_mut(),
-            )
-        }?;
-    } else {
-        // Nothing to do: original-profile RGB/CMYK/gray (`ColorTransform::NONE`),
-        // YCbCr, or a special frame already in XYB.
-    }
-    let lossless = cparams.is_lossless();
-    if let Some(alpha_idx) = alpha_idx
-        && !metadata.m.extra_channel_info[alpha_idx].alpha_associated
-        && mutable_frame_header.frame_type == FrameType::REGULAR
-        && !apply_override(cparams.keep_invisible, cparams.is_lossless())
-        && cparams.ec_resampling == cparams.resampling
-        && !cparams.disable_perceptual_optimizations
-    {
-        // simplify invisible pixels
-        simplify_invisible(&mut color, &extra_channels[alpha_idx], lossless);
-        if let Some(linear) = linear_storage.as_mut() {
-            simplify_invisible(linear, &extra_channels[alpha_idx], lossless);
+        let lossless = cparams.is_lossless();
+        if let Some(alpha_idx) = alpha_idx
+            && !metadata.m.extra_channel_info[alpha_idx].alpha_associated
+            && mutable_frame_header.frame_type == FrameType::REGULAR
+            && !apply_override(cparams.keep_invisible, cparams.is_lossless())
+            && cparams.ec_resampling == cparams.resampling
+            && !cparams.disable_perceptual_optimizations
+        {
+            // simplify invisible pixels
+            simplify_invisible(&mut color, &extra_channels[alpha_idx], lossless);
+            if let Some(linear) = linear_storage.as_mut() {
+                simplify_invisible(linear, &extra_channels[alpha_idx], lossless);
+            }
         }
+        pad_image_to_block_multiple_in_place(&mut color, BLOCK_DIM)?;
     }
-    pad_image_to_block_multiple_in_place(&mut color, BLOCK_DIM)?;
 
     // Rectangle within color that corresponds to the currently processed group
     // in streaming mode.
@@ -1497,20 +1950,21 @@ unsafe fn compute_encoding_data<'m>(
         round_up(ysize),
     );
 
-    if enc_state.initialize_global_state {
+    if enc_state.initialize_global_state && jpeg_data.is_none() {
         compute_chromacity_adjustments(cparams, &color, group_rect, mutable_frame_header);
     }
 
+    let has_jpeg_data = jpeg_data.is_some();
     compute_noise_params(
         cparams,
         enc_state.streaming_mode,
-        false,
+        has_jpeg_data,
         &color,
         mutable_frame_header,
         &mut enc_state.shared.image_features.noise_params.borrow_mut(),
     );
 
-    downsample_color_channels(cparams, mutable_frame_header, false, &mut color)?;
+    downsample_color_channels(cparams, mutable_frame_header, has_jpeg_data, &mut color)?;
 
     if cparams.ec_resampling != 1 && !cparams.already_downsampled {
         for ec in &mut extra_channels {
@@ -1531,19 +1985,23 @@ unsafe fn compute_encoding_data<'m>(
         for pass in &mut enc_state.passes {
             pass.ac_tokens.resize_with(frame_dim.num_groups, Vec::new);
         }
-        // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
-        unsafe {
-            compute_var_dct_encoding_data(
-                frame_header,
-                linear,
-                &mut color,
-                group_rect,
-                cms,
-                pool,
-                enc_modular,
-                enc_state,
-            )
-        }?;
+        if let Some(jpeg_data) = jpeg_data {
+            compute_jpeg_transcoding_data(jpeg_data, frame_header, pool, enc_modular, enc_state)?;
+        } else {
+            // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
+            unsafe {
+                compute_var_dct_encoding_data(
+                    frame_header,
+                    linear,
+                    &mut color,
+                    group_rect,
+                    cms,
+                    pool,
+                    enc_modular,
+                    enc_state,
+                )
+            }?;
+        }
         compute_all_coeff_orders(enc_state, &frame_dim)?;
         if !enc_state.streaming_mode {
             enc_state.shared.num_histograms = 1;
@@ -1753,13 +2211,14 @@ unsafe fn encode_frame_one_shot<'m>(
     let mut enc_state = Box::new(PassesEncoderState::new());
     set_progressive_mode(cparams, &mut enc_state.progressive_splitter);
     let mut frame_header = FrameHeader::new(Some(metadata));
+    let jpeg_data = frame_data.jpeg_data();
     make_frame_header(
         frame_data.xsize(),
         frame_data.ysize(),
         cparams,
         &enc_state.progressive_splitter,
         frame_info,
-        None,
+        jpeg_data,
         false,
         &mut frame_header,
     )?;
@@ -1773,6 +2232,7 @@ unsafe fn encode_frame_one_shot<'m>(
             frame_info,
             metadata,
             frame_data,
+            jpeg_data,
             0,
             0,
             frame_data.xsize(),
@@ -2139,13 +2599,14 @@ unsafe fn encode_frame_streaming<'m>(
     let mut enc_state = Box::new(PassesEncoderState::new());
     set_progressive_mode(cparams, &mut enc_state.progressive_splitter);
     let mut frame_header = FrameHeader::new(Some(metadata));
+    let jpeg_data = frame_data.jpeg_data();
     make_frame_header(
         frame_data.xsize(),
         frame_data.ysize(),
         cparams,
         &enc_state.progressive_splitter,
         frame_info,
-        None,
+        jpeg_data,
         true,
         &mut frame_header,
     )?;
@@ -2239,6 +2700,7 @@ unsafe fn encode_frame_streaming<'m>(
                 frame_info,
                 metadata,
                 frame_data,
+                jpeg_data,
                 x0,
                 y0,
                 xsize,
@@ -2496,7 +2958,9 @@ pub fn can_do_streaming_encoding(
     if num_groups_for_frame(frame_data.xsize(), frame_data.ysize(), cparams) <= 8 {
         return false;
     }
-    // The buffer adapter is never JPEG input.
+    if frame_data.is_jpeg() {
+        return false;
+    }
     if cparams.noise == Override::ON || cparams.patches == Override::ON {
         return false;
     }
@@ -2896,7 +3360,11 @@ pub unsafe fn encode_frame<'m>(
         return Err(StatusCode::GenericError.into());
     }
 
-    // The buffer adapter is never JPEG input.
+    if frame_data.is_jpeg() {
+        cparams.gaborish = Override::OFF;
+        cparams.epf = 0;
+        cparams.modular_mode = false;
+    }
 
     if frame_data.xsize() == 0 || frame_data.ysize() == 0 {
         return Err(StatusCode::GenericError.into());
@@ -2905,6 +3373,10 @@ pub unsafe fn encode_frame<'m>(
     // Assert that this metadata is correctly set up for the compression
     // params.
     if metadata.m.xyb_encoded != (cparams.color_transform == ColorTransform::XYB) {
+        return Err(StatusCode::GenericError.into());
+    }
+
+    if frame_data.is_jpeg() && cparams.color_transform == ColorTransform::XYB {
         return Err(StatusCode::GenericError.into());
     }
 
@@ -2980,25 +3452,43 @@ pub unsafe fn encode_frame_image_bundle<'m>(
     let xsize = ib.xsize();
     let ysize = ib.ysize();
     let num_ec = ib.extra_channels().len();
-    let num_channels: u32 = if ib.c_current().is_gray() && frame_info.ib_needs_color_transform {
-        1
+    let mut color = Vec::new();
+    let mut frame_data = JxlEncoderChunkedFrameAdapter::new(xsize, ysize, num_ec);
+    let color_format = if let Some(jpeg_data) = ib.jpeg_data.take() {
+        frame_data.set_jpeg_data(jpeg_data);
+        None
     } else {
-        3
+        let num_channels: u32 = if ib.c_current().is_gray() && frame_info.ib_needs_color_transform {
+            1
+        } else {
+            3
+        };
+        let stride = xsize * num_channels as usize * 4;
+        let color_len = ysize * stride;
+        color.resize(color_len, 0u8);
+        convert_float_to_buffer(
+            ib,
+            32,
+            num_channels as usize,
+            JxlEndianness::NATIVE,
+            stride,
+            &mut color,
+            color_len,
+            Orientation::IDENTITY,
+            false,
+        )?;
+        Some(JxlPixelFormat {
+            num_channels,
+            data_type: JxlDataType::FLOAT,
+            endianness: JxlEndianness::NATIVE,
+            align: 0,
+        })
     };
-    let stride = xsize * num_channels as usize * 4;
-    let color_len = ysize * stride;
-    let mut color = vec![0u8; color_len];
-    convert_float_to_buffer(
-        ib,
-        32,
-        num_channels as usize,
-        JxlEndianness::NATIVE,
-        stride,
-        &mut color,
-        color_len,
-        Orientation::IDENTITY,
-        false,
-    )?;
+    if let Some(color_format) = color_format
+        && !frame_data.set_from_buffer(0, Some(&color), color.len(), color_format)
+    {
+        return Err(StatusCode::GenericError.into());
+    }
     let mut ec_buffers: Vec<Vec<u8>> = Vec::with_capacity(num_ec);
     let ec_stride = xsize * 4;
     let ec_len = ysize * ec_stride;
@@ -3015,17 +3505,6 @@ pub unsafe fn encode_frame_image_bundle<'m>(
             Orientation::IDENTITY,
         )?;
         ec_buffers.push(ec_data);
-    }
-
-    let mut frame_data = JxlEncoderChunkedFrameAdapter::new(xsize, ysize, num_ec);
-    let color_format = JxlPixelFormat {
-        num_channels,
-        data_type: JxlDataType::FLOAT,
-        endianness: JxlEndianness::NATIVE,
-        align: 0,
-    };
-    if !frame_data.set_from_buffer(0, Some(&color), color.len(), color_format) {
-        return Err(StatusCode::GenericError.into());
     }
     let ec_format = JxlPixelFormat {
         num_channels: 1,

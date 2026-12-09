@@ -611,6 +611,9 @@ HEAVY_TESTS = [
     "encoder_public::encoder_animation::upstream_step10_encode_roundtrip_jxl_and_preview_tests_match_original",
     "encoder_public::encoder_animation::public_encoder_animation_and_layers_match_original",
     "enc_public_animation_matches_the_original_target",
+    "encoder_public::encoder_jpeg::upstream_jxl_test_roundtrip_jpeg_recompression_all_17_match_original",
+    "encoder_public::encoder_jpeg::public_encoder_jpeg_corpus_options_and_multiframe_match_original",
+    "enc_public_brob_and_jpeg_recompression_matches_the_original_target",
 ]
 
 # Test tiers (ADR-0027, amendment 2026-11-17; owner decisions D1 to D4 of
@@ -746,6 +749,8 @@ RUNNER_GATE_FAMILIES = [
     "encoder_public::encoder_animation::public_encoder_cropped_blended_and_referenced_frames_match_original",
     "encoder_public::encoder_animation::public_encoder_mixed_settings_bitdepth_upsampling_and_jxli_match_original",
     "encoder_public::encoder_animation::public_encoder_animation_patches_and_error_paths_match_original",
+    "encoder_public::encoder_jpeg::public_encoder_brob_boxes_match_original",
+    "encoder_public::encoder_jpeg::public_encoder_jpeg_parallel_runner_gate_matches_original",
 ]
 
 
