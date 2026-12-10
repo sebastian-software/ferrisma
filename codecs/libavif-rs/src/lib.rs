@@ -1,6 +1,8 @@
-//! Mechanical libavif translation. The original C headers define the ABI and
-//! caller obligations. Pointers, allocation ownership, and callbacks retain the
-//! source contract; exported functions are unsafe rather than a safe Rust API.
+//! Mechanical libavif translation with an idiomatic safe Rust wrapper in
+//! [`safe`]. The C-ABI modules follow the original C headers and caller
+//! obligations: pointers, allocation ownership, and callbacks retain the
+//! source contract, and their exported functions are `unsafe`. Use [`safe`]
+//! for RAII ownership, lifetime-checked I/O, and typed errors.
 //!
 //! This translation targets macOS on AArch64 and, through generated native
 //! profiles, GNU Linux on x86-64 for the feature sets with production evidence.
