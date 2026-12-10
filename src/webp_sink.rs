@@ -239,7 +239,7 @@ impl WebpSink {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "webp-read"))]
     pub(crate) fn finish(self) -> Result<EncodedImage, Error> {
         self.finish_with_alpha().map(|(image, _)| image)
     }

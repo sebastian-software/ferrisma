@@ -81,6 +81,8 @@ jobs:
       # Codec dependencies retain their separate strict stable-Clippy jobs.
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
+      # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
+      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --all-targets --no-deps --locked -- -D warnings
       - run: |
           for feature in jpeg-read webp-read webp-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
