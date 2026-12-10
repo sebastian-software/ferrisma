@@ -25,12 +25,13 @@
 )]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+use std::alloc::{Layout, handle_alloc_error};
 use std::any::Any;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
-use std::mem::align_of;
+use std::mem::{self, align_of};
 use std::ops::{BitAnd, BitOr, Deref};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::{self, NonNull};
@@ -3027,11 +3028,29 @@ impl<'io> Decoder<'io> {
 
     /// Select whether to decode the primary item, tracks, or auto-detect.
     ///
-    /// Calls `avifDecoderSetSource`, which also resets the decoder if already
-    /// parsed.
+    /// When the decoder is already parsed with an attached IO source, this
+    /// calls `avifDecoderSetSource` to switch sources and reset the decoding
+    /// position. Before [`Self::parse`] (or after [`Self::clear_io`] or
+    /// [`Self::read_memory`]), it only updates the requested source setting
+    /// without invoking `avifDecoderReset`.
     pub fn set_source(&mut self, source: DecoderSource) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
+        if !self.parsed {
+            // SAFETY: `self.raw` is uniquely owned by `self`.
+            unsafe {
+                (*self.raw.as_ptr()).requestedSource = source.to_raw();
+            }
+            return Ok(self);
+        }
+        // SAFETY: `self.raw` is live and owned by `self`.
+        if unsafe { self.raw.as_ref().io.is_null() } {
+            self.parsed = false;
+            return Err(Error::from_result(avif::AVIF_RESULT_IO_NOT_SET));
+        }
+        // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
         let result = unsafe { read::avifDecoderSetSource(self.raw.as_ptr(), source.to_raw()) };
+        if result != avif::AVIF_RESULT_OK {
+            self.parsed = false;
+        }
         self.check_decoder_result(result)?;
         Ok(self)
     }
@@ -3183,49 +3202,43 @@ impl<'io> Decoder<'io> {
     /// Bind an in-memory AVIF byte slice to this decoder.
     ///
     /// The slice must outlive the decoder (`'io`). Any previously installed
-    /// custom [`IoSource`] is detached first and then dropped cleanly.
+    /// IO source and parsed container state are discarded first while
+    /// preserving all decoder settings.
     pub fn set_io_memory(&mut self, data: &'io [u8]) -> Result<&mut Self> {
-        self.parsed = false;
+        self.try_clear_io()?;
         // SAFETY: `self.raw` is uniquely owned by `self`; `data` is valid for
-        // `'io` (which outlives `self`). If `self.custom_io` was active, its
-        // `destroy` callback is `None`, so `avifDecoderSetIOMemory` replaces
-        // `decoder->io` without freeing `self.custom_io`.
+        // `'io` (which outlives `self`), and `try_clear_io` already detached
+        // any prior IO and parsed state.
         let result =
             unsafe { read::avifDecoderSetIOMemory(self.raw.as_ptr(), data.as_ptr(), data.len()) };
         if result != avif::AVIF_RESULT_OK {
             return Err(Error::from_result(result));
         }
-        // Safe to drop any previously installed custom IO now that `decoder->io`
-        // points to the new memory reader.
-        self.custom_io = None;
         Ok(self)
     }
 
     /// Install a custom [`IoSource`] owned by this decoder for lifetime `'io`.
     ///
-    /// Any previously installed IO source is detached before being dropped.
+    /// Any previously installed IO source and parsed container state are
+    /// discarded first while preserving all decoder settings.
     pub fn set_io<S: IoSource + 'io>(&mut self, source: S) -> &mut Self {
-        self.parsed = false;
         let new_io = CustomIo::new(source);
         let new_io_ptr = new_io.io_ptr();
+        self.clear_io();
         // SAFETY: `self.raw` is uniquely owned by `self`; `new_io_ptr` points to
-        // a valid heap-allocated `avifIO` whose `destroy` pointer is `None`.
-        // `avifDecoderSetIO` destroys any previous libavif-owned IO (e.g. a
-        // memory reader) and stores `new_io_ptr`.
+        // a valid heap-allocated `avifIO` whose `destroy` pointer is `None`,
+        // and `clear_io` already detached any prior IO and parsed state.
         unsafe { read::avifDecoderSetIO(self.raw.as_ptr(), new_io_ptr) };
-        // Drop any previously owned `CustomIo` AFTER `decoder->io` no longer
-        // points to it.
-        let _old = self.custom_io.replace(new_io);
+        self.custom_io = Some(new_io);
         self
     }
 
-    /// Detach and drop any active IO source on this decoder.
+    /// Detach and drop any active IO source on this decoder, discarding any
+    /// parsed container state while preserving decoder settings.
     pub fn clear_io(&mut self) {
-        self.parsed = false;
-        // SAFETY: `self.raw` is uniquely owned by `self`; setting `io` to null
-        // destroys any libavif-owned reader and clears `decoder->io`.
-        unsafe { read::avifDecoderSetIO(self.raw.as_ptr(), ptr::null_mut()) };
-        self.custom_io = None;
+        self.try_clear_io().unwrap_or_else(|_| {
+            handle_alloc_error(Layout::new::<read::avifDecoder>());
+        });
     }
 
     /// Parse the AVIF container headers from the configured IO source.
@@ -3269,9 +3282,25 @@ impl<'io> Decoder<'io> {
 
     /// Reset decoding position back to before the first frame while retaining
     /// parsed container state.
+    ///
+    /// Requires a preceding successful [`Self::parse`] (or [`Self::read`])
+    /// with an active IO source still attached.
     pub fn reset(&mut self) -> Result<()> {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
+        if !self.parsed {
+            return Err(Error::invalid_argument(
+                "Decoder::parse must succeed before calling reset",
+            ));
+        }
+        // SAFETY: `self.raw` is live and owned by `self`.
+        if unsafe { self.raw.as_ref().io.is_null() } {
+            self.parsed = false;
+            return Err(Error::from_result(avif::AVIF_RESULT_IO_NOT_SET));
+        }
+        // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
         let result = unsafe { read::avifDecoderReset(self.raw.as_ptr()) };
+        if result != avif::AVIF_RESULT_OK {
+            self.parsed = false;
+        }
         self.check_decoder_result(result)
     }
 
@@ -3292,44 +3321,59 @@ impl<'io> Decoder<'io> {
     /// newly owned [`Image`].
     ///
     /// Unlike [`Self::set_io_memory`], `data` does not need to outlive `self`:
-    /// the temporary memory reader is always detached before this method
-    /// returns so `decoder->io` can never dangle.
+    /// decoding runs on a temporary `avifDecoder` carrying `self`'s settings
+    /// that is destroyed before this method returns, and any previous IO
+    /// source and parsed state on `self` are cleared so neither `decoder->io`
+    /// nor cached container items can retain pointers into `data`.
     pub fn read_memory(&mut self, data: &[u8]) -> Result<Image> {
+        self.try_clear_io()?;
         let dst = Image::new_empty()?;
-        self.parsed = false;
 
-        struct DetachIoGuard<'a, 'io> {
-            decoder: &'a mut Decoder<'io>,
+        struct TempDecoder {
+            raw: NonNull<read::avifDecoder>,
         }
-        impl Drop for DetachIoGuard<'_, '_> {
+        impl Drop for TempDecoder {
             fn drop(&mut self) {
-                self.decoder.clear_io();
+                // SAFETY: `self.raw` came from `avifDecoderCreate` and is
+                // destroyed exactly once here, freeing parsed container items,
+                // decoded image state, and the memory reader before `data` can
+                // end its borrow.
+                unsafe { read::avifDecoderDestroy(self.raw.as_ptr()) };
             }
         }
 
-        // SAFETY: `self.raw` is uniquely owned by `self`; `data` stays alive
-        // for the entirety of this function and `guard` clears `decoder->io`
-        // before returning.
+        let temp = TempDecoder {
+            raw: self.create_raw_with_settings()?,
+        };
+        // SAFETY: `temp.raw` is uniquely owned; `data` stays alive for the
+        // entirety of this function and `temp` is destroyed before returning.
         let set_result =
-            unsafe { read::avifDecoderSetIOMemory(self.raw.as_ptr(), data.as_ptr(), data.len()) };
+            unsafe { read::avifDecoderSetIOMemory(temp.raw.as_ptr(), data.as_ptr(), data.len()) };
         if set_result != avif::AVIF_RESULT_OK {
             return Err(Error::from_result(set_result));
         }
-        // Old custom IO (if any) is no longer referenced by `decoder->io`.
-        self.custom_io = None;
 
-        let guard = DetachIoGuard { decoder: self };
-        // SAFETY: `guard.decoder.raw` has a live memory reader for `data` and
-        // `dst.raw` is a distinct valid `avifImage`.
-        let result =
-            unsafe { read::avifDecoderRead(guard.decoder.raw.as_ptr(), dst.raw.as_ptr().cast()) };
-        let res = if result == avif::AVIF_RESULT_OK {
+        // SAFETY: `temp.raw` has a live memory reader for `data` and `dst.raw`
+        // is a distinct valid `avifImage`.
+        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), dst.raw.as_ptr().cast()) };
+
+        // Propagate scalar stats and diagnostics (no pointers) back to `self`.
+        // SAFETY: `self.raw` and `temp.raw` are distinct live `avifDecoder`
+        // structs.
+        unsafe {
+            let self_raw = self.raw.as_mut();
+            let temp_raw = temp.raw.as_ref();
+            self_raw.diag = temp_raw.diag;
+            if result == avif::AVIF_RESULT_OK {
+                self_raw.ioStats = temp_raw.ioStats;
+            }
+        }
+
+        if result == avif::AVIF_RESULT_OK {
             Ok(dst)
         } else {
-            Err(guard.decoder.error_from_result(result))
-        };
-        drop(guard);
-        res
+            Err(self.error_from_result(result))
+        }
     }
 
     /// Borrow the decoder's current `avifImage` (populated with container
@@ -3439,9 +3483,20 @@ impl<'io> Decoder<'io> {
     }
 
     /// Number of decoded top rows available (for incremental decoding).
+    ///
+    /// Returns `0` when the decoder is not currently in a parsed state.
     #[must_use]
     pub fn decoded_row_count(&self) -> u32 {
+        if !self.parsed {
+            return 0;
+        }
         // SAFETY: `self.raw` is live and owned by `self`.
+        let raw = unsafe { self.raw.as_ref() };
+        if raw.data.is_null() || raw.image.is_null() {
+            return 0;
+        }
+        // SAFETY: `self.raw` is live, parsed, and both `decoder->data` and
+        // `decoder->image` are non-null.
         unsafe { read::avifDecoderDecodedRowCount(self.raw.as_ptr()) }
     }
 
@@ -3517,6 +3572,67 @@ impl<'io> Decoder<'io> {
         // SAFETY: `self.raw` is live and owned by `self`.
         let error_buf = unsafe { &self.raw.as_ref().diag.error };
         read_diagnostics_buf(error_buf)
+    }
+
+    fn copy_settings(src: &read::avifDecoder, dst: &mut read::avifDecoder) {
+        dst.codecChoice = src.codecChoice;
+        dst.maxThreads = src.maxThreads;
+        dst.requestedSource = src.requestedSource;
+        dst.allowProgressive = src.allowProgressive;
+        dst.allowIncremental = src.allowIncremental;
+        dst.ignoreExif = src.ignoreExif;
+        dst.ignoreXMP = src.ignoreXMP;
+        dst.imageSizeLimit = src.imageSizeLimit;
+        dst.imageDimensionLimit = src.imageDimensionLimit;
+        dst.imageCountLimit = src.imageCountLimit;
+        dst.strictFlags = src.strictFlags;
+        dst.imageContentToDecode = src.imageContentToDecode;
+        dst.ignoreICC = src.ignoreICC;
+    }
+
+    fn create_raw_with_settings(&self) -> Result<NonNull<read::avifDecoder>> {
+        // SAFETY: `avifDecoderCreate` takes no arguments; null is checked.
+        let ptr = unsafe { read::avifDecoderCreate() };
+        let mut raw = NonNull::new(ptr)
+            .ok_or_else(|| Error::out_of_memory("avifDecoderCreate returned null"))?;
+        // SAFETY: `self.raw` and `raw` are distinct live `avifDecoder` structs.
+        unsafe {
+            Self::copy_settings(self.raw.as_ref(), raw.as_mut());
+        }
+        Ok(raw)
+    }
+
+    fn try_clear_io(&mut self) -> Result<()> {
+        // SAFETY: `self.raw` is uniquely owned by `self`.
+        let has_parsed_state = unsafe {
+            let raw = self.raw.as_ref();
+            !raw.data.is_null() || !raw.image.is_null()
+        };
+        if has_parsed_state {
+            // Allocate the replacement before mutating `self` so OOM leaves
+            // `self` unchanged. Recreating `avifDecoder` destroys `data`
+            // (including any cached pointers into persistent IO buffers) and
+            // `image` while preserving all caller-configured settings.
+            let fresh = self.create_raw_with_settings()?;
+            self.parsed = false;
+            let old = mem::replace(&mut self.raw, fresh);
+            // SAFETY: `old` came from `avifDecoderCreate` and is destroyed
+            // before dropping `self.custom_io` so `old->io` never dangles.
+            unsafe { read::avifDecoderDestroy(old.as_ptr()) };
+        } else {
+            self.parsed = false;
+            // SAFETY: `self.raw` is uniquely owned by `self`; setting `io` to
+            // null destroys any libavif-owned reader and clears `decoder->io`.
+            unsafe {
+                read::avifDecoderSetIO(self.raw.as_ptr(), ptr::null_mut());
+                let raw = self.raw.as_mut();
+                raw.diag.error.fill(0);
+                raw.ioStats.colorOBUSize = 0;
+                raw.ioStats.alphaOBUSize = 0;
+            }
+        }
+        self.custom_io = None;
+        Ok(())
     }
 
     fn resume_if_io_panicked(&mut self) {

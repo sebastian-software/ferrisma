@@ -9,17 +9,19 @@ use std::cell::Cell;
 use std::io::Cursor;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[cfg(feature = "codec-aom-encode")]
 use avif::safe::{
     AddImageFlags, Channel, ChromaSamplePosition, Cicp, ColorPrimaries, ContentLightLevelInfo,
-    MatrixCoefficients, Planes, QUALITY_LOSSLESS, RwData, SPEED_FASTEST, SeekReader, StrictFlags,
+    MatrixCoefficients, Planes, QUALITY_LOSSLESS, RwData, SPEED_FASTEST, SeekReader,
     TransferCharacteristics, YuvRange,
 };
 use avif::safe::{
-    CodecChoice, Decoder, Encoder, ErrorCode, Image, IoReadStatus, IoSource, PixelFormat,
-    RgbFormat, RgbImage, codec_versions, peek_compatible_file_type, version,
+    CodecChoice, Decoder, DecoderSource, Encoder, ErrorCode, Image, IoReadStatus, IoSource,
+    PixelFormat, RgbFormat, RgbImage, StrictFlags, codec_versions, peek_compatible_file_type,
+    version,
 };
 
 /// Build a small deterministic 8-bit RGB or RGBA pattern.
@@ -950,4 +952,184 @@ fn drop_ordering_io_replacement_and_rwdata_lifecycle() {
     buf.clear();
     assert!(buf.is_empty());
     assert_eq!(&*buf, b"");
+}
+
+fn upstream_test_data(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("upstream/libavif/tests/data")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
+
+fn assert_unparsed_decoder_rejects_queries(decoder: &mut Decoder<'_>) {
+    assert_eq!(
+        decoder.reset().unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        decoder.next_image().unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        decoder.nth_image(0).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        decoder.nth_image_timing(0).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        decoder.nth_image_max_extent(0).unwrap_err().code(),
+        ErrorCode::InvalidArgument
+    );
+    assert!(decoder.image().is_none());
+    assert_eq!(decoder.is_keyframe(0), None);
+    assert_eq!(decoder.nearest_keyframe(0), None);
+    assert_eq!(decoder.decoded_row_count(), 0);
+}
+
+#[test]
+fn reset_and_sibling_methods_after_read_memory_with_exif_and_grid_reject_safely() {
+    for fixture in ["paris_icc_exif_xmp.avif", "sofa_grid1x5_420.avif"] {
+        let mut decoder = Decoder::new().unwrap();
+        decoder
+            .set_codec_choice(CodecChoice::Dav1d)
+            .set_max_threads(2)
+            .set_allow_progressive(true)
+            .set_allow_incremental(true)
+            .set_ignore_xmp(true)
+            .set_ignore_icc(true)
+            .set_image_size_limit(16_000_000)
+            .set_image_dimension_limit(8192)
+            .set_image_count_limit(64)
+            .set_strict_flags(StrictFlags::DISABLED);
+
+        let decoded = {
+            let mut bytes = upstream_test_data(fixture);
+            let img = decoder.read_memory(&bytes).unwrap();
+            // Overwrite before drop to make any stale pointer read obvious.
+            bytes.fill(0xA5);
+            img
+        };
+        assert!(decoded.width() > 0 && decoded.height() > 0);
+        if fixture == "paris_icc_exif_xmp.avif" {
+            assert!(decoded.exif().is_some());
+            assert!(decoded.xmp().is_none());
+            assert!(decoded.icc_profile().is_none());
+        }
+
+        // Churn the heap so freed memory is unlikely to remain intact.
+        let _churn: Vec<Vec<u8>> = (0..32).map(|_| vec![0x5Au8; 64 * 1024]).collect();
+
+        // Issue #486: reset(), set_source(), and sibling queries must never
+        // dereference cached pointers from the dropped read_memory() slice.
+        assert_unparsed_decoder_rejects_queries(&mut decoder);
+        decoder.set_source(DecoderSource::PrimaryItem).unwrap();
+        assert_eq!(decoder.parse().unwrap_err().code(), ErrorCode::IoNotSet);
+
+        // Caller-configured settings must survive read_memory().
+        assert_eq!(decoder.codec_choice(), CodecChoice::Dav1d);
+        assert_eq!(decoder.max_threads(), 2);
+        assert!(decoder.allow_progressive());
+        assert!(decoder.allow_incremental());
+        assert!(!decoder.ignore_exif());
+        assert!(decoder.ignore_xmp());
+        assert!(decoder.ignore_icc());
+        assert_eq!(decoder.image_size_limit(), 16_000_000);
+        assert_eq!(decoder.image_dimension_limit(), 8192);
+        assert_eq!(decoder.image_count_limit(), 64);
+        assert_eq!(decoder.strict_flags(), StrictFlags::DISABLED);
+
+        // Decoder remains reusable with its preserved settings.
+        let bytes = upstream_test_data("paris_icc_exif_xmp.avif");
+        let second = decoder.read_memory(&bytes).unwrap();
+        assert!(second.exif().is_some());
+        assert!(second.xmp().is_none());
+        assert!(second.icc_profile().is_none());
+    }
+}
+
+#[test]
+fn reset_and_sibling_methods_after_parse_and_clear_io_on_avis_track_reject_safely() {
+    let avis_bytes = upstream_test_data("colors-animated-8bpc-alpha-exif-xmp.avif");
+
+    let mut decoder = Decoder::new().unwrap();
+    decoder
+        .set_codec_choice(CodecChoice::Dav1d)
+        .set_max_threads(2)
+        .set_ignore_xmp(true)
+        .set_image_dimension_limit(4096)
+        .set_strict_flags(StrictFlags::DISABLED);
+
+    decoder.set_io_memory(&avis_bytes).unwrap();
+    decoder.parse().unwrap();
+    assert!(decoder.image_sequence_track_present());
+    assert!(decoder.image_count() > 1);
+    assert_eq!(decoder.decoded_row_count(), 0);
+
+    decoder.next_image().unwrap();
+    let frame_height = decoder.image().unwrap().height();
+    assert_eq!(decoder.decoded_row_count(), frame_height);
+
+    // Detaching IO must invalidate parsed state so reset() / set_source()
+    // cannot dereference a null decoder->io on track data.
+    decoder.clear_io();
+
+    assert_unparsed_decoder_rejects_queries(&mut decoder);
+    decoder.set_source(DecoderSource::Tracks).unwrap();
+    assert_eq!(decoder.image_count(), 0);
+    assert!(!decoder.alpha_present());
+    assert!(!decoder.image_sequence_track_present());
+    assert_eq!(decoder.parse().unwrap_err().code(), ErrorCode::IoNotSet);
+
+    // Settings must survive clear_io().
+    assert_eq!(decoder.codec_choice(), CodecChoice::Dav1d);
+    assert_eq!(decoder.max_threads(), 2);
+    assert!(decoder.ignore_xmp());
+    assert_eq!(decoder.image_dimension_limit(), 4096);
+    assert_eq!(decoder.strict_flags(), StrictFlags::DISABLED);
+
+    // Re-attaching IO and parsing again works cleanly with preserved settings.
+    decoder.set_io_memory(&avis_bytes).unwrap();
+    decoder.parse().unwrap();
+    assert!(decoder.image_sequence_track_present());
+    decoder.next_image().unwrap();
+    assert!(decoder.image().unwrap().xmp().is_none());
+}
+
+#[test]
+fn fresh_rebound_and_failed_set_source_decoder_guards() {
+    let avis_bytes = upstream_test_data("colors-animated-8bpc.avif");
+    let still_bytes = upstream_test_data("paris_icc_exif_xmp.avif");
+
+    // 1. Fresh decoder: reset() rejects and decoded_row_count() returns 0 safely.
+    let mut decoder = Decoder::new().unwrap();
+    assert_unparsed_decoder_rejects_queries(&mut decoder);
+    decoder.set_source(DecoderSource::Auto).unwrap();
+
+    // 2. Rebinding IO via set_io_memory() invalidates prior parsed state.
+    decoder.set_io_memory(&avis_bytes).unwrap();
+    decoder.parse().unwrap();
+    assert!(decoder.image_sequence_track_present());
+
+    decoder.set_io_memory(&still_bytes).unwrap();
+    assert_unparsed_decoder_rejects_queries(&mut decoder);
+    decoder.set_source(DecoderSource::PrimaryItem).unwrap();
+
+    // 3. Parse still-only AVIF, then request Tracks (which fails inside avifDecoderReset).
+    //    Failed set_source must clear parsed state and allow clean recovery.
+    decoder.parse().unwrap();
+    assert_eq!(decoder.image_count(), 1);
+    let err = decoder.set_source(DecoderSource::Tracks).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NoContent);
+    assert_unparsed_decoder_rejects_queries(&mut decoder);
+
+    // Recover by switching back to PrimaryItem and parsing again.
+    decoder.set_source(DecoderSource::PrimaryItem).unwrap();
+    decoder.parse().unwrap();
+    decoder.next_image().unwrap();
+    assert_eq!(
+        decoder.decoded_row_count(),
+        decoder.image().unwrap().height()
+    );
 }
