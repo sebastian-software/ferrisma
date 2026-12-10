@@ -85,29 +85,29 @@ pub mod neon {
 
         #[inline(always)]
         fn load(data: &[u32]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 4 `u32` elements aligned to 4 bytes.
+            let data = &data[..Self::LANES];
+            // SAFETY: `data` has 4 `u32` elements aligned to 4 bytes.
             Self(unsafe { vld1q_u32(data.as_ptr()) })
         }
 
         #[inline(always)]
         fn load_i32(data: &[i32]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 4 `i32` elements aligned to 4 bytes.
+            let data = &data[..Self::LANES];
+            // SAFETY: `data` has 4 `i32` elements aligned to 4 bytes.
             Self(unsafe { vld1q_u32(data.as_ptr().cast::<u32>()) })
         }
 
         #[inline(always)]
         fn store(self, data: &mut [u32]) {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 4 writable `u32` elements aligned to 4 bytes.
+            let data = &mut data[..Self::LANES];
+            // SAFETY: `data` has 4 writable `u32` elements aligned to 4 bytes.
             unsafe { vst1q_u32(data.as_mut_ptr(), self.0) }
         }
 
         #[inline(always)]
         fn store_i32(self, data: &mut [i32]) {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 4 writable `i32` elements aligned to 4 bytes.
+            let data = &mut data[..Self::LANES];
+            // SAFETY: `data` has 4 writable `i32` elements aligned to 4 bytes.
             unsafe { vst1q_u32(data.as_mut_ptr().cast::<u32>(), self.0) }
         }
 
@@ -208,29 +208,29 @@ pub mod neon {
 
         #[inline(always)]
         fn load(data: &[u16]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 8 `u16` elements aligned to 2 bytes.
+            let data = &data[..Self::LANES];
+            // SAFETY: `data` has 8 `u16` elements aligned to 2 bytes.
             Self(unsafe { vld1q_u16(data.as_ptr()) })
         }
 
         #[inline(always)]
         fn load_i16(data: &[i16]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 8 `i16` elements aligned to 2 bytes.
+            let data = &data[..Self::LANES];
+            // SAFETY: `data` has 8 `i16` elements aligned to 2 bytes.
             Self(unsafe { vld1q_u16(data.as_ptr().cast::<u16>()) })
         }
 
         #[inline(always)]
         fn store(self, data: &mut [u16]) {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 8 writable `u16` elements aligned to 2 bytes.
+            let data = &mut data[..Self::LANES];
+            // SAFETY: `data` has 8 writable `u16` elements aligned to 2 bytes.
             unsafe { vst1q_u16(data.as_mut_ptr(), self.0) }
         }
 
         #[inline(always)]
         fn store_i16(self, data: &mut [i16]) {
-            debug_assert!(data.len() >= Self::LANES);
-            // SAFETY: `data` has at least 8 writable `i16` elements aligned to 2 bytes.
+            let data = &mut data[..Self::LANES];
+            // SAFETY: `data` has 8 writable `i16` elements aligned to 2 bytes.
             unsafe { vst1q_u16(data.as_mut_ptr().cast::<u16>(), self.0) }
         }
 
@@ -365,8 +365,8 @@ pub mod neon {
 
         #[inline(always)]
         fn load_g8(data: &[u8]) -> [Self; 1] {
-            debug_assert!(data.len() >= 8);
-            // SAFETY: `data` has at least 8 bytes.
+            let data = &data[..8];
+            // SAFETY: `data` has 8 bytes.
             unsafe {
                 let v = vld1_u8(data.as_ptr());
                 [Self(vmovl_u8(v))]
@@ -375,15 +375,15 @@ pub mod neon {
 
         #[inline(always)]
         fn load_g16(data: &[u8]) -> [Self; 1] {
-            debug_assert!(data.len() >= 16);
-            // SAFETY: `vld1q_u8` requires only 1-byte alignment; `data` has at least 16 bytes.
+            let data = &data[..16];
+            // SAFETY: `vld1q_u8` requires only 1-byte alignment; `data` has 16 bytes.
             unsafe { [Self(vreinterpretq_u16_u8(vld1q_u8(data.as_ptr())))] }
         }
 
         #[inline(always)]
         fn load_ga8(data: &[u8]) -> [Self; 2] {
-            debug_assert!(data.len() >= 16);
-            // SAFETY: `data` has at least 16 bytes.
+            let data = &data[..16];
+            // SAFETY: `data` has 16 bytes.
             unsafe {
                 let v = vld2_u8(data.as_ptr());
                 [Self(vmovl_u8(v.0)), Self(vmovl_u8(v.1))]
@@ -392,9 +392,9 @@ pub mod neon {
 
         #[inline(always)]
         fn load_ga16(data: &[u8]) -> [Self; 2] {
-            debug_assert!(data.len() >= 32);
+            let data = &data[..32];
             let mut aligned = [0u16; 16];
-            // SAFETY: `data` has at least 32 bytes; copying into aligned `[u16; 16]` avoids
+            // SAFETY: `data` has 32 bytes; copying into aligned `[u16; 16]` avoids
             // unaligned pointer UB on `vld2q_u16`.
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), 32);
@@ -405,8 +405,8 @@ pub mod neon {
 
         #[inline(always)]
         fn load_rgb8(data: &[u8]) -> [Self; 3] {
-            debug_assert!(data.len() >= 24);
-            // SAFETY: `data` has at least 24 bytes.
+            let data = &data[..24];
+            // SAFETY: `data` has 24 bytes.
             unsafe {
                 let v = vld3_u8(data.as_ptr());
                 [
@@ -419,9 +419,9 @@ pub mod neon {
 
         #[inline(always)]
         fn load_rgb16(data: &[u8]) -> [Self; 3] {
-            debug_assert!(data.len() >= 48);
+            let data = &data[..48];
             let mut aligned = [0u16; 24];
-            // SAFETY: `data` has at least 48 bytes; copying into aligned `[u16; 24]` avoids
+            // SAFETY: `data` has 48 bytes; copying into aligned `[u16; 24]` avoids
             // unaligned pointer UB on `vld3q_u16`.
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), 48);
@@ -432,8 +432,8 @@ pub mod neon {
 
         #[inline(always)]
         fn load_rgba8(data: &[u8]) -> [Self; 4] {
-            debug_assert!(data.len() >= 32);
-            // SAFETY: `data` has at least 32 bytes.
+            let data = &data[..32];
+            // SAFETY: `data` has 32 bytes.
             unsafe {
                 let v = vld4_u8(data.as_ptr());
                 [
@@ -447,9 +447,9 @@ pub mod neon {
 
         #[inline(always)]
         fn load_rgba16(data: &[u8]) -> [Self; 4] {
-            debug_assert!(data.len() >= 64);
+            let data = &data[..64];
             let mut aligned = [0u16; 32];
-            // SAFETY: `data` has at least 64 bytes; copying into aligned `[u16; 32]` avoids
+            // SAFETY: `data` has 64 bytes; copying into aligned `[u16; 32]` avoids
             // unaligned pointer UB on `vld4q_u16`.
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), 64);
@@ -470,8 +470,9 @@ pub mod neon {
 
         #[inline(always)]
         fn store(self, nbits_out: &mut [u64], bits_out: &mut [u64]) {
-            debug_assert!(nbits_out.len() >= Self::LANES && bits_out.len() >= Self::LANES);
-            // SAFETY: Slices hold at least 2 `u64` elements aligned to 8 bytes.
+            let nbits_out = &mut nbits_out[..Self::LANES];
+            let bits_out = &mut bits_out[..Self::LANES];
+            // SAFETY: Slices hold 2 `u64` elements aligned to 8 bytes.
             unsafe {
                 vst1q_u64(nbits_out.as_mut_ptr(), self.nbits);
                 vst1q_u64(bits_out.as_mut_ptr(), self.bits);
@@ -1290,6 +1291,89 @@ pub mod neon {
             store_to_writer(&out, output);
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        fn assert_panics<F: FnOnce()>(label: &str, f: F) {
+            assert!(
+                catch_unwind(AssertUnwindSafe(f)).is_err(),
+                "{label} must panic on short slice"
+            );
+        }
+
+        #[test]
+        fn neon_simd_loads_and_stores_reject_short_slices() {
+            assert_panics("Vec32::load", || {
+                let _ = Vec32::load(&[0u32; Vec32::LANES - 1]);
+            });
+            assert_panics("Vec32::load_i32", || {
+                let _ = Vec32::load_i32(&[0i32; Vec32::LANES - 1]);
+            });
+            assert_panics("Vec32::store", || {
+                let mut out = [0u32; Vec32::LANES - 1];
+                Vec32::val(1).store(&mut out);
+            });
+            assert_panics("Vec32::store_i32", || {
+                let mut out = [0i32; Vec32::LANES - 1];
+                Vec32::val(1).store_i32(&mut out);
+            });
+
+            assert_panics("Vec16::load", || {
+                let _ = Vec16::load(&[0u16; Vec16::LANES - 1]);
+            });
+            assert_panics("Vec16::load_i16", || {
+                let _ = Vec16::load_i16(&[0i16; Vec16::LANES - 1]);
+            });
+            assert_panics("Vec16::store", || {
+                let mut out = [0u16; Vec16::LANES - 1];
+                Vec16::val(1).store(&mut out);
+            });
+            assert_panics("Vec16::store_i16", || {
+                let mut out = [0i16; Vec16::LANES - 1];
+                Vec16::val(1).store_i16(&mut out);
+            });
+
+            assert_panics("Vec16::load_g8", || {
+                let _ = Vec16::load_g8(&[0u8; 7]);
+            });
+            assert_panics("Vec16::load_g16", || {
+                let _ = Vec16::load_g16(&[0u8; 15]);
+            });
+            assert_panics("Vec16::load_ga8", || {
+                let _ = Vec16::load_ga8(&[0u8; 15]);
+            });
+            assert_panics("Vec16::load_ga16", || {
+                let _ = Vec16::load_ga16(&[0u8; 31]);
+            });
+            assert_panics("Vec16::load_rgb8", || {
+                let _ = Vec16::load_rgb8(&[0u8; 23]);
+            });
+            assert_panics("Vec16::load_rgb16", || {
+                let _ = Vec16::load_rgb16(&[0u8; 47]);
+            });
+            assert_panics("Vec16::load_rgba8", || {
+                let _ = Vec16::load_rgba8(&[0u8; 31]);
+            });
+            assert_panics("Vec16::load_rgba16", || {
+                let _ = Vec16::load_rgba16(&[0u8; 63]);
+            });
+
+            let b64 = Bits32::from_raw(Vec32::val(0), Vec32::val(0)).merge();
+            assert_panics("Bits64::store (short nbits_out)", || {
+                let mut nbits = [0u64; Bits64::LANES - 1];
+                let mut bits = [0u64; Bits64::LANES];
+                b64.store(&mut nbits, &mut bits);
+            });
+            assert_panics("Bits64::store (short bits_out)", || {
+                let mut nbits = [0u64; Bits64::LANES];
+                let mut bits = [0u64; Bits64::LANES - 1];
+                b64.store(&mut nbits, &mut bits);
+            });
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1369,25 +1453,25 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load(data: &[u32]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &data[..Self::LANES];
             Self(unsafe { _mm256_loadu_si256(data.as_ptr().cast::<__m256i>()) })
         }
 
         #[inline(always)]
         fn load_i32(data: &[i32]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &data[..Self::LANES];
             Self(unsafe { _mm256_loadu_si256(data.as_ptr().cast::<__m256i>()) })
         }
 
         #[inline(always)]
         fn store(self, data: &mut [u32]) {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &mut data[..Self::LANES];
             unsafe { _mm256_storeu_si256(data.as_mut_ptr().cast::<__m256i>(), self.0) }
         }
 
         #[inline(always)]
         fn store_i32(self, data: &mut [i32]) {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &mut data[..Self::LANES];
             unsafe { _mm256_storeu_si256(data.as_mut_ptr().cast::<__m256i>(), self.0) }
         }
 
@@ -1473,25 +1557,25 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load(data: &[u16]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &data[..Self::LANES];
             Self(unsafe { _mm256_loadu_si256(data.as_ptr().cast::<__m256i>()) })
         }
 
         #[inline(always)]
         fn load_i16(data: &[i16]) -> Self {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &data[..Self::LANES];
             Self(unsafe { _mm256_loadu_si256(data.as_ptr().cast::<__m256i>()) })
         }
 
         #[inline(always)]
         fn store(self, data: &mut [u16]) {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &mut data[..Self::LANES];
             unsafe { _mm256_storeu_si256(data.as_mut_ptr().cast::<__m256i>(), self.0) }
         }
 
         #[inline(always)]
         fn store_i16(self, data: &mut [i16]) {
-            debug_assert!(data.len() >= Self::LANES);
+            let data = &mut data[..Self::LANES];
             unsafe { _mm256_storeu_si256(data.as_mut_ptr().cast::<__m256i>(), self.0) }
         }
 
@@ -1691,7 +1775,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_g8(data: &[u8]) -> [Self; 1] {
-            debug_assert!(data.len() >= 16);
+            let data = &data[..16];
             unsafe {
                 let bytes = _mm_loadu_si128(data.as_ptr().cast::<__m128i>());
                 [Self(_mm256_cvtepu8_epi16(bytes))]
@@ -1700,7 +1784,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_g16(data: &[u8]) -> [Self; 1] {
-            debug_assert!(data.len() >= 32);
+            let data = &data[..32];
             [Self(unsafe {
                 _mm256_loadu_si256(data.as_ptr().cast::<__m256i>())
             })]
@@ -1708,7 +1792,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_ga8(data: &[u8]) -> [Self; 2] {
-            debug_assert!(data.len() >= 32);
+            let data = &data[..32];
             unsafe {
                 let bytes = _mm256_loadu_si256(data.as_ptr().cast::<__m256i>());
                 let gray = _mm256_and_si256(bytes, _mm256_set1_epi16(0xFF));
@@ -1719,7 +1803,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_ga16(data: &[u8]) -> [Self; 2] {
-            debug_assert!(data.len() >= 64);
+            let data = &data[..64];
             unsafe {
                 let bytes1 = _mm256_loadu_si256(data.as_ptr().cast::<__m256i>());
                 let bytes2 = _mm256_loadu_si256(data.as_ptr().add(32).cast::<__m256i>());
@@ -1738,7 +1822,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_rgb8(data: &[u8]) -> [Self; 3] {
-            debug_assert!(data.len() >= 48);
+            let data = &data[..48];
             unsafe {
                 let bytes0 = _mm_loadu_si128(data.as_ptr().cast::<__m128i>());
                 let bytes1 = _mm_loadu_si128(data.as_ptr().add(16).cast::<__m128i>());
@@ -1774,7 +1858,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_rgb16(data: &[u8]) -> [Self; 3] {
-            debug_assert!(data.len() >= 96);
+            let data = &data[..96];
             unsafe {
                 let load_and_split_lohi = |ptr: *const u8| {
                     let bytes = _mm256_loadu_si256(ptr.cast::<__m256i>());
@@ -1830,7 +1914,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_rgba8(data: &[u8]) -> [Self; 4] {
-            debug_assert!(data.len() >= 64);
+            let data = &data[..64];
             unsafe {
                 let bytes1 = _mm256_loadu_si256(data.as_ptr().cast::<__m256i>());
                 let bytes2 = _mm256_loadu_si256(data.as_ptr().add(32).cast::<__m256i>());
@@ -1854,7 +1938,7 @@ pub mod avx2 {
 
         #[inline(always)]
         fn load_rgba16(data: &[u8]) -> [Self; 4] {
-            debug_assert!(data.len() >= 128);
+            let data = &data[..128];
             unsafe {
                 let bytes0 = _mm256_loadu_si256(data.as_ptr().cast::<__m256i>());
                 let bytes1 = _mm256_loadu_si256(data.as_ptr().add(32).cast::<__m256i>());
@@ -1901,7 +1985,8 @@ pub mod avx2 {
 
         #[inline(always)]
         fn store(self, nbits_out: &mut [u64], bits_out: &mut [u64]) {
-            debug_assert!(nbits_out.len() >= Self::LANES && bits_out.len() >= Self::LANES);
+            let nbits_out = &mut nbits_out[..Self::LANES];
+            let bits_out = &mut bits_out[..Self::LANES];
             unsafe {
                 _mm256_storeu_si256(nbits_out.as_mut_ptr().cast::<__m256i>(), self.nbits);
                 _mm256_storeu_si256(bits_out.as_mut_ptr().cast::<__m256i>(), self.bits);
@@ -2673,6 +2758,105 @@ pub mod avx2 {
             );
             let out = store_above_14(&nbits, &bits, &nbits_huff, &bits_huff, n, skip);
             store_to_writer(&out, output);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        fn assert_avx2_panics(label: &str, f: unsafe fn()) {
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    // SAFETY: Caller verified AVX and AVX2 support via `Avx2Backend::new()`.
+                    unsafe { f() };
+                }))
+                .is_err(),
+                "{label} must panic on short slice"
+            );
+        }
+
+        macro_rules! check_avx2_panics {
+            ($label:expr, $body:block) => {{
+                #[target_feature(enable = "avx,avx2")]
+                unsafe fn case() $body
+                assert_avx2_panics($label, case);
+            }};
+        }
+
+        #[test]
+        fn avx2_simd_loads_and_stores_reject_short_slices() {
+            if Avx2Backend::new().is_none() {
+                return;
+            }
+            check_avx2_panics!("Vec32::load", {
+                let _ = Vec32::load(&[0u32; Vec32::LANES - 1]);
+            });
+            check_avx2_panics!("Vec32::load_i32", {
+                let _ = Vec32::load_i32(&[0i32; Vec32::LANES - 1]);
+            });
+            check_avx2_panics!("Vec32::store", {
+                let mut out = [0u32; Vec32::LANES - 1];
+                Vec32::val(1).store(&mut out);
+            });
+            check_avx2_panics!("Vec32::store_i32", {
+                let mut out = [0i32; Vec32::LANES - 1];
+                Vec32::val(1).store_i32(&mut out);
+            });
+
+            check_avx2_panics!("Vec16::load", {
+                let _ = Vec16::load(&[0u16; Vec16::LANES - 1]);
+            });
+            check_avx2_panics!("Vec16::load_i16", {
+                let _ = Vec16::load_i16(&[0i16; Vec16::LANES - 1]);
+            });
+            check_avx2_panics!("Vec16::store", {
+                let mut out = [0u16; Vec16::LANES - 1];
+                Vec16::val(1).store(&mut out);
+            });
+            check_avx2_panics!("Vec16::store_i16", {
+                let mut out = [0i16; Vec16::LANES - 1];
+                Vec16::val(1).store_i16(&mut out);
+            });
+
+            check_avx2_panics!("Vec16::load_g8", {
+                let _ = Vec16::load_g8(&[0u8; 15]);
+            });
+            check_avx2_panics!("Vec16::load_g16", {
+                let _ = Vec16::load_g16(&[0u8; 31]);
+            });
+            check_avx2_panics!("Vec16::load_ga8", {
+                let _ = Vec16::load_ga8(&[0u8; 31]);
+            });
+            check_avx2_panics!("Vec16::load_ga16", {
+                let _ = Vec16::load_ga16(&[0u8; 63]);
+            });
+            check_avx2_panics!("Vec16::load_rgb8", {
+                let _ = Vec16::load_rgb8(&[0u8; 47]);
+            });
+            check_avx2_panics!("Vec16::load_rgb16", {
+                let _ = Vec16::load_rgb16(&[0u8; 95]);
+            });
+            check_avx2_panics!("Vec16::load_rgba8", {
+                let _ = Vec16::load_rgba8(&[0u8; 63]);
+            });
+            check_avx2_panics!("Vec16::load_rgba16", {
+                let _ = Vec16::load_rgba16(&[0u8; 127]);
+            });
+
+            check_avx2_panics!("Bits64::store (short nbits_out)", {
+                let b64 = Bits32::from_raw(Vec32::val(0), Vec32::val(0)).merge();
+                let mut nbits = [0u64; Bits64::LANES - 1];
+                let mut bits = [0u64; Bits64::LANES];
+                b64.store(&mut nbits, &mut bits);
+            });
+            check_avx2_panics!("Bits64::store (short bits_out)", {
+                let b64 = Bits32::from_raw(Vec32::val(0), Vec32::val(0)).merge();
+                let mut nbits = [0u64; Bits64::LANES];
+                let mut bits = [0u64; Bits64::LANES - 1];
+                b64.store(&mut nbits, &mut bits);
+            });
         }
     }
 }

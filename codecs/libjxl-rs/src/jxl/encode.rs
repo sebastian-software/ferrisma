@@ -2734,7 +2734,8 @@ fn strip_opaque_alpha(enc: &mut JxlEncoder) {
                     };
                     !buf.is_null()
                         && is_alpha_buffer_opaque(
-                            Some(buf.bytes(ys, row_offset, xs * bpp)),
+                            // SAFETY: `buf` is nonnull and matches the `(xs, ys)` rectangle requested above.
+                            Some(unsafe { buf.bytes(ys, row_offset, xs * bpp) }),
                             &fmt,
                             xs,
                             ys,

@@ -191,11 +191,14 @@ pub fn copy_color_channels(
     if (format.num_channels as usize) < color_channels {
         return Err(StatusCode::GenericError);
     }
-    let data = buffer.bytes(
-        rect.ysize(),
-        row_offset,
-        rect.xsize() * bytes_per_pixel(format),
-    );
+    // SAFETY: `buffer` is nonnull and matches the `rect` requested above.
+    let data = unsafe {
+        buffer.bytes(
+            rect.ysize(),
+            row_offset,
+            rect.xsize() * bytes_per_pixel(format),
+        )
+    };
     for c in 0..color_channels {
         convert_from_external_plane_no_size_check(
             data,
@@ -283,11 +286,14 @@ fn copy_extra_channels(
             metadata.extra_channel_info[ec].bit_depth.bits_per_sample,
             ec_format,
         ) as usize;
-        let buffer = scoped.bytes(
-            rect.ysize(),
-            row_offset,
-            rect.xsize() * bytes_per_pixel(ec_format),
-        );
+        // SAFETY: `scoped` is nonnull and matches the `rect` requested above.
+        let buffer = unsafe {
+            scoped.bytes(
+                rect.ysize(),
+                row_offset,
+                rect.xsize() * bytes_per_pixel(ec_format),
+            )
+        };
         convert_from_external_plane_no_size_check(
             buffer,
             rect.xsize(),
