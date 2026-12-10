@@ -145,8 +145,10 @@ impl ColorCorrelation {
 
 #[derive(Default)]
 pub struct ColorCorrelationMap {
-    pub ytox_map: Plane<i8>,
+    // Declared in reverse of C++ order (`ytox_map`, `ytob_map`) so Rust's
+    // forward field drop matches C++'s reverse destructor order.
     pub ytob_map: Plane<i8>,
+    pub ytox_map: Plane<i8>,
     base: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<ColorCorrelation>>,
 }
 impl ColorCorrelationMap {
@@ -172,6 +174,14 @@ impl ColorCorrelationMap {
         }
         result.base.borrow_mut().recompute_dc_factors();
         Ok(result)
+    }
+    /// The implicit move assignment: `ytox_map` is assigned before `ytob_map`,
+    /// releasing old maps first to last. Plain Rust assignment instead drops
+    /// fields in the destructor's last-to-first order.
+    pub fn assign(&mut self, mut source: Self) {
+        self.ytox_map = std::mem::take(&mut source.ytox_map);
+        self.ytob_map = std::mem::take(&mut source.ytob_map);
+        self.base = source.base;
     }
     /// A map of this map's size with zeroed tile maps and a copy of its base
     /// correlation, for a thread of the encoder's concurrent tile tasks

@@ -424,8 +424,9 @@ pub(crate) fn compute_tile(
 
 pub struct CfLHeuristics {
     pub memory_manager: MemoryManagerPtr,
-    pub dc_values: ImageF,
+    // Declared before `dc_values` to match C++'s reverse-member drop order.
     pub(crate) mem: Option<AlignedMemory>,
+    pub dc_values: ImageF,
 }
 
 impl CfLHeuristics {

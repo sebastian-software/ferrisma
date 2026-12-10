@@ -318,8 +318,10 @@ pub struct Splines<'a> {
     owned_data: bool,
     owned_data_sizes: [usize; 2],
     segments: Vec<SplineSegment>,
-    segment_indices: Option<AlignedMemory>,
+    // Declared in reverse of C++ order (`segment_indices_`, `segment_y_start_`)
+    // so Rust's forward field drop matches C++'s reverse destructor order.
     segment_y_start: Option<AlignedMemory>,
+    segment_indices: Option<AlignedMemory>,
 }
 impl Default for Splines<'_> {
     fn default() -> Self {

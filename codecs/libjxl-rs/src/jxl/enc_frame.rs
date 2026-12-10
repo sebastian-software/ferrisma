@@ -416,7 +416,10 @@ impl<'a> LosslessThunderFrame<'a> {
         self.state.shared.raw_quant_field = Plane::create(dim.xsize_blocks, dim.ysize_blocks)?;
         self.state.shared.epf_sharpness = Plane::create(dim.xsize_blocks, dim.ysize_blocks)?;
         // The original call retains Create's default XYB=true, even here.
-        self.state.shared.cmap = ColorCorrelationMap::create(dim.xsize, dim.ysize, true)?;
+        self.state
+            .shared
+            .cmap
+            .assign(ColorCorrelationMap::create(dim.xsize, dim.ysize, true)?);
         self.state.shared.coeff_order_size = COEFF_ORDER_MAX_SIZE;
         self.state.shared.quant_dc = Plane::create(dim.xsize_blocks, dim.ysize_blocks)?;
         self.state.shared.dc_storage = Image3::create(dim.xsize_blocks, dim.ysize_blocks)?;

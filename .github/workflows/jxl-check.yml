@@ -270,9 +270,10 @@ jobs:
     - name: Build the oracle
       run: python3 tools/check.py --stage oracle $ORACLE_FLAGS
     - name: Initialize the pinned testdata for the photographs
-      # The deep tier compares photographs of upstream's pinned testdata
-      # (tests/data/photographs); check.py verifies them against their record.
-      if: matrix.tier == 'deep' || matrix.tier == 'simd-deep'
+      # The deep tier (and full macOS `all` tier) compares photographs and
+      # upstream JPEG fixtures from upstream's pinned testdata submodule;
+      # check.py verifies the photographs against their record.
+      if: matrix.tier == 'deep' || matrix.tier == 'simd-deep' || matrix.tier == 'all'
       run: git -C upstream/libjxl submodule update --init --depth 1 testdata
     - name: Save the oracle build
       if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.event_name

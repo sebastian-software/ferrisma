@@ -60,6 +60,16 @@ pub struct PassesEncoderState<'a> {
     pub b_qm_multiplier: f32,
     pub initial_quant_masking1x1: Plane<f32>,
 }
+impl Drop for PassesEncoderState<'_> {
+    /// Matches C++ `PassesEncoderState`'s implicit destructor (reverse member
+    /// order and libc++ `std::vector` last-to-first destruction) for all
+    /// memory-manager-backed owners before `self.shared` drops.
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.initial_quant_masking1x1));
+        super::base::libcpp_vector::clear(&mut self.special_frames);
+        super::base::libcpp_vector::clear(&mut self.coeffs);
+    }
+}
 impl Default for PassesEncoderState<'_> {
     fn default() -> Self {
         Self::new()

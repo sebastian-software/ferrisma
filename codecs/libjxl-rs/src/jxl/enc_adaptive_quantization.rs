@@ -410,9 +410,11 @@ fn fuzzy_erosion(
 
 #[derive(Default)]
 struct AdaptiveQuantizationImpl {
-    pre_erosion: Vec<ImageF>,
-    aq_map: ImageF,
+    // Reverse of C++ member order (`pre_erosion`, `aq_map`, `diff_buffer`) so
+    // Rust's forward field drop matches C++'s reverse destructor order.
     diff_buffer: ImageF,
+    aq_map: ImageF,
+    pre_erosion: super::base::libcpp_vector::Vector<ImageF>,
 }
 
 impl AdaptiveQuantizationImpl {

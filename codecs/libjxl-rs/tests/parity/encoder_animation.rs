@@ -1106,23 +1106,39 @@ fn public_encoder_animation_patches_and_error_paths_match_original() {
 
         // Invalid JxlEncoderSetExtraChannelBlendInfo:
         // - index out of range -> API_USAGE immediately.
-        // - valid index with source=4 or invalid blendmode=99 on frame 1 after
-        //   valid frame 0 -> fails in WriteFrameHeader during ProcessOutput,
-        //   preserving frame 0's partial output!
+        // - valid index with source=4 on frame 1 after valid frame 0 -> fails in
+        //   WriteFrameHeader during ProcessOutput, preserving frame 0's partial output.
         let h_blend_ok = h_op(0, 20, 0, 1, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0);
-        for (ec_blend_mode, ec_source) in [(2u32, 4u32), (99, 0)] {
-            error_requests.push(run(
-                0,
-                0,
-                &format!(
-                    "Bw:16,h:16,ec:1,ab:8,anim:1,tn:10,td:1 G0 s- d0,{} \
-                     t0,1,0,0,0,0 \
-                     {h_ok} a0,4,2,0,0,1024,10,16,16 \
-                     {h_blend_ok} t0,0,{ec_blend_mode},{ec_source},0,0 a0,4,2,0,0,1024,11,16,16 \
-                     Z {small_sched} S",
-                    bits(1.0),
-                ),
-            ));
+        error_requests.push(run(
+            0,
+            0,
+            &format!(
+                "Bw:16,h:16,ec:1,ab:8,anim:1,tn:10,td:1 G0 s- d0,{} \
+                 t0,1,0,0,0,0 \
+                 {h_ok} a0,4,2,0,0,1024,10,16,16 \
+                 {h_blend_ok} t0,0,2,4,0,0 a0,4,2,0,0,1024,11,16,16 \
+                 Z {small_sched} S",
+                bits(1.0),
+            ),
+        ));
+        // Loading an out-of-range raw enum value (`JxlBlendMode(99)`) is C++ UB in
+        // upstream `encode.cc:1243` under Clang UBSan; verify Rust rejects it cleanly
+        // during ProcessOutput while preserving frame 0's partial output.
+        {
+            let ub_script = format!(
+                "0 0 Bw:16,h:16,ec:1,ab:8,anim:1,tn:10,td:1 G0 s- d0,{} \
+                 t0,1,0,0,0,0 \
+                 {h_ok} a0,4,2,0,0,1024,10,16,16 \
+                 {h_blend_ok} t0,0,99,0,0,0 a0,4,2,0,0,1024,11,16,16 \
+                 Z {small_sched} S",
+                bits(1.0),
+            );
+            let ub_obs = driver::observe(&mut ub_script.split_whitespace());
+            assert!(
+                ub_obs.text.contains(" p:1,"),
+                "Rust must reject invalid JxlBlendMode(99) during ProcessOutput: {}",
+                ub_obs.text
+            );
         }
 
         // Zero-sized crop rejections (xsize=0, ysize=0) and >1071-byte frame name.

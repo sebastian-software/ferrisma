@@ -42,6 +42,9 @@ mod driver;
 #[path = "support/encoder_step1.rs"]
 mod encoder_step1_helpers;
 
+#[path = "support/jpeg_fixtures.rs"]
+mod jpeg_fixtures;
+
 use jxl::jxl::enc_frame::{LosslessSampleDepth, LosslessThunderConfig};
 use jxl::jxl::hwy;
 use simd_common::target;
@@ -1763,41 +1766,63 @@ fn enc_public_brob_and_jpeg_recompression_matches_the_original_target() {
     }
 
     // 2. Lossless JPEG recompression across 4:4:4 (CfL on/off), 4:2:0 (LFS 0/1),
-    // 4:2:2, 4:4:0, asymmetric, gray, progressive, restart markers, Exif+XMP+brob,
-    // Orientation+ICC, and non-interleaved scans.
-    let jpeg_fixtures = [
+    // 4:2:2, 4:4:0, asymmetric, luma-subsample, gray, progressive, restart markers,
+    // Exif+XMP+brob, Orientation+ICC, and non-interleaved scans (all tracked or
+    // synthetic so simd-nightly never needs the optional upstream testdata submodule).
+    let jpeg_fixtures_tracked = [
         "tests/data/jpeg-reconstruction/rgb-baseline.jpg",
         "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
         "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
         "tests/data/jpeg-metadata/gray.jpg",
+        "tests/data/jpeg-metadata/restarts.jpg",
+        "tests/data/jpeg-writer/chunked-baseline.jpg",
+        "tests/data/jpeg-writer/large-progressive.jpg",
+        "tests/data/decode-test/1x1_exif_xmp.jpg",
+        "tests/data/ycbcr-jpeg-420.jpg",
         "tests/data/ycbcr-jpeg-444-3x257.jpg",
         "tests/data/ycbcr-jpeg-440-1x1.jpg",
         "tests/data/ycbcr-jpeg-422-1x1.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/bicycles_restarts.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_420_non_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_444_non_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_asymmetric.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_luma_subsample.jpg",
     ];
-    for rel in jpeg_fixtures {
+    for rel in jpeg_fixtures_tracked {
         let arg = fixture(rel);
         requests.push(run(0, 0, &format!("s- U1 J1 j0,{arg} Z P64 e")));
+    }
+    let icc_bytes = std::fs::read(root.join("tests/data/decode-test/scRGB-v2.icc")).unwrap();
+    for bytes in [
+        jpeg_fixtures::orientation_icc_jpeg(&icc_bytes),
+        jpeg_fixtures::restarts_420(),
+        jpeg_fixtures::non_interleaved_420(),
+        jpeg_fixtures::non_interleaved_444(),
+        jpeg_fixtures::asymmetric_ycbcr(),
+        jpeg_fixtures::luma_subsample_ycbcr(),
+    ] {
+        let hex = driver::hex(&bytes);
+        requests.push(run(0, 0, &format!("s- U1 J1 j0,{hex} Z P64 e")));
     }
 
     // CfL off vs on on 4:4:4, LFS 0 vs 1 on 4:2:0, progressive AC on JPEG.
     let rgb_base = fixture("tests/data/jpeg-reconstruction/rgb-baseline.jpg");
-    let cropped = fixture("upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg");
+    let ycbcr_420 = fixture("tests/data/ycbcr-jpeg-420.jpg");
     requests.push(run(
         0,
         0,
         &format!("s- U1 J1 o0,30,0 j0,{rgb_base} Z P64 e"),
     ));
-    requests.push(run(0, 0, &format!("s- U1 J1 o0,42,0 j0,{cropped} Z P64 e")));
-    requests.push(run(0, 0, &format!("s- U1 J1 o0,42,1 j0,{cropped} Z P64 e")));
-    requests.push(run(0, 0, &format!("s- U1 J1 o0,17,1 j0,{cropped} Z P64 e")));
+    requests.push(run(
+        0,
+        0,
+        &format!("s- U1 J1 o0,42,0 j0,{ycbcr_420} Z P64 e"),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!("s- U1 J1 o0,42,1 j0,{ycbcr_420} Z P64 e"),
+    ));
+    requests.push(run(
+        0,
+        0,
+        &format!("s- U1 J1 o0,17,1 j0,{ycbcr_420} Z P64 e"),
+    ));
 
     // Multi-frame JPEG animation.
     let base_arg = fixture("tests/data/jpeg-metadata/baseline.jpg");
