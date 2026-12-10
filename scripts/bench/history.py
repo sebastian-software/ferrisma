@@ -151,6 +151,10 @@ METRIC_DIRECTIONS = {
 MAD_TO_SIGMA = 1.4826
 IQR_TO_SIGMA = 1.3489795003921634
 
+DEFAULT_PROBE_TIMEOUT_S = 15.0
+GIT_PROBE_TIMEOUT_S = 30.0
+TOOLCHAIN_PROBE_TIMEOUT_S = 120.0
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -394,18 +398,37 @@ def classify_hardware_class(system: str, machine: str) -> str:
     return f"other-{sys_low}-{mach_low}"
 
 
-def _run_capture(command: Sequence[str], timeout: float = 10.0) -> Optional[str]:
+def _run_capture(
+    command: Sequence[str],
+    timeout: float = DEFAULT_PROBE_TIMEOUT_S,
+    *,
+    warn_on_error: bool = False,
+) -> Optional[str]:
+    cmd_list = list(command)
     try:
         result = subprocess.run(
-            list(command),
+            cmd_list,
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        print(
+            f"warning: probe command {cmd_list!r} timed out after {timeout:.1f}s",
+            file=sys.stderr,
+        )
+        return None
     except OSError:
         return None
     if result.returncode != 0:
+        if warn_on_error:
+            detail = (result.stderr or "").strip()
+            suffix = f": {detail[-200:]}" if detail else ""
+            print(
+                f"warning: probe command {cmd_list!r} exited with status {result.returncode}{suffix}",
+                file=sys.stderr,
+            )
         return None
     return result.stdout.strip()
 
@@ -427,19 +450,28 @@ def _detect_linux_memory_mib() -> Optional[int]:
 
 def _detect_git_metadata(repo_root: Optional[Path] = None) -> tuple[str, Optional[str], Optional[bool]]:
     cwd_args = ["-C", str(repo_root)] if repo_root else []
-    commit = _run_capture(["git", *cwd_args, "rev-parse", "HEAD"])
+    commit = _run_capture(
+        ["git", *cwd_args, "rev-parse", "HEAD"],
+        timeout=GIT_PROBE_TIMEOUT_S,
+    )
     if not commit:
         commit = os.environ.get("GITHUB_SHA", "unknown")
-    branch = _run_capture(["git", *cwd_args, "rev-parse", "--abbrev-ref", "HEAD"])
+    branch = _run_capture(
+        ["git", *cwd_args, "rev-parse", "--abbrev-ref", "HEAD"],
+        timeout=GIT_PROBE_TIMEOUT_S,
+    )
     if not branch:
         branch = os.environ.get("GITHUB_REF_NAME")
-    status = _run_capture(["git", *cwd_args, "status", "--porcelain"])
+    status = _run_capture(
+        ["git", *cwd_args, "status", "--porcelain"],
+        timeout=GIT_PROBE_TIMEOUT_S,
+    )
     dirty: Optional[bool] = None if status is None else bool(status.strip())
     return commit, branch, dirty
 
 
-def _detect_rust_toolchain() -> str:
-    out = _run_capture(["rustc", "-vV"])
+def _detect_rust_toolchain(timeout: float = TOOLCHAIN_PROBE_TIMEOUT_S) -> str:
+    out = _run_capture(["rustc", "-vV"], timeout=timeout, warn_on_error=True)
     if not out:
         return "unavailable"
     lines = [line.strip() for line in out.splitlines() if line.strip()]

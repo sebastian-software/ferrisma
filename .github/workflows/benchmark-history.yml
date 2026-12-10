@@ -107,6 +107,9 @@ jobs:
           restore-keys: |
             bench-history-v1-${{ matrix.hardware_class }}-
 
+      - name: Activate pinned Rust toolchain
+        run: rustup show active-toolchain
+
       - name: Record runtime ISA and host capabilities
         run: |
           mkdir -p "$RUNNER_TEMP/bench-history-out" "$RUNNER_TEMP/bench-history-cache"
@@ -128,7 +131,6 @@ jobs:
               echo "$(brew --prefix jpeg-turbo)/bin" >> "$GITHUB_PATH"
             fi
           fi
-          rustup show active-toolchain
 
       - name: Build release CLI
         if: env.DRY_RUN != 'true'
