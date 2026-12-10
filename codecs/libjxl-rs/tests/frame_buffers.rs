@@ -131,3 +131,83 @@ fn buffer_backed_zero_gray_components_retain_original_finalized_frame_bytes() {
         ]
     );
 }
+
+#[test]
+fn set_from_buffer_rejects_size_exceeding_slice_length() {
+    let short_buf = [0u8; 16];
+    let mut adapter = JxlEncoderChunkedFrameAdapter::new(64, 1, 1);
+    assert!(
+        !adapter.set_from_buffer(0, Some(&short_buf), 256, format(4, 0)),
+        "size exceeding borrowed slice length must be rejected"
+    );
+    assert!(adapter.channels()[0].borrowed_buffer().is_none());
+    assert!(
+        !adapter.set_from_buffer(1, Some(&short_buf), 64, format(1, 0)),
+        "extra channel size exceeding borrowed slice length must be rejected"
+    );
+    assert!(
+        !adapter.set_extra_from_buffer(1, Some(&short_buf), 64, format(1, 0)),
+        "set_extra_from_buffer must also reject size exceeding slice length"
+    );
+    // Preparing fast-lossless on the unpopulated adapter returns None cleanly.
+    let prepared = jxl::jxl::enc_fast_lossless::jxl_fast_lossless_prepare_frame(
+        adapter.get_input_source(),
+        64,
+        1,
+        4,
+        8,
+        false,
+        1,
+        true,
+    );
+    assert!(prepared.is_none());
+}
+
+#[test]
+fn set_from_buffer_bounds_borrowed_slice_to_declared_size() {
+    let buf = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let mut adapter = JxlEncoderChunkedFrameAdapter::new(2, 1, 0);
+    assert!(adapter.set_from_buffer(0, Some(&buf), 2, format(1, 0)));
+    assert_eq!(adapter.channels()[0].borrowed_buffer(), Some(&buf[..2]));
+    let mut row = 0;
+    assert_eq!(
+        adapter.get_color_channel_data_at(0, 0, 2, 1, &mut row),
+        Some(&buf[..2])
+    );
+}
+
+#[test]
+fn fast_lossless_short_slice_panics_safely_in_simd_and_scalar() {
+    // Even if a caller ignores a `false` return from `set_from_buffer` (or passes
+    // mismatched channel counts to `jxl_fast_lossless_prepare_frame` /
+    // `jxl_fast_lossless_process_frame`), SIMD loads must bounds-check in release
+    // builds rather than reading out of bounds.
+    let short_buf = [0u8; 16];
+    let mut adapter = JxlEncoderChunkedFrameAdapter::new(64, 1, 0);
+    assert!(!adapter.set_from_buffer(0, Some(&short_buf), short_buf.len(), format(4, 0)));
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(mut state) = jxl::jxl::enc_fast_lossless::jxl_fast_lossless_prepare_frame(
+            adapter.get_input_source(),
+            64,
+            1,
+            4,
+            8,
+            false,
+            1,
+            true,
+        ) {
+            let _ = jxl::jxl::enc_fast_lossless::jxl_fast_lossless_process_frame(
+                &mut state,
+                Some(adapter.get_input_source()),
+                true,
+                None,
+                None,
+            );
+        }
+    }));
+    assert!(
+        res.is_err(),
+        "fast-lossless SIMD/scalar load on short 16-byte buffer for 64x1 RGBA8 must panic cleanly"
+    );
+}
