@@ -33,6 +33,10 @@ pub struct AvifContainerMetadata {
     pub duplicate_property: bool,
     /// Rendered spatial extent (`ispe`) of the primary item, if present.
     pub extent: Option<(u32, u32)>,
+    /// Maximum spatial extent pixel count (`width * height`) among non-skipped
+    /// consumed items (primary, grid cells, alpha auxiliary items, and alpha
+    /// grid cells) that carry an `ispe` property.
+    pub max_consumed_extent_pixels: Option<u64>,
     /// Anticlockwise rotation in quarter turns (`irot`).
     pub rotation: u8,
     /// Mirror axis (`imir`): 0 exchanges top and bottom, 1 exchanges left and right.
@@ -290,7 +294,19 @@ pub unsafe fn avif_decoder_container_metadata(
                     .map_or(*b"????", |prop| prop.type_0);
                 result.unsupported_essential_property = Some(kind);
             }
+            // SAFETY: `item` is a live parser-owned item.
+            let item_active = unsafe { avifDecoderItemShouldBeSkipped(item) == 0 };
             for prop in props {
+                if item_active && prop.isOpaque == 0 && &prop.type_0 == b"ispe" {
+                    // SAFETY: Non-opaque `ispe` initializes `prop.u.ispe`.
+                    let ispe = unsafe { &prop.u.ispe };
+                    let pixels = u64::from(ispe.width) * u64::from(ispe.height);
+                    result.max_consumed_extent_pixels = Some(
+                        result
+                            .max_consumed_extent_pixels
+                            .map_or(pixels, |prev| prev.max(pixels)),
+                    );
+                }
                 let understood = UNDERSTOOD_PROPERTIES.contains(&&prop.type_0);
                 if !understood && !DECODER_PROPERTIES.contains(&&prop.type_0) {
                     result.findings.unknown_properties = true;
@@ -401,16 +417,40 @@ unsafe fn item_orientation(
     })
 }
 
-/// Return each parsed primary color tile's coded AV1 sequence header.
-/// This only prepares compressed samples; it does not decode image pixels.
+/// Pre-decode geometry and AV1 sequence header of one tile selected by
+/// `avifDecoderParse`.
+#[derive(Copy, Clone)]
+pub struct AvifTileHeader {
+    /// Tile item category (`AVIF_ITEM_COLOR`, `AVIF_ITEM_ALPHA`, ...).
+    pub item_category: avifItemCategory,
+    /// Target tile width from container `ispe` (used by `avifImageScaleWithLimit`).
+    pub tile_width: u32,
+    /// Target tile height from container `ispe` (used by `avifImageScaleWithLimit`).
+    pub tile_height: u32,
+    /// Parsed AV1 sequence header of the tile's first sample.
+    pub sequence: avifSequenceHeader,
+}
+
+/// Pre-decode tile headers and active grid output extents extracted from a
+/// parsed `avifDecoder` without decoding any pixels.
+pub struct AvifParsedTileHeaders {
+    pub tiles: Vec<AvifTileHeader>,
+    /// Output `(width, height)` of any active grid in `data.tileInfos`.
+    pub grid_extents: Vec<(u32, u32)>,
+}
+
+/// Return every parsed tile's container dimensions and coded AV1 sequence
+/// header (including color, alpha, and grid cells) plus any active grid
+/// output extents. This only prepares compressed samples; it does not decode
+/// image pixels.
 ///
 /// # Safety
 /// `decoder` must be a live decoder after a successful `avifDecoderParse`.
 /// Its input reader must remain valid for the whole call. This helper mutates
 /// retained sample storage and must not race another decoder operation.
-pub unsafe fn avif_decoder_color_sequence_headers(
+pub unsafe fn avif_decoder_tile_headers(
     decoder: *mut avifDecoder,
-) -> Result<Vec<avifSequenceHeader>, avifResult> {
+) -> Result<AvifParsedTileHeaders, avifResult> {
     if decoder.is_null() {
         return Err(AVIF_RESULT_INVALID_ARGUMENT);
     }
@@ -420,15 +460,24 @@ pub unsafe fn avif_decoder_color_sequence_headers(
     if data.is_null() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
+    let mut grid_extents = Vec::new();
+    for category in 0..AVIF_ITEM_CATEGORY_COUNT as usize {
+        // SAFETY: `tileInfos` is an inline array of `AVIF_ITEM_CATEGORY_COUNT` entries.
+        let grid = unsafe { &(*data).tileInfos[category].grid };
+        if grid.rows > 0 && grid.columns > 0 {
+            grid_extents.push((grid.outputWidth, grid.outputHeight));
+        }
+    }
     let tile_count = unsafe { (*data).tiles.count };
     let tiles = unsafe { (*data).tiles.tile };
     if tile_count == 0 || tiles.is_null() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
-    let mut headers = Vec::new();
-    headers
+    let mut parsed_tiles = Vec::new();
+    parsed_tiles
         .try_reserve(tile_count as usize)
         .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+    let mut has_color = false;
     for index in 0..tile_count as usize {
         // SAFETY: index is within the parser-owned tile allocation.
         let tile = unsafe { tiles.add(index) };
@@ -437,8 +486,9 @@ pub unsafe fn avif_decoder_color_sequence_headers(
         if input.is_null() {
             return Err(AVIF_RESULT_NO_CONTENT);
         }
-        if unsafe { (*input).itemCategory } != AVIF_ITEM_COLOR {
-            continue;
+        let item_category = unsafe { (*input).itemCategory };
+        if item_category == AVIF_ITEM_COLOR {
+            has_color = true;
         }
         if unsafe { (*tile).codecType } != AVIF_CODEC_TYPE_AV1
             || unsafe { (*input).samples.count } == 0
@@ -446,7 +496,7 @@ pub unsafe fn avif_decoder_color_sequence_headers(
         {
             return Err(AVIF_RESULT_NOT_IMPLEMENTED);
         }
-        // SAFETY: The color tile has at least one parser-owned sample.
+        // SAFETY: The tile has at least one parser-owned sample.
         let sample = unsafe { (*input).samples.sample };
         // SAFETY: Parsed decoder and sample are live and exclusively borrowed.
         let result = unsafe { avifDecoderPrepareSample(decoder, sample, 0) };
@@ -458,8 +508,40 @@ pub unsafe fn avif_decoder_color_sequence_headers(
         if unsafe { avifSequenceHeaderParse(&raw mut header, &raw const (*sample).data, (*tile).codecType) } == 0 {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
         }
-        headers.push(header);
+        parsed_tiles.push(AvifTileHeader {
+            item_category,
+            tile_width: unsafe { (*tile).width },
+            tile_height: unsafe { (*tile).height },
+            sequence: header,
+        });
     }
+    if !has_color {
+        return Err(AVIF_RESULT_NO_CONTENT);
+    }
+    Ok(AvifParsedTileHeaders {
+        tiles: parsed_tiles,
+        grid_extents,
+    })
+}
+
+/// Return each parsed primary color tile's coded AV1 sequence header.
+/// This only prepares compressed samples; it does not decode image pixels.
+///
+/// # Safety
+/// `decoder` must be a live decoder after a successful `avifDecoderParse`.
+/// Its input reader must remain valid for the whole call. This helper mutates
+/// retained sample storage and must not race another decoder operation.
+pub unsafe fn avif_decoder_color_sequence_headers(
+    decoder: *mut avifDecoder,
+) -> Result<Vec<avifSequenceHeader>, avifResult> {
+    // SAFETY: Caller upholds the same preconditions as `avif_decoder_tile_headers`.
+    let parsed = unsafe { avif_decoder_tile_headers(decoder)? };
+    let headers: Vec<avifSequenceHeader> = parsed
+        .tiles
+        .into_iter()
+        .filter(|tile| tile.item_category == AVIF_ITEM_COLOR)
+        .map(|tile| tile.sequence)
+        .collect();
     if headers.is_empty() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
