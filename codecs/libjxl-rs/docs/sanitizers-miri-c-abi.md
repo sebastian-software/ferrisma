@@ -87,49 +87,50 @@ Measured on `aarch64-apple-darwin` with `rustc 1.100.0-nightly (5a2be9f5f 2026-0
   - Multi-minute/multi-hour pure-compute interpreter suites (`gain_map`, `toc`, `bitstream::random_sequence_million_patches`), though `gain_map` and `toc` were separately verified clean locally as recorded above.
 - **No UB or soundness findings** were triggered in `ferrisma-libjxl` across ASan, TSan, UBSan, or Miri.
 
-## 3. Decoder C ABI Portability Beyond 64-Bit Linux and macOS
+## 3. Decoder and Encoder C ABI Portability Beyond 64-Bit Linux and macOS
 
-### C ABI Surface Audited (Read-Only)
+### C ABI Surface Audited
 
-- **Exported symbols (61 total, always compiled in `rlib`, `staticlib`, and `cdylib`):**
+- **Exported symbols (114 total, always compiled in `rlib`, `staticlib`, and `cdylib`):**
   - 52 `decode.h` functions in [`codecs/libjxl-rs/src/jxl/decode_abi.rs`](../src/jxl/decode_abi.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn Jxl...`)
+  - 49 `encode.h` + 4 `stats.h` functions in [`codecs/libjxl-rs/src/jxl/encode_abi.rs`](../src/jxl/encode_abi.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn JxlEncoder...`)
   - 9 runner functions (`thread_parallel_runner.h` + `resizable_parallel_runner.h`) in [`codecs/libjxl-rs/src/threads/abi.rs`](../src/threads/abi.rs)
 - **Calling conventions & visibility:**
-  - All 61 symbols use `extern "C"`, matching upstream `decode.h` (`JXL_EXPORT` uses the platform default C calling convention on x86 cdecl, Win64, SysV AMD64, and AAPCS64; no `__stdcall`).
+  - All 114 symbols use `extern "C"`, matching upstream `decode.h`, `encode.h`, `stats.h`, and runner headers (`JXL_EXPORT` uses the platform default C calling convention on x86 cdecl, Win64, SysV AMD64, and AAPCS64; no `__stdcall`).
   - On Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`), `cdylib` exports `#[unsafe(no_mangle)] pub extern "C" fn` symbols in the DLL export table + import library; C callers linking the Rust `staticlib` (`jxl.lib` / `libjxl.a`) against upstream headers must define `JXL_STATIC_DEFINE` so `JXL_EXPORT` does not expand to `__declspec(dllimport)`.
 - **Integer widths & C types:**
-  - `size_t` maps to `usize` across all parameters, returns, and `#[repr(C)]` struct fields (`JxlPixelFormat::align`, `IccProfileSpan::size`, `JxlColorProfile::num_channels`). Correct on all flat-address-space 32-bit ILP32 and 64-bit LP64/LLP64 targets.
+  - `size_t` maps to `usize` across all parameters, returns, and `#[repr(C)]` struct fields (`JxlPixelFormat::align`, `IccProfileSpan::size`, `JxlColorProfile::num_channels`, `JxlEncoderOutputProcessor` / `JxlChunkedFrameInputSource` callbacks). Correct on all flat-address-space 32-bit ILP32 and 64-bit LP64/LLP64 targets.
   - `c_int` is used for `JXL_BOOL` (`i32` in structs, `c_int` in function parameters) and `events_wanted`. All target ABIs in scope have 32-bit `int`.
-  - `c_char` is used only in `JxlDecoderGetExtraChannelName`, `JxlDecoderGetFrameName`, and `JxlDecoderGetBoxType`, where pointers are immediately `.cast()` to `*mut u8` / `*mut JxlBoxType`; behavior is invariant across signed `c_char` (x86/x86-64/macOS) and unsigned `c_char` (Linux ARM/AArch64/RISC-V).
-  - `c_long` / `c_ulong` does **not** appear anywhere in the decoder C ABI (`decode_abi.rs`, `threads/abi.rs`, or public `#[repr(C)]` structs). Internal uses (`src/jxl/quantizer.rs:280` matching `std::lround`, `src/jxl/modular/encoding/enc_ma.rs:341` matching `0LU`) explicitly account for 32-bit `long` on Windows LLP64 and 32-bit targets.
-  - Public enums use `#[repr(transparent)] pub struct ...(pub u32)`, matching standard 4-byte C `enum` representations (GCC/Clang/MSVC without `-fshort-enums`).
+  - `c_char` is used only in `JxlDecoderGetExtraChannelName`, `JxlDecoderGetFrameName`, `JxlDecoderGetBoxType`, `JxlEncoderSetExtraChannelName`, `JxlEncoderSetFrameName`, `JxlEncoderAddBox`, and `JxlEncoderSetDebugImageCallback` labels, where pointers are immediately `.cast()` to `*const u8` / `*mut u8` / `*mut JxlBoxType`; behavior is invariant across signed `c_char` (x86/x86-64/macOS) and unsigned `c_char` (Linux ARM/AArch64/RISC-V).
+  - `c_long` / `c_ulong` does **not** appear anywhere in the decoder or encoder C ABI (`decode_abi.rs`, `encode_abi.rs`, `threads/abi.rs`, or public `#[repr(C)]` structs). Internal uses (`src/jxl/quantizer.rs:280` matching `std::lround`, `src/jxl/modular/encoding/enc_ma.rs:341` matching `0LU`) explicitly account for 32-bit `long` on Windows LLP64 and 32-bit targets.
+  - Public enums use `#[repr(transparent)] pub struct ...(pub u32)` (or `#[repr(u32)]` / `#[repr(i32)]` with `assert_c_layout!` verifying size 4, align 4), matching standard 4-byte C `enum` representations (GCC/Clang/MSVC without `-fshort-enums`).
   - `memory_manager.rs` uses `DEFAULT_ALIGNMENT = align_of::<u128>()` (16 bytes on both 32-bit and 64-bit targets in Rust 1.94+), satisfying `malloc` alignment requirements everywhere.
 
 ### Cross-Target Compilation & Layout Matrix
 
-Tested locally on macOS ARM64 (`2026-12-09`) using `run_sanitizers.py --skip-sanitizers --check-c-abi-targets --no-build-std-fallback --strict-targets` with prebuilt `rust-std` for all 11 targets (matching `.github/workflows/jxl-sanitizers.yml`):
+Tested locally on macOS ARM64 (`2026-12-10`) using `run_sanitizers.py --skip-sanitizers --check-c-abi-targets --no-build-std-fallback --strict-targets` with prebuilt `rust-std` for all 11 targets (matching `.github/workflows/jxl-sanitizers.yml`), covering all 18 `#[repr(C)]` structs (16 decoder/common/gain-map + `JxlEncoderOutputProcessor` and `JxlChunkedFrameInputSource`) and all 4 encoder/stats enums (`JxlEncoderStatus`, `JxlEncoderError`, `JxlEncoderFrameSettingId`, `JxlEncoderStatsKey`):
 
-| Target Triple | Data Model / ABI | Local Result (2026-12-09) | CI (`ubuntu-24.04`) | Struct Layout Assertions | Notes |
+| Target Triple | Data Model / ABI | Local Result (2026-12-10) | CI (`ubuntu-24.04`) | Struct Layout Assertions | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`6.1s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 `#[repr(C)]` structs verified at compile time | Baseline Linux 64-bit reference |
-| `aarch64-apple-darwin` | 64-bit LP64, LE | **PASS** (`5.7s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Baseline macOS ARM64 reference |
-| `x86_64-apple-darwin` | 64-bit LP64, LE | **PASS** (`6.4s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | macOS x86-64 |
-| `aarch64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`6.0s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Unsigned `c_char`, NEON SIMD |
-| `x86_64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`5.7s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | 32-bit `c_long`, 64-bit `size_t`, AVX2 SIMD |
-| `x86_64-pc-windows-gnu` | 64-bit LLP64, LE | **PASS** (`6.3s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | MinGW 64-bit |
-| `aarch64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (`6.6s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Windows ARM64, NEON SIMD |
-| `riscv64gc-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (`7.0s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified | Scalar-only, unsigned `c_char` |
-| `i686-unknown-linux-gnu` | 32-bit ILP32 (SysV i386), LE | **PASS** (`5.6s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 4`) | `JxlColorEncoding` 92/4, `JxlColorProfile` 104/4, `JxlGainMapBundle` 120/4 |
-| `armv7-unknown-linux-gnueabihf` | 32-bit ILP32 (ARM EABI), LE | **PASS** (`5.4s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 8`) | `JxlColorEncoding` 104/8, `JxlColorProfile` 120/8, `JxlGainMapBundle` 136/8 |
-| `wasm32-unknown-unknown` | 32-bit wasm32, LE | **PASS** (`5.5s`, 0 crate warnings) | Prebuilt `std` check (enforced) | All 16 structs verified (`align_of::<f64>() == 8`) | 32-bit WebAssembly, scalar-only |
+| `x86_64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 `#[repr(C)]` structs + 4 encoder/stats enums verified at compile time | Baseline Linux 64-bit reference |
+| `aarch64-apple-darwin` | 64-bit LP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | Baseline macOS ARM64 reference |
+| `x86_64-apple-darwin` | 64-bit LP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | macOS x86-64 |
+| `aarch64-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | Unsigned `c_char`, NEON SIMD |
+| `x86_64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | 32-bit `c_long`, 64-bit `size_t`, AVX2 SIMD |
+| `x86_64-pc-windows-gnu` | 64-bit LLP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | MinGW 64-bit |
+| `aarch64-pc-windows-msvc` | 64-bit LLP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | Windows ARM64, NEON SIMD |
+| `riscv64gc-unknown-linux-gnu` | 64-bit LP64, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified | Scalar-only, unsigned `c_char` |
+| `i686-unknown-linux-gnu` | 32-bit ILP32 (SysV i386), LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified (`align_of::<f64>() == 4`) | `JxlColorEncoding` 92/4, `JxlColorProfile` 104/4, `JxlGainMapBundle` 120/4, `JxlEncoderOutputProcessor` 20/4, `JxlChunkedFrameInputSource` 24/4 |
+| `armv7-unknown-linux-gnueabihf` | 32-bit ILP32 (ARM EABI), LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified (`align_of::<f64>() == 8`) | `JxlColorEncoding` 104/8, `JxlColorProfile` 120/8, `JxlGainMapBundle` 136/8, `JxlEncoderOutputProcessor` 20/4, `JxlChunkedFrameInputSource` 24/4 |
+| `wasm32-unknown-unknown` | 32-bit wasm32, LE | **PASS** (0 crate warnings) | Prebuilt `std` check (enforced) | All 18 structs + 4 enums verified (`align_of::<f64>() == 8`) | 32-bit WebAssembly, scalar-only |
 
-### 32-Bit Portability Resolutions (#453) and Remaining Follow-Ups
+### 32-Bit Portability Resolutions (#453) and Encoder C ABI (#105)
 
 1. **Fixed 32-bit constant overflow (`codecs/libjxl-rs/src/jxl/encode_internal.rs`):**
    - `LARGE_BOX_CONTENT_SIZE_THRESHOLD` now evaluates `0x1_0000_0000_u64 - SMALL_BOX_HEADER_SIZE as u64` in `u64` before converting to `usize` (`0xFFFF_FFF8`), matching upstream `encode_internal.h` (`static constexpr size_t kLargeBoxContentSizeThreshold = 0x100000000ull - kSmallBoxHeaderSize;`) with a compile-time non-truncation assertion.
-2. **Added 32-bit ILP32 / wasm32 `#[repr(C)]` layout assertions (`decode_abi.rs`, `gain_map.rs`):**
+2. **Added 32-bit ILP32 / wasm32 `#[repr(C)]` layout assertions (`decode_abi.rs`, `encode_abi.rs`, `gain_map.rs`):**
    - Pointer-width-invariant structs and enums are asserted unconditionally across all targets.
-   - `#[cfg(target_pointer_width = "32")]` asserts exact sizes, alignments, and field offsets for all pointer-sized structs (`JxlPixelFormat`: 16/4; `JxlMemoryManager`: 12/4; `JxlCmsInterface`: 32/4) and splits `u64`/`f64`-containing structs on `align_of::<f64>()` (`4` on System V i386 `i686-unknown-linux-gnu` vs. `8` on ARM EABI `armv7-unknown-linux-gnueabihf`, `wasm32`, and Windows 32-bit MSVC). All 16 struct layouts were cross-checked with Clang `_Static_assert` against the pinned upstream `lib/include/jxl/*.h` headers.
+   - `#[cfg(target_pointer_width = "32")]` asserts exact sizes, alignments, and field offsets for all pointer-sized structs (`JxlPixelFormat`: 16/4; `JxlMemoryManager`: 12/4; `JxlCmsInterface`: 32/4; `JxlEncoderOutputProcessor`: 20/4; `JxlChunkedFrameInputSource`: 24/4) and splits `u64`/`f64`-containing structs on `align_of::<f64>()` (`4` on System V i386 `i686-unknown-linux-gnu` vs. `8` on ARM EABI `armv7-unknown-linux-gnueabihf`, `wasm32`, and Windows 32-bit MSVC). All 18 struct layouts and 4 encoder/stats enums were cross-checked with Clang `_Static_assert` against the pinned upstream `lib/include/jxl/*.h` headers.
 3. **Eliminated non-`x86_64`/non-`aarch64` uninhabited `hwy::Target` warnings:**
    - Gated SIMD-only imports/helpers in `enc_fast_lossless.rs` and `enc_fast_lossless_simd.rs` and silenced uninhabited-`Target` warnings in `hwy/mod.rs` and the three SIMD render pipeline stages, bringing all 11 targets (including `riscv64gc`, `i686`, `armv7`, and `wasm32`) to **0 crate warnings**.
 4. **Runtime C-ABI execution beyond 64-bit Linux/macOS:**

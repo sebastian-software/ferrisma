@@ -37,12 +37,10 @@
 //! jxlc and jxlp frame boxes with their counters, output mode 2, uncompressed
 //! and brob-compressed metadata boxes and the jxli frame index).
 //!
-//! Admission (ADR 0001): the encoder runs before the frame encoder below it is
-//! complete. A call that would enter an untranslated branch returns
-//! JXL_ENC_ERROR with JXL_ENC_ERR_NOT_SUPPORTED at that source checkpoint,
-//! after every check the original performs before it. The checkpoints are
-//! [`JxlEncoderAdmission`]: the frame encoder's checkpoints (streaming, the
-//! admitted frame profile and patches), see `enc_frame_vardct.rs`.
+//! All runtime admission gates are removed (encoder step 14, issue #105),
+//! and every `JXL_EXPORT` function of `lib/include/jxl/encode.h` (49 functions)
+//! and `lib/include/jxl/stats.h` (4 functions) is exported under its original
+//! C ABI name by [`super::encode_abi`].
 //! The fast-lossless branch of AddImageFrameInternal is translated in
 //! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
@@ -55,7 +53,6 @@
 //! `JxlEncoderStatsCreate`, `JxlEncoderStatsDestroy`, `JxlEncoderStatsGet`,
 //! `JxlEncoderStatsMerge`, `JxlEncoderCollectStats`, and full caller
 //! `JxlMemoryManager` propagation across all encoder owners.
-//! Remaining untranslated public C ABI exports are tracked in #105 (ADR 0001).
 //!
 //! Language-required deviations, each local to its representation:
 //! - The encoder object is allocated through the caller's memory manager and
@@ -105,7 +102,7 @@ use super::enc_fast_lossless::{
 };
 use super::enc_fields::write_codestream_headers;
 use super::enc_frame::FrameInfo;
-use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, encode_frame};
+use super::enc_frame_vardct::encode_frame;
 use super::enc_icc_codec::write_icc;
 pub use super::enc_params::JxlDebugImageCallback;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
@@ -301,34 +298,6 @@ impl JxlEncoderStatsKey {
     pub const NUM_STATS: Self = Self(26);
 }
 
-/// The source checkpoints at which the encoder returns an admission result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JxlEncoderAdmission {
-    /// ProcessOneEnqueuedInput at an untranslated branch: currently a box
-    /// queued with `compress_box` (BrotliCompress into a brob box, step 11).
-    EnqueuedInput,
-    /// EncodeFrame when CanDoStreamingEncoding selects the streaming encode.
-    StreamingFrame,
-    /// EncodeFrame outside the admitted one-shot VarDCT profile.
-    FrameProfile,
-    /// FindBestPatchDictionary when FindTextLikePatches finds patches.
-    PatchDictionary,
-}
-
-#[cfg(feature = "cpp-oracle")]
-thread_local! {
-    static ADMISSIONS: std::cell::RefCell<Vec<JxlEncoderAdmission>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Test observation for the differential oracle: the admission results this
-/// thread returned since the last call, in order. Observation only; it
-/// changes no encoder behavior.
-#[cfg(feature = "cpp-oracle")]
-pub fn take_admissions() -> Vec<JxlEncoderAdmission> {
-    ADMISSIONS.with(|admissions| std::mem::take(&mut *admissions.borrow_mut()))
-}
-
 const STRIP_ALPHA_FORCE: i32 = 1;
 
 pub fn jxl_encoder_version() -> u32 {
@@ -388,6 +357,18 @@ impl JxlEncoderFrameSettings {
     pub fn encoder(&self) -> *const JxlEncoder {
         self.enc
     }
+}
+
+/// Reads the owning encoder pointer from a raw `JxlEncoderFrameSettings`
+/// without creating an intermediate Rust reference.
+///
+/// # Safety
+/// `settings` must be non-null and point to a live `JxlEncoderFrameSettings`.
+pub(super) unsafe fn frame_settings_encoder(
+    settings: *const JxlEncoderFrameSettings,
+) -> *const JxlEncoder {
+    // SAFETY: Caller guarantees `settings` points to a live settings object.
+    unsafe { (*settings).enc }
 }
 
 /// Read-only copies of the encoder's scalar fields.
@@ -544,15 +525,6 @@ impl Drop for JxlEncoder {
 fn api_error(enc: &mut JxlEncoder, error_code: JxlEncoderError) -> JxlEncoderStatus {
     enc.error = error_code;
     JxlEncoderStatus::ERROR
-}
-
-/// An admission result at the given checkpoint; see the module header.
-fn admission(enc: &mut JxlEncoder, checkpoint: JxlEncoderAdmission) -> JxlEncoderStatus {
-    #[cfg(feature = "cpp-oracle")]
-    ADMISSIONS.with(|admissions| admissions.borrow_mut().push(checkpoint));
-    #[cfg(not(feature = "cpp-oracle"))]
-    let _ = checkpoint;
-    api_error(enc, JxlEncoderError::NOT_SUPPORTED)
 }
 
 fn queue_frame(
@@ -2290,11 +2262,10 @@ pub fn jxl_encoder_close_input(enc: &mut JxlEncoder) {
     jxl_encoder_close_boxes(enc);
 }
 
-/// How ProcessOneEnqueuedInput failed: with the status the source returns
-/// (JXL_API_ERROR has set `error`), or with an admission result.
+/// Marker error for `ProcessOneEnqueuedInput` failure (after `JXL_API_ERROR`
+/// has recorded `enc.error` when applicable).
 enum EnqueuedInputFailure {
     Failed,
-    Admission(JxlEncoderAdmission),
 }
 impl From<StatusCode> for EnqueuedInputFailure {
     fn from(_: StatusCode) -> Self {
@@ -2826,10 +2797,8 @@ fn strip_opaque_alpha(enc: &mut JxlEncoder) {
 }
 
 /// JxlEncoder::ProcessOneEnqueuedInput: the metadata header, the container
-/// boxes, and one frame through EncodeFrame or one queued box. The branches
-/// that enter untranslated units are admission results at their
-/// checkpoints: ICC profiles (WriteICC), brob boxes (BrotliCompress), and the
-/// frame encoder's own checkpoints ([`FrameAdmission`]).
+/// boxes (including ICC profiles via `WriteICC` and `brob` boxes via
+/// `BrotliCompress`), and one frame through `EncodeFrame` or one queued box.
 #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
 fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputFailure> {
     let output_mode = enc.input_queue[0].output_mode; // resolved at queue time
@@ -3173,9 +3142,9 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         // SAFETY: If non-null, `JxlEncoderCollectStats`'s caller keeps the
         // `JxlEncoderStats` instance live and unaliased during encoding.
         let frame_aux = unsafe { input_frame.option_values.aux_out.as_mut() };
-        // SAFETY: `enc.cms` is the default CMS or a caller CMS admitted under
+        // SAFETY: `enc.cms` is the default CMS or a caller CMS satisfying
         // `jxl_encoder_set_cms`'s contract.
-        match unsafe {
+        if unsafe {
             encode_frame(
                 manager,
                 &frame_cparams,
@@ -3188,18 +3157,10 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
                 frame_aux,
                 Some(&mut jxlp_ctr),
             )
-        } {
-            Ok(()) => {}
-            Err(EncodeFrameError::Admission(checkpoint)) => {
-                return Err(EnqueuedInputFailure::Admission(match checkpoint {
-                    FrameAdmission::StreamingFrame => JxlEncoderAdmission::StreamingFrame,
-                    FrameAdmission::FrameProfile => JxlEncoderAdmission::FrameProfile,
-                    FrameAdmission::PatchDictionary => JxlEncoderAdmission::PatchDictionary,
-                }));
-            }
-            Err(EncodeFrameError::Status(_)) => {
-                return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
-            }
+        }
+        .is_err()
+        {
+            return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
         }
         enc.jxlp_counter = jxlp_ctr as usize;
         enc.last_used_cparams = input_frame.option_values.cparams.clone();
@@ -3300,8 +3261,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
     Ok(())
 }
 
-/// JxlEncoderProcessOutput. ProcessOneEnqueuedInput returns an admission
-/// result at its untranslated checkpoints (see the module header).
+/// JxlEncoderProcessOutput.
 ///
 /// # Safety
 /// `next_out` and `avail_out` are valid, `*next_out` points to `*avail_out`
@@ -3328,12 +3288,8 @@ pub unsafe fn jxl_encoder_process_output(
         // dispatch scope, also when a decoder callback calls it (port ADR
         // 0004, "Encoder path", "Encoder selection").
         let scope = super::hwy::DispatchScope::Encoding(enc.simd_target);
-        match scope.enter(|| process_one_enqueued_input(enc)) {
-            Ok(()) => {}
-            Err(EnqueuedInputFailure::Failed) => return JxlEncoderStatus::ERROR,
-            Err(EnqueuedInputFailure::Admission(checkpoint)) => {
-                return admission(enc, checkpoint);
-            }
+        if scope.enter(|| process_one_enqueued_input(enc)).is_err() {
+            return JxlEncoderStatus::ERROR;
         }
     }
     if !enc.input_queue.is_empty() || enc.output_processor.has_output_to_write() {
@@ -3447,8 +3403,7 @@ pub fn jxl_encoder_allow_expert_options(enc: &mut JxlEncoder) {
 }
 
 // encoder streaming
-/// JxlEncoderFlushInput. ProcessOneEnqueuedInput returns an admission result
-/// at its untranslated checkpoints (see the module header).
+/// JxlEncoderFlushInput.
 pub fn jxl_encoder_flush_input(enc: &mut JxlEncoder) -> JxlEncoderStatus {
     if !enc.output_processor.output_processor_set() {
         return api_error(enc, JxlEncoderError::API_USAGE);
@@ -3458,12 +3413,8 @@ pub fn jxl_encoder_flush_input(enc: &mut JxlEncoder) -> JxlEncoderStatus {
         // dispatch scope, also when a decoder callback calls it (port ADR
         // 0004, "Encoder path", "Encoder selection").
         let scope = super::hwy::DispatchScope::Encoding(enc.simd_target);
-        match scope.enter(|| process_one_enqueued_input(enc)) {
-            Ok(()) => {}
-            Err(EnqueuedInputFailure::Failed) => return JxlEncoderStatus::ERROR,
-            Err(EnqueuedInputFailure::Admission(checkpoint)) => {
-                return admission(enc, checkpoint);
-            }
+        if scope.enter(|| process_one_enqueued_input(enc)).is_err() {
+            return JxlEncoderStatus::ERROR;
         }
     }
     JxlEncoderStatus::SUCCESS

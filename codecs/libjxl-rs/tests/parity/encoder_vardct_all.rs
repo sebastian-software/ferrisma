@@ -520,11 +520,6 @@ fn assert_epub_exact(requests: &[String], label: &str) {
         let mut args = req.split_whitespace();
         assert_eq!(args.next(), Some("epub-run"));
         let rust = driver::observe(&mut args);
-        assert!(
-            rust.admission.is_none(),
-            "{label}: unexpected admission {:?} for {req}",
-            rust.admission
-        );
         assert_eq!(rust.text, *cpp, "{label}: byte mismatch for {req}");
     }
 }

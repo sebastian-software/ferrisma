@@ -306,10 +306,11 @@ if(ORACLE_HWY_TARGET STREQUAL "SCALAR")
   add_dependencies(jxl_oracle skcms_parser_private_observer)
 endif()
 
-# The decoder C ABI drivers. One driver, written against the pinned public
-# headers only, links either the original archive (jxl_abi_original) or the
-# Rust static library that exports src/jxl/decode_abi.rs and
-# src/threads/abi.rs (jxl_abi_rust). Both link the original default CMS for JxlGetDefaultCms. Cargo builds the Rust
+# The decoder, encoder, stats and runner C ABI drivers. One driver, written
+# against the pinned public headers only, links either the original archive
+# (jxl_abi_original) or the Rust static library that exports
+# src/jxl/decode_abi.rs, src/jxl/encode_abi.rs and src/threads/abi.rs
+# (jxl_abi_rust). Both link the original default CMS for JxlGetDefaultCms. Cargo builds the Rust
 # library with the profile and features of the checked-profile tests, which
 # therefore reuse it; Cargo decides whether it is current. Ordinary Rust
 # builds still compile and link no C or C++ code.

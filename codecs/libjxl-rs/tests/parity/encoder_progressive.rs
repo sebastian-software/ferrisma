@@ -781,7 +781,7 @@ fn upstream_passes_test_progressive_match_original() {
     non_pdc.options = vec![(0, 7), (19, 0)];
     cases.push(non_pdc);
 
-    let count = compare_ejxl("step9-passes-test", &cases, &[]);
+    let count = compare_ejxl("step9-passes-test", &cases);
     assert_eq!(count, cases.len());
 
     // Progressive decoder event parity on AllDownsampleFeasible and

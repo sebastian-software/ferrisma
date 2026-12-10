@@ -101,6 +101,7 @@ pub mod enc_toc;
 pub mod enc_transforms;
 pub mod enc_xyb;
 pub mod encode;
+pub mod encode_abi;
 pub mod encode_internal;
 pub mod entropy_coder;
 pub mod epf;

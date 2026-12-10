@@ -27,7 +27,7 @@ use jxl::jxl::enc_params::CompressParams;
 use jxl::jxl::enc_quant_weights::{
     dequant_matrices_encode, dequant_matrices_set_custom, dequant_matrices_set_custom_dc,
 };
-use jxl::jxl::encode::{self as api, JxlEncoderAdmission, JxlEncoderStatus};
+use jxl::jxl::encode::{self as api, JxlEncoderStatus};
 use jxl::jxl::frame_header::FrameHeader;
 use jxl::jxl::image::Image3F;
 use jxl::jxl::image_bundle::ImageBundle;
@@ -354,9 +354,8 @@ fn roundtrip_test_image(xsize: usize, ysize: usize, channels: usize, data_type: 
 }
 
 /// The port's run of the oracle's `es1-rt` request: the tokens up to the
-/// encoder output and, unless ProcessOutput returned an admission result, the
-/// held expectation and the compressed bytes.
-fn roundtrip_encode_half(request: &str) -> (String, Option<JxlEncoderAdmission>) {
+/// encoder output, the held expectation, and the compressed bytes.
+fn roundtrip_encode_half(request: &str) -> String {
     let mut args = request.split_whitespace();
     args.next();
     let data_type: u32 = number(&mut args);
@@ -371,7 +370,6 @@ fn roundtrip_encode_half(request: &str) -> (String, Option<JxlEncoderAdmission>)
         align: 0,
     };
     let original_bytes = roundtrip_test_image(xsize, ysize, channels as usize, data_type);
-    api::take_admissions();
     // SAFETY: The default manager.
     let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
     let mut out = format!("R {}", u8::from(!enc_ptr.is_null()));
@@ -449,15 +447,10 @@ fn roundtrip_encode_half(request: &str) -> (String, Option<JxlEncoderAdmission>)
     let mut next_out: *mut u8 = compressed.as_mut_ptr();
     let mut avail_out = compressed.len();
     let mut process_result = JxlEncoderStatus::NEED_MORE_OUTPUT;
-    let mut admission = None;
     while process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
         // SAFETY: next_out points into `compressed` with avail_out bytes.
         process_result =
             unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-        if let Some(&checkpoint) = api::take_admissions().first() {
-            admission = Some(checkpoint);
-            break;
-        }
         if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
             // SAFETY: next_out points into `compressed`.
             let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
@@ -467,21 +460,19 @@ fn roundtrip_encode_half(request: &str) -> (String, Option<JxlEncoderAdmission>)
             avail_out = compressed.len() - offset;
         }
     }
-    if admission.is_none() {
-        // SAFETY: next_out points into `compressed`.
-        let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
-        compressed.truncate(written);
-        write!(
-            out,
-            " {} {}",
-            u8::from(process_result == JxlEncoderStatus::SUCCESS),
-            hex(&compressed)
-        )
-        .unwrap();
-    }
+    // SAFETY: next_out points into `compressed`.
+    let written = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
+    compressed.truncate(written);
+    write!(
+        out,
+        " {} {}",
+        u8::from(process_result == JxlEncoderStatus::SUCCESS),
+        hex(&compressed)
+    )
+    .unwrap();
     // SAFETY: Not used again.
     unsafe { api::jxl_encoder_destroy(enc_ptr) };
-    (out, admission)
+    out
 }
 
 /// The admitted instances of the three frame roundtrip tests: lossy, 1 and 3
@@ -508,8 +499,7 @@ fn upstream_roundtrip_test_frame_roundtrips_match_original() {
     let mut decodes = Vec::new();
     let mut exact = 0;
     for (request, cpp) in requests.iter().zip(&originals) {
-        let (rust, admission) = roundtrip_encode_half(request);
-        assert_eq!(admission, None, "no admission result: {request}");
+        let rust = roundtrip_encode_half(request);
         assert_eq!(rust, *cpp, "{request}");
         let c: Vec<&str> = cpp.split(' ').collect();
         assert!(
@@ -751,38 +741,18 @@ impl EjxlCase {
     }
 }
 
-/// A case the step 1 profile does not admit, with the reason.
-pub(crate) struct NotAdmitted {
-    case: EjxlCase,
-    reason: &'static str,
-}
-
-/// Runs EncodeImageJXL cases on both encoders. Admitted cases must match the
-/// original's result and bytes exactly; every port result that is an
-/// admission must be listed in `not_admitted` (and vice versa) and must
-/// coincide with an original that succeeds. The exact codestreams are then
+/// Runs EncodeImageJXL cases on both encoders. Every case must match the
+/// original's result and bytes exactly. The exact codestreams are then
 /// decoded by both public decoders (float and 8-bit output, whole and
 /// 64-byte input), which replaces the tests' Butteraugli and distance checks
 /// and compares the decoded basic info (intensity target included).
-pub(crate) fn compare_ejxl(
-    family: &str,
-    cases: &[EjxlCase],
-    not_admitted: &[NotAdmitted],
-) -> usize {
-    let mut all: Vec<&EjxlCase> = cases.iter().collect();
-    all.extend(not_admitted.iter().map(|n| &n.case));
-    let requests: Vec<String> = all.iter().map(|case| case.request()).collect();
+pub(crate) fn compare_ejxl(family: &str, cases: &[EjxlCase]) -> usize {
+    let requests: Vec<String> = cases.iter().map(|case| case.request()).collect();
     let originals = super::original_observations(&requests);
     let mut decodes = Vec::new();
-    for (index, ((case, request), cpp)) in all.iter().zip(&requests).zip(&originals).enumerate() {
-        let rust = encode_image_jxl(&case.params(), &case.ppf());
-        let expected_admission = index >= cases.len();
-        match rust {
+    for ((case, request), cpp) in cases.iter().zip(&requests).zip(&originals) {
+        match encode_image_jxl(&case.params(), &case.ppf()) {
             Encoded::Bytes(bytes) => {
-                assert!(
-                    !expected_admission,
-                    "{family}: listed as not admitted: {request}"
-                );
                 assert_eq!(format!("J 1 {}", hex(&bytes)), *cpp, "{family}: {request}");
                 let file = hex(&bytes);
                 decodes.push(format!(
@@ -793,26 +763,11 @@ pub(crate) fn compare_ejxl(
                 ));
             }
             Encoded::Failed => panic!("{family}: the port failed: {request}"),
-            Encoded::Admission(call, checkpoint) => {
-                assert!(
-                    expected_admission,
-                    "{family}: admission {checkpoint:?} at {call}: {request}"
-                );
-                assert!(
-                    cpp.starts_with("J 1 "),
-                    "{family}: the original encodes: {request}"
-                );
-                println!(
-                    "{family}: not admitted ({}): admission {checkpoint:?} at {call}",
-                    not_admitted[index - cases.len()].reason
-                );
-            }
         }
     }
     println!(
-        "{family}: {} C++/Rust EncodeImageJXL results matched exactly; {} not admitted",
+        "{family}: {} C++/Rust EncodeImageJXL results matched exactly",
         cases.len(),
-        not_admitted.len()
     );
     super::decoder_public::compare(&format!("{family}-decode"), decodes);
     cases.len()
@@ -869,7 +824,7 @@ fn upstream_jxl_test_roundtrips_match_original() {
             "RoundtripD2Consistent {xsize}"
         );
     }
-    assert_eq!(compare_ejxl("es1-jxl-test", &cases, &[]), 20);
+    assert_eq!(compare_ejxl("es1-jxl-test", &cases), 20);
 }
 
 /// speed_tier_test.cc, the kSquirrel instances (effort 10 - 3 = 7) with
@@ -891,7 +846,7 @@ fn upstream_speed_tier_test_squirrel_matches_original() {
         squirrel(500, 500, 1.0),
         squirrel(500 / 8, 500 / 8, 0.0),
     ];
-    assert_eq!(compare_ejxl("es1-speed-tier", &cases, &[]), 3);
+    assert_eq!(compare_ejxl("es1-speed-tier", &cases), 3);
 }
 
 /// jxl_test.cc RoundtripLossless8LightningGradient (encoder step 8, issue #111;
@@ -908,11 +863,7 @@ fn upstream_jxl_test_lossless_lightning_gradient_matches_original() {
     let mut icc_case = EjxlCase::new(Source::Png("riaphotographs", 500), 500, 500, 0.0);
     icc_case.options = vec![(0, 1)];
     assert_eq!(
-        compare_ejxl(
-            "es1-jxl-test-lightning-lossless",
-            &[srgb_case, icc_case],
-            &[]
-        ),
+        compare_ejxl("es1-jxl-test-lightning-lossless", &[srgb_case, icc_case]),
         2
     );
 }
@@ -940,7 +891,7 @@ fn upstream_speed_tier_test_lightning_matches_original() {
         lightning(bliznaca_icc, 500 / 8, 500 / 8, 1.0),
         lightning(bliznaca_icc, 500, 500, 1.0),
     ];
-    assert_eq!(compare_ejxl("es1-speed-tier-lightning", &cases, &[]), 5);
+    assert_eq!(compare_ejxl("es1-speed-tier-lightning", &cases), 5);
 }
 
 /// modular_test.cc real-image cases (encoder step 5, issue #114):
@@ -977,7 +928,7 @@ fn upstream_modular_test_real_images_match_original() {
     lossy.options = vec![(11, 1)];
     cases.push(lossy);
 
-    assert_eq!(compare_ejxl("es5-modular-test", &cases, &[]), cases.len());
+    assert_eq!(compare_ejxl("es5-modular-test", &cases), cases.len());
 }
 
 /// jxl_test.cc lossless variants (encoder step 5, issue #114):
@@ -995,7 +946,7 @@ fn upstream_jxl_test_lossless_variants_match_original() {
     let mut falcon = EjxlCase::new(ria, 500, 500, 0.0);
     falcon.options = vec![(0, 3)];
     assert_eq!(
-        compare_ejxl("es5-jxl-test-lossless", &[e7, thunder_grad, falcon], &[]),
+        compare_ejxl("es5-jxl-test-lossless", &[e7, thunder_grad, falcon]),
         3
     );
 }
@@ -1020,7 +971,7 @@ fn upstream_speed_tier_test_modular_all_tiers_match_original() {
         c.options = vec![(0, effort)];
         cases.push(c);
     }
-    assert_eq!(compare_ejxl("es5-speed-tier-modular", &cases, &[]), 10);
+    assert_eq!(compare_ejxl("es5-speed-tier-modular", &cases), 10);
 }
 
 // ---------------------------------------------------------------------------
@@ -1100,13 +1051,7 @@ fn encode_file_grayscale(
                 &mut writer,
                 None,
             )
-        }
-        .map_err(|e| match e {
-            jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
-            jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
-                panic!("unexpected admission in RoundtripGrayscale: {a:?}")
-            }
-        })?;
+        }?;
         Ok(())
     })();
     format!("G {} {}", status_code(&st), hex(writer.get_span()))
@@ -1240,7 +1185,6 @@ fn encode_some_test_image(
     intensity: f32,
 ) -> String {
     let pixels = get_some_test_image(xsize, ysize, channels as usize, seed);
-    api::take_admissions();
     // SAFETY: The default manager.
     let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
     let mut ok = !enc_ptr.is_null();
@@ -1287,10 +1231,6 @@ fn encode_some_test_image(
         // SAFETY: next_out points into `compressed` with avail_out bytes.
         process_result =
             unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-        assert!(
-            api::take_admissions().is_empty(),
-            "unexpected admission in es1-some"
-        );
         if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
             // SAFETY: next_out points into `compressed`.
             let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;

@@ -34,26 +34,31 @@ loops and frames with a CMS, spot-color or tone-mapping stage stay serialized
 tasks"). The decoder selects NEON on AArch64 and AVX2 on x86-64 by default
 ([ADR 0004](docs/adr/0004-simd-paths.md)).
 
-**Decoder and runner C ABI.** The crate's static and dynamic libraries
-(`libjxl.a`, `libjxl.so` or `libjxl.dylib`) export the functions of the pinned
-`decode.h`, `thread_parallel_runner.h` and `resizable_parallel_runner.h` under
-their original names, so a C program written against those headers can link
-the Rust library instead of libjxl and libjxl_threads. `JxlGetDefaultCms`
-comes from the separate original `jxl_cms` library. A C driver linked against
-either library compares every public decoder history exactly, with and without
-parallel runners ([ADR 0002](docs/adr/0002-differential-oracle.md)).
+**Decoder, encoder, stats and runner C ABI.** The crate's static and dynamic
+libraries (`libjxl.a`, `libjxl.so` or `libjxl.dylib`) export the functions of
+the pinned `decode.h` (52), `encode.h` (49), `stats.h` (4),
+`thread_parallel_runner.h` (4) and `resizable_parallel_runner.h` (5) — 114
+symbols in all — under their original names, so a C program written against
+those headers can link the Rust library instead of libjxl and libjxl_threads.
+`JxlGetDefaultCms` comes from the separate original `jxl_cms` library. A C
+driver linked against either library compares public decoder and encoder
+histories byte for byte, with and without parallel runners
+([ADR 0002](docs/adr/0002-differential-oracle.md)).
 
-**Encoder.** The public encoder API of `encode.cc` is translated with run-time
-admission ([ADR 0001](docs/adr/0001-mechanical-port.md)): a request that would
-enter a branch of the original that is not translated yet returns
-`JXL_ENC_ERROR` with `JXL_ENC_ERR_NOT_SUPPORTED` at that source checkpoint. The
-admitted profile is lossy VarDCT at effort 7 below distance 3.0 and lossless
-Modular at effort 2, for one gray or RGB frame with optional extra channels,
-written as a raw codestream or a container, from buffers or chunked input, in
-buffer mode or through an output processor. `admitted_frame_profile` in
-[`src/jxl/enc_frame_vardct.rs`](src/jxl/enc_frame_vardct.rs) states it
-exactly, and admitted histories are compared byte for byte with the pinned
-original. The encoder C ABI is not exported while an admission remains.
+**Encoder.** `jxl::jxl::encode` and [`src/jxl/encode_abi.rs`](src/jxl/encode_abi.rs)
+translate the full public encoder and statistics API of `encode.cc` with no
+remaining runtime admissions ([ADR 0001](docs/adr/0001-mechanical-port.md)):
+lossy VarDCT and lossless/lossy Modular across efforts 1–11 (including fast
+lossless at effort 1), gray and RGB/XYB/ICC/HDR color profiles, alpha and extra
+channels, progressive AC/QProgressive/DC/center-first passes, animation and
+layered/cropped/blended/preview frames, containers and compressed `brob` boxes,
+lossless JPEG recompression, chunked input and output processors, custom
+`JxlMemoryManager`, `JxlEncoderStats*`, `JxlEncoderSetDebugImageCallback`, and
+`JxlEncoderSetParallelRunner`. Caller histories — including the complete test
+inventory of `encode_test.cc`, `roundtrip_test.cc`, `passes_test.cc`,
+`jxl_test.cc`, `speed_tier_test.cc`, `modular_test.cc`, and the encoder unit
+tests ([inventory](tests/parity/encode_test_inventory.rs)) — compare byte for
+byte with the pinned original across scalar, AArch64 NEON, and x86-64 AVX2.
 
 **Fixed internal profiles.** Two entry points predate the public APIs and keep
 their own, narrower admission: the lossless Thunder round trip
@@ -98,9 +103,9 @@ The Cargo feature `skcms-skx` restores the original's default SKX selection.
 `tools/check.py` and the skcms reference tools build with `--all-features`, so
 on an AVX-512 host they compare SKX against the unchanged original's SKX.
 
-To link a C program against the decoder C ABI, `cargo build --release --lib`
-writes `../../target/release/libjxl.a` and the dynamic library in the workspace
-target directory. Compile against the
+To link a C program against the decoder and encoder C ABI,
+`cargo build --release --lib` writes `../../target/release/libjxl.a` and the
+dynamic library in the workspace target directory. Compile against the
 pinned headers in `upstream/libjxl/lib/include` and the export and version
 headers that upstream's CMake configuration generates (the oracle build writes
 them to `target/oracle/upstream/lib/include`). With the static library, define

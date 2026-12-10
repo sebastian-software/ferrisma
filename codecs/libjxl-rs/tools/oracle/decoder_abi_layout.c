@@ -1,13 +1,16 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-// Measures the public decoder ABI of the pinned headers with a C compiler:
-// the size, alignment and field offsets of every public struct that decode.h
-// uses, every public enumerator, the version, and the address of every
-// function that decode.h, thread_parallel_runner.h and
-// resizable_parallel_runner.h declare. Linking this unit against a library
-// therefore requires all of those functions.
+// Measures the public decoder, encoder, stats and runner C ABI of the pinned
+// headers with a C compiler: the size, alignment and field offsets of every
+// public struct that decode.h, encode.h and stats.h use, every public
+// enumerator, the versions, and the address of every function that decode.h,
+// encode.h, stats.h, thread_parallel_runner.h and resizable_parallel_runner.h
+// declare. Linking this unit against a library therefore requires all 114 of
+// those functions.
 #include <jxl/decode.h>
+#include <jxl/encode.h>
 #include <jxl/resizable_parallel_runner.h>
+#include <jxl/stats.h>
 #include <jxl/thread_parallel_runner.h>
 #include <stdalign.h>
 #include <stdarg.h>
@@ -15,7 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static char layout[32768];
+static char layout[65536];
 static size_t used;
 
 static void Put(const char* format, ...) {
@@ -28,7 +31,9 @@ static void Put(const char* format, ...) {
 }
 
 #define STRUCT(T) Put(" S:%s:%zu:%zu", #T, sizeof(T), alignof(T))
+#define STRUCT_TAG(T) Put(" S:%s:%zu:%zu", #T, sizeof(struct T), alignof(struct T))
 #define FIELD(T, f) Put(" O:%s.%s:%zu", #T, #f, offsetof(T, f))
+#define FIELD_TAG(T, f) Put(" O:%s.%s:%zu", #T, #f, offsetof(struct T, f))
 #define ENUM(v) Put(" E:%s:%lld", #v, (long long)(v))
 
 typedef void (*Function)(void);
@@ -90,6 +95,67 @@ static const Function kDecoderExports[] = {
     EXPORT(JxlDecoderSetImageOutBitDepth),
 };
 
+// Every JXL_EXPORT function of encode.h (49 functions).
+static const Function kEncoderExports[] = {
+    EXPORT(JxlEncoderVersion),
+    EXPORT(JxlEncoderCreate),
+    EXPORT(JxlEncoderReset),
+    EXPORT(JxlEncoderDestroy),
+    EXPORT(JxlEncoderSetCms),
+    EXPORT(JxlEncoderSetParallelRunner),
+    EXPORT(JxlEncoderGetError),
+    EXPORT(JxlEncoderProcessOutput),
+    EXPORT(JxlEncoderSetFrameHeader),
+    EXPORT(JxlEncoderSetExtraChannelBlendInfo),
+    EXPORT(JxlEncoderSetFrameName),
+    EXPORT(JxlEncoderSetFrameBitDepth),
+    EXPORT(JxlEncoderAddJPEGFrame),
+    EXPORT(JxlEncoderAddImageFrame),
+    EXPORT(JxlEncoderSetOutputProcessor),
+    EXPORT(JxlEncoderFlushInput),
+    EXPORT(JxlEncoderAddChunkedFrame),
+    EXPORT(JxlEncoderSetExtraChannelBuffer),
+    EXPORT(JxlEncoderAddBox),
+    EXPORT(JxlEncoderUseBoxes),
+    EXPORT(JxlEncoderCloseBoxes),
+    EXPORT(JxlEncoderCloseFrames),
+    EXPORT(JxlEncoderCloseInput),
+    EXPORT(JxlEncoderSetColorEncoding),
+    EXPORT(JxlEncoderSetICCProfile),
+    EXPORT(JxlEncoderInitBasicInfo),
+    EXPORT(JxlEncoderInitFrameHeader),
+    EXPORT(JxlEncoderInitBlendInfo),
+    EXPORT(JxlEncoderSetBasicInfo),
+    EXPORT(JxlEncoderSetUpsamplingMode),
+    EXPORT(JxlEncoderInitExtraChannelInfo),
+    EXPORT(JxlEncoderSetExtraChannelInfo),
+    EXPORT(JxlEncoderSetExtraChannelName),
+    EXPORT(JxlEncoderFrameSettingsSetOption),
+    EXPORT(JxlEncoderFrameSettingsSetFloatOption),
+    EXPORT(JxlEncoderUseContainer),
+    EXPORT(JxlEncoderStoreJPEGMetadata),
+    EXPORT(JxlEncoderSetCodestreamLevel),
+    EXPORT(JxlEncoderGetRequiredCodestreamLevel),
+    EXPORT(JxlEncoderSetFrameLossless),
+    EXPORT(JxlEncoderSetFrameDistance),
+    EXPORT(JxlEncoderSetExtraChannelDistance),
+    EXPORT(JxlEncoderDistanceFromQuality),
+    EXPORT(JxlEncoderFrameSettingsCreate),
+    EXPORT(JxlColorEncodingSetToSRGB),
+    EXPORT(JxlColorEncodingSetToLinearSRGB),
+    EXPORT(JxlEncoderAllowExpertOptions),
+    EXPORT(JxlEncoderSetDebugImageCallback),
+    EXPORT(JxlEncoderCollectStats),
+};
+
+// Every JXL_EXPORT function of stats.h (4 functions).
+static const Function kStatsExports[] = {
+    EXPORT(JxlEncoderStatsCreate),
+    EXPORT(JxlEncoderStatsDestroy),
+    EXPORT(JxlEncoderStatsGet),
+    EXPORT(JxlEncoderStatsMerge),
+};
+
 // Every JXL_THREADS_EXPORT function of thread_parallel_runner.h and
 // resizable_parallel_runner.h.
 static const Function kRunnerExports[] = {
@@ -114,13 +180,24 @@ const char* DecoderAbiLayout(void) {
     Function volatile f = kDecoderExports[i];
     if (f) ++exports;
   }
+  size_t encoder_exports = 0;
+  for (size_t i = 0; i < sizeof(kEncoderExports) / sizeof(kEncoderExports[0]); ++i) {
+    Function volatile f = kEncoderExports[i];
+    if (f) ++encoder_exports;
+  }
+  size_t stats_exports = 0;
+  for (size_t i = 0; i < sizeof(kStatsExports) / sizeof(kStatsExports[0]); ++i) {
+    Function volatile f = kStatsExports[i];
+    if (f) ++stats_exports;
+  }
   size_t runner_exports = 0;
   for (size_t i = 0; i < sizeof(kRunnerExports) / sizeof(kRunnerExports[0]); ++i) {
     Function volatile f = kRunnerExports[i];
     if (f) ++runner_exports;
   }
-  Put("F:%zu R:%zu V:%u:%d.%d.%d", exports, runner_exports, JxlDecoderVersion(),
-      JPEGXL_MAJOR_VERSION, JPEGXL_MINOR_VERSION, JPEGXL_PATCH_VERSION);
+  Put("F:%zu E:%zu ST:%zu R:%zu V:%u EV:%u:%d.%d.%d", exports, encoder_exports, stats_exports,
+      runner_exports, JxlDecoderVersion(), JxlEncoderVersion(), JPEGXL_MAJOR_VERSION,
+      JPEGXL_MINOR_VERSION, JPEGXL_PATCH_VERSION);
 
   // types.h
   STRUCT(JxlPixelFormat);
@@ -346,5 +423,107 @@ const char* DecoderAbiLayout(void) {
   STRUCT(JxlColorProfileTarget);
   ENUM(JXL_COLOR_PROFILE_TARGET_ORIGINAL);
   ENUM(JXL_COLOR_PROFILE_TARGET_DATA);
+
+  // encode.h
+  STRUCT(JxlEncoderStatus);
+  ENUM(JXL_ENC_SUCCESS);
+  ENUM(JXL_ENC_ERROR);
+  ENUM(JXL_ENC_NEED_MORE_OUTPUT);
+  STRUCT(JxlEncoderError);
+  ENUM(JXL_ENC_ERR_OK);
+  ENUM(JXL_ENC_ERR_GENERIC);
+  ENUM(JXL_ENC_ERR_OOM);
+  ENUM(JXL_ENC_ERR_JBRD);
+  ENUM(JXL_ENC_ERR_BAD_INPUT);
+  ENUM(JXL_ENC_ERR_NOT_SUPPORTED);
+  ENUM(JXL_ENC_ERR_API_USAGE);
+  STRUCT(JxlEncoderFrameSettingId);
+  ENUM(JXL_ENC_FRAME_SETTING_EFFORT);
+  ENUM(JXL_ENC_FRAME_SETTING_DECODING_SPEED);
+  ENUM(JXL_ENC_FRAME_SETTING_RESAMPLING);
+  ENUM(JXL_ENC_FRAME_SETTING_EXTRA_CHANNEL_RESAMPLING);
+  ENUM(JXL_ENC_FRAME_SETTING_ALREADY_DOWNSAMPLED);
+  ENUM(JXL_ENC_FRAME_SETTING_PHOTON_NOISE);
+  ENUM(JXL_ENC_FRAME_SETTING_NOISE);
+  ENUM(JXL_ENC_FRAME_SETTING_DOTS);
+  ENUM(JXL_ENC_FRAME_SETTING_PATCHES);
+  ENUM(JXL_ENC_FRAME_SETTING_EPF);
+  ENUM(JXL_ENC_FRAME_SETTING_GABORISH);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR);
+  ENUM(JXL_ENC_FRAME_SETTING_KEEP_INVISIBLE);
+  ENUM(JXL_ENC_FRAME_SETTING_GROUP_ORDER);
+  ENUM(JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_X);
+  ENUM(JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_Y);
+  ENUM(JXL_ENC_FRAME_SETTING_RESPONSIVE);
+  ENUM(JXL_ENC_FRAME_SETTING_PROGRESSIVE_AC);
+  ENUM(JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC);
+  ENUM(JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC);
+  ENUM(JXL_ENC_FRAME_SETTING_CHANNEL_COLORS_GLOBAL_PERCENT);
+  ENUM(JXL_ENC_FRAME_SETTING_CHANNEL_COLORS_GROUP_PERCENT);
+  ENUM(JXL_ENC_FRAME_SETTING_PALETTE_COLORS);
+  ENUM(JXL_ENC_FRAME_SETTING_LOSSY_PALETTE);
+  ENUM(JXL_ENC_FRAME_SETTING_COLOR_TRANSFORM);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR_COLOR_SPACE);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR_GROUP_SIZE);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR_MA_TREE_LEARNING_PERCENT);
+  ENUM(JXL_ENC_FRAME_SETTING_MODULAR_NB_PREV_CHANNELS);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_RECON_CFL);
+  ENUM(JXL_ENC_FRAME_INDEX_BOX);
+  ENUM(JXL_ENC_FRAME_SETTING_BROTLI_EFFORT);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_COMPRESS_BOXES);
+  ENUM(JXL_ENC_FRAME_SETTING_BUFFERING);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_KEEP_EXIF);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_KEEP_XMP);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_KEEP_JUMBF);
+  ENUM(JXL_ENC_FRAME_SETTING_USE_FULL_IMAGE_HEURISTICS);
+  ENUM(JXL_ENC_FRAME_SETTING_DISABLE_PERCEPTUAL_HEURISTICS);
+  ENUM(JXL_ENC_FRAME_SETTING_OUTPUT_MODE);
+  ENUM(JXL_ENC_FRAME_SETTING_STRIP_ALPHA);
+  ENUM(JXL_ENC_FRAME_SETTING_JPEG_RECON_LFS);
+  ENUM(JXL_ENC_FRAME_SETTING_FILL_ENUM);
+  STRUCT_TAG(JxlEncoderOutputProcessor);
+  FIELD_TAG(JxlEncoderOutputProcessor, opaque);
+  FIELD_TAG(JxlEncoderOutputProcessor, get_buffer);
+  FIELD_TAG(JxlEncoderOutputProcessor, release_buffer);
+  FIELD_TAG(JxlEncoderOutputProcessor, seek);
+  FIELD_TAG(JxlEncoderOutputProcessor, set_finalized_position);
+  STRUCT_TAG(JxlChunkedFrameInputSource);
+  FIELD_TAG(JxlChunkedFrameInputSource, opaque);
+  FIELD_TAG(JxlChunkedFrameInputSource, get_color_channels_pixel_format);
+  FIELD_TAG(JxlChunkedFrameInputSource, get_color_channel_data_at);
+  FIELD_TAG(JxlChunkedFrameInputSource, get_extra_channel_pixel_format);
+  FIELD_TAG(JxlChunkedFrameInputSource, get_extra_channel_data_at);
+  FIELD_TAG(JxlChunkedFrameInputSource, release_buffer);
+
+  // stats.h
+  STRUCT(JxlEncoderStatsKey);
+  ENUM(JXL_ENC_STAT_HEADER_BITS);
+  ENUM(JXL_ENC_STAT_TOC_BITS);
+  ENUM(JXL_ENC_STAT_DICTIONARY_BITS);
+  ENUM(JXL_ENC_STAT_SPLINES_BITS);
+  ENUM(JXL_ENC_STAT_NOISE_BITS);
+  ENUM(JXL_ENC_STAT_QUANT_BITS);
+  ENUM(JXL_ENC_STAT_MODULAR_TREE_BITS);
+  ENUM(JXL_ENC_STAT_MODULAR_GLOBAL_BITS);
+  ENUM(JXL_ENC_STAT_DC_BITS);
+  ENUM(JXL_ENC_STAT_MODULAR_DC_GROUP_BITS);
+  ENUM(JXL_ENC_STAT_CONTROL_FIELDS_BITS);
+  ENUM(JXL_ENC_STAT_COEF_ORDER_BITS);
+  ENUM(JXL_ENC_STAT_AC_HISTOGRAM_BITS);
+  ENUM(JXL_ENC_STAT_AC_BITS);
+  ENUM(JXL_ENC_STAT_MODULAR_AC_GROUP_BITS);
+  ENUM(JXL_ENC_STAT_NUM_SMALL_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT4X8_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_AFV_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT8_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT8X32_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT16_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT16X32_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT32_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT32X64_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_DCT64_BLOCKS);
+  ENUM(JXL_ENC_STAT_NUM_BUTTERAUGLI_ITERS);
+  ENUM(JXL_ENC_NUM_STATS);
   return layout;
 }

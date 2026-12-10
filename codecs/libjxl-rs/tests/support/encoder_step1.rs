@@ -12,9 +12,7 @@ use jxl::jxl::codestream_header::{
     JxlBasicInfo, JxlExtraChannelInfo, JxlExtraChannelType, JxlFrameHeader,
 };
 use jxl::jxl::color_encoding::JxlColorEncoding;
-use jxl::jxl::encode::{
-    self as api, JxlEncoder, JxlEncoderAdmission, JxlEncoderFrameSettingId, JxlEncoderStatus,
-};
+use jxl::jxl::encode::{self as api, JxlEncoder, JxlEncoderFrameSettingId, JxlEncoderStatus};
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlPixelFormat};
 
 /// The color representation of an extras PackedPixelFile.
@@ -73,18 +71,11 @@ pub struct JxlCompressParams {
 pub enum Encoded {
     /// The helper returned true with these bytes.
     Bytes(Vec<u8>),
-    /// The helper returned false (a call failed without an admission).
+    /// The helper returned false.
     Failed,
-    /// A call returned the port's admission result at this checkpoint, at
-    /// the named call.
-    Admission(&'static str, JxlEncoderAdmission),
 }
 
-fn admitted(call: &'static str, status: JxlEncoderStatus) -> Result<(), Encoded> {
-    let admissions = api::take_admissions();
-    if let Some(&checkpoint) = admissions.first() {
-        return Err(Encoded::Admission(call, checkpoint));
-    }
+fn admitted(_call: &'static str, status: JxlEncoderStatus) -> Result<(), Encoded> {
     if status == JxlEncoderStatus::SUCCESS {
         Ok(())
     } else {
@@ -103,9 +94,6 @@ fn read_compressed_output(enc: &mut JxlEncoder) -> Result<Vec<u8>, Encoded> {
         // SAFETY: next_out points into `compressed` with avail_out writable
         // bytes; both caller variables outlive the call.
         result = unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-        if let Some(&checkpoint) = api::take_admissions().first() {
-            return Err(Encoded::Admission("JxlEncoderProcessOutput", checkpoint));
-        }
         if result == JxlEncoderStatus::NEED_MORE_OUTPUT {
             // SAFETY: next_out still points into `compressed`.
             let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
@@ -150,7 +138,6 @@ unsafe fn set_frame_options(
 /// boxes, extra channels or chunked frames. The reached calls in their order;
 /// the ones these inputs skip are noted.
 pub fn encode_image_jxl(params: &JxlCompressParams, ppf: &PackedPixelFile) -> Encoded {
-    api::take_admissions();
     // JxlEncoderMake(params.memory_manager = nullptr).
     // SAFETY: A null manager selects the default allocator.
     let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };

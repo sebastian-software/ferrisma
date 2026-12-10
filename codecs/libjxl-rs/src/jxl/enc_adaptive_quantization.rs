@@ -956,7 +956,6 @@ unsafe fn roundtrip_image<'a>(
     use super::base::sync_cell::SyncRefCell;
     use super::dec_cache::PassesDecoderState;
     use super::enc_cache::initialize_passes_encoder_with_cms;
-    use super::enc_frame_vardct::EncodeFrameError;
     use super::enc_modular::ModularFrameEncoder;
     use super::frame_dimensions::GROUP_DIM;
     use super::image_bundle::ImageBundle;
@@ -990,11 +989,7 @@ unsafe fn roundtrip_image<'a>(
             &mut modular_frame_encoder,
             None,
         )
-    }
-    .map_err(|err| match err {
-        EncodeFrameError::Status(code) => code,
-        EncodeFrameError::Admission(_) => StatusCode::Unsupported,
-    })?;
+    }?;
 
     let decoded = SyncRefCell::new(ImageBundle::new_in(
         memory_manager,

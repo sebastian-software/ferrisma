@@ -85,10 +85,6 @@ fn encoded_bytes_from_p_loop(request: &str) -> Vec<u8> {
     let mut args = request.split_whitespace();
     assert_eq!(args.next(), Some("epub-run"));
     let observation = driver::observe(&mut args);
-    assert!(
-        observation.admission.is_none(),
-        "admitted history: {request}"
-    );
     for field in observation.text.split(' ') {
         if let Some(rest) = field.strip_prefix("P:") {
             let hex = rest

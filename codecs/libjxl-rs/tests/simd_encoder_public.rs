@@ -1174,7 +1174,6 @@ fn engine_profile() -> Vec<String> {
 /// One port run of a history with the encoder's selection forced.
 struct PortRun {
     text: String,
-    admission: Option<usize>,
     trace: BTreeMap<String, u64>,
 }
 
@@ -1188,7 +1187,6 @@ fn port_history(request: &str, simd: bool) -> PortRun {
     hwy::set_encoder_simd_for_test(None);
     PortRun {
         text: observation.text,
-        admission: observation.admission.map(|(index, _)| index),
         trace,
     }
 }
@@ -1235,7 +1233,6 @@ fn divergence(port: &str, original: &str) -> String {
 struct FamilyResult {
     histories: usize,
     exact: usize,
-    admissions: usize,
     scalar_differs: usize,
     differing: Vec<String>,
     sites: BTreeMap<String, u64>,
@@ -1264,21 +1261,8 @@ fn compare_family(family: &str, requests: &[String]) -> FamilyResult {
     let originals = originals.join().expect("the SIMD oracle thread");
     for ((request, simd), original) in requests.iter().zip(&port).zip(&originals) {
         result.histories += 1;
-        let equal = match simd.admission {
-            None => simd.text == *original,
-            Some(index) => {
-                // An admission result: compared up to the admission call, as
-                // the scalar gate does (not parity of a whole encode).
-                result.admissions += 1;
-                let p: Vec<&str> = simd.text.split(' ').collect();
-                let o: Vec<&str> = original.split(' ').collect();
-                p.len() > index && o.len() > index && p[..=index] == o[..=index]
-            }
-        };
-        if equal {
-            if simd.admission.is_none() {
-                result.exact += 1;
-            }
+        if simd.text == *original {
+            result.exact += 1;
         } else {
             result.differing.push(format!(
                 "{}: {}",
@@ -1289,13 +1273,11 @@ fn compare_family(family: &str, requests: &[String]) -> FamilyResult {
     }
     println!(
         "{family} on {}: {} histories, {} whole encodes byte-identical with the original's {} \
-         build, {} admission prefixes, {} differ; the scalar encoder path differs from the SIMD \
-         path in {} of {}",
+         build, {} differ; the scalar encoder path differs from the SIMD path in {} of {}",
         target().name(),
         result.histories,
         result.exact,
         target().name(),
-        result.admissions,
         result.differing.len(),
         result.scalar_differs,
         result.histories
@@ -2076,7 +2058,6 @@ fn enc_public_general_modular_and_patches_match_the_original_target() {
         .collect();
     let _guard = lock();
     let result = compare_family("general-modular-and-patches", &requests);
-    assert_eq!(result.admissions, 0, "all histories must be admitted");
     assert_reached("general-modular-and-patches", &result, &expected);
     assert_family("general-modular-and-patches", &result);
 }
@@ -2591,7 +2572,6 @@ fn enc_public_lossless_effort2_matches_the_original_target() {
         scalar_differs,
         differing,
         sites,
-        ..FamilyResult::default()
     };
     println!(
         "lossless-e2 on {}: {} encodes, {} byte-identical with the original's {} build, {} \
@@ -2840,7 +2820,6 @@ fn enc_public_photographs_match_the_original_target() {
             scalar_differs,
             differing,
             sites,
-            ..FamilyResult::default()
         };
         println!(
             "photograph {path} ({w}x{h}) lossy on {}: {} encodes, {} byte-identical with the \
@@ -3186,7 +3165,6 @@ mod checkpoints {
         let rust = driver::observe(&mut args);
         set_checkpoint_observer(None);
         hwy::set_encoder_simd_for_test(None);
-        assert!(rust.admission.is_none(), "admitted history: {history}");
         let checkpoints = text.borrow().clone();
         (checkpoints, rust.text)
     }
@@ -3565,7 +3543,6 @@ mod step7_vardct_all {
             let mut args = req.split_whitespace();
             assert_eq!(args.next(), Some("epub-run"));
             let rust = driver::observe(&mut args);
-            assert!(rust.admission.is_none(), "admitted history: {req}");
             assert_eq!(
                 rust.text,
                 *cpp,
@@ -3816,7 +3793,6 @@ mod step1_upstream {
             align: 0,
         };
         let original_bytes = roundtrip_test_image(xsize, ysize, channels as usize, data_type);
-        api::take_admissions();
         // SAFETY: The default manager.
         let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
         let mut out = format!("R {}", u8::from(!enc_ptr.is_null()));
@@ -3891,7 +3867,6 @@ mod step1_upstream {
             // SAFETY: next_out points into `compressed`.
             process_result =
                 unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-            assert!(api::take_admissions().is_empty());
             if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
                 // SAFETY: next_out points into `compressed`.
                 let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
@@ -3987,13 +3962,7 @@ mod step1_upstream {
                     &mut writer,
                     None,
                 )
-            }
-            .map_err(|e| match e {
-                jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
-                jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
-                    panic!("unexpected admission in RoundtripGrayscale SIMD: {a:?}")
-                }
-            })?;
+            }?;
             Ok(())
         })();
         format!("G {} {}", status_code(&st), driver::hex(writer.get_span()))
@@ -4074,7 +4043,6 @@ mod step1_upstream {
         intensity: f32,
     ) -> String {
         let pixels = get_some_test_image(xsize, ysize, channels as usize, seed);
-        api::take_admissions();
         // SAFETY: The default manager.
         let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
         let mut ok = !enc_ptr.is_null();
@@ -4121,7 +4089,6 @@ mod step1_upstream {
             // SAFETY: next_out points into `compressed`.
             process_result =
                 unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-            assert!(api::take_admissions().is_empty());
             if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
                 // SAFETY: next_out points into `compressed`.
                 let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
@@ -4765,13 +4732,7 @@ mod step4 {
                     &mut writer,
                     None,
                 )
-            }
-            .map_err(|e| match e {
-                jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
-                jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
-                    panic!("unexpected admission in RoundtripAlpha SIMD: {a:?}")
-                }
-            })?;
+            }?;
             Ok(())
         })();
         format!("A {} {}", status_code(&st), driver::hex(writer.get_span()))
@@ -4819,7 +4780,6 @@ mod step4 {
         let original_bytes = make_buf(channels as usize);
         let ec_bytes = make_buf(1);
         let has_alpha = usize::from(channels == 2 || channels == 4);
-        api::take_admissions();
         // SAFETY: Default memory manager.
         let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
         let mut ok = !enc_ptr.is_null();
@@ -4916,7 +4876,6 @@ mod step4 {
             // SAFETY: next_out points into `compressed`.
             process_result =
                 unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-            assert!(api::take_admissions().is_empty());
             if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
                 // SAFETY: next_out points into `compressed`.
                 let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;
@@ -5255,7 +5214,6 @@ fn enc_public_step13_runner_alloc_stats_debug_match_the_original_target() {
         let mut args = req.split_whitespace();
         assert_eq!(args.next(), Some("epub-run"));
         let obs = driver::observe(&mut args);
-        assert!(obs.admission.is_none(), "unexpected admission in {req}");
         obs.text
     }
 

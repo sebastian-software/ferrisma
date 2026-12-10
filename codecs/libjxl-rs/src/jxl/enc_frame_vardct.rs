@@ -1,36 +1,30 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! The general frame entry of lib/jxl/enc_frame.cc for the admitted lossy
-//! VarDCT profile: EncodeFrame (the JxlEncoderChunkedFrameAdapter overload)
-//! with its setting resolution, CanDoStreamingEncoding, EncodeFrameStreaming
-//! for output modes 0, 1 and 2 (out-of-order jxlp boxes, with the one-shot
-//! path's 12-byte gap) with ComputePermutationForStreaming, TOCBucket,
-//! TOCSize, ComputeGroupDataOffset, ComputeDcGlobalPadding, OutputGroups,
+//! The general frame entry of lib/jxl/enc_frame.cc: EncodeFrame (the
+//! JxlEncoderChunkedFrameAdapter and ImageBundle overloads) with its setting
+//! resolution, CanDoStreamingEncoding, EncodeFrameStreaming for output modes
+//! 0, 1 and 2 (out-of-order jxlp boxes, with the one-shot path's 12-byte gap)
+//! with ComputePermutationForStreaming, TOCBucket, TOCSize,
+//! ComputeGroupDataOffset, ComputeDcGlobalPadding, OutputGroups,
 //! RemoveUnusedHistograms and OutputAcGlobal, EncodeFrameOneShot,
-//! PermuteGroups (default and center-first group ordering), GetBitDepth, general CopyColorChannels,
-//! CopyExtraChannels, SimplifyInvisible, the VarDCT branch of ComputeEncodingData, ComputeChromacityAdjustments with
-//! PixelStatsForChromacityAdjustment, the reached ComputeNoiseParams and
-//! DownsampleColorChannels branches, ComputeVarDCTEncodingData,
+//! PermuteGroups (default and center-first group ordering), GetBitDepth,
+//! general CopyColorChannels, CopyExtraChannels, SimplifyInvisible, VarDCT and
+//! Modular ComputeEncodingData, ComputeChromacityAdjustments with
+//! PixelStatsForChromacityAdjustment, ComputeNoiseParams,
+//! DownsampleColorChannels, ComputeVarDCTEncodingData,
 //! ComputeAllCoeffOrders, TokenizeAllCoefficients, EncodeGlobalDCInfo,
-//! EncodeGlobalACInfo and EncodeGroups, with their streaming branches. The
-//! caller's pool (JxlEncoderSetParallelRunner) reaches every RunOnPool
-//! schedule of these functions and of the units they call; a task body runs
-//! in index order without a runner and under `run_on_pool_exclusive`'s lock
-//! with one, on the runner's threads, in its order and with its thread ids
-//! (port ADR 0003, "Encoder schedules under a runner"). The fixed lossless
-//! Thunder configuration in `enc_frame.rs` remains a separate internal entry.
-//! Encoder lossless streaming (issue #223): the same functions also encode
-//! the admitted lossless Modular profile at effort 2 (see
-//! `admitted_lossless_profile`), one-shot and through EncodeFrameStreaming,
-//! with the Modular ComputeEncodingData of `do_color = true` in
-//! `enc_modular.rs`.
+//! EncodeGlobalACInfo, EncodeGroups, and JPEG transcoding. The caller's pool
+//! (JxlEncoderSetParallelRunner) reaches every RunOnPool schedule of these
+//! functions and of the units they call; a task body runs in index order
+//! without a runner and under `run_on_pool_exclusive`'s lock with one, on the
+//! runner's threads, in its order and with its thread ids (port ADR 0003,
+//! "Encoder schedules under a runner"). The fixed lossless Thunder
+//! configuration in `enc_frame.rs` remains a separate internal entry.
 //!
-//! Admission (ADR 0001): a branch of these functions that enters an
-//! untranslated unit returns [`EncodeFrameError::Admission`] at that branch;
-//! the public encoder converts it into its admission result. The checkpoints
-//! are [`FrameAdmission`]. ComputeARHeuristics is reached through the single
-//! boundary [`compute_ar_heuristics_entry`].
+//! All runtime admission gates are removed (encoder step 14, issue #105):
+//! every public encoder path translates the pinned upstream `enc_frame.cc`
+//! directly and returns `StatusCode` (`FrameResult<T> = Result<T, StatusCode>`).
 //!
 //! Contraction: PixelStatsForChromacityAdjustment's `cur_b - cur_y * 1.2`
 //! (enc_frame.cc 624:33) is one front-end fmuladd site in double precision,
@@ -131,167 +125,8 @@ use super::toc::{ac_group_index, num_toc_entries};
 const NUM_FIXED_HISTOGRAMS: usize = 1;
 use super::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
 
-/// The source checkpoints of the frame encoder at which the public encoder
-/// returns an admission result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameAdmission {
-    /// EncodeFrame when CanDoStreamingEncoding selects EncodeFrameStreaming
-    /// for a frame outside the admitted profile, and its container output
-    /// mode 2.
-    StreamingFrame,
-    /// EncodeFrame for settings, metadata or input outside the admitted
-    /// one-shot profile (see [`admitted_frame_profile`]), and the reached
-    /// branches of the one-shot path that enter untranslated units.
-    FrameProfile,
-    /// FindBestPatchDictionary when FindTextLikePatches returns patches: the
-    /// reference-frame encode of step 5.
-    PatchDictionary,
-}
-
-/// A frame-encoder failure: the source's status, or an admission result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EncodeFrameError {
-    Status(StatusCode),
-    Admission(FrameAdmission),
-}
-impl From<StatusCode> for EncodeFrameError {
-    fn from(code: StatusCode) -> Self {
-        Self::Status(code)
-    }
-}
-pub type FrameResult<T = ()> = Result<T, EncodeFrameError>;
-
-fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
-    Err(EncodeFrameError::Admission(checkpoint))
-}
-
-/// The admitted profile of the public encoder (ADR 0001), decided on the
-/// resolved parameters at the point where EncodeFrame chooses
-/// EncodeFrameStreaming or EncodeFrameOneShot. A Modular request is decided
-/// by `admitted_modular_profile`; the lossy VarDCT profile admits:
-///
-/// - efforts 1–11 (with effort 11 redirected to Glacier for lossy and effort 1
-///   to Thunder), VarDCT with XYB (`uses_original_profile = false`) or
-///   original-profile (`uses_original_profile = true`,
-///   `color_transform = NONE`) at distances from kMinButteraugliDistance (0.05)
-///   upward, with dots, patches, noise, Gaborish, EPF, resampling, progressive
-///   AC/DC, and default or center-first group ordering;
-/// - gray, RGB or CMYK with any enum color encoding or ICC profile, with the
-///   extra channels of [`admitted_extra_channels`];
-/// - single-frame stills, multi-frame animations, layered stills, cropped
-///   frames with arbitrary offsets/sizes, blending modes and extra-channel
-///   blend info, reference slots (`save_as_reference`), durations, timecodes,
-///   frame names, and preview frames (`is_preview` / `have_preview`);
-/// - the default or a caller memory manager, with or without a parallel runner,
-///   with or without statistics collection or debug-image callbacks;
-/// - any size, on the one-shot path or on the streaming path, in output modes
-///   0, 1 and 2 (plus internal `-1`).
-pub fn admitted_frame_profile(
-    cparams: &CompressParams<'_>,
-    frame_info: &FrameInfo,
-    metadata: &CodecMetadata,
-    frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
-) -> bool {
-    if cparams.modular_mode {
-        return admitted_modular_profile(cparams, frame_info, metadata, frame_data);
-    }
-    let m = &metadata.m;
-    let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
-        && frame_info.dc_level == 0
-        && !frame_info.save_before_color_transform
-        && frame_info.ib_needs_color_transform;
-    let is_dc_frame = frame_info.frame_type == FrameType::DC
-        && (1..=2).contains(&frame_info.dc_level)
-        && frame_info.save_before_color_transform
-        && !frame_info.ib_needs_color_transform
-        && !frame_info.is_preview
-        && !frame_info.blend
-        && frame_info.origin.x0 == 0
-        && frame_info.origin.y0 == 0
-        && frame_info.duration == 0
-        && frame_info.timecode == 0
-        && frame_info.name.is_empty();
-    !cparams.modular_mode
-        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
-            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
-        && (cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE || frame_data.is_jpeg())
-        && (0..=2).contains(&cparams.progressive_dc)
-        && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
-        // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
-        && (-1..=2).contains(&cparams.output_mode)
-        && admitted_extra_channels(m)
-        && (is_regular_frame || is_dc_frame)
-        // A stripped alpha channel keeps its input channel in the adapter;
-        // CopyExtraChannels reads only the metadata's extra channels.
-        && frame_data.channels().len() > m.num_extra_channels as usize
-}
-
-/// The admitted extra channels: any number of extra channels of every type
-/// (including black / CMYK), at any `dim_shift` (0–3; larger values are
-/// rejected by `ExtraChannelInfo::visit_fields`, and `ec_resampling` smaller
-/// than `1 << dim_shift` is rejected by `FrameHeader::visit_fields`). Alpha is
-/// straight or premultiplied; a channel is lossless (the default
-/// extra-channel distance 0) or lossy (`JxlEncoderSetExtraChannelDistance`),
-/// with any `keep_invisible`.
-fn admitted_extra_channels(m: &ImageMetadata) -> bool {
-    if m.num_extra_channels == 0 {
-        return true;
-    }
-    m.num_extra_channels as usize == m.extra_channel_info.len()
-}
-
-/// The admitted general Modular profile (encoder step 5, issue #114; widened
-/// for multi-frame, animation, layers, crops and preview frames in step 10,
-/// issue #109): lossless (`d = 0`) and lossy Modular at efforts 2–11 (with
-/// effort 1 redirected to Thunder when not handled by fast lossless), every
-/// predictor and tree option, global/local/channel/lossy/delta palettes, RCT
-/// search, Squeeze and `responsive`, `modular_group_size_shift`,
-/// `uses_original_profile` (`ColorTransform::NONE`) and XYB
-/// (`ColorTransform::XYB`), custom bit depths, float lossless, extra channels,
-/// patches, Gaborish/EPF overrides, one-shot and streaming, output modes 0–2
-/// (and internal `-1`), multi-frame/animation/layer/crop/preview frames, plus
-/// internal `FrameType::REFERENCE_ONLY` patch reference frames and DC frames.
-fn admitted_modular_profile(
-    cparams: &CompressParams<'_>,
-    frame_info: &FrameInfo,
-    metadata: &CodecMetadata,
-    frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
-) -> bool {
-    let m = &metadata.m;
-    let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
-        && frame_info.dc_level == 0
-        && !frame_info.save_before_color_transform
-        && frame_info.ib_needs_color_transform;
-    let is_patch_reference_frame = frame_info.frame_type == FrameType::REFERENCE_ONLY
-        && frame_info.save_before_color_transform
-        && !frame_info.ib_needs_color_transform
-        && frame_info.dc_level == 0
-        && !frame_info.is_preview
-        && !frame_info.blend
-        && frame_info.origin.x0 == 0
-        && frame_info.origin.y0 == 0;
-    let is_dc_frame = frame_info.frame_type == FrameType::DC
-        && (1..=2).contains(&frame_info.dc_level)
-        && frame_info.save_before_color_transform
-        && !frame_info.ib_needs_color_transform
-        && !frame_info.is_preview
-        && !frame_info.blend
-        && frame_info.origin.x0 == 0
-        && frame_info.origin.y0 == 0
-        && frame_info.duration == 0
-        && frame_info.timecode == 0
-        && frame_info.name.is_empty();
-    cparams.modular_mode
-        && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
-            || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
-        && (!cparams.max_error_mode || is_dc_frame)
-        && (cparams.dots == Override::DEFAULT || cparams.dots == Override::OFF)
-        && (0..=2).contains(&cparams.progressive_dc)
-        && (-1..=2).contains(&cparams.output_mode)
-        && admitted_extra_channels(m)
-        && (is_regular_frame || is_patch_reference_frame || is_dc_frame)
-        && frame_data.channels().len() > m.num_extra_channels as usize
-}
+/// Result type of the frame encoder (`Status` / `StatusOr<T>` in upstream).
+pub type FrameResult<T = ()> = Result<T, StatusCode>;
 
 /// GetBitDepth.
 pub fn get_bit_depth(bit_depth: JxlBitDepth, metadata_bits: u32, format: JxlPixelFormat) -> u32 {
@@ -740,8 +575,7 @@ fn downsample_color_channels(
 
 /// The boundary to ComputeARHeuristics (enc_heuristics.cc), called once from
 /// ComputeVarDCTEncodingData with the source's arguments: the translation in
-/// `enc_heuristics_ar.rs` with the decoder in the loop. Its admission result
-/// for a frame with `dc_level != 0` (an LF frame) maps to `FrameProfile`.
+/// `enc_heuristics_ar.rs` with the decoder in the loop.
 pub fn compute_ar_heuristics_entry(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
@@ -749,13 +583,7 @@ pub fn compute_ar_heuristics_entry(
     rect: Rect,
     pool: Option<&ThreadPool>,
 ) -> FrameResult {
-    match compute_ar_heuristics(frame_header, enc_state, orig_opsin, rect, pool) {
-        Ok(()) => Ok(()),
-        Err(StatusCode::Unsupported) if frame_header.dc_level != 0 => {
-            admission(FrameAdmission::FrameProfile)
-        }
-        Err(code) => Err(code.into()),
-    }
+    compute_ar_heuristics(frame_header, enc_state, orig_opsin, rect, pool)
 }
 
 /// ComputeVarDCTEncodingData.
@@ -1224,7 +1052,7 @@ unsafe fn compute_var_dct_encoding_data(
     mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     if rect.xsize() % BLOCK_DIM != 0 || rect.ysize() % BLOCK_DIM != 0 {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
     let memory_manager = enc_state.shared.memory_manager();
     // Save pre-Gaborish opsin for AR control field heuristics computation.
@@ -1558,7 +1386,7 @@ fn encode_groups(
             .wrapping_add(num_groups.wrapping_mul(num_passes))
     };
     if !group_codes.is_empty() {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
     let memory_manager = enc_state.shared.memory_manager();
     group_codes.reserve(num_toc_entries);
@@ -1690,7 +1518,7 @@ fn encode_groups(
         };
     if enc_state.streaming_mode {
         if frame_dim.num_dc_groups != 1 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         resize_group_aux_outs(&mut aux_outs, 1, aux_out.as_deref_mut())?;
         let dc_group_index = enc_state.dc_group_index as u32;
@@ -1841,7 +1669,7 @@ unsafe fn compute_encoding_data<'m>(
     mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     if x0 + xsize > frame_data.xsize() || y0 + ysize > frame_data.ysize() {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
     let memory_manager = enc_state.shared.memory_manager();
     {
@@ -1908,7 +1736,7 @@ unsafe fn compute_encoding_data<'m>(
     let frame_area_rect = Rect::new(x0, y0, xsize, ysize);
     let patch_rect = frame_area_rect.extend(max_border, frame_rect);
     if !patch_rect.is_inside(frame_rect) {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     // Allocating a large enough image avoids a copy when padding.
@@ -2180,7 +2008,7 @@ fn permute_groups(
     let imag_cx: i64 = if cparams.center_x != usize::MAX {
         let v = (cparams.center_x / dc_scale) as i64;
         if v >= frame_dim.xsize as i64 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         v
     } else {
@@ -2190,7 +2018,7 @@ fn permute_groups(
     let imag_cy: i64 = if cparams.center_y != usize::MAX {
         let v = (cparams.center_y / dc_scale) as i64;
         if v >= frame_dim.ysize as i64 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         v
     } else {
@@ -2239,7 +2067,7 @@ fn permute_groups(
     }
     if let Some(group_codes) = group_codes {
         if group_codes.len() != permutation.len() {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         let mut new_group_codes: Vec<Option<BitWriter>> =
             (0..group_codes.len()).map(|_| None).collect();
@@ -2338,7 +2166,7 @@ unsafe fn encode_frame_one_shot<'m>(
     let mut group_sizes = Vec::with_capacity(group_codes.len());
     for bw in &group_codes {
         if bw.bits_written() % 8 != 0 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         group_sizes.push(bw.bits_written() / 8);
     }
@@ -2786,7 +2614,7 @@ unsafe fn encode_frame_streaming<'m>(
             )
         }?;
         if !enc_state.special_frames.is_empty() {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         if i == 0 {
             let mut writer = BitWriter::new_in(memory_manager);
@@ -2833,7 +2661,7 @@ unsafe fn encode_frame_streaming<'m>(
         if streaming {
             // OutputGroups.
             if group_codes.len() < 4 {
-                return Err(StatusCode::GenericError.into());
+                return Err(StatusCode::GenericError);
             }
             let bytes = std::mem::take(&mut group_codes[1]).take_bytes();
             write_group_section(
@@ -2853,7 +2681,7 @@ unsafe fn encode_frame_streaming<'m>(
             }
         } else {
             if group_codes.len() < 4 {
-                return Err(StatusCode::GenericError.into());
+                return Err(StatusCode::GenericError);
             }
             if i == 0 {
                 group_codes[0].shrink()?;
@@ -2903,7 +2731,7 @@ unsafe fn encode_frame_streaming<'m>(
     }
     if streaming_output {
         if group_sizes.len() != permutation.len() {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         let end_pos = output_processor.current_position();
         output_processor.seek(start_pos)?;
@@ -2923,7 +2751,7 @@ unsafe fn encode_frame_streaming<'m>(
         append_data(output_processor, dc_global_bytes.as_slice())?;
         append_data(output_processor, &padding_bytes)?;
         if output_processor.current_position() != start_pos + group_data_offset {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         output_processor.seek(end_pos)?;
     } else if ooo {
@@ -2932,7 +2760,7 @@ unsafe fn encode_frame_streaming<'m>(
         // means the decoder processes it before the group sections (counters
         // >= +2).
         if group_sizes.len() != permutation.len() {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         let mut codestream_sizes = vec![0usize; permutation.len()];
         for canonical_idx in 0..permutation.len() {
@@ -2966,7 +2794,7 @@ unsafe fn encode_frame_streaming<'m>(
             codes.push(g);
         }
         if group_sizes.len() != permutation.len() {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         if !group_order_perm.is_empty() {
             let mut reordered: Vec<Option<BitWriter>> =
@@ -3326,11 +3154,11 @@ pub unsafe fn encode_frame<'m>(
                           aux_out: Option<&mut AuxOut>|
          -> FrameResult<Vec<usize>> {
             let mut sizes = vec![0usize; trials.len()];
-            let mut trial_err: Option<EncodeFrameError> = None;
+            let mut trial_err: Option<StatusCode> = None;
             let mut state = (&mut sizes, &mut trial_err, aux_out);
             let process_variant = |state: &mut (
                 &mut Vec<usize>,
-                &mut Option<EncodeFrameError>,
+                &mut Option<StatusCode>,
                 Option<&mut AuxOut>,
             ),
                                    task: u32,
@@ -3410,12 +3238,12 @@ pub unsafe fn encode_frame<'m>(
     params_post_init(&mut cparams)?;
 
     if cparams.butteraugli_distance < 0.0 {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     if cparams.progressive_dc < 0 {
         if cparams.progressive_dc != -1 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         cparams.progressive_dc = 0;
     }
@@ -3427,11 +3255,11 @@ pub unsafe fn encode_frame<'m>(
     }
 
     if frame_info.dc_level + cparams.progressive_dc as usize > 4 {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     if !cparams.modular_mode && cparams.butteraugli_distance < MIN_BUTTERAUGLI_DISTANCE {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     if frame_data.is_jpeg() {
@@ -3441,28 +3269,20 @@ pub unsafe fn encode_frame<'m>(
     }
 
     if frame_data.xsize() == 0 || frame_data.ysize() == 0 {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     // Assert that this metadata is correctly set up for the compression
     // params.
     if metadata.m.xyb_encoded != (cparams.color_transform == ColorTransform::XYB) {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
     if frame_data.is_jpeg() && cparams.color_transform == ColorTransform::XYB {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
 
-    let streaming = can_do_streaming_encoding(&cparams, frame_info, metadata, frame_data);
-    if !admitted_frame_profile(&cparams, frame_info, metadata, frame_data) {
-        return admission(if streaming {
-            FrameAdmission::StreamingFrame
-        } else {
-            FrameAdmission::FrameProfile
-        });
-    }
-    if streaming {
+    if can_do_streaming_encoding(&cparams, frame_info, metadata, frame_data) {
         // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
         return unsafe {
             encode_frame_streaming(
@@ -3559,7 +3379,7 @@ pub unsafe fn encode_frame_image_bundle<'m>(
     if let Some(color_format) = color_format
         && !frame_data.set_from_buffer(0, Some(&color), color.len(), color_format)
     {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
     let mut ec_buffers: Vec<Vec<u8>> = Vec::with_capacity(num_ec);
     let ec_stride = xsize * 4;
@@ -3586,7 +3406,7 @@ pub unsafe fn encode_frame_image_bundle<'m>(
     };
     for (ec, ec_data) in ec_buffers.iter().enumerate() {
         if !frame_data.set_from_buffer(1 + ec, Some(ec_data), ec_data.len(), ec_format) {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
     }
 
