@@ -819,7 +819,6 @@ fn upstream_encode_test_step4_cases_match_original() {
         let mut args = req.split_whitespace();
         assert_eq!(args.next(), Some("epub-run"));
         let obs = driver::observe(&mut args);
-        assert!(obs.admission.is_none());
         let field = obs
             .text
             .split(' ')
@@ -1050,13 +1049,7 @@ fn encode_file_rgba(
                 &mut writer,
                 None,
             )
-        }
-        .map_err(|e| match e {
-            jxl::jxl::enc_frame_vardct::EncodeFrameError::Status(s) => s,
-            jxl::jxl::enc_frame_vardct::EncodeFrameError::Admission(a) => {
-                panic!("unexpected admission in RoundtripAlpha: {a:?}")
-            }
-        })?;
+        }?;
         Ok(())
     })();
     format!("A {} {}", status_code(&st), driver::hex(writer.get_span()))
@@ -1399,7 +1392,6 @@ fn roundtrip_ec_encode_half(
     let ec_bytes = roundtrip_test_image(xsize, ysize, 1, data_type);
     let original_bytes = roundtrip_test_image(xsize, ysize, channels as usize, data_type);
 
-    api::take_admissions();
     // SAFETY: Default memory manager.
     let enc_ptr = unsafe { api::jxl_encoder_create(std::ptr::null()) };
     let mut ok = !enc_ptr.is_null();
@@ -1503,10 +1495,6 @@ fn roundtrip_ec_encode_half(
         // SAFETY: next_out points into `compressed` with `avail_out` bytes.
         process_result =
             unsafe { api::jxl_encoder_process_output(enc, &mut next_out, &mut avail_out) };
-        assert!(
-            api::take_admissions().is_empty(),
-            "unexpected admission in roundtrip_test"
-        );
         if process_result == JxlEncoderStatus::NEED_MORE_OUTPUT {
             // SAFETY: next_out points into `compressed`.
             let offset = unsafe { next_out.offset_from(compressed.as_ptr()) } as usize;

@@ -21,7 +21,7 @@ use super::enc_ans::{EntropyEncodingData, Token};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_frame::FrameInfo;
-use super::enc_frame_vardct::{EncodeFrameError, FrameResult, encode_frame_image_bundle};
+use super::enc_frame_vardct::{FrameResult, encode_frame_image_bundle};
 use super::enc_group::compute_coefficients;
 use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
@@ -159,7 +159,7 @@ pub fn initialize_passes_encoder<'m>(
     modular_frame_encoder: &mut ModularFrameEncoder<'_>,
 ) -> Status {
     // SAFETY: The translated default CMS is a static interface obeying `cms_interface.h`.
-    match unsafe {
+    unsafe {
         initialize_passes_encoder_with_cms(
             frame_header,
             opsin,
@@ -170,10 +170,6 @@ pub fn initialize_passes_encoder<'m>(
             modular_frame_encoder,
             None,
         )
-    } {
-        Ok(()) => Ok(()),
-        Err(EncodeFrameError::Status(code)) => Err(code),
-        Err(EncodeFrameError::Admission(_)) => Err(StatusCode::Unsupported),
     }
 }
 
@@ -271,7 +267,7 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
         // The DC frame will have alpha=0. Don't erase its contents.
         cparams.keep_invisible = Override::ON;
         if cparams.progressive_dc <= 0 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         cparams.progressive_dc -= 1;
         // Use kVarDCT in max_error_mode for intermediate progressive DC,
@@ -366,7 +362,7 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
         zero_fill_image(&mut enc_state.shared.quant_dc);
         enc_state.shared.dc_source = DcSource::Storage;
         if encoded_size != 0 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
     } else {
         let num_dc_groups = enc_state.shared.frame_dim.num_dc_groups;

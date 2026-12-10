@@ -81,6 +81,8 @@ mod decoder_input;
 mod decoder_public;
 #[path = "parity/default_cms.rs"]
 mod default_cms;
+#[path = "parity/encode_test_inventory.rs"]
+mod encode_test_inventory;
 #[path = "parity/encoder_color.rs"]
 mod encoder_color;
 #[path = "parity/encoder_public.rs"]
@@ -1305,6 +1307,7 @@ fn program_observations(program: &std::path::Path, requests: &[String]) -> Vec<S
     // reads this variable; the C++ programs ignore it.
     let child = Command::new(program)
         .env("JXL_DECODER_TARGET", "scalar")
+        .env("JXL_ENCODER_TARGET", "scalar")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

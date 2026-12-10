@@ -855,7 +855,7 @@ pub unsafe fn find_best_patch_dictionary<'m>(
     }
 
     if ref_ysize < max_y {
-        return Err(StatusCode::GenericError.into());
+        return Err(StatusCode::GenericError);
     }
     ref_ysize = max_y;
 
@@ -1039,7 +1039,7 @@ pub unsafe fn roundtrip_patch_frame<'m>(
             res2.status?;
         }
         if encoded_size != 0 {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
         state.shared.reference_frames.borrow_mut()[idx] = decoder.take_reference_frame(idx);
     } else {

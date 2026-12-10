@@ -154,3 +154,11 @@ mandatory container; no codestream framing algorithm is supplied by the fixture.
   [ENCODER_EXPANSION.md](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md).
   The decision itself is unchanged.
 - 2026-12-03: Admitted histories with a parallel runner (encoder step 13).
+- 2026-12-10: Removed all remaining runtime encoder admissions, exported the
+  49 functions of `encode.h` and 4 functions of `stats.h` in
+  `src/jxl/encode_abi.rs` alongside `decode_abi.rs` and `threads/abi.rs`,
+  extended the C ABI driver (`tools/oracle/decoder_abi.cc` and
+  `tools/oracle/decoder_abi_layout.c`) to verify all 114 exported symbols and
+  in-process encoder histories against upstream `libjxl.a`, and recorded the
+  complete encoder test inventory in
+  `tests/parity/encode_test_inventory.rs` (encoder step 14).

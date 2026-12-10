@@ -2348,7 +2348,7 @@ impl<'a> ModularFrameEncoder<'a> {
             && ((metadata.bit_depth.bits_per_sample == 32 && !fp)
                 || metadata.bit_depth.bits_per_sample > 32)
         {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
 
         // in the non-float case, there is an implicit 0 sign bit
@@ -2421,7 +2421,7 @@ impl<'a> ModularFrameEncoder<'a> {
                 };
                 if c == 2 && self.cparams.color_transform == ColorTransform::XYB {
                     if fp {
-                        return Err(StatusCode::GenericError.into());
+                        return Err(StatusCode::GenericError);
                     }
                     let (before, after) = self.stream_images[0].channel.split_at_mut(c_out);
                     let ch_y = &before[0];
@@ -2515,12 +2515,12 @@ impl<'a> ModularFrameEncoder<'a> {
             c += 1;
         }
         if c != nb_chans {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
 
         let level_max_bitdepth = if self.cparams.level == 5 { 16 } else { 32 };
         if max_bitdepth > level_max_bitdepth {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
 
         // Set options and apply transformations
@@ -2645,7 +2645,7 @@ impl<'a> ModularFrameEncoder<'a> {
             self.cparams.colorspace = 0;
         }
         if max_bitdepth > level_max_bitdepth {
-            return Err(StatusCode::GenericError.into());
+            return Err(StatusCode::GenericError);
         }
 
         if !self.cparams.modular_part_is_lossless() {
@@ -2682,7 +2682,7 @@ impl<'a> ModularFrameEncoder<'a> {
                 quantizers.push(quantizer * dist * bitdepth_correction);
             }
             if self.cparams.options.nb_repeats == 0.0 {
-                return Err(StatusCode::GenericError.into());
+                return Err(StatusCode::GenericError);
             }
             for i in gi.nb_meta_channels..gi.channel.len() {
                 let ch = &mut gi.channel[i];

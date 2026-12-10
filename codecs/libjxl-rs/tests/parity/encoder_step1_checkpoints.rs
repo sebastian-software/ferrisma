@@ -305,10 +305,6 @@ fn compare_checkpoints(family: &str, cases: &[Case]) {
         assert_eq!(args.next(), Some("epub-run"));
         let rust = driver::observe(&mut args);
         set_checkpoint_observer(None);
-        assert!(
-            rust.admission.is_none(),
-            "{family}: admitted history: {history}"
-        );
         assert_eq!(&rust.text, public, "{family}: public history: {history}");
         let rust_checkpoints = text.borrow().clone();
         // Locate the first difference for the failure message.

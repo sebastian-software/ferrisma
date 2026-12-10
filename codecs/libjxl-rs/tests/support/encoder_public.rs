@@ -47,8 +47,6 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
-pub use api::JxlEncoderAdmission;
-
 pub fn hex(data: &[u8]) -> String {
     if data.is_empty() {
         return "-".into();
@@ -609,11 +607,9 @@ fn channel(adapter: &JxlEncoderChunkedFrameAdapter<'_>, index: usize) -> String 
     )
 }
 
-/// One history's observation and, if the encoder returned an admission
-/// result, the index of that operation and its checkpoint.
+/// One history's observation.
 pub struct Observation {
     pub text: String,
-    pub admission: Option<(usize, JxlEncoderAdmission)>,
 }
 
 pub struct Driver {
@@ -1592,32 +1588,21 @@ impl Driver {
     }
 }
 
-/// Replays one epub-run history. After an admission result, the remaining
-/// operations are outside the admitted profile and are not executed.
+/// Replays one epub-run history.
 pub fn observe(args: &mut std::str::SplitWhitespace<'_>) -> Observation {
     let mm: i32 = args.next().unwrap().parse().unwrap();
     let fail: usize = args.next().unwrap().parse().unwrap();
     let mut driver = Driver::new();
-    let mut admission = None;
-    api::take_admissions();
     if driver.create(mm, fail) {
-        for (index, op) in args.enumerate() {
+        for op in args {
             driver.op(op);
-            let admitted = api::take_admissions();
-            assert!(admitted.len() <= 1, "one admission result per call");
-            if let Some(&checkpoint) = admitted.first() {
-                admission = Some((index, checkpoint));
-                break;
-            }
         }
         return Observation {
             text: driver.destroy(),
-            admission,
         };
     }
     Observation {
         text: std::mem::take(&mut driver.out),
-        admission,
     }
 }
 

@@ -279,9 +279,6 @@ fn main() -> ExitCode {
         Ok(compressed) => compressed,
         Err(e) => {
             eprintln!("{e}");
-            // With the cpp-oracle feature, name the admission checkpoint.
-            #[cfg(feature = "cpp-oracle")]
-            eprintln!("admissions: {:?}", api::take_admissions());
             return ExitCode::FAILURE;
         }
     };

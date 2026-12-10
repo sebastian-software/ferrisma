@@ -22,7 +22,6 @@ fn observe_rust(request: &str) -> String {
     let mut args = request.split_whitespace();
     assert_eq!(args.next(), Some("epub-run"));
     let obs = driver::observe(&mut args);
-    assert!(obs.admission.is_none(), "unexpected admission in {request}");
     obs.text
 }
 

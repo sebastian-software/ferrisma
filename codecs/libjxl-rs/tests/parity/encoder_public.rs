@@ -9,8 +9,6 @@
 #[path = "../support/encoder_public.rs"]
 pub(crate) mod driver;
 
-use driver::JxlEncoderAdmission;
-
 pub(super) fn handles(kind: &str) -> bool {
     kind == "epub-wrap" || kind == "epub-rect" || encoder_container::handles(kind)
 }
@@ -49,34 +47,20 @@ fn compare_counted(family: &str, requests: Vec<String>) -> usize {
     compare_counted_with(family, requests, None)
 }
 
-/// The original's observations of epub-run histories: the epub-run line and
-/// the epub-probe line of each, from one replay (`epub-both`), so that a
-/// history is encoded once per reference instead of once for its result and
-/// once for the probe. Every line is from a run of the original in this test.
+/// The original's observations of epub-run histories.
 pub(super) struct Originals {
     runs: Vec<String>,
-    probes: Vec<String>,
 }
 
 fn original_runs_and_probes(requests: &[String]) -> Originals {
-    let both: Vec<String> = requests
-        .iter()
-        .map(|request| {
-            assert!(
-                request.starts_with("epub-run "),
-                "an epub-run history: {request}"
-            );
-            request.replacen("epub-run", "epub-both", 1)
-        })
-        .collect();
-    let (runs, probes) = super::original_observations(&both)
-        .into_iter()
-        .map(|line| {
-            let (run, probe) = line.split_once('\t').expect("the run and the probe line");
-            (run.to_owned(), probe.to_owned())
-        })
-        .unzip();
-    Originals { runs, probes }
+    for request in requests {
+        assert!(
+            request.starts_with("epub-run "),
+            "an epub-run history: {request}"
+        );
+    }
+    let runs = super::original_observations(requests);
+    Originals { runs }
 }
 
 // encoder runners: the gate of encoder step 13 (issue #106).
@@ -221,36 +205,26 @@ pub(super) fn compare_with_runners(
     originals: Option<Originals>,
     runners: &'static [&'static str],
 ) -> usize {
-    let Originals { runs, probes } =
-        originals.unwrap_or_else(|| original_runs_and_probes(&requests));
-    let mut plain = (Vec::new(), Vec::new(), Vec::new());
+    let Originals { runs } = originals.unwrap_or_else(|| original_runs_and_probes(&requests));
+    let mut plain = (Vec::new(), Vec::new());
     let mut repeated = Vec::new();
-    for ((request, run), probe) in requests.into_iter().zip(runs).zip(probes) {
+    for (request, run) in requests.into_iter().zip(runs) {
         if runner_eligible(&request) {
             repeated.push((request, run));
         } else {
             plain.0.push(request);
             plain.1.push(run);
-            plain.2.push(probe);
         }
     }
     let mut exact = 0;
     if !plain.0.is_empty() {
-        exact += compare_counted_plain(
-            family,
-            plain.0,
-            Some(Originals {
-                runs: plain.1,
-                probes: plain.2,
-            }),
-        );
+        exact += compare_counted_plain(family, plain.0, Some(Originals { runs: plain.1 }));
     }
     // A batch without an eligible history sends the original nothing: an
     // empty request list would reach it as one empty line.
     if repeated.is_empty() {
         return exact;
     }
-    let mut admissions = 0;
     // Compare one history at a time so large lossless/VarDCT gates do not keep
     // all histories x all runners in memory at once on 16 GiB hosted runners.
     for (request, base) in &repeated {
@@ -277,7 +251,6 @@ pub(super) fn compare_with_runners(
             runner_requests.len(),
             "one original observation per runner history"
         );
-        let mut admitted = false;
         for ((runner_request, cpp), rust) in runner_requests.iter().zip(cpp).zip(rust) {
             assert_eq!(
                 &without_runner_state(&cpp, runner_request),
@@ -285,32 +258,13 @@ pub(super) fn compare_with_runners(
                 "the runner changes the original's history: {runner_request}"
             );
             let text = without_runner_state(&rust.text, runner_request);
-            match rust.admission {
-                None => assert_eq!(
-                    &text, base,
-                    "the Rust history with the runner differs from the original's \
-                     runner-free history: {runner_request}"
-                ),
-                Some((index, _)) => {
-                    // `index` counts the runner operation; without it the
-                    // admission is at operation `index - 1`, whose result is
-                    // token `index`.
-                    let r: Vec<&str> = text.split(' ').collect();
-                    let c: Vec<&str> = base.split(' ').collect();
-                    assert_eq!(
-                        r[..index],
-                        c[..index],
-                        "prefix before the admission: {runner_request}"
-                    );
-                    admitted = true;
-                }
-            }
+            assert_eq!(
+                &text, base,
+                "the Rust history with the runner differs from the original's \
+                 runner-free history: {runner_request}"
+            );
         }
-        if admitted {
-            admissions += 1;
-        } else {
-            exact += 1;
-        }
+        exact += 1;
     }
     RUNNER_GATE.with(|gate| {
         if let Some(gate) = gate.borrow_mut().as_mut() {
@@ -319,8 +273,7 @@ pub(super) fn compare_with_runners(
     });
     println!(
         "{family} with runners {runners:?}: {} histories repeated with every runner on the \
-         original and on the port, all equal to the original's runner-free history; {admissions} \
-         of them admission histories, equal up to the admission call (not parity)",
+         original and on the port, all equal to the original's runner-free history",
         repeated.len()
     );
     exact
@@ -355,13 +308,7 @@ fn compare_counted_plain(
     originals: Option<Originals>,
 ) -> usize {
     capture(family, &requests);
-    let (
-        Originals {
-            runs: originals,
-            probes,
-        },
-        runs,
-    ) = std::thread::scope(|scope| {
+    let (Originals { runs: originals }, runs) = std::thread::scope(|scope| {
         let originals = match originals {
             Some(originals) => Ok(originals),
             None => Err(scope.spawn(|| original_runs_and_probes(&requests))),
@@ -382,93 +329,24 @@ fn compare_counted_plain(
         requests.len(),
         "one original observation per history"
     );
-    let (mut exact, mut enqueued) = (0, 0);
-    for (((request, cpp), probe), rust) in requests.iter().zip(&originals).zip(&probes).zip(runs) {
-        let ops: Vec<&str> = request.split_whitespace().skip(3).collect();
-        let probe: Vec<&str> = probe.split(' ').collect();
-        let Some((index, checkpoint)) = rust.admission else {
-            assert_eq!(&rust.text, cpp, "request: {request}");
-            exact += 1;
-            continue;
-        };
-        let r: Vec<&str> = rust.text.split(' ').collect();
-        let c: Vec<&str> = cpp.split(' ').collect();
-        assert_eq!(
-            r[..=index],
-            c[..=index],
-            "prefix before the admission: {request}"
-        );
-        let op = ops[index];
-        let kind = op.chars().next().unwrap();
-        // The status is the result's first field; the error follows the slash.
-        let (result, error) = r[index + 1].rsplit_once('/').unwrap();
-        assert!(
-            result.starts_with(&format!("{kind}:1")) && error == "128",
-            "admission result: {} {request}",
-            r[index + 1]
-        );
-        let evidence = probe[index + 1];
-        if std::env::var_os("JXL_ENCODER_PUBLIC_DEBUG").is_some() {
-            eprintln!("admission {checkpoint:?} at {op}: {request}");
-        }
-        match checkpoint {
-            JxlEncoderAdmission::EnqueuedInput
-            | JxlEncoderAdmission::StreamingFrame
-            | JxlEncoderAdmission::FrameProfile
-            | JxlEncoderAdmission::PatchDictionary => {
-                let (queue, frame) = evidence[2..]
-                    .split_once(';')
-                    .unwrap_or((&evidence[2..], ""));
-                let fields: Vec<usize> = queue.split(',').map(|v| v.parse().unwrap()).collect();
-                frame_branch_evidence(checkpoint, frame, request);
-                // ProcessOutput without, FlushInput and AddChunkedFrame with
-                // an output processor (encoder streaming).
-                assert!(
-                    ((kind == 'p' && fields[2] == 0)
-                        || (matches!(kind, 'i' | 'c') && fields[2] == 1))
-                        && fields[0] > 0
-                        && fields[1] > 0,
-                    "the original must call ProcessOneEnqueuedInput at {op}: {evidence} {request}"
-                );
-                enqueued += 1;
-            }
-        }
+    for ((request, cpp), rust) in requests.iter().zip(&originals).zip(runs) {
+        assert_eq!(&rust.text, cpp, "request: {request}");
     }
     println!(
-        "{family}: {exact} C++/Rust histories matched exactly; admission histories matched up to \
-         the admission call with original branch evidence (not parity): \
-         {enqueued} ProcessOneEnqueuedInput"
+        "{family}: {} C++/Rust histories matched exactly",
+        requests.len()
     );
-    exact
-}
-
-/// The original's branch evidence for a frame-encoder admission result,
-/// from the front queued frame's state that `epub-probe` reports after the
-/// original's own setting resolution (ParamsPostInit). The conditions are the
-/// source's: CanDoStreamingEncoding's checks reached by these histories.
-fn frame_branch_evidence(checkpoint: JxlEncoderAdmission, frame: &str, request: &str) {
-    if checkpoint == JxlEncoderAdmission::EnqueuedInput {
-        return;
+    // Replay eligible public histories through both C ABI executables
+    // (`jxl_abi_original` and `jxl_abi_rust`), skipping multi-megapixel deep
+    // scale gates so deep shards stay within CI budgets.
+    let is_deep_scale = family.contains("2048x1536")
+        || family.contains("4000x3000")
+        || family.contains("4097")
+        || family.contains("2049");
+    if !is_deep_scale {
+        super::decoder_abi::compare_encoder(family, &requests, &originals);
     }
-    assert!(
-        !frame.is_empty(),
-        "the original has a queued frame: {request}"
-    );
-    let f: Vec<&str> = frame.split(',').collect();
-    assert_eq!(f[0], "1", "the original resolves the settings: {request}");
-    let distance = f32::from_bits(f[1].parse().unwrap());
-    let speed_tier: i32 = f[2].parse().unwrap();
-    let buffering: i32 = f[3].parse().unwrap();
-    let _ = (distance, speed_tier);
-    let modular = f[6] == "1";
-    let (xsize, ysize): (usize, usize) = (f[7].parse().unwrap(), f[8].parse().unwrap());
-    if checkpoint == JxlEncoderAdmission::StreamingFrame {
-        let groups = xsize.div_ceil(256) * ysize.div_ceil(256);
-        assert!(
-            !modular && groups > 8 && buffering != 0,
-            "the original encodes a streaming frame: {frame} {request}"
-        );
-    }
+    requests.len()
 }
 
 pub(super) fn run(mm: u32, fail: usize, script: &str) -> String {
@@ -1492,10 +1370,6 @@ pub(super) fn encoded_bytes(request: &str) -> Vec<u8> {
     let mut args = request.split_whitespace();
     assert_eq!(args.next(), Some("epub-run"));
     let observation = driver::observe(&mut args);
-    assert!(
-        observation.admission.is_none(),
-        "admitted history: {request}"
-    );
     let mut bytes = Vec::new();
     for field in observation.text.split(' ') {
         let Some(result) = field.strip_prefix("p:") else {
@@ -2010,9 +1884,8 @@ fn public_encoder_first_divergence() {
         let (rb, cb) = (output_bytes(&rust.text), output_bytes(cpp));
         let byte = rb.iter().zip(&cb).position(|(a, b)| a != b);
         println!(
-            "{}: admission {:?} first differing call {:?} ({}) byte {:?} sizes {}/{}",
+            "{}: first differing call {:?} ({}) byte {:?} sizes {}/{}",
             &request[..request.len().min(160)],
-            rust.admission,
             call,
             call.map_or("", |i| &r[i][..r[i].len().min(12)]),
             byte,

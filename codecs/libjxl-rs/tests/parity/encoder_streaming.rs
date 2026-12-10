@@ -42,7 +42,6 @@ fn processor_bytes(request: &str) -> Vec<u8> {
     let mut args = request.split_whitespace();
     assert_eq!(args.next(), Some("epub-run"));
     let obs = driver::observe(&mut args);
-    assert!(obs.admission.is_none(), "admitted history: {request}");
     for token in obs.text.split(' ') {
         let Some(rest) = token.strip_prefix("r:0;") else {
             continue;
