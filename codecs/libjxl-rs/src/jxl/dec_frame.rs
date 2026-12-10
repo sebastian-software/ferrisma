@@ -2408,7 +2408,27 @@ impl<'m, 'p> FrameDecoder<'m, 'p> {
         decoded: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<ImageBundle<'m>>>,
         is_preview: bool,
     ) -> Status {
-        self.init_frame_source(state, br, FrameOutput::Owned(decoded), is_preview)?;
+        self.init_frame_source(state, br, FrameOutput::Owned(decoded), is_preview, None)?;
+        self.admit()
+    }
+    /// Like [`Self::init_frame`], invoking `on_header` with the parsed frame
+    /// dimensions immediately after the frame header has been completely read
+    /// in bounds, before TOC allocation or parsing begins.
+    pub fn init_frame_with_header_check(
+        &mut self,
+        state: &mut PassesDecoderState<'m, 'p>,
+        br: &mut BitReader<'_>,
+        decoded: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<ImageBundle<'m>>>,
+        is_preview: bool,
+        mut on_header: impl FnMut(&FrameDimensions) -> Status,
+    ) -> Status {
+        self.init_frame_source(
+            state,
+            br,
+            FrameOutput::Owned(decoded),
+            is_preview,
+            Some(&mut on_header),
+        )?;
         self.admit()
     }
     // The original InitFrame body, before profile admission.
@@ -2422,6 +2442,7 @@ impl<'m, 'p> FrameDecoder<'m, 'p> {
         br: &mut BitReader<'_>,
         decoded: FrameOutput<'p, 'm>,
         is_preview: bool,
+        on_header: Option<&mut dyn FnMut(&FrameDimensions) -> Status>,
     ) -> Status {
         self.output = Some(decoded);
         // JXL_ENSURE(is_finalized_) leaves the current frame unchanged.
@@ -2438,6 +2459,14 @@ impl<'m, 'p> FrameDecoder<'m, 'p> {
         read?;
         let header = &self.header.0;
         self.dim = header.to_frame_dimensions();
+        if let Some(check) = on_header {
+            // Never reject on garbage bits read past EOF: let the caller
+            // request more input if the header itself was truncated.
+            if br.all_reads_within_bounds().is_err() {
+                return Err(StatusCode::NotEnoughBytes);
+            }
+            check(&self.dim)?;
+        }
         let num_passes = header.passes.num_passes as usize;
         let num_groups = self.dim.num_groups;
         // If the previous frame was not a kRegularFrame, `decoded` may have
@@ -3122,7 +3151,7 @@ fn decode_frame_with_pipeline<'m, 'p>(
         decoder.set_write_trace(write_trace.clone());
         let mut reader = BitReader::new(bytes);
         // InitFrame: header and TOC parsing precede profile admission.
-        let initialized = decoder.init_frame_source(state, &mut reader, output, is_preview);
+        let initialized = decoder.init_frame_source(state, &mut reader, output, is_preview, None);
         if let Some(trace) = &mut trace {
             trace.init_status = Some(initialized);
             trace.header_bits = reader.total_bits_consumed();

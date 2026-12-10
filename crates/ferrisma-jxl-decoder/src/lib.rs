@@ -10,11 +10,13 @@
 //! problem 7).
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use jxl::jxl::codestream_header::JxlBasicInfo;
+use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader};
 use jxl::jxl::color_encoding::{self as enc, JxlColorEncoding, TransferFunction as RawTransfer};
 use jxl::jxl::decode::{
-    self as api, JxlColorProfileTarget, JxlDecoder, JxlDecoderStatus as Status,
+    self as api, JxlColorProfileTarget, JxlDecoder, JxlDecoderFrameLimits,
+    JxlDecoderStatus as Status, JxlFrameLimitError,
 };
+use jxl::jxl::memory_manager::JxlMemoryManager;
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 #[cfg(test)]
 use jxl::threads::thread_parallel_runner::jxl_thread_parallel_runner_spawned_threads;
@@ -22,6 +24,7 @@ use jxl::threads::thread_parallel_runner::{
     RunnerError, jxl_thread_parallel_runner_create_lazy, jxl_thread_parallel_runner_destroy,
     jxl_thread_parallel_runner_last_error,
 };
+use std::alloc::{Layout, alloc, dealloc};
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -32,6 +35,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// workspace encoder bridges and keeping `num_worker_threads` safely within
 /// libjxl's `i32` constructor parameter.
 const MAX_THREADS: usize = 256;
+
+/// Maximum internal frames allowed in a single still JPEG XL image (regular
+/// layers, hidden reference-only frames, DC frames). Bounds zero-duration
+/// layer floods even when individual layers are tiny.
+const MAX_STILL_FRAMES: usize = 64;
+
+/// Maximum cumulative upsampled pixels across all frames of a still image as a
+/// multiple of `max_pixels` (matching `fuzz/fuzz_targets/jxl_decode.rs`).
+const MAX_TOTAL_PIXEL_FACTOR: u64 = 4;
+
+/// Fixed live-memory slack covering decoder state, Huffman/ANS tables, ICC
+/// decompression (up to 16 MiB), and small-image scratch buffers.
+const MEMORY_BASE_SLACK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Live-memory allowance per declared pixel for full-frame f32/i32 planes,
+/// modular transforms, and up to four reference-frame slots.
+const MEMORY_BYTES_PER_PIXEL: u64 = 96;
+
+/// Additional live-memory allowance per active parallel worker thread for
+/// group scratch buffers.
+const MEMORY_BYTES_PER_THREAD: u64 = 8 * 1024 * 1024;
+
+/// Cumulative allocation cap multiplier over the live-memory cap to permit
+/// multi-layer / multi-pass allocation churn while preventing unbounded loops.
+const MEMORY_TOTAL_MULTIPLIER: u64 = 4;
+
+/// Alignment of blocks returned by [`CappedMemoryManager`], matching libjxl's
+/// default allocator (`align_of::<u128>()`) so placement-new for `JxlDecoder`
+/// and `ThreadParallelRunner` always receives an aligned block.
+const ALLOC_ALIGN: usize = std::mem::align_of::<u128>();
+const ALLOC_HEADER: usize = ALLOC_ALIGN;
+
+const _: () = assert!(ALLOC_ALIGN >= std::mem::align_of::<usize>());
+const _: () = assert!(ALLOC_ALIGN >= std::mem::align_of::<JxlDecoder>());
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -45,6 +82,12 @@ pub enum Error {
     PixelLimit {
         pixels: u64,
         limit: u64,
+    },
+    /// A still image contains more internal frames (layers/reference/DC frames)
+    /// than allowed.
+    FrameLimit {
+        frames: usize,
+        limit: usize,
     },
     BufferSize,
     Allocation,
@@ -265,13 +308,288 @@ impl Region {
     }
 }
 
+/// Lock-free, thread-safe counting and capped `JxlMemoryManager` backing one
+/// decoder (and any lazy parallel runner attached to it).
+///
+/// Each allocated block stores its `physical_size: usize` in a private
+/// `ALLOC_HEADER`-byte prefix before the returned payload pointer, matching
+/// libjxl's own `default_alloc` layout without a mutex or auxiliary map.
+struct CappedMemoryManager {
+    in_use_cap: u64,
+    total_cap: u64,
+    live_bytes: AtomicU64,
+    peak_bytes: AtomicU64,
+    total_bytes: AtomicU64,
+    live_allocs: AtomicU64,
+    allocation_failed: AtomicBool,
+}
+
+impl CappedMemoryManager {
+    fn new(in_use_cap: u64, total_cap: u64) -> Self {
+        Self {
+            in_use_cap,
+            total_cap,
+            live_bytes: AtomicU64::new(0),
+            peak_bytes: AtomicU64::new(0),
+            total_bytes: AtomicU64::new(0),
+            live_allocs: AtomicU64::new(0),
+            allocation_failed: AtomicBool::new(false),
+        }
+    }
+
+    fn allocation_failed(&self) -> bool {
+        self.allocation_failed.load(Ordering::Acquire)
+    }
+
+    fn try_reserve(&self, bytes: u64) -> bool {
+        let mut live = self.live_bytes.load(Ordering::Relaxed);
+        let next_live = loop {
+            let Some(next) = live.checked_add(bytes) else {
+                return false;
+            };
+            if next > self.in_use_cap {
+                return false;
+            }
+            match self.live_bytes.compare_exchange_weak(
+                live,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(actual) => live = actual,
+            }
+        };
+        let mut total = self.total_bytes.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = total.checked_add(bytes) else {
+                self.live_bytes.fetch_sub(bytes, Ordering::Release);
+                return false;
+            };
+            if next > self.total_cap {
+                self.live_bytes.fetch_sub(bytes, Ordering::Release);
+                return false;
+            }
+            match self.total_bytes.compare_exchange_weak(
+                total,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => total = actual,
+            }
+        }
+        self.peak_bytes.fetch_max(next_live, Ordering::Relaxed);
+        self.live_allocs.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn rollback_reserve(&self, bytes: u64) {
+        self.live_bytes.fetch_sub(bytes, Ordering::Release);
+        self.total_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        self.live_allocs.fetch_sub(1, Ordering::Release);
+    }
+
+    fn alloc_block(&self, size: usize) -> *mut c_void {
+        let Some(physical_size) = size.max(1).checked_add(ALLOC_HEADER) else {
+            self.allocation_failed.store(true, Ordering::Release);
+            return std::ptr::null_mut();
+        };
+        let Ok(layout) = Layout::from_size_align(physical_size, ALLOC_ALIGN) else {
+            self.allocation_failed.store(true, Ordering::Release);
+            return std::ptr::null_mut();
+        };
+        let bytes = physical_size as u64;
+        if !self.try_reserve(bytes) {
+            self.allocation_failed.store(true, Ordering::Release);
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `layout` has non-zero size (`>= 1 + ALLOC_HEADER`) and
+        // valid power-of-two alignment `ALLOC_ALIGN`.
+        let base = unsafe { alloc(layout) };
+        if base.is_null() {
+            self.rollback_reserve(bytes);
+            self.allocation_failed.store(true, Ordering::Release);
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `base` is `ALLOC_ALIGN`-aligned (`>= align_of::<usize>()`)
+        // and writable for `physical_size` bytes. Storing `physical_size` in
+        // the private prefix header lets `free_block` reconstruct the exact
+        // `Layout` without a mutex or heap metadata table.
+        unsafe {
+            base.cast::<usize>().write(physical_size);
+            base.add(ALLOC_HEADER).cast()
+        }
+    }
+
+    /// # Safety
+    /// `address` must be null or a still-live pointer previously returned by
+    /// [`Self::alloc_block`] on this same [`CappedMemoryManager`], and must not
+    /// be used after this call.
+    unsafe fn free_block(&self, address: *mut c_void) {
+        if address.is_null() {
+            return;
+        }
+        // SAFETY: By the caller contract, `address` points `ALLOC_HEADER`
+        // bytes into a live block allocated by `alloc_block`. Subtracting
+        // `ALLOC_HEADER` stays within the same allocation provenance, reads
+        // the initialized `physical_size` header, and releases the exact
+        // `Layout` passed to `alloc`.
+        let physical_size = unsafe {
+            let base = address.cast::<u8>().sub(ALLOC_HEADER);
+            let physical_size = base.cast::<usize>().read();
+            if let Ok(layout) = Layout::from_size_align(physical_size, ALLOC_ALIGN) {
+                dealloc(base, layout);
+            }
+            physical_size
+        };
+        self.live_bytes
+            .fetch_sub(physical_size as u64, Ordering::Release);
+        self.live_allocs.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Allocation callback registered in [`JxlMemoryManager`].
+///
+/// # Safety
+/// `opaque` is null or points to a live, heap-pinned [`CappedMemoryManager`]
+/// whose owner outlives the decoder and any parallel runner using it.
+unsafe extern "C" fn capped_alloc(opaque: *mut c_void, size: usize) -> *mut c_void {
+    if opaque.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `opaque` points to a heap-pinned `CappedMemoryManager` owned by
+    // `MemoryManagerGuard`, accessed only through shared atomic operations;
+    // never unwinds.
+    let manager = unsafe { &*opaque.cast_const().cast::<CappedMemoryManager>() };
+    manager.alloc_block(size)
+}
+
+/// Deallocation callback registered in [`JxlMemoryManager`].
+///
+/// # Safety
+/// `opaque` is null or points to the live [`CappedMemoryManager`] that
+/// returned `address`; `address` is null or a still-live block from
+/// [`capped_alloc`] on that manager.
+unsafe extern "C" fn capped_free(opaque: *mut c_void, address: *mut c_void) {
+    if opaque.is_null() || address.is_null() {
+        return;
+    }
+    // SAFETY: `opaque` points to the live `CappedMemoryManager` accessed only
+    // through shared atomic operations; never unwinds.
+    let manager = unsafe { &*opaque.cast_const().cast::<CappedMemoryManager>() };
+    // SAFETY: `address` is a still-live block returned by `capped_alloc` on
+    // this manager and is not used after this call.
+    unsafe { manager.free_block(address) };
+}
+
+/// Owns a heap-pinned [`CappedMemoryManager`] behind a raw pointer so moving
+/// this guard into [`Decoder`] never retags the allocation under Stacked
+/// Borrows after its raw `opaque` pointer has been handed to libjxl.
+///
+/// Stored as the last field of [`Decoder`] so `Decoder::drop` destroys
+/// `JxlDecoder` and Rust drops `_runner` strictly before this guard frees the
+/// manager.
+struct MemoryManagerGuard {
+    ptr: NonNull<CappedMemoryManager>,
+}
+
+impl MemoryManagerGuard {
+    fn new(in_use_cap: u64, total_cap: u64) -> Self {
+        #[cfg(test)]
+        let (in_use_cap, total_cap) = TEST_MEMORY_CAP_OVERRIDE
+            .with(std::cell::Cell::get)
+            .unwrap_or((in_use_cap, total_cap));
+        let raw = Box::into_raw(Box::new(CappedMemoryManager::new(in_use_cap, total_cap)));
+        Self {
+            // SAFETY: `Box::into_raw` never returns null.
+            ptr: unsafe { NonNull::new_unchecked(raw) },
+        }
+    }
+
+    fn as_jxl(&self) -> JxlMemoryManager {
+        JxlMemoryManager {
+            opaque: self.ptr.as_ptr().cast::<c_void>(),
+            alloc: Some(capped_alloc),
+            free: Some(capped_free),
+        }
+    }
+
+    fn manager(&self) -> &CappedMemoryManager {
+        // SAFETY: `self.ptr` is uniquely owned by `self`, heap-pinned for the
+        // lifetime of `self`, and only accessed through shared references.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl Drop for MemoryManagerGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` came from `Box::into_raw`, is uniquely owned
+        // here, and every decoder and runner holding its `opaque` pointer has
+        // already been destroyed before this guard drops.
+        let manager = unsafe { Box::from_raw(self.ptr.as_ptr()) };
+        #[cfg(test)]
+        {
+            LAST_PEAK_CODEC_BYTES.with(|cell| cell.set(manager.peak_bytes.load(Ordering::Acquire)));
+            LAST_TOTAL_CODEC_BYTES
+                .with(|cell| cell.set(manager.total_bytes.load(Ordering::Acquire)));
+        }
+        debug_assert_eq!(
+            manager.live_bytes.load(Ordering::Acquire),
+            0,
+            "libjxl leaked {} bytes across {} allocation(s)",
+            manager.live_bytes.load(Ordering::Acquire),
+            manager.live_allocs.load(Ordering::Acquire),
+        );
+        debug_assert_eq!(manager.live_allocs.load(Ordering::Acquire), 0);
+    }
+}
+
+/// Derive `(in_use_cap, total_cap)` for codec-internal allocations from the
+/// image's declared pixel count (clamped to `max_pixels`) and thread count.
+fn decode_memory_caps(declared_pixels: u64, max_pixels: u64, threads: usize) -> (u64, u64) {
+    let budget_pixels = declared_pixels.min(max_pixels);
+    // Match the lazy parallel runner's work threshold: frames below 65,536 px
+    // stay single-threaded, and larger frames use at most one worker per group.
+    let active_threads = if budget_pixels < 65_536 {
+        1
+    } else {
+        let max_groups = budget_pixels.div_ceil(16_384).max(1);
+        (threads.clamp(1, MAX_THREADS) as u64).min(max_groups)
+    };
+    let in_use_cap = MEMORY_BASE_SLACK_BYTES
+        .saturating_add(budget_pixels.saturating_mul(MEMORY_BYTES_PER_PIXEL))
+        .saturating_add(active_threads.saturating_mul(MEMORY_BYTES_PER_THREAD));
+    let total_cap = in_use_cap.saturating_mul(MEMORY_TOTAL_MULTIPLIER);
+    (in_use_cap, total_cap)
+}
+
+/// Derive `(in_use_cap, total_cap)` for header-only `inspect` (basic info and
+/// DATA ICC up to 16 MiB, with no pixel frames decoded).
+fn inspect_memory_caps() -> (u64, u64) {
+    (
+        MEMORY_BASE_SLACK_BYTES,
+        MEMORY_BASE_SLACK_BYTES.saturating_mul(2),
+    )
+}
+
+/// Derive per-frame and cumulative still-image frame bounds from `max_pixels`.
+fn frame_limits(max_pixels: u64) -> JxlDecoderFrameLimits {
+    JxlDecoderFrameLimits {
+        max_frame_pixels: max_pixels,
+        max_total_pixels: max_pixels.saturating_mul(MAX_TOTAL_PIXEL_FACTOR),
+        max_frames: MAX_STILL_FRAMES,
+    }
+}
+
 /// Owns a lazy libjxl thread parallel runner created by
 /// `jxl_thread_parallel_runner_create_lazy`. Zero OS threads are spawned at
 /// creation time; single-task ranges run on the calling thread, and multi-task
 /// ranges grow the worker pool on demand up to `min(max_workers, num_tasks)`.
 /// Held as a field of [`Decoder`] so `Decoder::drop` destroys the `JxlDecoder`
 /// before this runner is dropped (Rust runs `Drop::drop` before dropping
-/// struct fields).
+/// struct fields), and strictly before `_memory_manager` drops.
 struct ParallelRunner {
     raw: NonNull<c_void>,
 }
@@ -285,16 +603,17 @@ impl ParallelRunner {
         }
     }
 
-    fn new(threads: usize) -> Result<Self, Error> {
+    fn new(threads: usize, memory_manager: &JxlMemoryManager) -> Result<Self, Error> {
         #[cfg(test)]
         if let Some(err) = FAIL_RUNNER_CREATE.with(std::cell::Cell::get) {
             return Err(Self::map_runner_error(err));
         }
         let workers = threads.clamp(1, MAX_THREADS);
-        // SAFETY: A null manager selects libjxl's default allocator. The
-        // returned pointer is uniquely owned here and destroyed in Drop;
-        // errors distinguish allocation failure from OS thread-spawn failure.
-        let raw = unsafe { jxl_thread_parallel_runner_create_lazy(std::ptr::null(), workers) }
+        // SAFETY: `memory_manager` points to a valid `JxlMemoryManager` whose
+        // backing `MemoryManagerGuard` outlives this runner. The returned
+        // pointer is uniquely owned here and destroyed in Drop; errors
+        // distinguish allocation failure from OS thread-spawn failure.
+        let raw = unsafe { jxl_thread_parallel_runner_create_lazy(memory_manager, workers) }
             .map_err(Self::map_runner_error)?;
         let raw = NonNull::new(raw).ok_or(Error::Allocation)?;
         Ok(Self { raw })
@@ -319,6 +638,15 @@ thread_local! {
     /// on this test thread.
     static FAIL_RUNNER_CREATE: std::cell::Cell<Option<RunnerError>> =
         const { std::cell::Cell::new(None) };
+    /// Test-only override for `(in_use_cap, total_cap)` on `MemoryManagerGuard`.
+    static TEST_MEMORY_CAP_OVERRIDE: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
+    /// Test-only observation: peak live codec-internal bytes recorded by the
+    /// last destroyed `MemoryManagerGuard` on this thread.
+    static LAST_PEAK_CODEC_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test-only observation: cumulative codec-internal bytes recorded by the
+    /// last destroyed `MemoryManagerGuard` on this thread.
+    static LAST_TOTAL_CODEC_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Test-only observation: worker threads spawned by the last `drive` call
     /// on this thread.
     static LAST_SPAWNED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -337,36 +665,70 @@ impl Drop for ParallelRunner {
 }
 
 /// Owns a decoder while its borrowed encoded input is live. Its Drop runs
-/// before its parallel runner and before that input can be freed; caller
-/// pixel buffers are never retained past `decode_into`.
+/// before its parallel runner, before its memory manager, and before that
+/// input can be freed; caller pixel buffers are never retained past
+/// `decode_into`.
 struct Decoder<'a> {
     raw: NonNull<JxlDecoder>,
     /// Kept alive strictly longer than `raw`: `Decoder::drop` destroys `raw`
-    /// first, then Rust drops `_runner`.
+    /// first, then Rust drops `_runner`, then `memory_manager`.
     _runner: Option<ParallelRunner>,
+    /// Kept alive strictly longer than both `raw` and `_runner` (Rust drops
+    /// fields in declaration order after `Drop::drop`).
+    memory_manager: MemoryManagerGuard,
     _input: PhantomData<&'a [u8]>,
 }
 
 impl<'a> Decoder<'a> {
-    fn new(input: &'a [u8]) -> Result<Self, Error> {
-        Self::new_with_threads(input, 1)
+    fn new_for_inspect(input: &'a [u8]) -> Result<Self, Error> {
+        let (in_use_cap, total_cap) = inspect_memory_caps();
+        Self::new_bounded(input, 1, in_use_cap, total_cap, None)
     }
 
-    fn new_with_threads(input: &'a [u8], threads: usize) -> Result<Self, Error> {
+    fn new_for_decode(
+        input: &'a [u8],
+        declared_pixels: u64,
+        max_pixels: u64,
+        threads: usize,
+    ) -> Result<Self, Error> {
+        let (in_use_cap, total_cap) = decode_memory_caps(declared_pixels, max_pixels, threads);
+        Self::new_bounded(
+            input,
+            threads,
+            in_use_cap,
+            total_cap,
+            Some(frame_limits(max_pixels)),
+        )
+    }
+
+    fn new_bounded(
+        input: &'a [u8],
+        threads: usize,
+        in_use_cap: u64,
+        total_cap: u64,
+        limits: Option<JxlDecoderFrameLimits>,
+    ) -> Result<Self, Error> {
+        // Declared first so on any early `?` before `Decoder` is built,
+        // `runner` drops before `memory_manager` (reverse declaration order).
+        let memory_manager = MemoryManagerGuard::new(in_use_cap, total_cap);
+        let jxl_mm = memory_manager.as_jxl();
         // Avoid spawning a worker pool for single-threaded decodes.
         let runner = if threads > 1 {
-            Some(ParallelRunner::new(threads)?)
+            Some(ParallelRunner::new(threads, &jxl_mm)?)
         } else {
             None
         };
-        // SAFETY: A null manager selects libjxl's default allocator. The
-        // returned pointer is uniquely owned here and destroyed in Drop.
-        let raw = NonNull::new(unsafe { api::jxl_decoder_create(std::ptr::null()) })
-            .ok_or(Error::Allocation)?;
+        // SAFETY: `jxl_mm` points to `memory_manager`, which is heap-pinned
+        // and stored as the last field of `Decoder` so it outlives both `raw`
+        // and `_runner`. The returned pointer is uniquely owned here and
+        // destroyed in Drop.
+        let raw =
+            NonNull::new(unsafe { api::jxl_decoder_create(&jxl_mm) }).ok_or(Error::Allocation)?;
         let runner_ptr = runner.as_ref().map(|r| r.raw.as_ptr());
         let mut decoder = Self {
             raw,
             _runner: runner,
+            memory_manager,
             _input: PhantomData,
         };
         if let Some(runner_ptr) = runner_ptr {
@@ -384,8 +746,15 @@ impl<'a> Decoder<'a> {
                 return Err(Error::Decode);
             }
         }
-        let events =
-            (Status::BASIC_INFO.0 | Status::COLOR_ENCODING.0 | Status::FULL_IMAGE.0) as i32;
+        if let Some(limits) = limits
+            && api::jxl_decoder_set_frame_limits(decoder.get(), limits) != Status::SUCCESS
+        {
+            return Err(Error::Decode);
+        }
+        let events = (Status::BASIC_INFO.0
+            | Status::COLOR_ENCODING.0
+            | Status::FRAME.0
+            | Status::FULL_IMAGE.0) as i32;
         if api::jxl_decoder_subscribe_events(decoder.get(), events) != Status::SUCCESS {
             return Err(Error::Decode);
         }
@@ -415,8 +784,52 @@ impl<'a> Decoder<'a> {
         unsafe { self.raw.as_mut() }
     }
 
+    fn get_ref(&self) -> &JxlDecoder {
+        // SAFETY: `raw` is uniquely owned, live until Drop, and `&self`
+        // prevents concurrent mutable access.
+        unsafe { self.raw.as_ref() }
+    }
+
     fn runner_error(&self) -> Option<Error> {
         self._runner.as_ref().and_then(ParallelRunner::last_error)
+    }
+
+    /// Classify a `Status::ERROR` from libjxl without masking frame-limit or
+    /// allocation-cap violations as `Error::Decode` (ADR-0042 D3).
+    fn decode_error(&self) -> Error {
+        if let Some(limit_err) = api::jxl_decoder_last_frame_limit_error(self.get_ref()) {
+            return match limit_err {
+                JxlFrameLimitError::FramePixels { pixels, limit }
+                | JxlFrameLimitError::TotalPixels { pixels, limit } => {
+                    Error::PixelLimit { pixels, limit }
+                }
+                JxlFrameLimitError::FrameCount { frames, limit } => {
+                    Error::FrameLimit { frames, limit }
+                }
+            };
+        }
+        if self.memory_manager.manager().allocation_failed() {
+            return Error::Allocation;
+        }
+        if let Some(err) = self.runner_error() {
+            return err;
+        }
+        Error::Decode
+    }
+
+    fn check_frame_header(&mut self, max_pixels: u64) -> Result<(), Error> {
+        let mut header = JxlFrameHeader::default();
+        if api::jxl_decoder_get_frame_header(self.get(), Some(&mut header)) != Status::SUCCESS {
+            return Err(Error::Decode);
+        }
+        let pixels = u64::from(header.layer_info.xsize) * u64::from(header.layer_info.ysize);
+        if pixels > max_pixels {
+            return Err(Error::PixelLimit {
+                pixels,
+                limit: max_pixels,
+            });
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -533,7 +946,7 @@ impl Drop for Decoder<'_> {
 
 /// Parse dimensions and emitted color metadata before allocating pixels.
 pub fn inspect(input: &[u8], max_pixels: u64) -> Result<ImageInfo, Error> {
-    let mut decoder = Decoder::new(input)?;
+    let mut decoder = Decoder::new_for_inspect(input)?;
     let mut info = None;
     loop {
         match decoder.next() {
@@ -547,7 +960,8 @@ pub fn inspect(input: &[u8], max_pixels: u64) -> Result<ImageInfo, Error> {
                 info.original_icc = decoder.encoded(JxlColorProfileTarget::ORIGINAL).is_none();
                 return Ok(info);
             }
-            Status::ERROR | Status::NEED_MORE_INPUT | Status::SUCCESS => return Err(Error::Decode),
+            Status::ERROR => return Err(decoder.decode_error()),
+            Status::NEED_MORE_INPUT | Status::SUCCESS => return Err(Error::Decode),
             _ => return Err(Error::Decode),
         }
     }
@@ -867,9 +1281,11 @@ unsafe extern "C" fn region_callback(
 }
 
 /// The event loop shared by both outputs: header and color checks against
-/// `expected`, one output registration, and FULL_IMAGE then SUCCESS. `poll`
-/// runs after every event so a failed callback stops the decode early. The
-/// decoder (and any parallel runner) is destroyed before this returns.
+/// `expected`, per-frame and cumulative frame bounds enforced before frame
+/// allocation, `FRAME` header verification, one output registration, and
+/// FULL_IMAGE then SUCCESS. `poll` runs after every event so a failed callback
+/// stops the decode early. The decoder (and any parallel runner and memory
+/// manager) is destroyed before this returns.
 fn drive(
     input: &[u8],
     expected: &ImageInfo,
@@ -878,7 +1294,8 @@ fn drive(
     register: &mut dyn FnMut(&mut JxlDecoder, &JxlPixelFormat) -> Result<(), Error>,
     poll: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut decoder = Decoder::new_with_threads(input, threads)?;
+    let declared_pixels = u64::from(expected.width) * u64::from(expected.height);
+    let mut decoder = Decoder::new_for_decode(input, declared_pixels, max_pixels, threads)?;
     let mut checked = false;
     let mut color = false;
     let mut full = false;
@@ -912,6 +1329,14 @@ fn drive(
                 }
                 color = true;
             }
+            Status::FRAME => {
+                if !color || full {
+                    break Err(Error::Decode);
+                }
+                if let Err(err) = decoder.check_frame_header(max_pixels) {
+                    break Err(err);
+                }
+            }
             Status::NEED_IMAGE_OUT_BUFFER => {
                 if !color || full {
                     break Err(Error::Decode);
@@ -922,12 +1347,7 @@ fn drive(
             }
             Status::FULL_IMAGE => full = true,
             Status::SUCCESS if full => break Ok(()),
-            Status::ERROR => {
-                if let Some(err) = decoder.runner_error() {
-                    break Err(err);
-                }
-                break Err(Error::Decode);
-            }
+            Status::ERROR => break Err(decoder.decode_error()),
             Status::NEED_MORE_INPUT | Status::SUCCESS => break Err(Error::Decode),
             _ => break Err(Error::Unsupported),
         }
@@ -1782,5 +2202,550 @@ mod tests {
             "visible 4-group frame after hidden 1-group frame must spawn 4 workers"
         );
         assert_eq!(bits(&parallel), bits(&serial));
+    }
+
+    /// Build a single-frame still JXL codestream whose declared image size is
+    /// `1x1` (`visible_codestream`) while its single regular frame has
+    /// `custom_size_or_origin = true` and the larger dimensions and sections of
+    /// `frame_codestream`.
+    fn build_custom_size_single_frame(
+        canvas_codestream: &[u8],
+        frame_codestream: &[u8],
+    ) -> Vec<u8> {
+        use jxl::jxl::dec_bit_reader::BitReader;
+        use jxl::jxl::enc_bit_writer::BitWriter;
+        use jxl::jxl::enc_fields::write_frame_header;
+        use jxl::jxl::enc_toc::{write_toc_permutation, write_toc_sizes};
+        use jxl::jxl::frame_header::{FrameHeader, FrameSize, read_frame_header};
+        use jxl::jxl::headers::read_size_header;
+        use jxl::jxl::image_metadata::{CodecMetadata, read_image_metadata};
+        use jxl::jxl::memory_manager::JxlMemoryManager;
+        use jxl::jxl::memory_manager_internal::MemoryManagerPtr;
+        use jxl::jxl::toc::{num_toc_entries, read_toc};
+
+        fn split_codestream(bytes: &[u8]) -> (CodecMetadata, usize) {
+            assert_eq!(&bytes[..2], &[0xff, 0x0a]);
+            let mut reader = BitReader::new(&bytes[2..]);
+            let mut meta = CodecMetadata::default();
+            read_size_header(&mut reader, &mut meta.size).unwrap();
+            read_image_metadata(&mut reader, &mut meta.m).unwrap();
+            meta.transform_data.nonserialized_xyb_encoded = meta.m.xyb_encoded;
+            jxl::jxl::fields::bundle::read(&mut reader, &mut meta.transform_data).unwrap();
+            reader.jump_to_byte_boundary().unwrap();
+            let consumed = 2 + reader.total_bits_consumed() / 8;
+            reader.close().unwrap();
+            (meta, consumed)
+        }
+
+        let (canvas_meta, canvas_frame_offset) = split_codestream(canvas_codestream);
+        let (frame_meta, frame_offset) = split_codestream(frame_codestream);
+        let frame_bytes = &frame_codestream[frame_offset..];
+
+        let mut reader = BitReader::new(frame_bytes);
+        let mut fh = FrameHeader::new(Some(&frame_meta));
+        read_frame_header(&mut reader, &mut fh).unwrap();
+        let dim = fh.to_frame_dimensions();
+        let entries = num_toc_entries(
+            dim.num_groups,
+            dim.num_dc_groups,
+            fh.passes.num_passes as usize,
+        );
+        let mut sizes = Vec::new();
+        let mut perm = Vec::new();
+        let mm = JxlMemoryManager::default();
+        // SAFETY: `mm` is a live `JxlMemoryManager`; our single-group test
+        // frame has no TOC permutation, so `read_toc` performs no allocation.
+        let mm_ptr = unsafe { MemoryManagerPtr::from_raw(&raw const mm) };
+        read_toc(mm_ptr, entries, &mut reader, &mut sizes, &mut perm).unwrap();
+        assert!(perm.is_empty());
+        let sections_offset = reader.total_bits_consumed() / 8;
+        reader.close().unwrap();
+        let sections = &frame_bytes[sections_offset..];
+
+        let mut custom_fh = FrameHeader::new(Some(&canvas_meta));
+        custom_fh.encoding = fh.encoding;
+        custom_fh.flags = fh.flags;
+        custom_fh.color_transform = fh.color_transform;
+        custom_fh.loop_filter = fh.loop_filter.clone();
+        custom_fh.passes = fh.passes.clone();
+        custom_fh.is_last = true;
+        custom_fh.custom_size_or_origin = true;
+        custom_fh.frame_size = FrameSize {
+            xsize: frame_meta.xsize() as u32,
+            ysize: frame_meta.ysize() as u32,
+        };
+        let mut writer = BitWriter::new();
+        write_frame_header(&mut custom_fh, &mut writer, None).unwrap();
+        write_toc_permutation(&[], &mut writer, None).unwrap();
+        let toc_sizes: Vec<usize> = sizes.iter().map(|&s| s as usize).collect();
+        write_toc_sizes(&toc_sizes, &mut writer, None).unwrap();
+        writer.zero_pad_to_byte();
+
+        let mut combined = Vec::new();
+        combined.extend_from_slice(&canvas_codestream[..canvas_frame_offset]);
+        combined.extend_from_slice(writer.get_span());
+        combined.extend_from_slice(sections);
+        combined
+    }
+
+    #[test]
+    fn oversized_custom_size_regular_and_hidden_frames_are_rejected_by_pixel_limit() {
+        use jxl::jxl::codestream_header::JxlOrientation;
+
+        let tiny = encode_test_jxl(1, 1, JxlOrientation::IDENTITY, true, None);
+        let big = encode_test_jxl(128, 128, JxlOrientation::IDENTITY, true, None);
+
+        // 1. Single regular frame of custom size 128x128 inside a 1x1 image.
+        let regular_oversized = build_custom_size_single_frame(&tiny, &big);
+        let info = inspect(&regular_oversized, 64).unwrap();
+        assert_eq!((info.width, info.height), (1, 1));
+        let mut out = vec![0f32; info.sample_count().unwrap()];
+        assert_eq!(
+            decode_into(&regular_oversized, &info, &mut out, 64),
+            Err(Error::PixelLimit {
+                pixels: 128 * 128,
+                limit: 64,
+            })
+        );
+
+        // 2. Hidden reference frame of custom size 128x128 followed by a 1x1 visible frame.
+        let hidden_oversized = splice_hidden_and_visible_frames(&big, &tiny);
+        let info = inspect(&hidden_oversized, 64).unwrap();
+        assert_eq!((info.width, info.height), (1, 1));
+        let mut out = vec![0f32; info.sample_count().unwrap()];
+        assert_eq!(
+            decode_into(&hidden_oversized, &info, &mut out, 64),
+            Err(Error::PixelLimit {
+                pixels: 128 * 128,
+                limit: 64,
+            })
+        );
+        // Region callback path enforces the exact same per-frame pixel bound.
+        assert_eq!(
+            decode_region_into(&hidden_oversized, &info, Region::full(&info), &mut out, 64),
+            Err(Error::PixelLimit {
+                pixels: 128 * 128,
+                limit: 64,
+            })
+        );
+    }
+
+    /// Build a compact still JXL codestream declaring a 1x1 image followed by
+    /// one synthetic custom-size frame header (optionally `REFERENCE_ONLY`
+    /// and/or upsampled) with a minimal valid TOC and trailing 1x1 frame.
+    fn build_synthetic_custom_frame_codestream(
+        frame_width: u32,
+        frame_height: u32,
+        reference_only: bool,
+        upsampling: u32,
+    ) -> Vec<u8> {
+        use jxl::jxl::codestream_header::JxlOrientation;
+        use jxl::jxl::dec_bit_reader::BitReader;
+        use jxl::jxl::enc_bit_writer::BitWriter;
+        use jxl::jxl::enc_fields::write_frame_header;
+        use jxl::jxl::enc_toc::{write_toc_permutation, write_toc_sizes};
+        use jxl::jxl::frame_header::{
+            ColorTransform, FrameEncoding, FrameHeader, FrameSize, FrameType,
+        };
+        use jxl::jxl::headers::read_size_header;
+        use jxl::jxl::image_metadata::{CodecMetadata, read_image_metadata};
+        use jxl::jxl::toc::num_toc_entries;
+
+        let tiny = encode_test_jxl(1, 1, JxlOrientation::IDENTITY, true, None);
+        let mut reader = BitReader::new(&tiny[2..]);
+        let mut meta = CodecMetadata::default();
+        read_size_header(&mut reader, &mut meta.size).unwrap();
+        read_image_metadata(&mut reader, &mut meta.m).unwrap();
+        meta.transform_data.nonserialized_xyb_encoded = meta.m.xyb_encoded;
+        jxl::jxl::fields::bundle::read(&mut reader, &mut meta.transform_data).unwrap();
+        reader.jump_to_byte_boundary().unwrap();
+        let frame_offset = 2 + reader.total_bits_consumed() / 8;
+        reader.close().unwrap();
+
+        let mut fh = FrameHeader::new(Some(&meta));
+        fh.encoding = FrameEncoding::MODULAR;
+        fh.color_transform = ColorTransform::NONE;
+        fh.group_size_shift = 3; // 1024x1024 modular groups -> tiny TOC
+        fh.upsampling = upsampling;
+        fh.custom_size_or_origin = true;
+        fh.frame_size = FrameSize {
+            xsize: frame_width,
+            ysize: frame_height,
+        };
+        if reference_only {
+            fh.frame_type = FrameType::REFERENCE_ONLY;
+            fh.save_as_reference = 1;
+            fh.is_last = false;
+        } else {
+            fh.frame_type = FrameType::REGULAR;
+            fh.is_last = true;
+        }
+
+        let dim = fh.to_frame_dimensions();
+        let entries = num_toc_entries(dim.num_groups, dim.num_dc_groups, 1);
+        let mut writer = BitWriter::new();
+        write_frame_header(&mut fh, &mut writer, None).unwrap();
+        if entries <= 65536 {
+            write_toc_permutation(&[], &mut writer, None).unwrap();
+            let toc_sizes = vec![1usize; entries];
+            write_toc_sizes(&toc_sizes, &mut writer, None).unwrap();
+        }
+        writer.zero_pad_to_byte();
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&tiny[..frame_offset]);
+        out.extend_from_slice(writer.get_span());
+        if entries <= 65536 {
+            out.resize(out.len() + entries, 0);
+        }
+        if reference_only {
+            out.extend_from_slice(&tiny[frame_offset..]);
+        }
+        out
+    }
+
+    /// Repeat a single-frame still JXL's frame payload `extra_zero_duration`
+    /// times as zero-duration layers (`is_last = false`, `duration = 0`)
+    /// followed by one final visible frame (`is_last = true`).
+    fn repeat_zero_duration_layers(single: &[u8], extra_zero_duration: usize) -> Vec<u8> {
+        use jxl::jxl::dec_bit_reader::BitReader;
+        use jxl::jxl::enc_bit_writer::BitWriter;
+        use jxl::jxl::enc_fields::write_frame_header;
+        use jxl::jxl::enc_toc::{write_toc_permutation, write_toc_sizes};
+        use jxl::jxl::frame_header::{FrameHeader, read_frame_header};
+        use jxl::jxl::headers::read_size_header;
+        use jxl::jxl::image_metadata::{CodecMetadata, read_image_metadata};
+        use jxl::jxl::memory_manager::JxlMemoryManager;
+        use jxl::jxl::memory_manager_internal::MemoryManagerPtr;
+        use jxl::jxl::toc::{num_toc_entries, read_toc};
+
+        let mut reader = BitReader::new(&single[2..]);
+        let mut meta = CodecMetadata::default();
+        read_size_header(&mut reader, &mut meta.size).unwrap();
+        read_image_metadata(&mut reader, &mut meta.m).unwrap();
+        meta.transform_data.nonserialized_xyb_encoded = meta.m.xyb_encoded;
+        jxl::jxl::fields::bundle::read(&mut reader, &mut meta.transform_data).unwrap();
+        reader.jump_to_byte_boundary().unwrap();
+        let frame_offset = 2 + reader.total_bits_consumed() / 8;
+        reader.close().unwrap();
+
+        let frame_bytes = &single[frame_offset..];
+        let mut reader = BitReader::new(frame_bytes);
+        let mut fh = FrameHeader::new(Some(&meta));
+        read_frame_header(&mut reader, &mut fh).unwrap();
+        let dim = fh.to_frame_dimensions();
+        let entries = num_toc_entries(
+            dim.num_groups,
+            dim.num_dc_groups,
+            fh.passes.num_passes as usize,
+        );
+        let mut sizes = Vec::new();
+        let mut perm = Vec::new();
+        let mm = JxlMemoryManager::default();
+        // SAFETY: `mm` is a live `JxlMemoryManager`; our single-group test
+        // frame has no TOC permutation.
+        let mm_ptr = unsafe { MemoryManagerPtr::from_raw(&raw const mm) };
+        read_toc(mm_ptr, entries, &mut reader, &mut sizes, &mut perm).unwrap();
+        assert!(perm.is_empty());
+        let sections = &frame_bytes[reader.total_bits_consumed() / 8..];
+        reader.close().unwrap();
+
+        let mut layer_fh = FrameHeader::new(Some(&meta));
+        layer_fh.encoding = fh.encoding;
+        layer_fh.flags = fh.flags;
+        layer_fh.color_transform = fh.color_transform;
+        layer_fh.loop_filter = fh.loop_filter.clone();
+        layer_fh.passes = fh.passes.clone();
+        layer_fh.is_last = false;
+        layer_fh.save_as_reference = 1;
+        let mut writer = BitWriter::new();
+        write_frame_header(&mut layer_fh, &mut writer, None).unwrap();
+        write_toc_permutation(&[], &mut writer, None).unwrap();
+        let toc_sizes: Vec<usize> = sizes.iter().map(|&s| s as usize).collect();
+        write_toc_sizes(&toc_sizes, &mut writer, None).unwrap();
+        writer.zero_pad_to_byte();
+
+        let mut layer = Vec::new();
+        layer.extend_from_slice(writer.get_span());
+        layer.extend_from_slice(sections);
+
+        let mut combined = Vec::new();
+        combined.extend_from_slice(&single[..frame_offset]);
+        for _ in 0..extra_zero_duration {
+            combined.extend_from_slice(&layer);
+        }
+        combined.extend_from_slice(frame_bytes);
+        combined
+    }
+
+    #[test]
+    fn huge_30000x30000_regular_reference_and_upsampled_frames_fail_fast_without_allocation() {
+        const DEFAULT_MAX_PIXELS: u64 = 100_000_000;
+        for (name, reference_only, upsampling) in [
+            ("regular-30000x30000", false, 1),
+            ("reference-only-30000x30000", true, 1),
+            ("upsampled-8x-30000x30000", false, 8),
+            ("reference-only-upsampled-8x-30000x30000", true, 8),
+        ] {
+            let bytes =
+                build_synthetic_custom_frame_codestream(30_000, 30_000, reference_only, upsampling);
+            let info = inspect(&bytes, DEFAULT_MAX_PIXELS).unwrap();
+            assert_eq!((info.width, info.height), (1, 1), "{name}");
+            let mut out = vec![0f32; info.sample_count().unwrap()];
+            assert_eq!(
+                decode_into(&bytes, &info, &mut out, DEFAULT_MAX_PIXELS),
+                Err(Error::PixelLimit {
+                    pixels: 900_000_000,
+                    limit: DEFAULT_MAX_PIXELS,
+                }),
+                "{name}"
+            );
+            // Frame header rejection happens before TOC or frame buffers are allocated.
+            let peak = super::LAST_PEAK_CODEC_BYTES.with(std::cell::Cell::get);
+            assert!(
+                peak < 1024 * 1024,
+                "{name}: expected < 1 MiB peak codec memory, got {peak} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn cumulative_zero_duration_layers_and_frame_count_flood_are_rejected() {
+        use jxl::jxl::codestream_header::JxlOrientation;
+
+        // 1. 4 layers of 8x8 (= 256 px == 4 * 64) succeeds under max_pixels = 64.
+        let tile = encode_test_jxl(8, 8, JxlOrientation::IDENTITY, true, None);
+        let four_layers = repeat_zero_duration_layers(&tile, 3);
+        let info = inspect(&four_layers, 64).unwrap();
+        let mut out = vec![0f32; info.sample_count().unwrap()];
+        decode_into(&four_layers, &info, &mut out, 64).unwrap();
+
+        // 2. 5 layers of 8x8 (= 320 px > 4 * 64 = 256) is rejected as PixelLimit.
+        let five_layers = repeat_zero_duration_layers(&tile, 4);
+        assert_eq!(
+            decode_into(&five_layers, &info, &mut out, 64),
+            Err(Error::PixelLimit {
+                pixels: 320,
+                limit: 256,
+            })
+        );
+
+        // 3. 65 tiny 1x1 layers (> MAX_STILL_FRAMES = 64) is rejected as FrameLimit
+        //    even under the 100 MP default max_pixels.
+        let tiny = encode_test_jxl(1, 1, JxlOrientation::IDENTITY, true, None);
+        let flood = repeat_zero_duration_layers(&tiny, super::MAX_STILL_FRAMES);
+        let tiny_info = inspect(&flood, 100_000_000).unwrap();
+        let mut tiny_out = vec![0f32; tiny_info.sample_count().unwrap()];
+        assert_eq!(
+            decode_into(&flood, &tiny_info, &mut tiny_out, 100_000_000),
+            Err(Error::FrameLimit {
+                frames: super::MAX_STILL_FRAMES + 1,
+                limit: super::MAX_STILL_FRAMES,
+            })
+        );
+    }
+
+    #[test]
+    fn capped_memory_manager_enforces_caps_alignment_and_thread_safety() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let mm = Arc::new(super::CappedMemoryManager::new(4096, 8192));
+        // Zero-size allocation returns a non-null, aligned, freeable pointer.
+        let z = mm.alloc_block(0);
+        assert!(!z.is_null());
+        assert_eq!((z as usize) % super::ALLOC_ALIGN, 0);
+        // SAFETY: `z` was returned by `mm.alloc_block` and has not been freed.
+        unsafe { mm.free_block(z) };
+        assert_eq!(mm.live_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(mm.live_allocs.load(Ordering::Acquire), 0);
+
+        // Exceeding `in_use_cap` fails cleanly and marks `allocation_failed`.
+        let p1 = mm.alloc_block(2000);
+        assert!(!p1.is_null());
+        assert_eq!((p1 as usize) % super::ALLOC_ALIGN, 0);
+        let p2 = mm.alloc_block(2200);
+        assert!(p2.is_null());
+        assert!(mm.allocation_failed());
+        // SAFETY: `p1` was returned by `mm.alloc_block`.
+        unsafe { mm.free_block(p1) };
+        assert_eq!(mm.live_bytes.load(Ordering::Acquire), 0);
+
+        // Concurrent alloc/free across worker threads leaves zero leaked bytes.
+        let mt = Arc::new(super::CappedMemoryManager::new(1 << 20, 8 << 20));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let mt = Arc::clone(&mt);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..200 {
+                    let size = (i % 64) * 32;
+                    let ptr = mt.alloc_block(size);
+                    assert!(!ptr.is_null());
+                    assert_eq!((ptr as usize) % super::ALLOC_ALIGN, 0);
+                    if size > 0 {
+                        // SAFETY: `ptr` is writable for `size` bytes.
+                        unsafe { std::ptr::write_bytes(ptr.cast::<u8>(), 0x5a, size) };
+                    }
+                    // SAFETY: `ptr` came from `mt.alloc_block`.
+                    unsafe { mt.free_block(ptr) };
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(mt.live_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(mt.live_allocs.load(Ordering::Acquire), 0);
+        assert!(mt.peak_bytes.load(Ordering::Acquire) > 0);
+    }
+
+    #[test]
+    fn allocator_cap_exhaustion_reports_allocation_error_without_leaks() {
+        struct CapGuard;
+        impl Drop for CapGuard {
+            fn drop(&mut self) {
+                super::TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(None));
+            }
+        }
+        let _guard = CapGuard;
+
+        // 1. Cap too small to even construct `JxlDecoder`: `inspect` returns Allocation.
+        super::TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(Some((64, 64))));
+        assert_eq!(inspect(SAMPLE, 35).unwrap_err(), Error::Allocation);
+
+        // Reset to inspect normally.
+        super::TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(None));
+        let multigroup = std::fs::read(format!(
+            "{ROOT}tests/fixtures/jxl-deep/d10-2049x40-a0-d1.jxl"
+        ))
+        .unwrap();
+        let info = inspect(&multigroup, 1 << 24).unwrap();
+
+        // 2. Cap large enough for `JxlDecoder` + headers (~64 KiB) but too small
+        //    for full frame buffers -> mid-decode OOM returns Error::Allocation
+        //    (never Error::Decode) on both single-threaded, multithreaded, and
+        //    region-callback paths, with zero leaked allocations.
+        super::TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(Some((64 * 1024, 128 * 1024))));
+        let mut out = vec![f32::NAN; info.sample_count().unwrap()];
+        assert_eq!(
+            decode_into_with_threads(&multigroup, &info, &mut out, 1 << 24, 1),
+            Err(Error::Allocation)
+        );
+        assert_eq!(
+            decode_into_with_threads(&multigroup, &info, &mut out, 1 << 24, 4),
+            Err(Error::Allocation)
+        );
+        let crop = rect(0, 0, 16, 16);
+        let mut crop_out = vec![f32::NAN; info.region_sample_count(crop).unwrap()];
+        assert_eq!(
+            decode_region_into_with_threads(&multigroup, &info, crop, &mut crop_out, 1 << 24, 4),
+            Err(Error::Allocation)
+        );
+
+        // 3. Even without any test override, a 1x1 declared image with a
+        //    skinny 8x2_000_000 (16 MP <= default 100 MP max_pixels) frame
+        //    tries to allocate >96 MiB of 128-byte-aligned rows in
+        //    `init_frame_output` and is stopped immediately by the
+        //    declared-size-derived codec memory cap (~72 MiB) with
+        //    Error::Allocation rather than allocating unbounded memory.
+        super::TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(None));
+        let skinny_16mp_in_1x1 = build_synthetic_custom_frame_codestream(8, 2_000_000, false, 1);
+        let tiny_info = inspect(&skinny_16mp_in_1x1, 100_000_000).unwrap();
+        assert_eq!((tiny_info.width, tiny_info.height), (1, 1));
+        let mut tiny_out = vec![0f32; tiny_info.sample_count().unwrap()];
+        assert_eq!(
+            decode_into(&skinny_16mp_in_1x1, &tiny_info, &mut tiny_out, 100_000_000),
+            Err(Error::Allocation)
+        );
+    }
+
+    #[test]
+    fn all_supported_repository_jxl_fixtures_decode_under_limits_without_false_positives() {
+        fn collect_jxl(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    // Hostile fixtures intentionally test malformed inputs.
+                    if path.file_name().is_some_and(|n| n == "hostile") {
+                        continue;
+                    }
+                    collect_jxl(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "jxl") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let mut paths = Vec::new();
+        collect_jxl(
+            std::path::Path::new(&format!("{ROOT}tests/fixtures")),
+            &mut paths,
+        );
+        collect_jxl(
+            std::path::Path::new(&format!("{ROOT}codecs/libjxl-rs/tests/data")),
+            &mut paths,
+        );
+        paths.sort();
+        assert!(
+            paths.len() > 100,
+            "expected > 100 JXL fixtures across repository, found {}",
+            paths.len()
+        );
+
+        let mut decoded = 0usize;
+        for path in paths {
+            let bytes = std::fs::read(&path).unwrap();
+            let info = match inspect(&bytes, 1 << 24) {
+                Ok(info) => info,
+                Err(Error::Animation | Error::Unsupported | Error::Decode) => continue,
+                Err(other) => panic!("unexpected inspect error for {}: {other:?}", path.display()),
+            };
+            let mut out = vec![0f32; info.sample_count().unwrap()];
+            decode_into_with_threads(&bytes, &info, &mut out, 1 << 24, 1)
+                .unwrap_or_else(|err| panic!("1T decode failed for {}: {err:?}", path.display()));
+            assert!(
+                out.iter().all(|s| s.is_finite()),
+                "non-finite sample in {}",
+                path.display()
+            );
+            decoded += 1;
+        }
+        assert!(
+            decoded > 50,
+            "expected > 50 accepted JXL fixtures to decode cleanly, got {decoded}"
+        );
+    }
+
+    #[test]
+    fn hostile_jxl_regression_fixtures_match_builders() {
+        use jxl::jxl::codestream_header::JxlOrientation;
+
+        let tiny = encode_test_jxl(1, 1, JxlOrientation::IDENTITY, true, None);
+        let fixtures: [(&str, Vec<u8>); 4] = [
+            (
+                "jxl-oversized-regular-frame.jxl",
+                build_synthetic_custom_frame_codestream(30_000, 30_000, false, 8),
+            ),
+            (
+                "jxl-oversized-reference-frame.jxl",
+                build_synthetic_custom_frame_codestream(30_000, 30_000, true, 8),
+            ),
+            (
+                "jxl-zero-duration-layer-flood.jxl",
+                repeat_zero_duration_layers(&tiny, super::MAX_STILL_FRAMES),
+            ),
+            (
+                "jxl-skinny-allocator-cap.jxl",
+                build_synthetic_custom_frame_codestream(8, 2_000_000, false, 1),
+            ),
+        ];
+        for (name, bytes) in fixtures {
+            let path = format!("{ROOT}tests/fixtures/hostile/{name}");
+            let on_disk = std::fs::read(&path).unwrap();
+            assert_eq!(on_disk, bytes, "{name}");
+        }
     }
 }

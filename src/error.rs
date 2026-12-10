@@ -63,6 +63,11 @@ pub(crate) enum Error {
     JpegScanLimitExceeded {
         limit: u32,
     },
+    #[cfg(feature = "jpeg-xl-read")]
+    JxlFrameLimitExceeded {
+        frames: usize,
+        limit: usize,
+    },
     #[cfg(feature = "avif-read")]
     ContradictoryColorSignals,
     /// The primary AVIF item cites a property marked essential that the
@@ -221,6 +226,13 @@ impl fmt::Display for Error {
             #[cfg(feature = "jpeg-read")]
             Self::JpegScanLimitExceeded { limit } => {
                 write!(f, "JPEG input exceeds the {limit}-scan limit")
+            }
+            #[cfg(feature = "jpeg-xl-read")]
+            Self::JxlFrameLimitExceeded { frames, limit } => {
+                write!(
+                    f,
+                    "JPEG XL still image has {frames} frames, exceeding the {limit}-frame limit"
+                )
             }
             #[cfg(feature = "avif-read")]
             Self::ContradictoryColorSignals => write!(

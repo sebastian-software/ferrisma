@@ -510,6 +510,35 @@ struct SimpleImageOutCallback {
     opaque: *mut c_void,
 }
 
+/// Optional per-frame and cumulative frame bounds enforced by [`JxlDecoder`]
+/// immediately after parsing each frame header (before TOC allocation or
+/// frame-output buffers are created), covering every decoded frame including
+/// hidden reference-only, DC, and zero-duration layers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JxlDecoderFrameLimits {
+    /// Maximum upsampled pixels (`xsize_upsampled * ysize_upsampled`) allowed
+    /// in any single frame.
+    pub max_frame_pixels: u64,
+    /// Maximum cumulative upsampled pixels across all decoded frames in one
+    /// stream.
+    pub max_total_pixels: u64,
+    /// Maximum number of decoded frames allowed in one stream.
+    pub max_frames: usize,
+}
+
+/// Typed reason recorded when a frame exceeds the limits configured by
+/// [`jxl_decoder_set_frame_limits`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JxlFrameLimitError {
+    /// One frame's upsampled pixel area exceeded `max_frame_pixels`.
+    FramePixels { pixels: u64, limit: u64 },
+    /// Cumulative upsampled pixels across decoded frames exceeded
+    /// `max_total_pixels`.
+    TotalPixels { pixels: u64, limit: u64 },
+    /// The number of decoded frames exceeded `max_frames`.
+    FrameCount { frames: usize, limit: usize },
+}
+
 /// The original JxlDecoder object, with every field in declaration order.
 /// Fields of the persistent input boundary (last_codestream_seen, file_pos,
 /// box_contents_end, box_contents_unbounded, codestream_copy and its counters,
@@ -529,6 +558,12 @@ pub struct JxlDecoder {
     /// active worker cap is updated from each frame's parsed group count at
     /// `FrameStage::Toc` (before hidden or visible frame sections decode).
     lazy_runner_group_cap: bool,
+    /// Optional per-frame and cumulative frame bounds enforced before TOC and
+    /// frame-output allocation (opt-in Rust API; `None` by default).
+    frame_limits: Option<JxlDecoderFrameLimits>,
+    counted_frames: usize,
+    counted_frame_pixels: u64,
+    last_frame_limit_error: Option<JxlFrameLimitError>,
     stage: DecoderStage,
     got_signature: bool,
     got_codestream_signature: bool,
@@ -638,6 +673,10 @@ impl JxlDecoder {
             simd_target: hwy::decoder_default_target(),
             thread_pool: None,
             lazy_runner_group_cap: false,
+            frame_limits: None,
+            counted_frames: 0,
+            counted_frame_pixels: 0,
+            last_frame_limit_error: None,
             stage: DecoderStage::Inited,
             got_signature: false,
             got_codestream_signature: false,
@@ -997,6 +1036,9 @@ pub fn jxl_decoder_rewind_decoding_state(dec: &mut JxlDecoder) {
     dec.skipping_frame = false;
     dec.internal_frames = 0;
     dec.external_frames = 0;
+    dec.counted_frames = 0;
+    dec.counted_frame_pixels = 0;
+    dec.last_frame_limit_error = None;
 }
 
 pub fn jxl_decoder_reset(dec: &mut JxlDecoder) {
@@ -1004,6 +1046,7 @@ pub fn jxl_decoder_reset(dec: &mut JxlDecoder) {
 
     dec.thread_pool = None;
     dec.lazy_runner_group_cap = false;
+    dec.frame_limits = None;
     dec.keep_orientation = false;
     dec.unpremul_alpha = false;
     dec.render_spotcolors = true;
@@ -1228,6 +1271,27 @@ pub fn jxl_decoder_set_coalescing(dec: &mut JxlDecoder, coalescing: i32) -> JxlD
     }
     dec.coalescing = coalescing != 0;
     JxlDecoderStatus::SUCCESS
+}
+
+/// Configures optional per-frame and cumulative frame bounds enforced
+/// immediately after parsing each frame header (before TOC allocation or
+/// frame-output buffers are created), covering regular, reference-only, DC,
+/// and zero-duration layers.
+pub fn jxl_decoder_set_frame_limits(
+    dec: &mut JxlDecoder,
+    limits: JxlDecoderFrameLimits,
+) -> JxlDecoderStatus {
+    if dec.stage != DecoderStage::Inited {
+        return api_error!("Must set frame limits before starting");
+    }
+    dec.frame_limits = Some(limits);
+    JxlDecoderStatus::SUCCESS
+}
+
+/// Returns the typed limit violation recorded when decoding stopped due to
+/// [`jxl_decoder_set_frame_limits`], if any.
+pub fn jxl_decoder_last_frame_limit_error(dec: &JxlDecoder) -> Option<JxlFrameLimitError> {
+    dec.last_frame_limit_error
 }
 
 /// GetCurrentDimensions: the dimensions of the current image buffer.
@@ -1698,13 +1762,67 @@ fn jxl_decoder_process_codestream(dec: &mut JxlDecoder) -> JxlDecoderStatus {
             // SAFETY: The span is not used after the input mutations below.
             let data = unsafe { span_bytes(span) };
             let mut reader = ScopedReader::new(data);
+            let frame_limits = dec.frame_limits;
+            let counted_frames = dec.counted_frames;
+            let counted_frame_pixels = dec.counted_frame_pixels;
+            let is_preview = dec.preview_frame;
+            let count_this_frame = !is_preview || (dec.events_wanted & DEC_PREVIEW_IMAGE) != 0;
+            let mut limit_error = None;
             let frame_dec = dec.frame_dec.as_mut().expect("allocated above");
             let passes_state = dec
                 .passes_state
                 .as_mut()
                 .expect("ReadAllHeaders allocates passes_state");
-            let status =
-                frame_dec.init_frame(passes_state, &mut reader.reader, ib, dec.preview_frame);
+            let status = frame_dec.init_frame_with_header_check(
+                passes_state,
+                &mut reader.reader,
+                ib,
+                is_preview,
+                |dim| {
+                    let Some(limits) = frame_limits else {
+                        return Ok(());
+                    };
+                    let frame_pixels = u64::try_from(dim.xsize_upsampled)
+                        .ok()
+                        .and_then(|x| {
+                            u64::try_from(dim.ysize_upsampled)
+                                .ok()
+                                .and_then(|y| x.checked_mul(y))
+                        })
+                        .unwrap_or(u64::MAX);
+                    if frame_pixels > limits.max_frame_pixels {
+                        limit_error = Some(JxlFrameLimitError::FramePixels {
+                            pixels: frame_pixels,
+                            limit: limits.max_frame_pixels,
+                        });
+                        return Err(StatusCode::GenericError);
+                    }
+                    if count_this_frame {
+                        let next_frames = counted_frames.saturating_add(1);
+                        if next_frames > limits.max_frames {
+                            limit_error = Some(JxlFrameLimitError::FrameCount {
+                                frames: next_frames,
+                                limit: limits.max_frames,
+                            });
+                            return Err(StatusCode::GenericError);
+                        }
+                        let next_total = counted_frame_pixels.saturating_add(frame_pixels);
+                        if next_total > limits.max_total_pixels {
+                            limit_error = Some(JxlFrameLimitError::TotalPixels {
+                                pixels: next_total,
+                                limit: limits.max_total_pixels,
+                            });
+                            return Err(StatusCode::GenericError);
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            if let Some(err) = limit_error {
+                drop(reader);
+                dec.last_frame_limit_error = Some(err);
+                return input_error!("frame exceeds configured limits");
+            }
             if reader.reader.all_reads_within_bounds().is_err()
                 || status == Err(StatusCode::NotEnoughBytes)
             {
@@ -1720,6 +1838,18 @@ fn jxl_decoder_process_codestream(dec: &mut JxlDecoder) -> JxlDecoderStatus {
             let frame_header = dec.frame_header.as_mut().expect("allocated above");
             **frame_header = frame_dec.get_frame_header().clone();
             let frame_dim = frame_header.to_frame_dimensions();
+            if count_this_frame {
+                let frame_pixels = u64::try_from(frame_dim.xsize_upsampled)
+                    .ok()
+                    .and_then(|x| {
+                        u64::try_from(frame_dim.ysize_upsampled)
+                            .ok()
+                            .and_then(|y| x.checked_mul(y))
+                    })
+                    .unwrap_or(u64::MAX);
+                dec.counted_frames = dec.counted_frames.saturating_add(1);
+                dec.counted_frame_pixels = dec.counted_frame_pixels.saturating_add(frame_pixels);
+            }
             if !check_size_limit(
                 frame_dim.xsize_upsampled_padded,
                 frame_dim.ysize_upsampled_padded,
