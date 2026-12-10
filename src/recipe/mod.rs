@@ -47,6 +47,25 @@ use crate::pipeline::{
 pub use crate::pipeline::OutputFormat as Format;
 pub use canonical::RecipeHash;
 
+/// Internal fuzzing entry point for the XMP focus parser (issue #489).
+///
+/// Not part of the public API; subject to removal or signature changes without
+/// notice.
+#[doc(hidden)]
+#[must_use]
+pub fn __fuzz_parse_xmp_focus(
+    xmp: &str,
+    stored_width: u32,
+    stored_height: u32,
+    exif_orientation: u16,
+) -> Option<(f32, f32, f32, f32)> {
+    let size = Size::new(stored_width, stored_height).ok()?;
+    let orientation = crate::orientation::Orientation::from_exif(exif_orientation)
+        .unwrap_or(crate::orientation::Orientation::IDENTITY);
+    let focus = xmp_focus::parse_xmp_focus(xmp, size, orientation)?;
+    Some((focus.x, focus.y, focus.width, focus.height))
+}
+
 /// Input image source for [`Engine::run`](crate::pipeline::Engine::run).
 ///
 /// Streaming readers can be added as further variants without changing

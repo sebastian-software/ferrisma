@@ -131,6 +131,29 @@ host. This is a bounded local run, not the sustained, coverage-reviewed
 campaign; source coverage was not measured, and the hosted Linux and macOS
 lanes have not run.
 
+## Recipe XMP focus parser lane
+
+`parse_xmp_focus` (issue #489) feeds raw XMP payloads (valid UTF-8 directly, or
+lossily decoded UTF-8 with 3-byte `U+FFFD` replacements for arbitrary mutations)
+into the recipe `Focus::Metadata` parser (`ferrisma::recipe::__fuzz_parse_xmp_focus`
+via `run_xmp_focus_case` in `fuzz/src/lib.rs`). It exercises identity and
+input-derived EXIF orientations and asserts normalized coordinate invariants on
+every parsed focus region. Malformed, truncated, or oversized non-ASCII XMP must
+never panic.
+
+```sh
+cargo fuzz run parse_xmp_focus -- -max_len=131072 -timeout=5 -rss_limit_mb=1024
+```
+
+`seed_campaign.py` writes six seeds under `parse_xmp_focus/`: IPTC relative and
+pixel-element regions, an MWG `Face`-over-`BarCode` list, and three multi-byte
+CJK regressions straddling the 2,048-, 4,096-, and 65,536-byte slice caps.
+`xmp_focus_lane_parses_valid_and_survives_multibyte_caps` and
+`campaign_seeds_report_reachability` replay them deterministically in
+`cargo test --manifest-path fuzz/Cargo.toml --lib`, and
+[m1-fuzz-smoke.yml](../.github/workflows/m1-fuzz-smoke.yml) runs 3,000 bounded
+attempts.
+
 ## Sustained campaign workflow
 
 [M1 Sustained Fuzz Campaign](../.github/workflows/m1-fuzz-campaign.yml) runs

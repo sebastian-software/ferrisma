@@ -53,9 +53,13 @@ jobs:
           cargo test --locked --manifest-path fuzz/Cargo.toml --lib campaign_seeds_report_reachability -- --nocapture
           mkdir -p fuzz/corpus
           cp -R fuzz/seeds/transcode_jxl_out fuzz/corpus/transcode_jxl_out
+          cp -R fuzz/seeds/parse_xmp_focus fuzz/corpus/parse_xmp_focus
       - name: Run bounded JPEG XL output fuzz smoke
         run: |
           cargo fuzz run transcode_jxl_out -- -runs=3000 -max_len=65536 -timeout=10 -rss_limit_mb=1024
+      - name: Run bounded XMP focus parser fuzz smoke
+        run: |
+          cargo fuzz run parse_xmp_focus -- -runs=3000 -max_len=131072 -timeout=5 -rss_limit_mb=1024
       - name: Upload reproducible fuzz artifacts if a target crashes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -66,6 +70,8 @@ jobs:
             fuzz/corpus/transcode/
             fuzz/artifacts/transcode_jxl_out/
             fuzz/corpus/transcode_jxl_out/
+            fuzz/artifacts/parse_xmp_focus/
+            fuzz/corpus/parse_xmp_focus/
           if-no-files-found: ignore
 
   jpeg-port:

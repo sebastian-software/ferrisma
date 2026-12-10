@@ -246,6 +246,53 @@ mod webp_execution {
     }
 
     #[test]
+    fn focus_metadata_non_ascii_xmp_straddling_byte_caps_falls_back_without_panicking() {
+        let engine = Engine::new(Threads::ONE).unwrap();
+        let recipe = Recipe::new()
+            .variant(Crop::aspect(1, 2).focus(Focus::Metadata))
+            .widths([32])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+        // Issue #489: MWG `<rdf:li>` with a 3-byte CJK character straddling the
+        // 4096-byte slice cap must fall back cleanly to center instead of
+        // panicking into `ProcessingErrorKind::Internal`.
+        let li_prefix = "<rdf:li><mwg-rs:Name>";
+        let pad_4096 = "a".repeat(4096 - 1 - li_prefix.len());
+        let oversized_mwg_xmp = format!(
+            "<x:xmpmeta><rdf:RDF><rdf:Description>\
+             <mwg-rs:RegionList><rdf:Bag>{li_prefix}{pad_4096}日</mwg-rs:Name></rdf:li></rdf:Bag></mwg-rs:RegionList>\
+             </rdf:Description></rdf:RDF></x:xmpmeta>"
+        );
+        let mwg_jpeg = jpeg_with_xmp(SAMPLE_JPEG, &oversized_mwg_xmp);
+        let mwg_out = engine
+            .run(Source::bytes(&mwg_jpeg, ImageFormat::Jpeg), &recipe)
+            .expect("non-ASCII MWG XMP straddling 4096 cap must not fail recipe");
+        assert_eq!(
+            mwg_out.targets[0].focus_used,
+            ResolvedFocus::MetadataFallbackCenter
+        );
+
+        // Issue #489: IPTC polygon region followed by a long localized Name
+        // straddling the 2048-byte slice cap must also fall back cleanly.
+        let iptc_prefix = "RegionBoundary><Iptc4xmpExt:Name>";
+        let pad_2048 = "a".repeat(2048 - 1 - iptc_prefix.len());
+        let oversized_iptc_xmp = format!(
+            "<x:xmpmeta><rdf:RDF><rdf:Description>\
+             <Iptc4xmpExt:RegionBoundary><Iptc4xmpExt:rbShape>polygon</Iptc4xmpExt:rbShape></Iptc4xmpExt:{iptc_prefix}{pad_2048}日</Iptc4xmpExt:Name>\
+             </rdf:Description></rdf:RDF></x:xmpmeta>"
+        );
+        let iptc_jpeg = jpeg_with_xmp(SAMPLE_JPEG, &oversized_iptc_xmp);
+        let iptc_out = engine
+            .run(Source::bytes(&iptc_jpeg, ImageFormat::Jpeg), &recipe)
+            .expect("non-ASCII IPTC XMP straddling 2048 cap must not fail recipe");
+        assert_eq!(
+            iptc_out.targets[0].focus_used,
+            ResolvedFocus::MetadataFallbackCenter
+        );
+    }
+
+    #[test]
     fn source_path_and_sinks_and_encoder_overrides_work_end_to_end() {
         let engine = Engine::new(Threads::Automatic).unwrap();
         let fixture_path =

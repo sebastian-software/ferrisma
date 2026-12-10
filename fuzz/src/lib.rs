@@ -250,6 +250,42 @@ fn run_case_with_depth(bytes: &[u8], depth: u8) -> Option<Result<Output, Process
     Some(transcode(encoded, kind, &options))
 }
 
+/// Direct fuzz driver for the recipe XMP focus parser (issue #489).
+///
+/// Accepts raw XMP bytes (valid UTF-8 directly, invalid byte sequences via
+/// lossy UTF-8 decoding with 3-byte `U+FFFD` replacements so multi-byte
+/// boundaries are stressed on arbitrary mutations). Exercises identity and
+/// input-derived EXIF orientations and asserts normalized coordinate invariants
+/// on every parsed region.
+pub fn run_xmp_focus_case(bytes: &[u8]) -> Option<(f32, f32, f32, f32)> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return None;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let identity = ferrisma::recipe::__fuzz_parse_xmp_focus(&text, 1000, 500, 1);
+    if let Some(region) = identity {
+        assert_xmp_focus_invariants(region);
+    }
+    let orientation = 1 + u16::from(bytes.first().copied().unwrap_or(0) % 8);
+    let alt_w = if bytes.len() & 1 == 0 { 4000 } else { 1 };
+    let alt_h = if bytes.len() & 2 == 0 { 3000 } else { 1 };
+    if let Some(region) = ferrisma::recipe::__fuzz_parse_xmp_focus(&text, alt_w, alt_h, orientation)
+    {
+        assert_xmp_focus_invariants(region);
+    }
+    identity
+}
+
+fn assert_xmp_focus_invariants((x, y, w, h): (f32, f32, f32, f32)) {
+    assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite());
+    assert!((0.0..=1.0).contains(&x), "focus x out of [0, 1]: {x}");
+    assert!((0.0..=1.0).contains(&y), "focus y out of [0, 1]: {y}");
+    assert!(w > 0.0 && w <= 1.0, "focus width out of (0, 1]: {w}");
+    assert!(h > 0.0 && h <= 1.0, "focus height out of (0, 1]: {h}");
+    assert!(x + w <= 1.0002, "focus x + w out of bounds: {x} + {w}");
+    assert!(y + h <= 1.0002, "focus y + h out of bounds: {y} + {h}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +476,61 @@ mod tests {
                 }
             }
         }
+
+        let xmp_dir = std::path::Path::new(&root).join("parse_xmp_focus");
+        let mut xmp_paths: Vec<_> = std::fs::read_dir(&xmp_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        xmp_paths.sort();
+        assert!(!xmp_paths.is_empty());
+        let mut parsed_count = 0usize;
+        for path in xmp_paths {
+            let data = std::fs::read(&path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy();
+            let region = run_xmp_focus_case(&data);
+            if region.is_some() {
+                parsed_count += 1;
+            }
+            eprintln!("parse_xmp_focus/{name}: {region:?}");
+        }
+        assert!(
+            parsed_count >= 3,
+            "expected valid IPTC and MWG seeds to parse focus regions"
+        );
+    }
+
+    #[test]
+    fn xmp_focus_lane_parses_valid_and_survives_multibyte_caps() {
+        let iptc = br#"<x:xmpmeta><rdf:RDF><rdf:Description><Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" Iptc4xmpExt:rbUnit="relative" Iptc4xmpExt:rbX="0.2" Iptc4xmpExt:rbY="0.1" Iptc4xmpExt:rbW="0.3" Iptc4xmpExt:rbH="0.4"/></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        assert!(run_xmp_focus_case(iptc).is_some());
+
+        let mwg = br#"<x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li><mwg-rs:Type>Face</mwg-rs:Type><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2"/></rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"#;
+        assert!(run_xmp_focus_case(mwg).is_some());
+
+        // Multi-byte UTF-8 straddling 2048, 4096, and 65536 byte caps.
+        let iptc_cap = format!(
+            "<Iptc4xmpExt:RegionBoundary>{}日</Iptc4xmpExt:RegionBoundary>",
+            "a".repeat(2048 - 1 - "RegionBoundary>".len())
+        );
+        assert_eq!(run_xmp_focus_case(iptc_cap.as_bytes()), None);
+
+        let li_cap = format!(
+            "<mwg-rs:RegionList><rdf:li>{}日</rdf:li></mwg-rs:RegionList>",
+            "a".repeat(4096 - 1 - "<rdf:li>".len())
+        );
+        assert_eq!(run_xmp_focus_case(li_cap.as_bytes()), None);
+
+        let list_cap = format!(
+            "<mwg-rs:RegionList>{}日",
+            "a".repeat(65536 - 1 - "RegionList>".len())
+        );
+        assert_eq!(run_xmp_focus_case(list_cap.as_bytes()), None);
+
+        // Invalid UTF-8 bytes are decoded lossily without panicking.
+        let mut invalid = b"<mwg-rs:RegionList><rdf:li>".to_vec();
+        invalid.extend(std::iter::repeat_n(0xFF, 5000));
+        assert_eq!(run_xmp_focus_case(&invalid), None);
     }
 
     /// Smoke run 43690971661 (`docs/fuzzing.md`): one TOC section declaring

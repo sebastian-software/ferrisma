@@ -103,6 +103,83 @@ for name, icc in [("icc-valid", profile),
     app2 = b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
     seed("transcode", name, 0x18, jpeg[:2] + app2 + jpeg[2:])
 
+def raw_seed(lane, name, data):
+    if len(data) > 512 * 1024:
+        raise ValueError(f"{name} exceeds the driver's input cap")
+    path = out / lane / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+# Recipe XMP focus parser lane (`parse_xmp_focus`, issue #489): raw UTF-8 XMP
+# payloads covering IPTC attribute/element forms, MWG Face/BarCode preference,
+# and multi-byte UTF-8 straddling the 2048-, 4096-, and 65536-byte caps.
+raw_seed(
+    "parse_xmp_focus",
+    "iptc-relative",
+    (
+        '<x:xmpmeta><rdf:RDF><rdf:Description>'
+        '<Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" '
+        'Iptc4xmpExt:rbUnit="relative" Iptc4xmpExt:rbX="0.2" Iptc4xmpExt:rbY="0.1" '
+        'Iptc4xmpExt:rbW="0.3" Iptc4xmpExt:rbH="0.4"/>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>'
+    ).encode("utf-8"),
+)
+raw_seed(
+    "parse_xmp_focus",
+    "iptc-pixel-elements",
+    (
+        '<x:xmpmeta><rdf:RDF><rdf:Description>'
+        '<Iptc4xmpExt:RegionBoundary rdf:parseType="Resource">'
+        '<Iptc4xmpExt:rbShape>rectangle</Iptc4xmpExt:rbShape>'
+        '<Iptc4xmpExt:rbUnit>pixel</Iptc4xmpExt:rbUnit>'
+        '<Iptc4xmpExt:rbX>200</Iptc4xmpExt:rbX><Iptc4xmpExt:rbY>100</Iptc4xmpExt:rbY>'
+        '<Iptc4xmpExt:rbW>300</Iptc4xmpExt:rbW><Iptc4xmpExt:rbH>150</Iptc4xmpExt:rbH>'
+        '</Iptc4xmpExt:RegionBoundary>'
+        '</rdf:Description></rdf:RDF></x:xmpmeta>'
+    ).encode("utf-8"),
+)
+raw_seed(
+    "parse_xmp_focus",
+    "mwg-face-preferred",
+    (
+        '<x:xmpmeta><mwg-rs:RegionList><rdf:Bag>'
+        '<rdf:li><mwg-rs:Type>BarCode</mwg-rs:Type>'
+        '<mwg-rs:Area stArea:x="0.1" stArea:y="0.1" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/></rdf:li>'
+        '<rdf:li><mwg-rs:Type>Face</mwg-rs:Type>'
+        '<mwg-rs:Area stArea:x="0.7" stArea:y="0.3" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/></rdf:li>'
+        '</rdf:Bag></mwg-rs:RegionList></x:xmpmeta>'
+    ).encode("utf-8"),
+)
+raw_seed(
+    "parse_xmp_focus",
+    "iptc-polygon-cjk-cap-2048",
+    (
+        '<x:xmpmeta><rdf:Description>'
+        '<Iptc4xmpExt:RegionBoundary><Iptc4xmpExt:rbShape>polygon</Iptc4xmpExt:rbShape>'
+        '</Iptc4xmpExt:RegionBoundary><Iptc4xmpExt:Name>'
+        + ("a" * (2048 - 1 - len("RegionBoundary><Iptc4xmpExt:Name>")))
+        + "日</Iptc4xmpExt:Name></rdf:Description></x:xmpmeta>"
+    ).encode("utf-8"),
+)
+raw_seed(
+    "parse_xmp_focus",
+    "mwg-li-cjk-cap-4096",
+    (
+        '<x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li><mwg-rs:Name>'
+        + ("a" * (4096 - 1 - len("<rdf:li><mwg-rs:Name>")))
+        + "日</mwg-rs:Name></rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
+    ).encode("utf-8"),
+)
+raw_seed(
+    "parse_xmp_focus",
+    "mwg-list-cjk-cap-65536",
+    (
+        '<x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li><mwg-rs:Name>'
+        + ("a" * (65536 - 1 - len("RegionList><rdf:Bag><rdf:li><mwg-rs:Name>")))
+        + "日</mwg-rs:Name></rdf:li></rdf:Bag></x:xmpmeta>"
+    ).encode("utf-8"),
+)
+
 for path in sorted(out.rglob("*")):
     if path.is_file():
         print(f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(out)}")

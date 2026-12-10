@@ -61,7 +61,7 @@ fn extract_jpeg_xmp(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let mut pos = 2;
-    while pos + 2 <= data.len() {
+    while data.len().saturating_sub(pos) >= 2 {
         while pos < data.len() && data[pos] != 0xFF {
             pos += 1;
         }
@@ -81,11 +81,11 @@ fn extract_jpeg_xmp(data: &[u8]) -> Option<&[u8]> {
         if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
             continue;
         }
-        if pos + 2 > data.len() {
+        if data.len().saturating_sub(pos) < 2 {
             break;
         }
         let seg_len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
-        if seg_len < 2 || pos + seg_len > data.len() {
+        if seg_len < 2 || data.len().saturating_sub(pos) < seg_len {
             break;
         }
         let payload = &data[pos + 2..pos + seg_len];
@@ -102,7 +102,7 @@ fn extract_webp_xmp(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let mut pos = 12;
-    while pos + 8 <= data.len() {
+    while data.len().saturating_sub(pos) >= 8 {
         let fourcc = &data[pos..pos + 4];
         let chunk_len = usize::try_from(u32::from_le_bytes([
             data[pos + 4],
@@ -148,6 +148,10 @@ pub(crate) fn parse_xmp_focus(
     parse_mwg_region(xmp)
 }
 
+const IPTC_BLOCK_CAP_BYTES: usize = 2048;
+const MWG_LIST_CAP_BYTES: usize = 65536;
+const MWG_ITEM_CAP_BYTES: usize = 4096;
+
 /// Parse IPTC Photo Metadata `Iptc4xmpExt:RegionBoundary` rectangle.
 ///
 /// IPTC coordinates use top-left of stored pixels (`orientation` not applied),
@@ -157,19 +161,78 @@ fn parse_iptc_region(
     stored_size: Size,
     orientation: Orientation,
 ) -> Option<MetadataFocus> {
+    const TAG: &str = "RegionBoundary";
     let mut search = xmp;
-    while let Some(pos) = search.find("RegionBoundary") {
+    while let Some(pos) = search.find(TAG) {
         let slice = &search[pos..];
-        let end = slice
-            .find("</Iptc4xmpExt:RegionBoundary>")
-            .or_else(|| slice.find("/>"))
-            .or_else(|| slice.find("</rdf:Description>"))
-            .map_or(slice.len().min(2048), |idx| idx.min(2048));
-        let block = &slice[..end];
-        if let Some(region) = parse_iptc_boundary_block(block, stored_size, orientation) {
-            return Some(region);
+        if let Some(qname) = opening_xml_tag_qname(search, pos, TAG.len()) {
+            let window = &slice[..slice.floor_char_boundary(IPTC_BLOCK_CAP_BYTES)];
+            let open_gt = window.find('>');
+            let is_self_closing =
+                open_gt.is_some_and(|gt| gt > 0 && window.as_bytes()[gt - 1] == b'/');
+            let end = if is_self_closing {
+                open_gt.map_or(window.len(), |gt| gt - 1)
+            } else {
+                find_closing_tag(window, qname)
+                    .or_else(|| window.find("</rdf:Description>"))
+                    .or_else(|| window.find("/>"))
+                    .unwrap_or(window.len())
+            };
+            let block = &window[..end];
+            if let Some(region) = parse_iptc_boundary_block(block, stored_size, orientation) {
+                return Some(region);
+            }
         }
-        search = &slice["RegionBoundary".len()..];
+        search = &slice[TAG.len()..];
+    }
+    None
+}
+
+fn is_xml_prefix_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') || b >= 0x80
+}
+
+/// If `haystack[name_start..name_start + name_len]` is the local name of an
+/// XML opening tag (`<local` or `<prefix:local` followed by whitespace, `>`,
+/// or `/`), return its qualified tag name (`local` or `prefix:local`).
+/// Rejects closing tags (`</...`), text content, and longer names.
+fn opening_xml_tag_qname(haystack: &str, name_start: usize, name_len: usize) -> Option<&str> {
+    let bytes = haystack.as_bytes();
+    let after_name = name_start.checked_add(name_len)?;
+    let valid_after = bytes
+        .get(after_name)
+        .is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/'));
+    if !valid_after || name_start == 0 {
+        return None;
+    }
+    match bytes[name_start - 1] {
+        b'<' => haystack.get(name_start..after_name),
+        b':' => {
+            let mut i = name_start - 1;
+            while i > 0 && is_xml_prefix_byte(bytes[i - 1]) {
+                i -= 1;
+            }
+            if i < name_start - 1 && i > 0 && bytes[i - 1] == b'<' {
+                haystack.get(i..after_name)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn find_closing_tag(window: &str, qname: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(rel) = window[offset..].find("</") {
+        let start = offset + rel;
+        let after = &window[start + 2..];
+        if let Some(rest) = after.strip_prefix(qname)
+            && rest.trim_start().starts_with('>')
+        {
+            return Some(start);
+        }
+        offset = start + 2;
     }
     None
 }
@@ -216,21 +279,25 @@ fn parse_iptc_boundary_block(
 /// Parse MWG Regions (`mwg-rs:RegionList`, `stArea:x/y/w/h` center-based
 /// normalized coordinates). Prefers `Face` or `Focus` entries over other types.
 fn parse_mwg_region(xmp: &str) -> Option<MetadataFocus> {
+    const LI_OPEN: &str = "<rdf:li";
+    const LI_CLOSE: &str = "</rdf:li>";
+
     let list_start = xmp.find("RegionList")?;
     let list_slice = &xmp[list_start..];
     let list_end = list_slice
         .find("</mwg-rs:RegionList>")
-        .unwrap_or_else(|| list_slice.len().min(65536));
+        .unwrap_or_else(|| list_slice.floor_char_boundary(MWG_LIST_CAP_BYTES));
     let list = &list_slice[..list_end];
 
     let mut fallback: Option<MetadataFocus> = None;
     let mut cursor = list;
-    while let Some(li_start) = cursor.find("<rdf:li") {
+    while let Some(li_start) = cursor.find(LI_OPEN) {
         let rest = &cursor[li_start..];
-        let li_end = rest
-            .find("</rdf:li>")
-            .map_or_else(|| rest.len().min(4096), |i| (i + 9).min(4096));
-        let item = &rest[..li_end];
+        let window = &rest[..rest.floor_char_boundary(MWG_ITEM_CAP_BYTES)];
+        let li_end = window
+            .find(LI_CLOSE)
+            .map_or(window.len(), |i| i + LI_CLOSE.len());
+        let item = &window[..li_end];
         if let Some((region, preferred)) = parse_mwg_item(item) {
             if preferred {
                 return Some(region);
@@ -239,7 +306,7 @@ fn parse_mwg_region(xmp: &str) -> Option<MetadataFocus> {
                 fallback = Some(region);
             }
         }
-        cursor = &rest[7..];
+        cursor = &rest[LI_OPEN.len()..];
     }
     fallback
 }
@@ -335,8 +402,7 @@ fn xml_element_text<'a>(block: &'a str, local_name: &str) -> Option<&'a str> {
     while let Some(rel) = block[offset..].find(local_name) {
         let start = offset + rel;
         let after_name = start + local_name.len();
-        let valid_prefix = start > 0 && matches!(block.as_bytes()[start - 1], b':' | b'<');
-        if valid_prefix
+        if opening_xml_tag_qname(block, start, local_name.len()).is_some()
             && block.as_bytes().get(after_name) == Some(&b'>')
             && let Some(close_rel) = block[after_name + 1..].find("</")
         {
@@ -430,5 +496,195 @@ mod tests {
         assert_eq!(focus.source, MetadataFocusSource::Mwg);
         assert!((focus.x - 0.15).abs() < 1e-6);
         assert!((focus.y - 0.65).abs() < 1e-6);
+    }
+
+    /// Build a string starting with `prefix`, padded with ASCII `'a'` so that
+    /// `ch` starts at `cap - lead` (straddling byte index `cap`), followed by
+    /// `suffix`.
+    fn straddle_cap(prefix: &str, cap: usize, ch: char, lead: usize, suffix: &str) -> String {
+        assert!(
+            lead >= 1 && lead < ch.len_utf8(),
+            "lead ({lead}) must place `ch` across byte index {cap}"
+        );
+        assert!(
+            prefix.len() + lead <= cap,
+            "prefix ({}) + lead ({lead}) must not exceed cap ({cap})",
+            prefix.len()
+        );
+        let pad_len = cap - lead - prefix.len();
+        let mut s = String::with_capacity(cap + ch.len_utf8() + suffix.len());
+        s.push_str(prefix);
+        s.extend(std::iter::repeat_n('a', pad_len));
+        s.push(ch);
+        s.push_str(suffix);
+        assert!(!s.is_char_boundary(cap));
+        s
+    }
+
+    #[test]
+    fn iptc_region_cap_2048_does_not_panic_on_multibyte_utf8() {
+        let size = Size::new(1000, 500).unwrap();
+        for ch in ['é', '日', '😀'] {
+            for lead in 1..ch.len_utf8() {
+                // Unclosed/long RegionBoundary straddling byte 2048 from "RegionBoundary".
+                let body = straddle_cap(
+                    "RegionBoundary><Iptc4xmpExt:Name>",
+                    2048,
+                    ch,
+                    lead,
+                    "</Iptc4xmpExt:Name></Iptc4xmpExt:RegionBoundary>",
+                );
+                let xmp = format!("<x:xmpmeta><Iptc4xmpExt:{body}</x:xmpmeta>");
+                assert_eq!(parse_xmp_focus(&xmp, size, Orientation::IDENTITY), None);
+
+                // Polygon region followed by a long localized Name whose multi-byte
+                // char straddles byte 2048 from the closing `RegionBoundary` tag.
+                let tail = straddle_cap(
+                    "RegionBoundary><Iptc4xmpExt:Name>",
+                    2048,
+                    ch,
+                    lead,
+                    "</Iptc4xmpExt:Name>",
+                );
+                let xmp_polygon = format!(
+                    "<x:xmpmeta><rdf:RDF><rdf:Description>\
+                     <Iptc4xmpExt:RegionBoundary><Iptc4xmpExt:rbShape>polygon</Iptc4xmpExt:rbShape></Iptc4xmpExt:{tail}\
+                     </rdf:Description></rdf:RDF></x:xmpmeta>"
+                );
+                assert_eq!(
+                    parse_xmp_focus(&xmp_polygon, size, Orientation::IDENTITY),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn iptc_closing_tag_is_not_treated_as_opening_region_boundary() {
+        let size = Size::new(1000, 500).unwrap();
+        // A polygon RegionBoundary followed by unrelated fields outside any
+        // RegionBoundary element, and then a real rectangle RegionBoundary.
+        let xmp = r#"
+        <x:xmpmeta>
+          <rdf:RDF>
+            <rdf:Description>
+              <Iptc4xmpExt:RegionBoundary>
+                <Iptc4xmpExt:rbShape>polygon</Iptc4xmpExt:rbShape>
+              </Iptc4xmpExt:RegionBoundary>
+              <Iptc4xmpExt:Name>rbShape="rectangle" rbUnit="relative" rbX="0.01" rbY="0.02" rbW="0.03" rbH="0.04"</Iptc4xmpExt:Name>
+              <Iptc4xmpExt:RegionBoundary
+                Iptc4xmpExt:rbShape="rectangle"
+                Iptc4xmpExt:rbUnit="relative"
+                Iptc4xmpExt:rbX="0.5"
+                Iptc4xmpExt:rbY="0.25"
+                Iptc4xmpExt:rbW="0.2"
+                Iptc4xmpExt:rbH="0.3"/>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>"#;
+        let focus = parse_xmp_focus(xmp, size, Orientation::IDENTITY).expect("valid second IPTC");
+        assert_eq!(focus.source, MetadataFocusSource::Iptc);
+        assert!((focus.x - 0.5).abs() < 1e-6);
+        assert!((focus.y - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn iptc_element_form_and_self_closing_polygon_then_rectangle_parse_cleanly() {
+        let size = Size::new(1000, 500).unwrap();
+        let xmp = r#"
+        <x:xmpmeta>
+          <rdf:RDF>
+            <rdf:Description>
+              <iptcExt:RegionBoundary iptcExt:rbShape="polygon"/>
+              <iptcExt:RegionBoundary rdf:parseType="Resource">
+                <iptcExt:rbShape>rectangle</iptcExt:rbShape>
+                <iptcExt:rbUnit>pixel</iptcExt:rbUnit>
+                <iptcExt:rbX>200</iptcExt:rbX>
+                <iptcExt:rbY>100</iptcExt:rbY>
+                <iptcExt:rbW>300</iptcExt:rbW>
+                <iptcExt:rbH>150</iptcExt:rbH>
+              </iptcExt:RegionBoundary>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>"#;
+        let focus =
+            parse_xmp_focus(xmp, size, Orientation::IDENTITY).expect("element-form IPTC focus");
+        assert_eq!(focus.source, MetadataFocusSource::Iptc);
+        assert!((focus.x - 0.2).abs() < 1e-6);
+        assert!((focus.y - 0.2).abs() < 1e-6);
+        assert!((focus.width - 0.3).abs() < 1e-6);
+        assert!((focus.height - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mwg_region_list_cap_65536_does_not_panic_on_multibyte_utf8() {
+        let size = Size::new(800, 600).unwrap();
+        for ch in ['é', '日', '😀'] {
+            for lead in 1..ch.len_utf8() {
+                // Unclosed RegionList straddling byte 65536 from "RegionList".
+                let body = straddle_cap(
+                    "RegionList><rdf:Bag><rdf:li><mwg-rs:Name>",
+                    65536,
+                    ch,
+                    lead,
+                    "</mwg-rs:Name></rdf:li></rdf:Bag>",
+                );
+                let xmp = format!("<x:xmpmeta><mwg-rs:{body}</x:xmpmeta>");
+                assert_eq!(parse_xmp_focus(&xmp, size, Orientation::IDENTITY), None);
+
+                // Valid MWG region early in an unclosed RegionList whose tail
+                // straddles byte 65536 still parses cleanly.
+                let body_with_face = straddle_cap(
+                    r#"RegionList><rdf:Bag><rdf:li><mwg-rs:Type>Face</mwg-rs:Type><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2"/></rdf:li><rdf:li><mwg-rs:Name>"#,
+                    65536,
+                    ch,
+                    lead,
+                    "</mwg-rs:Name></rdf:li></rdf:Bag>",
+                );
+                let xmp_valid = format!("<x:xmpmeta><mwg-rs:{body_with_face}</x:xmpmeta>");
+                let focus = parse_xmp_focus(&xmp_valid, size, Orientation::IDENTITY)
+                    .expect("valid Face before 65536 cap");
+                assert_eq!(focus.source, MetadataFocusSource::Mwg);
+                assert!((focus.x - 0.4).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn mwg_rdf_li_cap_4096_does_not_panic_on_multibyte_utf8() {
+        let size = Size::new(800, 600).unwrap();
+        for ch in ['é', '日', '😀'] {
+            for lead in 1..ch.len_utf8() {
+                // Closed <rdf:li>...</rdf:li> longer than 4096 bytes (`(i + 9).min(4096)`).
+                let closed_li = straddle_cap(
+                    "<rdf:li><mwg-rs:Name>",
+                    4096,
+                    ch,
+                    lead,
+                    "</mwg-rs:Name></rdf:li>",
+                );
+                let xmp_closed = format!(
+                    "<x:xmpmeta><mwg-rs:RegionList><rdf:Bag>{closed_li}\
+                     <rdf:li><mwg-rs:Type>Face</mwg-rs:Type>\
+                     <mwg-rs:Area stArea:x=\"0.7\" stArea:y=\"0.3\" stArea:w=\"0.2\" stArea:h=\"0.2\"/>\
+                     </rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
+                );
+                let focus = parse_xmp_focus(&xmp_closed, size, Orientation::IDENTITY)
+                    .expect("second Face item still parses after oversized first item");
+                assert_eq!(focus.source, MetadataFocusSource::Mwg);
+                assert!((focus.x - 0.6).abs() < 1e-6);
+
+                // Unclosed <rdf:li> longer than 4096 bytes (`rest.len().min(4096)`).
+                let unclosed_li =
+                    straddle_cap("<rdf:li><mwg-rs:Name>", 4096, ch, lead, "</mwg-rs:Name>");
+                let xmp_unclosed = format!(
+                    "<x:xmpmeta><mwg-rs:RegionList><rdf:Bag>{unclosed_li}</rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
+                );
+                assert_eq!(
+                    parse_xmp_focus(&xmp_unclosed, size, Orientation::IDENTITY),
+                    None
+                );
+            }
+        }
     }
 }
