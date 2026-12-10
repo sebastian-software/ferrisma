@@ -45,8 +45,16 @@ AVIF's complete Linux libaom compile run with the independent C oracles, fault
 sweeps and ABI layouts plus extra macOS root feature variants, and the M1 fuzz
 campaign).
 The nightly and the deep
-tier block a release, not a merge; a scheduled run opens or updates one issue
-per failed job (`Nightly: <job> failed`, `Deep: <job> failed`).
+tier block a release, not an ordinary PR merge; a scheduled run opens or
+updates one issue per failed job (`Nightly: <job> failed`,
+`Deep: <job> failed`). Release enforcement is automated by
+[`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs):
+[CI](../.github/workflows/ci.yml) fails `release-please--*` pull requests and
+[`publish.yml`](../.github/workflows/publish.yml) blocks tagging and crates.io
+publication unless full Nightly and Deep runs both passed on the same commit
+(either the release commit itself or, for metadata-only Release Please bumps,
+its pre-release `main` parent commit) with no newer failing or in-progress
+run.
 The AOM original-consumer and recovery workflows remain
 manual. Changes to oracle pins, goldens, unsafe ABI, SIMD or floating-point
 semantics require the relevant deep branch run or equivalent recorded native

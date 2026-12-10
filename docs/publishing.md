@@ -451,10 +451,22 @@ toolchain.
    cargo run --example consumer --features jpeg-read,webp-read,webp-write -- --self-check
    ```
 
-2. Require passing [Nightly](../.github/workflows/nightly.yml) and
+2. Require passing full [Nightly](../.github/workflows/nightly.yml) and
    [Deep](../.github/workflows/deep.yml) runs on the candidate commit (ADR-0027,
-   2026-11-17). Dispatch a missing run with
-   `gh workflow run <workflow> --ref <branch-at-release-commit>`.
+   2026-11-17). Both [CI](../.github/workflows/ci.yml) (on `release-please--*`
+   pull requests) and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
+   (before Release Please tags a merged release PR and again in
+   `validate-release` before `publish-crates`) enforce this gate automatically
+   via [`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs).
+   Because merging a Release Please PR creates a new release-bump commit, the
+   gate accepts passing full Nightly and Deep runs on either the release commit
+   itself or its pre-release `main` parent commit when the release diff modifies
+   only allowlisted release metadata (workspace manifests, `CHANGELOG.md`,
+   `.release-please-manifest.json`, and lockfiles) and the release commit has
+   no failed or in-progress runs of its own; any non-release file change fails
+   closed. Dispatch missing full runs on `main` before merging the release PR
+   with `gh workflow run nightly.yml --ref main` and
+   `gh workflow run deep.yml --ref main`.
 3. Generate and review the [target-specific license bundles](license-audit.md#target-specific-distribution-evidence).
    Keep their source identities with the release artifacts.
 4. Rehearse packaging the dependency chain and building the CLI from those

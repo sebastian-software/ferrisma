@@ -2,10 +2,13 @@
 # Activated on 2026-12-08 (configuration A: one shared version across all 15
 # published crates; see docs/release-automation.md and docs/publishing.md).
 #
-# One release signal. Every push to `main` runs Release Please, which keeps one
-# release pull request open. Merging it writes the version commit, creates the
-# `ferrisma-v<version>` tag and GitHub release, and the jobs below publish that
-# commit to crates.io through Trusted Publishing (OIDC).
+# One release signal. Every push to `main` runs `release-gate` followed by
+# Release Please, which keeps one release pull request open. Ordinary pushes
+# pass `release-gate` so Release Please keeps updating the open release PR;
+# merging a release PR (or pushing a manifest bump) requires passing full
+# Nightly (`nightly.yml`) and Deep (`deep.yml`) validation runs before Release
+# Please tags the commit, and `validate-release` enforces the same gate before
+# `publish-crates` uploads to crates.io through Trusted Publishing (OIDC).
 #
 # `workflow_dispatch` is the retry path only: it takes an existing release tag
 # and republishes from exactly that commit. The shared publish action skips
@@ -34,8 +37,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-gate:
+    name: check nightly and deep gate
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+
+      - name: Verify Nightly and Deep validation before tagging a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode push
+
   release-please:
     name: release please
+    needs: release-gate
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -91,12 +124,13 @@ jobs:
     needs: release-please
     if: >-
       ${{ !cancelled() && (
-        (github.event_name == 'push' && needs.release-please.outputs.releases_created == 'true') ||
+        (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.releases_created == 'true') ||
         github.event_name == 'workflow_dispatch'
       ) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
     outputs:
       tag_name: ${{ steps.resolve.outputs.tag_name }}
@@ -120,6 +154,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
         run: node scripts/release/verify-release-source.mjs --resolve-only
+
+      - name: Verify Nightly and Deep validation for release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ steps.resolve.outputs.source_sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode commit
 
       - name: Check out exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -371,10 +371,11 @@ proposed release.
   `bump-patch-for-minor-pre-major: true` (ferriki did not).
 - **1.0.0** comes only from an explicit `Release-As: 1.0.0` footer on the
   commit that completes the quality gate (D4–D6, D8). Nothing in the
-  configuration can propose it on its own. A publication hold (project-infra:
-  a committed JSON with `minimumMajor`, `publicationEnabled`, `reason`, read by
-  the workflow) could additionally block any release until the owner lifts it;
-  it is not in the draft.
+  configuration can propose it on its own. Ferrisma does not use a manual
+  publication hold file (`minimumMajor` / `publicationEnabled` JSON); instead,
+  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and
+  [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) enforce
+  the Nightly and Deep validation gate automatically (see below).
 - **Release candidates** are not needed for 0.x. If wanted before 1.0, use the
   ferromark recipe: `versioning: prerelease`, `prerelease-type: rc`,
   `prerelease: true` for the series, started with `Release-As: 1.0.0-rc.1` and
@@ -392,18 +393,38 @@ proposed release.
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) implements
 the organization blueprint for crates publication (no npm or native matrix yet):
 
-1. `release-please` runs on every push to `main` (action pinned to the peeled
-   v5.0.0 commit, `RELEASE_PLEASE_TOKEN` with `GITHUB_TOKEN` fallback) and runs
+1. `release-gate` runs first on every push to `main` (read-only permissions:
+   `actions: read`, `contents: read`, `issues: read`, `pull-requests: read`)
+   and invokes
+   [`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs)
+   (`--mode push`). Ordinary pushes to `main` (no merged `autorelease: pending`
+   PRs targeting `main` and `.release-please-manifest.json` unchanged) pass
+   immediately so Release Please keeps updating the open release PR. When a
+   release PR has been merged (or `.release-please-manifest.json` changed), the
+   gate blocks before `release-please` runs unless full
+   [`nightly.yml`](../.github/workflows/nightly.yml) and
+   [`deep.yml`](../.github/workflows/deep.yml) runs both succeeded on the
+   release commit or, for metadata-only Release Please bumps (including an
+   optional `chore: preserve exact internal dependency pins` follow-up commit),
+   on its pre-release `main` parent commit, with no newer failing or
+   in-progress run. Any non-release file modification or partial
+   `workflow_dispatch` fails closed.
+2. `release-please` runs after `release-gate` succeeds on `push` to `main`
+   (action pinned to the peeled v5.0.1 commit, `RELEASE_PLEASE_TOKEN` with
+   `GITHUB_TOKEN` fallback) and runs
    [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs)
    whenever a release PR is created or updated (`prs_created == 'true'`).
-2. `validate-release` checks out the workflow commit (`github.workflow_sha`)
-   and runs
+3. `validate-release` checks out the workflow commit (`github.workflow_sha`),
+   runs
    [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs)
-   to resolve `inputs.tag || needs.release-please.outputs.tag_name`, require a
-   published (non-draft) GitHub release for that tag, and verify all 19
-   workspace manifests, the 15 publishable crates, the 5 exact internal pins,
-   and all 6 secondary `Cargo.lock` files at that exact commit.
-3. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
+   to resolve `inputs.tag || needs.release-please.outputs.tag_name` and require
+   a published (non-draft) GitHub release for that tag, enforces the same
+   Nightly and Deep validation gate on `source_sha`
+   (`verify-release-validation.mjs --mode commit`, covering both automatic
+   releases and `workflow_dispatch` retries), and verifies all 19 workspace
+   manifests, the 15 publishable crates, the 5 exact internal pins, and all 8
+   secondary `Cargo.lock` files at that exact commit.
+4. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
    with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 15
    crates up front with `cargo package --locked --no-verify --registry
    crates-io`, and publishes them in dependency order through
@@ -411,11 +432,17 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    crates.io Trusted Publishing (`id-token: write`).
 
 Pull request titles are validated by
-[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml),
-and [`scripts/release/test-release-scripts.mjs`](../scripts/release/test-release-scripts.mjs)
+[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml).
+On `release-please--*` pull requests targeting `main`,
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs a `release-gate`
+job (`verify-release-validation.mjs --mode pr`, wired into `Checks passed`) so
+a release PR visibly fails CI whenever its base `main` commit lacks passing
+full Nightly and Deep runs or the branch modifies non-release files.
+[`scripts/release/test-release-scripts.mjs`](../scripts/release/test-release-scripts.mjs)
 runs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) to ensure
 workspace manifests, exact pins, secondary lockfiles,
-`release-please-config.json`, and `.github/workflows/publish.yml` stay in sync.
+`release-please-config.json`, `.github/workflows/publish.yml`, and
+`.github/workflows/ci.yml` stay in sync.
 
 ## The one exception to "push to main, no pull requests"
 
@@ -516,7 +543,9 @@ to be presented to the owner later in one batch, with defaults.
 4. `bump-patch-for-minor-pre-major` (features as 0.x minors or patches), and
    whether to flag 0.x GitHub releases as prereleases (`prerelease: true`).
 5. Changelog sections versus ADR-0040 decision 6.
-6. Whether to add a publication hold file in addition to the inert location.
+6. Whether to add a manual publication hold file in addition to the automated
+   Nightly and Deep validation gate (resolved in #487: automated validation
+   gate enforces release readiness without a manual hold file).
 7. The `bootstrap-sha` (activation commit) and whether to keep the action pin
    at the peeled commit (project-infra) or the tag object (ferromark, ferriki).
 8. Approving the release-pull-request exception to the push-to-main rule.

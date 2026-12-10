@@ -337,10 +337,36 @@ jobs:
           else
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked
           fi
+  release-gate:
+    name: Release validation gate
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+        github.base_ref == 'main' &&
+        startsWith(github.head_ref, 'release-please--') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+      - name: Verify Nightly and Deep validation for release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode pr
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [affected, rust, minimum-rust, kernels-arm, native-adapters, workspace, codecs]
+    needs: [affected, rust, minimum-rust, kernels-arm, native-adapters, workspace, codecs, release-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -349,14 +375,16 @@ jobs:
       WORKSPACE: ${{ needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       CODECS: ${{ needs.affected.outputs.has-codecs }}
       READERS: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
+      RELEASE_PR: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release-please--') }}
       RUST: ${{ needs.rust.result }}
       MSRV: ${{ needs.minimum-rust.result }}
       ARM: ${{ needs.kernels-arm.result }}
       INTEGRATION: ${{ needs.workspace.result }}
       NATIVE: ${{ needs.native-adapters.result }}
       CODEC_RESULT: ${{ needs.codecs.result }}
+      RELEASE_GATE: ${{ needs.release-gate.result }}
     steps:
       - run: |
           [ "$DETECTOR" = success ] || exit 1
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
-          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$CORE" "$ARM" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT"
+          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$CORE" "$ARM" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"
