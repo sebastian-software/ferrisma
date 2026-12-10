@@ -452,3 +452,84 @@ fn upstream_libavif_corpus_returns_controlled_public_results() {
         }
     }
 }
+
+// Issue #485: crafted AVIF alpha `ispe`, oversized alpha AV1 sequence headers,
+// and AV1 `frame_size_override_flag` key frames must never bypass
+// `max_input_pixels` under either dav1d (default) or libaom, across both the
+// RGB and native YUV decode paths.
+#[cfg(all(feature = "avif-read", feature = "webp-write"))]
+#[test]
+fn public_transcode_blocks_crafted_avif_pixel_limit_bypasses_on_both_decoders() {
+    use crate::pipeline::{
+        AvifDecoder, ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings,
+        ProcessingErrorKind as Kind, Threads, TransformOptions, transcode,
+    };
+
+    let cases: &[(&str, &[u8], Kind)] = &[
+        (
+            "avif-oversized-alpha-ispe",
+            include_bytes!("../tests/fixtures/hostile/avif-oversized-alpha-ispe.avif"),
+            Kind::InputLimitExceeded,
+        ),
+        (
+            "avif-oversized-alpha-seqhdr",
+            include_bytes!("../tests/fixtures/hostile/avif-oversized-alpha-seqhdr.avif"),
+            Kind::InputLimitExceeded,
+        ),
+        (
+            "avif-frame-size-override",
+            include_bytes!("../tests/fixtures/hostile/avif-frame-size-override.avif"),
+            Kind::MalformedInput,
+        ),
+    ];
+
+    for (name, bytes, expected) in cases {
+        for avif_decoder in [AvifDecoder::Dav1d, AvifDecoder::Libaom] {
+            let options = TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_avif_decoder(avif_decoder)
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+            .with_transform_threads(Threads::ONE);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                transcode(bytes, ImageFormat::Avif, &options)
+            }))
+            .unwrap_or_else(|_| panic!("{name} panicked on {avif_decoder:?}"));
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.kind(),
+                *expected,
+                "{name} on {avif_decoder:?}: {error}"
+            );
+
+            #[cfg(feature = "avif-write")]
+            {
+                use crate::pipeline::{AvifOptions, ChromaSubsampling, NativeYuvPolicy};
+
+                let yuv_options = TransformOptions::new(OutputGeometry::Exact {
+                    width: 8,
+                    height: 8,
+                })
+                .with_output(OutputSettings::Avif(
+                    AvifOptions::default().with_chroma(ChromaSubsampling::Yuv420),
+                ))
+                .with_avif_decoder(avif_decoder)
+                .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict)
+                .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+                .with_transform_threads(Threads::ONE);
+                let yuv_result = catch_unwind(AssertUnwindSafe(|| {
+                    transcode(bytes, ImageFormat::Avif, &yuv_options)
+                }))
+                .unwrap_or_else(|_| panic!("{name} (native YUV) panicked on {avif_decoder:?}"));
+                let yuv_error = yuv_result.unwrap_err();
+                assert_eq!(
+                    yuv_error.kind(),
+                    *expected,
+                    "{name} (native YUV) on {avif_decoder:?}: {yuv_error}"
+                );
+            }
+        }
+    }
+}

@@ -40,6 +40,14 @@ seed("transcode", "jxl-unknown-colour-space", 5, hostile_jxl)
 # Smoke run 43690971661: a TOC section declaring 1 GiB (selector 1, as found).
 oversized_toc = read("tests/fixtures/hostile/jxl-oversized-toc-section.jxl")
 seed("transcode", "jxl-oversized-toc-section", 1, oversized_toc)
+# Issue #485: crafted AVIF pixel-limit bypass shapes (oversized alpha ispe,
+# oversized alpha AV1 sequence header, and AV1 frame_size_override_flag).
+for name in [
+    "avif-oversized-alpha-ispe",
+    "avif-oversized-alpha-seqhdr",
+    "avif-frame-size-override",
+]:
+    seed("transcode", name, 2, read(f"tests/fixtures/hostile/{name}.avif"))
 # The JPEG XL orientations, formerly of the `transcode_own_jxl` lane, which
 # differed from `transcode` only by its JPEG XL reader (merged 2026-11-15;
 # its other seeds were byte-identical to these lanes' own).
@@ -89,6 +97,12 @@ jxl_out("jxl-3x257-inside", 1, JXL_DATA + "ycbcr-jpeg-420-3x257.jxl", 5)
 jxl_out("jxl-rgb-300x260", 1, "tests/fixtures/jxl-lossless/rgb-300x260.jxl", 5)
 jxl_out("jxl-unknown-colour-space", 1, "tests/fixtures/hostile/jxl-unknown-colour-space.jxl", 3)
 jxl_out("jxl-oversized-toc-section", 1, "tests/fixtures/hostile/jxl-oversized-toc-section.jxl", 3)
+for name in [
+    "avif-oversized-alpha-ispe",
+    "avif-oversized-alpha-seqhdr",
+    "avif-frame-size-override",
+]:
+    jxl_out(name, 2, f"tests/fixtures/hostile/{name}.avif", 3)
 
 # JPEG APP2 carries a full ICC profile. Mutate the tag table count and the
 # first tag offset while retaining the container framing and a valid profile

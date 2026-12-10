@@ -443,6 +443,14 @@ impl<'a> Decoder<'a> {
                     }));
                 }
             }
+            if let Some(pixels) = meta.max_consumed_extent_pixels
+                && pixels > max_pixels
+            {
+                return Err(StrictReadError::Read(ReadError::PixelLimit {
+                    pixels,
+                    limit: max_pixels,
+                }));
+            }
             if let Some((_, icc_size)) = meta.icc_range
                 && icc_size > MAX_ICC_BYTES
             {
@@ -584,6 +592,27 @@ impl<'a> Decoder<'a> {
         {
             return Err(ReadError::Animation);
         }
+        if result == api::AVIF_RESULT_BMFF_PARSE_FAILED
+            && let Some(meta) = meta
+        {
+            if let Some((w, h)) = meta.extent {
+                let rendered = u64::from(w) * u64::from(h);
+                if rendered > max_pixels {
+                    return Err(ReadError::PixelLimit {
+                        pixels: rendered,
+                        limit: max_pixels,
+                    });
+                }
+            }
+            if let Some(pixels) = meta.max_consumed_extent_pixels
+                && pixels > max_pixels
+            {
+                return Err(ReadError::PixelLimit {
+                    pixels,
+                    limit: max_pixels,
+                });
+            }
+        }
         if result != api::AVIF_RESULT_OK {
             return Err(ReadError::InvalidInput);
         }
@@ -656,16 +685,63 @@ impl<'a> Decoder<'a> {
         };
         // SAFETY: Parse succeeded; owner exclusively holds the decoder and
         // keeps the input memory reader alive for sample preparation.
-        let headers = unsafe { read::avif_decoder_color_sequence_headers(owner.raw.as_ptr()) }
-            .map_err(|result| {
+        let parsed_tiles =
+            unsafe { read::avif_decoder_tile_headers(owner.raw.as_ptr()) }.map_err(|result| {
                 if result == api::AVIF_RESULT_OUT_OF_MEMORY {
                     ReadError::Allocation
                 } else {
                     ReadError::InvalidInput
                 }
             })?;
+        let mut max_decode_pixels = u64::from(width) * u64::from(height);
+        let mut max_decode_dimension = width.max(height);
+        for (grid_width, grid_height) in parsed_tiles.grid_extents {
+            let grid_pixels = u64::from(grid_width) * u64::from(grid_height);
+            if grid_pixels == 0 {
+                return Err(ReadError::InvalidInput);
+            }
+            if grid_pixels > max_pixels {
+                return Err(ReadError::PixelLimit {
+                    pixels: grid_pixels,
+                    limit: max_pixels,
+                });
+            }
+            max_decode_pixels = max_decode_pixels.max(grid_pixels);
+            max_decode_dimension = max_decode_dimension.max(grid_width).max(grid_height);
+        }
         let mut sequence = None;
-        for header in headers {
+        for tile in parsed_tiles.tiles {
+            let tile_pixels = u64::from(tile.tile_width) * u64::from(tile.tile_height);
+            if tile_pixels == 0 {
+                return Err(ReadError::InvalidInput);
+            }
+            if tile_pixels > max_pixels {
+                return Err(ReadError::PixelLimit {
+                    pixels: tile_pixels,
+                    limit: max_pixels,
+                });
+            }
+            let header = tile.sequence;
+            let coded_pixels = u64::from(header.maxWidth) * u64::from(header.maxHeight);
+            if coded_pixels == 0 {
+                return Err(ReadError::InvalidInput);
+            }
+            if coded_pixels > max_pixels {
+                return Err(ReadError::PixelLimit {
+                    pixels: coded_pixels,
+                    limit: max_pixels,
+                });
+            }
+            max_decode_pixels = max_decode_pixels.max(tile_pixels).max(coded_pixels);
+            max_decode_dimension = max_decode_dimension
+                .max(tile.tile_width)
+                .max(tile.tile_height)
+                .max(header.maxWidth)
+                .max(header.maxHeight);
+
+            if tile.item_category != read::AVIF_ITEM_COLOR {
+                continue;
+            }
             let yuv_format = YuvFormat::from_raw(header.yuvFormat)?;
             let current = SequenceInfo {
                 max_width: header.maxWidth,
@@ -691,15 +767,20 @@ impl<'a> Decoder<'a> {
             }
         }
         let sequence = sequence.ok_or(ReadError::InvalidInput)?;
-        let coded_pixels = u64::from(sequence.max_width) * u64::from(sequence.max_height);
-        if coded_pixels == 0 {
-            return Err(ReadError::InvalidInput);
-        }
-        if coded_pixels > max_pixels {
-            return Err(ReadError::PixelLimit {
-                pixels: coded_pixels,
-                limit: max_pixels,
-            });
+        let max_pixels_u32 = u32::try_from(max_pixels).unwrap_or(u32::MAX);
+        let decode_size_limit = u32::try_from(max_decode_pixels.min(max_pixels))
+            .unwrap_or(u32::MAX)
+            .max(1);
+        let decode_dimension_limit = max_decode_dimension.min(max_pixels_u32).max(1);
+        // SAFETY: `owner` exclusively holds the parsed live decoder. Lower the
+        // parser-only limits before any decode entry point (`decode_u8*`,
+        // `decode_u16*`, `decode_yuv`) calls `avifDecoderNthImage`, so dav1d's
+        // and libaom's `frame_size_limit` and libavif's `avifImageScaleWithLimit`
+        // reject crafted frame-size overrides before pixel allocation.
+        unsafe {
+            let decoder = &mut *owner.raw.as_ptr();
+            decoder.imageSizeLimit = decode_size_limit;
+            decoder.imageDimensionLimit = decode_dimension_limit;
         }
         let yuv_format = if image_yuv_format == read::AVIF_PIXEL_FORMAT_NONE {
             sequence.yuv_format
@@ -1512,5 +1593,530 @@ mod tests {
         let frame = decoder.decode_yuv().unwrap();
         assert_eq!(frame.yuv_format, YuvFormat::Yuv400);
         assert!(frame.u.is_none() && frame.v.is_none());
+    }
+
+    /// Simple MSB-first bitstream writer for crafting minimal AV1 OBUs in tests.
+    struct BitWriter {
+        bytes: Vec<u8>,
+        bit_pos: u8,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                bit_pos: 0,
+            }
+        }
+
+        fn write_bit(&mut self, bit: bool) {
+            if self.bit_pos == 0 {
+                self.bytes.push(0);
+            }
+            if bit {
+                let last = self.bytes.last_mut().unwrap();
+                *last |= 1 << (7 - self.bit_pos);
+            }
+            self.bit_pos = (self.bit_pos + 1) & 7;
+        }
+
+        fn write_bits(&mut self, value: u32, count: u8) {
+            for shift in (0..count).rev() {
+                self.write_bit(((value >> shift) & 1) != 0);
+            }
+        }
+
+        fn write_trailing_bits(&mut self) {
+            self.write_bit(true);
+            while self.bit_pos != 0 {
+                self.write_bit(false);
+            }
+        }
+
+        fn byte_align(&mut self) {
+            while self.bit_pos != 0 {
+                self.write_bit(false);
+            }
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.bytes
+        }
+    }
+
+    fn write_obu(out: &mut Vec<u8>, obu_type: u8, payload: &[u8]) {
+        // obu_forbidden_bit=0, obu_type (4 bits), obu_extension_flag=0, obu_has_size_field=1, reserved=0
+        out.push((obu_type << 3) | 0x02);
+        let mut remaining = payload.len();
+        loop {
+            let mut byte = (remaining & 0x7f) as u8;
+            remaining >>= 7;
+            if remaining != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if remaining == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(payload);
+    }
+
+    fn build_av1_seq_hdr_obu(
+        max_width: u32,
+        max_height: u32,
+        reduced_still_picture_header: bool,
+        high_bitdepth: bool,
+        monochrome: bool,
+    ) -> Vec<u8> {
+        let mut bw = BitWriter::new();
+        bw.write_bits(0, 3); // seq_profile = 0
+        bw.write_bit(true); // still_picture = 1
+        bw.write_bit(reduced_still_picture_header);
+        if reduced_still_picture_header {
+            bw.write_bits(0, 5); // seq_level_idx[0]
+        } else {
+            bw.write_bit(false); // timing_info_present_flag
+            bw.write_bit(false); // initial_display_delay_present_flag
+            bw.write_bits(0, 5); // operating_points_cnt_minus_1 = 0
+            bw.write_bits(0, 12); // operating_point_idc[0]
+            bw.write_bits(0, 5); // seq_level_idx[0]
+        }
+        bw.write_bits(15, 4); // frame_width_bits_minus_1 = 15 (16 bits)
+        bw.write_bits(15, 4); // frame_height_bits_minus_1 = 15 (16 bits)
+        bw.write_bits(max_width - 1, 16);
+        bw.write_bits(max_height - 1, 16);
+        if !reduced_still_picture_header {
+            bw.write_bit(false); // frame_id_numbers_present_flag
+        }
+        bw.write_bit(false); // use_128x128_superblock (64x64)
+        bw.write_bit(true); // enable_filter_intra
+        bw.write_bit(true); // enable_intra_edge_filter
+        if !reduced_still_picture_header {
+            bw.write_bit(false); // enable_interintra_compound
+            bw.write_bit(false); // enable_masked_compound
+            bw.write_bit(false); // enable_warped_motion
+            bw.write_bit(false); // enable_dual_filter
+            bw.write_bit(false); // enable_order_hint
+            bw.write_bit(true); // seq_choose_screen_content_tools = SELECT
+            bw.write_bit(true); // seq_choose_integer_mv = SELECT
+        }
+        bw.write_bit(false); // enable_superres
+        bw.write_bit(false); // enable_cdef
+        bw.write_bit(false); // enable_restoration
+        // color_config()
+        bw.write_bit(high_bitdepth);
+        bw.write_bit(monochrome);
+        bw.write_bit(false); // color_description_present_flag
+        bw.write_bit(true); // color_range = full
+        if !monochrome {
+            // For seq_profile == 0, subsampling_x = 1 and subsampling_y = 1 are implied.
+            bw.write_bits(0, 2); // chroma_sample_position = unknown
+            bw.write_bit(false); // separate_uv_delta_q
+        }
+        bw.write_bit(false); // film_grain_params_present
+        bw.write_trailing_bits();
+        bw.into_bytes()
+    }
+
+    fn tile_log2(blk_size: u32, target: u32) -> u32 {
+        let mut k = 0;
+        while (blk_size << k) < target {
+            k += 1;
+        }
+        k
+    }
+
+    fn build_av1_frame_override_obu(
+        frame_width: u32,
+        frame_height: u32,
+        monochrome: bool,
+    ) -> Vec<u8> {
+        let mut bw = BitWriter::new();
+        bw.write_bit(false); // show_existing_frame = 0
+        bw.write_bits(0, 2); // frame_type = KEY_FRAME
+        bw.write_bit(true); // show_frame = 1 (error_resilient_mode implied 1)
+        bw.write_bit(false); // disable_cdf_update = 0
+        bw.write_bit(false); // allow_screen_content_tools = 0
+        bw.write_bit(true); // frame_size_override_flag = 1
+        bw.write_bits(frame_width - 1, 16);
+        bw.write_bits(frame_height - 1, 16);
+        bw.write_bit(false); // render_and_frame_size_different = 0
+        bw.write_bit(false); // disable_frame_end_update_cdf = 0
+        // tile_info() for 64x64 SBs
+        let sb_cols = frame_width.div_ceil(64);
+        let sb_rows = frame_height.div_ceil(64);
+        let min_log2_tile_cols = tile_log2(64, sb_cols);
+        let max_log2_tile_cols = tile_log2(1, sb_cols.min(64));
+        let max_log2_tile_rows = tile_log2(1, sb_rows.min(64));
+        let min_log2_tiles = min_log2_tile_cols.max(tile_log2(2304, sb_cols * sb_rows));
+        bw.write_bit(true); // uniform_tile_spacing_flag = 1
+        let tile_cols_log2 = min_log2_tile_cols;
+        if tile_cols_log2 < max_log2_tile_cols {
+            bw.write_bit(false); // increment_tile_cols_log2 = 0
+        }
+        let min_log2_tile_rows = min_log2_tiles.saturating_sub(tile_cols_log2);
+        let tile_rows_log2 = min_log2_tile_rows;
+        if tile_rows_log2 < max_log2_tile_rows {
+            bw.write_bit(false); // increment_tile_rows_log2 = 0
+        }
+        let tile_count = (1_u32 << tile_cols_log2) * (1_u32 << tile_rows_log2);
+        if tile_cols_log2 > 0 || tile_rows_log2 > 0 {
+            bw.write_bits(0, (tile_cols_log2 + tile_rows_log2) as u8); // context_update_tile_id
+            bw.write_bits(0, 2); // tile_size_bytes_minus_1 = 0 (1 byte per tile size)
+        }
+        // quantization_params(): lossless (base_q_idx = 0, deltas = 0)
+        bw.write_bits(0, 8); // base_q_idx = 0
+        bw.write_bit(false); // delta_q_y_dc = 0
+        if !monochrome {
+            bw.write_bit(false); // delta_q_u_dc = 0
+            bw.write_bit(false); // delta_q_u_ac = 0
+        }
+        bw.write_bit(false); // using_qmatrix = 0
+        bw.write_bit(false); // segmentation_enabled = 0
+        // coded_lossless == true skips delta_q, delta_lf, loop_filter, cdef, lr, tx_mode
+        bw.write_bit(false); // reduced_tx_set = 0
+        bw.byte_align();
+        let mut payload = bw.into_bytes();
+        // Provide tile data for each tile so OBU_FRAME has a tile group.
+        // Reusing a small valid lossless tile payload lets a same-size override
+        // decode end-to-end and ensures an oversized override passes
+        // parse_frame_hdr and reaches dav1d's frame_size_limit check.
+        let tile_data = &include_bytes!("../../../tests/fixtures/orientation/avif-1.avif")[269..];
+        for tile_idx in 0..tile_count {
+            if tile_idx + 1 < tile_count {
+                let len_minus_1 = u8::try_from(tile_data.len() - 1).unwrap();
+                payload.push(len_minus_1);
+            }
+            payload.extend_from_slice(tile_data);
+        }
+        payload
+    }
+
+    /// Patch `d10-420-alpha-q60.avif` (67x45 color + 67x45 alpha) so item 2
+    /// (alpha) points to a separate `ispe` box declaring `alpha_w x alpha_h`.
+    fn craft_oversized_alpha_ispe(alpha_w: u32, alpha_h: u32) -> Vec<u8> {
+        let base = include_bytes!("../../../tests/fixtures/avif-deep/d10-420-alpha-q60.avif");
+        assert_eq!(&base[32..40], b"\x00\x00\x01\x86meta");
+        assert_eq!(&base[227..235], b"\x00\x00\x00\xc3iprp");
+        assert_eq!(&base[235..243], b"\x00\x00\x00\x9dipco");
+        assert_eq!(&base[392..400], b"\x00\x00\x00\x1eipma");
+        let mut extra_ispe = Vec::with_capacity(20);
+        extra_ispe.extend_from_slice(&20_u32.to_be_bytes());
+        extra_ispe.extend_from_slice(b"ispe");
+        extra_ispe.extend_from_slice(&0_u32.to_be_bytes());
+        extra_ispe.extend_from_slice(&alpha_w.to_be_bytes());
+        extra_ispe.extend_from_slice(&alpha_h.to_be_bytes());
+
+        let mut out = Vec::with_capacity(base.len() + 20);
+        out.extend_from_slice(&base[..392]);
+        out.extend_from_slice(&extra_ispe);
+        out.extend_from_slice(&base[392..]);
+
+        // Bump meta, iprp, ipco sizes by +20.
+        for offset in [32_usize, 227, 235] {
+            let old = u32::from_be_bytes(out[offset..offset + 4].try_into().unwrap());
+            out[offset..offset + 4].copy_from_slice(&(old + 20).to_be_bytes());
+        }
+        // Bump both iloc extent offsets (item 1 at 113..117, item 2 at 127..131).
+        for (offset, expected) in [(113_usize, 0x2bb_u32), (127_usize, 0x1ae_u32)] {
+            let old = u32::from_be_bytes(out[offset..offset + 4].try_into().unwrap());
+            assert_eq!(old, expected);
+            out[offset..offset + 4].copy_from_slice(&(old + 20).to_be_bytes());
+        }
+        // In ipma (now at 412), change item 2's first property index from 1 to 8.
+        let ipma_item2_prop0 = 412 + 8 + 18;
+        assert_eq!(out[ipma_item2_prop0], 1);
+        out[ipma_item2_prop0] = 8;
+        out
+    }
+
+    /// Replace item 2 (alpha) AV1 payload in `d10-420-alpha-q60.avif` while
+    /// keeping both color and alpha `ispe` at 67x45.
+    fn craft_alpha_av1_payload(alpha_obus: &[u8]) -> Vec<u8> {
+        let base = include_bytes!("../../../tests/fixtures/avif-deep/d10-420-alpha-q60.avif");
+        let color_offset = 0x2bb_usize;
+        let color_len = 0x204_usize;
+        let alpha_offset = 0x1ae_usize;
+        assert_eq!(alpha_offset, 430);
+        assert_eq!(&base[422..430], b"\x00\x00\x03\x19mdat");
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&base[..430]);
+        out.extend_from_slice(alpha_obus);
+        let new_color_offset = out.len() as u32;
+        out.extend_from_slice(&base[color_offset..color_offset + color_len]);
+
+        // Update mdat size.
+        let mdat_size = (out.len() - 422) as u32;
+        out[422..426].copy_from_slice(&mdat_size.to_be_bytes());
+        // Update iloc: item 1 offset (at 113..117), item 2 length (at 131..135).
+        assert_eq!(u32::from_be_bytes(out[113..117].try_into().unwrap()), 0x2bb);
+        assert_eq!(u32::from_be_bytes(out[131..135].try_into().unwrap()), 0x10d);
+        out[113..117].copy_from_slice(&new_color_offset.to_be_bytes());
+        out[131..135].copy_from_slice(&(alpha_obus.len() as u32).to_be_bytes());
+        out
+    }
+
+    /// Replace the single color item's AV1 payload in `avif-1.avif` (24x16)
+    /// while keeping its `ispe` at 24x16.
+    fn craft_color_av1_payload(color_obus: &[u8]) -> Vec<u8> {
+        let base = include_bytes!("../../../tests/fixtures/orientation/avif-1.avif");
+        assert_eq!(&base[242..250], b"\x00\x00\x00\xc4mdat");
+        let mut out = Vec::new();
+        out.extend_from_slice(&base[..250]);
+        out.extend_from_slice(color_obus);
+        let mdat_size = (out.len() - 242) as u32;
+        out[242..246].copy_from_slice(&mdat_size.to_be_bytes());
+        // iloc item 1 length is at offset 103..107 (0x000000bc).
+        assert_eq!(u32::from_be_bytes(out[103..107].try_into().unwrap()), 0xbc);
+        out[103..107].copy_from_slice(&(color_obus.len() as u32).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn oversized_alpha_ispe_is_rejected_before_decode() {
+        use super::{Codec, StrictReadError};
+
+        for (alpha_w, alpha_h, limit) in [
+            (256_u32, 256_u32, 10_000_u64),
+            (65_535, 65_535, 100_000_000),
+            (65_536, 65_536, 100_000_000),
+        ] {
+            let expected_pixels = u64::from(alpha_w) * u64::from(alpha_h);
+            let oversized_alpha_ispe = craft_oversized_alpha_ispe(alpha_w, alpha_h);
+            for codec in [Codec::Dav1d, Codec::Libaom] {
+                assert_eq!(
+                    Decoder::parse_with(&oversized_alpha_ispe, limit, codec).err(),
+                    Some(ReadError::PixelLimit {
+                        pixels: expected_pixels,
+                        limit,
+                    }),
+                    "alpha ispe {alpha_w}x{alpha_h} must be rejected before decode ({codec:?})"
+                );
+                assert_eq!(
+                    Decoder::parse_strict(&oversized_alpha_ispe, limit, codec).err(),
+                    Some(StrictReadError::Read(ReadError::PixelLimit {
+                        pixels: expected_pixels,
+                        limit,
+                    })),
+                    "strict alpha ispe {alpha_w}x{alpha_h} must be rejected before decode ({codec:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_alpha_sequence_header_is_rejected_before_decode() {
+        use super::{Codec, StrictReadError};
+
+        for (alpha_w, alpha_h, limit) in [
+            (256_u32, 256_u32, 10_000_u64),
+            (65_535, 65_535, 100_000_000),
+            (65_536, 65_536, 100_000_000),
+        ] {
+            let expected_pixels = u64::from(alpha_w) * u64::from(alpha_h);
+            let mut alpha_seq_obus = Vec::new();
+            write_obu(&mut alpha_seq_obus, 2, &[]); // TD
+            write_obu(
+                &mut alpha_seq_obus,
+                1,
+                &build_av1_seq_hdr_obu(alpha_w, alpha_h, true, true, true),
+            );
+            let oversized_alpha_seq = craft_alpha_av1_payload(&alpha_seq_obus);
+            for codec in [Codec::Dav1d, Codec::Libaom] {
+                assert_eq!(
+                    Decoder::parse_with(&oversized_alpha_seq, limit, codec).err(),
+                    Some(ReadError::PixelLimit {
+                        pixels: expected_pixels,
+                        limit,
+                    }),
+                    "alpha seq header {alpha_w}x{alpha_h} must be rejected before decode ({codec:?})"
+                );
+                assert_eq!(
+                    Decoder::parse_strict(&oversized_alpha_seq, limit, codec).err(),
+                    Some(StrictReadError::Read(ReadError::PixelLimit {
+                        pixels: expected_pixels,
+                        limit,
+                    })),
+                    "strict alpha seq header {alpha_w}x{alpha_h} must be rejected before decode ({codec:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn color_frame_size_override_is_bounded_during_decode() {
+        use super::Codec;
+
+        // Sanity check: overriding to the sequence size (24x16) decodes cleanly
+        // on both decoders, proving the constructed AV1 OBU sequence is valid.
+        let mut valid_override_obus = Vec::new();
+        write_obu(&mut valid_override_obus, 2, &[]);
+        write_obu(
+            &mut valid_override_obus,
+            1,
+            &build_av1_seq_hdr_obu(24, 16, false, false, false),
+        );
+        write_obu(
+            &mut valid_override_obus,
+            6,
+            &build_av1_frame_override_obu(24, 16, false),
+        );
+        let valid_override = craft_color_av1_payload(&valid_override_obus);
+        for codec in [Codec::Dav1d, Codec::Libaom] {
+            let (mut decoder, _) = Decoder::parse_strict(&valid_override, 10_000, codec).unwrap();
+            let frame = decoder.decode_yuv().unwrap();
+            assert_eq!((frame.width, frame.height), (24, 16), "{codec:?}");
+        }
+
+        // Oversized key-frame overrides (both above a tight limit and 65535x65535
+        // under the default 100 MP limit) must fail promptly without allocation.
+        for (override_w, override_h, limit) in [
+            (256_u32, 256_u32, 10_000_u64),
+            (65_535, 65_535, 100_000_000),
+            (65_536, 65_536, 100_000_000),
+        ] {
+            let mut override_obus = Vec::new();
+            write_obu(&mut override_obus, 2, &[]); // TD
+            write_obu(
+                &mut override_obus,
+                1,
+                &build_av1_seq_hdr_obu(24, 16, false, false, false),
+            );
+            write_obu(
+                &mut override_obus,
+                6,
+                &build_av1_frame_override_obu(override_w, override_h, false),
+            );
+            let color_override = craft_color_av1_payload(&override_obus);
+            for codec in [Codec::Dav1d, Codec::Libaom] {
+                let (mut decoder, info) =
+                    Decoder::parse_strict(&color_override, limit, codec).unwrap();
+                assert_eq!((info.width, info.height), (24, 16));
+                // SAFETY: `decoder` exclusively holds its live parsed libavif decoder.
+                let (img_size_limit, img_dim_limit) = unsafe {
+                    let raw = decoder.raw.as_ref();
+                    (raw.imageSizeLimit, raw.imageDimensionLimit)
+                };
+                assert!(
+                    u64::from(img_size_limit) <= limit && img_size_limit > 0,
+                    "imageSizeLimit not lowered ({img_size_limit}) for {codec:?}"
+                );
+                assert!(
+                    u64::from(img_dim_limit) <= limit && img_dim_limit > 0,
+                    "imageDimensionLimit not lowered ({img_dim_limit}) for {codec:?}"
+                );
+                assert_eq!(
+                    decoder.decode_yuv().unwrap_err(),
+                    ReadError::InvalidInput,
+                    "YUV decode {override_w}x{override_h} must fail closed ({codec:?})"
+                );
+
+                // RGB decode path must enforce the exact same bound.
+                let (mut decoder, info) =
+                    Decoder::parse_with(&color_override, limit, codec).unwrap();
+                let mut rgb = vec![0_u8; info.width as usize * info.height as usize * 3];
+                assert_eq!(
+                    decoder
+                        .decode_u8(&mut rgb, info.width, info.height, false)
+                        .unwrap_err(),
+                    ReadError::InvalidInput,
+                    "RGB decode {override_w}x{override_h} must fail closed ({codec:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alpha_frame_size_override_is_bounded_during_decode() {
+        use super::Codec;
+
+        for (override_w, override_h, limit) in [
+            (256_u32, 256_u32, 10_000_u64),
+            (65_535, 65_535, 100_000_000),
+            (65_536, 65_536, 100_000_000),
+        ] {
+            let mut override_obus = Vec::new();
+            write_obu(&mut override_obus, 2, &[]); // TD
+            write_obu(
+                &mut override_obus,
+                1,
+                &build_av1_seq_hdr_obu(67, 45, false, true, true),
+            );
+            write_obu(
+                &mut override_obus,
+                6,
+                &build_av1_frame_override_obu(override_w, override_h, true),
+            );
+            let alpha_override = craft_alpha_av1_payload(&override_obus);
+            for codec in [Codec::Dav1d, Codec::Libaom] {
+                let (mut decoder, info) =
+                    Decoder::parse_strict(&alpha_override, limit, codec).unwrap();
+                assert_eq!((info.width, info.height), (67, 45));
+                assert!(info.alpha);
+                // SAFETY: `decoder` exclusively holds its live parsed libavif decoder.
+                let (img_size_limit, img_dim_limit) = unsafe {
+                    let raw = decoder.raw.as_ref();
+                    (raw.imageSizeLimit, raw.imageDimensionLimit)
+                };
+                assert!(
+                    u64::from(img_size_limit) <= limit && img_size_limit > 0,
+                    "imageSizeLimit not lowered ({img_size_limit}) for {codec:?}"
+                );
+                assert!(
+                    u64::from(img_dim_limit) <= limit && img_dim_limit > 0,
+                    "imageDimensionLimit not lowered ({img_dim_limit}) for {codec:?}"
+                );
+                assert_eq!(
+                    decoder.decode_yuv().unwrap_err(),
+                    ReadError::InvalidInput,
+                    "alpha override YUV decode {override_w}x{override_h} must fail closed ({codec:?})"
+                );
+            }
+        }
+    }
+
+    /// Preserves #375: a wide/tall image exceeding libavif's 32768 default
+    /// dimension cap (for example 40000x1 = 40,000 pixels) still parses when
+    /// within `max_pixels` and reports `ReadError::PixelLimit` (not
+    /// `InvalidInput`) when `max_pixels` is lower.
+    #[test]
+    fn wide_image_above_32768_preserves_pixel_limit_semantics() {
+        use super::{Codec, StrictReadError};
+
+        let mut wide_obus = Vec::new();
+        write_obu(&mut wide_obus, 2, &[]);
+        write_obu(
+            &mut wide_obus,
+            1,
+            &build_av1_seq_hdr_obu(40_000, 1, true, false, false),
+        );
+        let mut wide = craft_color_av1_payload(&wide_obus);
+        // Patch `avif-1.avif` ispe (at 184..204: width at 196..200, height at 200..204).
+        assert_eq!(u32::from_be_bytes(wide[196..200].try_into().unwrap()), 24);
+        assert_eq!(u32::from_be_bytes(wide[200..204].try_into().unwrap()), 16);
+        wide[196..200].copy_from_slice(&40_000_u32.to_be_bytes());
+        wide[200..204].copy_from_slice(&1_u32.to_be_bytes());
+
+        for codec in [Codec::Dav1d, Codec::Libaom] {
+            let (decoder, info) = Decoder::parse_strict(&wide, 100_000_000, codec).unwrap();
+            assert_eq!((info.width, info.height), (40_000, 1));
+            // SAFETY: `decoder` exclusively holds its live parsed libavif decoder.
+            let (size_limit, dim_limit) = unsafe {
+                let raw = decoder.raw.as_ref();
+                (raw.imageSizeLimit, raw.imageDimensionLimit)
+            };
+            assert_eq!(size_limit, 40_000);
+            assert_eq!(dim_limit, 40_000);
+
+            assert_eq!(
+                Decoder::parse_strict(&wide, 39_999, codec).err(),
+                Some(StrictReadError::Read(ReadError::PixelLimit {
+                    pixels: 40_000,
+                    limit: 39_999,
+                }))
+            );
+        }
     }
 }

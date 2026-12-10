@@ -407,14 +407,22 @@ mod tests {
                     );
                 } else if name.starts_with("jxl-oversized-toc-section")
                     || name.starts_with("jxl-unknown-colour-space")
+                    || name.starts_with("avif-frame-size-override")
                 {
                     // The JPEG XL reader, like libjxl, finds the declared
                     // 1 GiB section missing and rejects the unknown colour
                     // space. (Until 2026-11-15 the `transcode` lane read them
                     // with jxl-oxide: `ResourceExhausted` and
-                    // `UnsupportedColor`.)
+                    // `UnsupportedColor`.) The AVIF frame-size override violates
+                    // AV1 max_frame_width/height and is rejected before frame
+                    // allocation under the lowered decode limits (issue #485).
                     assert!(
                         matches!(&result, Err(error) if error.kind() == ProcessingErrorKind::MalformedInput),
+                        "{lane}/{name}"
+                    );
+                } else if name.starts_with("avif-oversized-alpha-") {
+                    assert!(
+                        matches!(&result, Err(error) if error.kind() == ProcessingErrorKind::InputLimitExceeded),
                         "{lane}/{name}"
                     );
                 } else if name.starts_with("icc-tag-") {
@@ -495,5 +503,41 @@ mod tests {
         // bypass the 2 MiB engine budget while building its filter plan.
         let error = run_case(&framed(0x40, JPEG)).unwrap().unwrap_err();
         assert_eq!(error.kind(), ProcessingErrorKind::ResourceExhausted);
+    }
+
+    /// Issue #485: crafted AVIF alpha `ispe`, alpha AV1 sequence headers, and
+    /// `frame_size_override_flag` key frames must fail promptly in every fuzz
+    /// lane without allocating 65535x65535 frames.
+    #[test]
+    fn hostile_avif_pixel_limit_bypasses_are_controlled_errors() {
+        let cases: &[(&str, &[u8], ProcessingErrorKind)] = &[
+            (
+                "avif-oversized-alpha-ispe",
+                include_bytes!("../../tests/fixtures/hostile/avif-oversized-alpha-ispe.avif"),
+                ProcessingErrorKind::InputLimitExceeded,
+            ),
+            (
+                "avif-oversized-alpha-seqhdr",
+                include_bytes!("../../tests/fixtures/hostile/avif-oversized-alpha-seqhdr.avif"),
+                ProcessingErrorKind::InputLimitExceeded,
+            ),
+            (
+                "avif-frame-size-override",
+                include_bytes!("../../tests/fixtures/hostile/avif-frame-size-override.avif"),
+                ProcessingErrorKind::MalformedInput,
+            ),
+        ];
+        for (name, bytes, expected) in cases {
+            for selector in [2, 2 | 4] {
+                let error = run_case(&framed(selector, bytes)).unwrap().unwrap_err();
+                assert_eq!(error.kind(), *expected, "{name} selector={selector}");
+            }
+            let error = run_case_at_depth(&framed(2, bytes), 8)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.kind(), *expected, "{name} depth=8");
+            let (_, result) = run_jxl_out_case(&framed(2 | 3 << 5, bytes)).unwrap();
+            assert_eq!(result.unwrap_err().kind(), *expected, "{name} jxl_out");
+        }
     }
 }
