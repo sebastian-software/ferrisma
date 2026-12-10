@@ -2797,10 +2797,8 @@ fn strip_opaque_alpha(enc: &mut JxlEncoder) {
 }
 
 /// JxlEncoder::ProcessOneEnqueuedInput: the metadata header, the container
-/// boxes, and one frame through EncodeFrame or one queued box. The branches
-/// that enter untranslated units are admission results at their
-/// checkpoints: ICC profiles (WriteICC), brob boxes (BrotliCompress), and the
-/// frame encoder's own checkpoints ([`FrameAdmission`]).
+/// boxes (including ICC profiles via `WriteICC` and `brob` boxes via
+/// `BrotliCompress`), and one frame through `EncodeFrame` or one queued box.
 #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
 fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputFailure> {
     let output_mode = enc.input_queue[0].output_mode; // resolved at queue time

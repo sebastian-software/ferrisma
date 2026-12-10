@@ -1,4 +1,3 @@
-use jxl::jxl::encode::{JxlEncoderAdmission, take_admissions};
 use jxl_oxide::color::{ColourEncoding, ColourSpace, Primaries, TransferFunction, WhitePoint};
 use jxl_oxide::image::BitDepth;
 use jxl_oxide::{ExtraChannelType, JxlImage};
@@ -188,7 +187,6 @@ fn port_api_usage_errors_are_typed_and_poison_the_encoder() {
 #[test]
 fn distances_above_dots_threshold_encode_and_decode() {
     for distance in [3.0, 4.5] {
-        let _ = take_admissions();
         let mut out = Vec::new();
         encode(
             ImageInfo::srgb8(32, 32),
@@ -198,7 +196,6 @@ fn distances_above_dots_threshold_encode_and_decode() {
             LIMIT,
         )
         .unwrap();
-        assert!(take_admissions().is_empty());
         let decoded = decode(&out);
         assert_eq!((decoded.width(), decoded.height()), (32, 32));
         decoded.render_frame(0).unwrap();
@@ -214,7 +211,6 @@ fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
     for (width, height, glyph, copies, seed) in [(64, 64, 5, 6, 1), (128, 128, 9, 2, 6)] {
         let pixels = glyphs(width, height, glyph, copies, seed);
         let image = ImageInfo::srgb8(width as u32, height as u32);
-        let _ = take_admissions();
         let mut with_patches = Vec::new();
         encode(
             image,
@@ -224,7 +220,6 @@ fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
             LIMIT,
         )
         .unwrap();
-        assert!(take_admissions().is_empty());
         let decoded_patches = decode(&with_patches);
         assert_eq!(
             (decoded_patches.width(), decoded_patches.height()),
@@ -243,7 +238,6 @@ fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
             LIMIT,
         )
         .unwrap();
-        assert!(take_admissions().is_empty());
         assert_ne!(with_patches, without_patches);
         let decoded = decode(&without_patches);
         assert_eq!(
@@ -253,7 +247,6 @@ fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
     }
     // A single glyph repeats nothing: no patches, so the frame encodes even
     // with the search on.
-    let _ = take_admissions();
     let mut out = Vec::new();
     encode(
         ImageInfo::srgb8(128, 128),
@@ -263,7 +256,6 @@ fn text_like_content_is_a_patch_dictionary_admission_only_with_patches_on() {
         LIMIT,
     )
     .unwrap();
-    assert!(take_admissions().is_empty());
 }
 
 /// Photo-like color with an alpha ramp that has fully transparent stripes,
@@ -331,10 +323,8 @@ fn straight_8_bit_alpha_is_coded_losslessly_without_an_admission_result() {
             ..ImageInfo::srgba8(width as u32, height as u32)
         };
         let pixels = with_alpha(width, height, color_channels);
-        let _ = take_admissions();
         let mut out = Vec::new();
         encode(image, FrameOptions::default(), &pixels, &mut out, LIMIT).unwrap();
-        assert!(take_admissions().is_empty());
         let samples = decode_samples(&out, color_channels + 1);
         let stride = color_channels + 1;
         let alpha =
@@ -580,7 +570,6 @@ fn decode_lossless(bytes: &[u8], channels: usize) -> Vec<u8> {
 /// port's gate (`tests/parity/encoder_lossless.rs`), not checked here.
 #[test]
 fn lossless_effort_2_round_trips_exactly_one_shot_and_streaming() {
-    take_admissions();
     for (width, height) in [(1, 1), (61, 37), (300, 260), (2049, 300), (768, 768)] {
         for (channels, alpha) in [
             (ColorChannels::Rgb, Alpha::None),
@@ -614,7 +603,6 @@ fn lossless_effort_2_round_trips_exactly_one_shot_and_streaming() {
                 pixels,
                 "{width}x{height} {channels:?} {alpha:?}"
             );
-            assert_eq!(take_admissions(), Vec::<JxlEncoderAdmission>::new());
         }
     }
 }
