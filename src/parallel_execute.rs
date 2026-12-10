@@ -184,11 +184,11 @@ impl JobQueue {
             return None;
         };
         loop {
-            if let Some(job) = state.buf.pop_front() {
-                return Some(job);
-            }
             if state.closed {
                 return None;
+            }
+            if let Some(job) = state.buf.pop_front() {
+                return Some(job);
             }
             state.waiters += 1;
             let Ok(mut next) = self.not_empty.wait(state) else {
@@ -200,11 +200,15 @@ impl JobQueue {
     }
 
     fn close(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.closed = true;
-            state.buf.clear();
-        }
+        let dropped = match self.state.lock() {
+            Ok(mut state) => {
+                state.closed = true;
+                std::mem::take(&mut state.buf)
+            }
+            Err(_) => VecDeque::new(),
+        };
         self.not_empty.notify_all();
+        drop(dropped);
     }
 }
 
@@ -215,6 +219,18 @@ struct QueueCloser<'q>(&'q JobQueue);
 impl Drop for QueueCloser<'_> {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+/// Closes the job queue if a worker unwinds, so sibling workers exit and the
+/// driver unblocks instead of waiting forever on the completion channel.
+struct PanicCloser<'q>(&'q JobQueue);
+
+impl Drop for PanicCloser<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.close();
+        }
     }
 }
 
@@ -250,53 +266,74 @@ pub(crate) fn run<const C: usize>(
             conversion: ConversionScratch::new(plan, budget)?,
         });
     }
-    let (done_sender, done) = mpsc::channel::<Result<Done, Error>>();
     let queue = JobQueue::new(threads.saturating_mul(2).max(2));
     thread::scope(|scope| {
         // Close the queue on any exit from this scope (including partial
-        // thread startup failure, cancellation, or error) before joining.
+        // thread startup failure, cancellation, error, or unwind) before joining.
         let _closer = QueueCloser(&queue);
+        let (done_sender, done) = mpsc::channel::<Result<Done, Error>>();
+        let mut handles = Vec::with_capacity(threads);
         let mut workers = WorkerState::Pending {
             done_sender,
             scratches,
         };
-        let mut ensure_workers = || -> Result<(), Error> {
-            match std::mem::replace(&mut workers, WorkerState::Started) {
-                WorkerState::Started => Ok(()),
-                WorkerState::Failed => {
-                    workers = WorkerState::Failed;
-                    Err(Error::ThreadSpawnFailed)
-                }
-                WorkerState::Pending {
-                    done_sender,
-                    scratches,
-                } => {
-                    for scratch in scratches {
-                        let done_sender = done_sender.clone();
-                        let queue = &queue;
-                        if crate::thread_spawn::spawn(scope, move || {
-                            worker::<C>(plan, kernels, tables, queue, &done_sender, scratch);
-                        })
-                        .is_err()
-                        {
-                            workers = WorkerState::Failed;
-                            return Err(Error::ThreadSpawnFailed);
-                        }
+        let result = {
+            let mut ensure_workers = || -> Result<(), Error> {
+                match std::mem::replace(&mut workers, WorkerState::Started) {
+                    WorkerState::Started => Ok(()),
+                    WorkerState::Failed => {
+                        workers = WorkerState::Failed;
+                        Err(Error::ThreadSpawnFailed)
                     }
-                    Ok(())
+                    WorkerState::Pending {
+                        done_sender,
+                        scratches,
+                    } => {
+                        for scratch in scratches {
+                            let done_sender = done_sender.clone();
+                            let queue = &queue;
+                            if let Ok(handle) = crate::thread_spawn::spawn(scope, move || {
+                                worker::<C>(plan, kernels, tables, queue, &done_sender, scratch);
+                            }) {
+                                handles.push(handle);
+                            } else {
+                                workers = WorkerState::Failed;
+                                return Err(Error::ThreadSpawnFailed);
+                            }
+                        }
+                        Ok(())
+                    }
                 }
-            }
+            };
+            drive::<C>(
+                plan,
+                source,
+                budget,
+                &queue,
+                &done,
+                threads,
+                &mut ensure_workers,
+                &mut sink,
+            )
         };
-        drive::<C>(
-            plan,
-            source,
-            budget,
-            &queue,
-            &done,
-            threads,
-            &mut ensure_workers,
-            &mut sink,
-        )
+        // Wake any remaining workers, release unread completions, and join
+        // every worker explicitly so a worker panic resumes with its original
+        // payload instead of `thread::scope`'s generic message.
+        queue.close();
+        drop(workers);
+        drop(done);
+        let mut worker_panic = None;
+        for handle in handles {
+            if let Err(payload) = handle.join()
+                && worker_panic.is_none()
+            {
+                worker_panic = Some(payload);
+            }
+        }
+        if let Some(payload) = worker_panic {
+            std::panic::resume_unwind(payload);
+        }
+        result
     })
 }
 
@@ -308,6 +345,7 @@ fn worker<const C: usize>(
     done: &Sender<Result<Done, Error>>,
     mut scratch: WorkerScratch,
 ) {
+    let _panic_closer = PanicCloser(queue);
     while let Some(job) = queue.pop() {
         let result = match job {
             Job::HorizontalBatch { items } => horizontal_batch::<C>(
@@ -1382,4 +1420,581 @@ fn drive<const C: usize>(
         return Err(Error::IncompleteDecoderOutput);
     }
     Ok((report, source_time, transform_time))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use ferrisma_kernels::Kernels;
+
+    use crate::color::AlphaMode;
+    use crate::decoder::{
+        ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow,
+        DecoderInfo, RowConversion, SampleType,
+    };
+    use crate::error::Error;
+    use crate::fast_execute::execute_fast_srgb8;
+    use crate::geometry::{Rect, Size};
+    use crate::graph::Graph;
+    use crate::memory::MemoryBudget;
+    use crate::pipeline::{ProcessingError, ProcessingErrorKind, contain_panic};
+    use crate::quality::Filter;
+
+    const SRGB_CICP: [u8; 4] = [1, 13, 0, 1];
+
+    struct PanickingConversion {
+        trigger_on_row: usize,
+        seen: AtomicUsize,
+        panic_all: bool,
+        opaque: bool,
+    }
+
+    impl RowConversion for PanickingConversion {
+        fn input_sample(&self) -> SampleType {
+            SampleType::U8
+        }
+
+        fn input_channels(&self) -> usize {
+            3
+        }
+
+        fn scratch_channels(&self) -> (usize, usize) {
+            (0, 0)
+        }
+
+        fn convert_to_linear_rgba(
+            &self,
+            row: DecodedRow<'_>,
+            linear: &mut [f32],
+        ) -> Result<bool, Error> {
+            let n = self.seen.fetch_add(1, Ordering::Relaxed);
+            if self.panic_all || n == self.trigger_on_row {
+                if self.opaque {
+                    std::panic::panic_any(42_u32);
+                }
+                panic!("injected parallel worker panic on row {n}");
+            }
+            let DecodedRow::U8(bytes) = row else {
+                return Err(Error::IncompleteDecoderOutput);
+            };
+            for (src, dst) in bytes
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(linear.as_chunks_mut::<4>().0.iter_mut())
+            {
+                dst[0] = f32::from(src[0]) / 255.0;
+                dst[1] = f32::from(src[1]) / 255.0;
+                dst[2] = f32::from(src[2]) / 255.0;
+                dst[3] = 0.0;
+            }
+            Ok(true)
+        }
+
+        fn convert(
+            &self,
+            _row: DecodedRow<'_>,
+            _scratch: &mut [f32],
+            _out: &mut [f32],
+        ) -> Result<(), Error> {
+            unreachable!("convert_to_linear_rgba always handles rows")
+        }
+    }
+
+    struct DeferredPanicSource {
+        info: DecoderInfo,
+        row_bytes: Vec<u8>,
+        conversion: Option<Arc<dyn RowConversion>>,
+    }
+
+    impl DeferredPanicSource {
+        fn new(size: Size, conversion: Arc<dyn RowConversion>) -> Self {
+            Self {
+                info: DecoderInfo {
+                    depth: 8,
+                    size,
+                    layout: ChannelLayout::Rgb,
+                    sample: SampleType::U8,
+                    access: DecodeAccess::CodecRegionRequest,
+                    alpha: AlphaMode::Opaque,
+                    rendered_icc: None,
+                    rendered_cicp: Some(SRGB_CICP),
+                },
+                row_bytes: vec![128_u8; size.width as usize * 3],
+                conversion: Some(conversion),
+            }
+        }
+    }
+
+    impl DecodeSource for DeferredPanicSource {
+        fn info(&self) -> &DecoderInfo {
+            &self.info
+        }
+
+        fn defer_conversion(&mut self) -> Option<Arc<dyn RowConversion>> {
+            self.conversion.take()
+        }
+
+        fn read_region(
+            &mut self,
+            region: Rect,
+            _budget: &MemoryBudget,
+            sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+        ) -> Result<DecodeReport, Error> {
+            let width = region.width as usize * 3;
+            for y in region.y..region.bottom() {
+                sink(y, DecodedRow::U8(&self.row_bytes[..width]))?;
+            }
+            Ok(DecodeReport {
+                requested: region,
+                access: DecodeAccess::CodecRegionRequest,
+                rows: u64::from(region.height),
+                output_sample_bytes: 0,
+                known_full_frame_buffers: 0,
+                peak_engine_managed_bytes: 0,
+                opaque_codec_memory_unbounded: false,
+                engine_buffer_bytes: 0,
+                engine_copied_bytes: 0,
+                work: CodecWork::region_at_least(region),
+            })
+        }
+    }
+
+    fn run_with_timeout<T: Send + 'static>(
+        timeout: Duration,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let value = rx
+            .recv_timeout(timeout)
+            .expect("worker panic deadlocked instead of returning promptly");
+        handle.join().expect("test runner thread panicked");
+        value
+    }
+
+    #[test]
+    fn worker_panic_returns_internal_without_deadlocking() {
+        let (result, live_after) = run_with_timeout(Duration::from_secs(2), || {
+            let input_size = Size::new(64, 128).unwrap();
+            let output_size = Size::new(32, 64).unwrap();
+            let conversion = Arc::new(PanickingConversion {
+                trigger_on_row: 12,
+                seen: AtomicUsize::new(0),
+                panic_all: false,
+                opaque: false,
+            });
+            let mut source = DeferredPanicSource::new(input_size, conversion);
+            let mut graph = Graph::new();
+            let info = source.info();
+            let input = graph
+                .decoded_source(info.size, info.pixel_format(), info.semantics())
+                .unwrap();
+            let linear = graph.add_linear_srgb(input).unwrap();
+            let resized = graph
+                .resize_working(linear, output_size, Filter::Lanczos3)
+                .unwrap();
+            let target = graph.add_srgb8(resized).unwrap();
+            let budget = MemoryBudget::new(16 << 20);
+            let result = contain_panic(|| {
+                execute_fast_srgb8(
+                    &graph,
+                    target,
+                    input,
+                    &mut source,
+                    Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                    &budget,
+                    &Kernels::best(),
+                    4,
+                    |_, _| Ok(()),
+                )
+                .map_err(|err| {
+                    ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                })
+            });
+            (result, budget.snapshot().live)
+        });
+        let err = result.expect_err("worker panic must surface as Internal");
+        assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("a panic was caught"), "{msg}");
+        assert!(
+            msg.contains("injected parallel worker panic"),
+            "original panic message must be preserved: {msg}"
+        );
+        assert_eq!(live_after, 0, "no managed memory reservation may leak");
+    }
+
+    #[test]
+    fn multiple_workers_panicking_concurrently_do_not_deadlock_or_abort() {
+        let (result, live_after) = run_with_timeout(Duration::from_secs(2), || {
+            let input_size = Size::new(64, 128).unwrap();
+            let output_size = Size::new(32, 64).unwrap();
+            let conversion = Arc::new(PanickingConversion {
+                trigger_on_row: 0,
+                seen: AtomicUsize::new(0),
+                panic_all: true,
+                opaque: false,
+            });
+            let mut source = DeferredPanicSource::new(input_size, conversion);
+            let mut graph = Graph::new();
+            let info = source.info();
+            let input = graph
+                .decoded_source(info.size, info.pixel_format(), info.semantics())
+                .unwrap();
+            let linear = graph.add_linear_srgb(input).unwrap();
+            let resized = graph
+                .resize_working(linear, output_size, Filter::Lanczos3)
+                .unwrap();
+            let target = graph.add_srgb8(resized).unwrap();
+            let budget = MemoryBudget::new(16 << 20);
+            let result = contain_panic(|| {
+                execute_fast_srgb8(
+                    &graph,
+                    target,
+                    input,
+                    &mut source,
+                    Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                    &budget,
+                    &Kernels::best(),
+                    4,
+                    |_, _| Ok(()),
+                )
+                .map_err(|err| {
+                    ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                })
+            });
+            (result, budget.snapshot().live)
+        });
+        let err = result.expect_err("concurrent worker panics must surface as Internal");
+        assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("injected parallel worker panic"), "{msg}");
+        assert_eq!(live_after, 0, "no managed memory reservation may leak");
+    }
+
+    #[test]
+    fn worker_panic_with_opaque_payload_returns_internal() {
+        let (result, live_after) = run_with_timeout(Duration::from_secs(2), || {
+            let input_size = Size::new(64, 128).unwrap();
+            let output_size = Size::new(32, 64).unwrap();
+            let conversion = Arc::new(PanickingConversion {
+                trigger_on_row: 10,
+                seen: AtomicUsize::new(0),
+                panic_all: false,
+                opaque: true,
+            });
+            let mut source = DeferredPanicSource::new(input_size, conversion);
+            let mut graph = Graph::new();
+            let info = source.info();
+            let input = graph
+                .decoded_source(info.size, info.pixel_format(), info.semantics())
+                .unwrap();
+            let linear = graph.add_linear_srgb(input).unwrap();
+            let resized = graph
+                .resize_working(linear, output_size, Filter::Lanczos3)
+                .unwrap();
+            let target = graph.add_srgb8(resized).unwrap();
+            let budget = MemoryBudget::new(16 << 20);
+            let result = contain_panic(|| {
+                execute_fast_srgb8(
+                    &graph,
+                    target,
+                    input,
+                    &mut source,
+                    Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                    &budget,
+                    &Kernels::best(),
+                    4,
+                    |_, _| Ok(()),
+                )
+                .map_err(|err| {
+                    ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                })
+            });
+            (result, budget.snapshot().live)
+        });
+        let err = result.expect_err("opaque worker panic must surface as Internal");
+        assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+        assert!(err.to_string().contains("a panic was caught"), "{err}");
+        assert_eq!(live_after, 0, "no managed memory reservation may leak");
+    }
+
+    fn resize_graph(
+        info: &DecoderInfo,
+        output_size: Size,
+    ) -> (Graph, crate::graph::NodeId, crate::graph::NodeId) {
+        let mut graph = Graph::new();
+        let input = graph
+            .decoded_source(info.size, info.pixel_format(), info.semantics())
+            .unwrap();
+        let linear = graph.add_linear_srgb(input).unwrap();
+        let resized = graph
+            .resize_working(linear, output_size, Filter::Lanczos3)
+            .unwrap();
+        let target = graph.add_srgb8(resized).unwrap();
+        (graph, input, target)
+    }
+
+    fn tightest_budget(
+        graph: &Graph,
+        target: crate::graph::NodeId,
+        input: crate::graph::NodeId,
+        input_size: Size,
+        output_size: Size,
+        threads: usize,
+    ) -> (usize, usize) {
+        let run_probe = |limit: usize| {
+            let budget = MemoryBudget::new(limit);
+            let mut source = DeferredPanicSource::new(
+                input_size,
+                Arc::new(PanickingConversion {
+                    trigger_on_row: usize::MAX,
+                    seen: AtomicUsize::new(0),
+                    panic_all: false,
+                    opaque: false,
+                }),
+            );
+            let ok = execute_fast_srgb8(
+                graph,
+                target,
+                input,
+                &mut source,
+                Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                &budget,
+                &Kernels::best(),
+                threads,
+                |_, _| Ok(()),
+            )
+            .is_ok();
+            (ok, budget.snapshot().peak)
+        };
+        let (ok, generous_peak) = run_probe(16 << 20);
+        assert!(ok, "probe run must succeed");
+        let (mut lo, mut hi) = (0_usize, generous_peak);
+        while hi - lo > 4096 {
+            let mid = lo + (hi - lo) / 2;
+            if run_probe(mid).0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (hi, generous_peak)
+    }
+
+    #[test]
+    fn worker_panic_under_tight_budget_returns_internal_not_budget_exceeded() {
+        let (result, live_after) = run_with_timeout(Duration::from_secs(2), || {
+            let input_size = Size::new(128, 128).unwrap();
+            let output_size = Size::new(64, 64).unwrap();
+            let conversion = Arc::new(PanickingConversion {
+                trigger_on_row: 20,
+                seen: AtomicUsize::new(0),
+                panic_all: false,
+                opaque: false,
+            });
+            let mut source = DeferredPanicSource::new(input_size, conversion);
+            let (graph, input, target) = resize_graph(source.info(), output_size);
+            let (tight, generous_peak) =
+                tightest_budget(&graph, target, input, input_size, output_size, 4);
+            assert!(
+                tight < generous_peak,
+                "tight budget ({tight}) should be below generous peak ({generous_peak})"
+            );
+
+            let budget = MemoryBudget::new(tight);
+            let result = contain_panic(|| {
+                execute_fast_srgb8(
+                    &graph,
+                    target,
+                    input,
+                    &mut source,
+                    Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                    &budget,
+                    &Kernels::best(),
+                    4,
+                    |_, _| Ok(()),
+                )
+                .map_err(|err| match err {
+                    Error::BudgetExceeded { .. } => ProcessingError::new(
+                        ProcessingErrorKind::ResourceExhausted,
+                        err.to_string(),
+                    ),
+                    other => {
+                        ProcessingError::new(ProcessingErrorKind::MalformedInput, other.to_string())
+                    }
+                })
+            });
+            (result, budget.snapshot().live)
+        });
+        let err = result.expect_err("worker panic under tight budget must surface as Internal");
+        assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+        assert!(
+            err.to_string().contains("injected parallel worker panic"),
+            "{err}"
+        );
+        assert_eq!(live_after, 0, "no managed memory reservation may leak");
+    }
+
+    struct TransposedSource {
+        info: DecoderInfo,
+        orientation: crate::orientation::Orientation,
+        row_bytes: Vec<u8>,
+    }
+
+    impl DecodeSource for TransposedSource {
+        fn info(&self) -> &DecoderInfo {
+            &self.info
+        }
+        fn orientation(&self) -> crate::orientation::Orientation {
+            self.orientation
+        }
+        fn read_region(
+            &mut self,
+            region: Rect,
+            _budget: &MemoryBudget,
+            sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+        ) -> Result<DecodeReport, Error> {
+            let width = region.width as usize * 3;
+            for y in region.y..region.bottom() {
+                sink(y, DecodedRow::U8(&self.row_bytes[..width]))?;
+            }
+            Ok(DecodeReport {
+                requested: region,
+                access: DecodeAccess::CodecRegionRequest,
+                rows: u64::from(region.height),
+                output_sample_bytes: 0,
+                known_full_frame_buffers: 0,
+                peak_engine_managed_bytes: 0,
+                opaque_codec_memory_unbounded: false,
+                engine_buffer_bytes: 0,
+                engine_copied_bytes: 0,
+                work: CodecWork::region_at_least(region),
+            })
+        }
+    }
+
+    struct DeferredOrientedWrapper<'a> {
+        inner: crate::orientation::OrientedSource<'a>,
+        conversion: Option<Arc<dyn RowConversion>>,
+    }
+
+    impl DecodeSource for DeferredOrientedWrapper<'_> {
+        fn info(&self) -> &DecoderInfo {
+            self.inner.info()
+        }
+        fn has_transposing_orientation(&self) -> bool {
+            self.inner.has_transposing_orientation()
+        }
+        fn set_orientation_threads(&mut self, threads: usize) {
+            self.inner.set_orientation_threads(threads);
+        }
+        fn set_downstream_headroom(&mut self, bytes: usize) {
+            self.inner.set_downstream_headroom(bytes);
+        }
+        fn defer_conversion(&mut self) -> Option<Arc<dyn RowConversion>> {
+            self.conversion.take()
+        }
+        fn read_region(
+            &mut self,
+            region: Rect,
+            budget: &MemoryBudget,
+            sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+        ) -> Result<DecodeReport, Error> {
+            self.inner.read_region(region, budget, sink)
+        }
+    }
+
+    #[test]
+    fn nested_orientation_gather_and_row_workers_propagate_panics_cleanly() {
+        use crate::orientation::{Orientation, OrientedSource};
+
+        // Case 0: row worker panics while gather pool is active.
+        // Case 1: gather worker panics while row pool is active.
+        // Case 2: both pools panic concurrently.
+        for case in 0..3 {
+            let (result, live_after) = run_with_timeout(Duration::from_secs(2), move || {
+                // Stored 128x64 with EXIF orientation 6 -> display 64x128 (>= 64 rows).
+                let stored = Size::new(128, 64).unwrap();
+                let output_size = Size::new(32, 64).unwrap();
+                let base = TransposedSource {
+                    info: DecoderInfo {
+                        depth: 8,
+                        size: stored,
+                        layout: ChannelLayout::Rgb,
+                        sample: SampleType::U8,
+                        access: DecodeAccess::CodecRegionRequest,
+                        alpha: AlphaMode::Opaque,
+                        rendered_icc: None,
+                        rendered_cicp: Some(SRGB_CICP),
+                    },
+                    orientation: Orientation::from_exif(6).unwrap(),
+                    row_bytes: vec![96_u8; stored.width as usize * 3],
+                };
+                let mut oriented = OrientedSource::new(Box::new(base)).unwrap().with_threads(2);
+                if case == 1 || case == 2 {
+                    oriented = oriented.with_gather_block_hook(Arc::new(|block| {
+                        assert!(block != 2, "nested gather panic on block {block}");
+                    }));
+                }
+                let conversion = Arc::new(PanickingConversion {
+                    trigger_on_row: if case == 1 { usize::MAX } else { 10 },
+                    seen: AtomicUsize::new(0),
+                    panic_all: false,
+                    opaque: false,
+                });
+                let mut source = DeferredOrientedWrapper {
+                    inner: oriented,
+                    conversion: Some(conversion),
+                };
+                let (graph, input, target) = resize_graph(source.info(), output_size);
+                let budget = MemoryBudget::new(16 << 20);
+                let result = contain_panic(|| {
+                    execute_fast_srgb8(
+                        &graph,
+                        target,
+                        input,
+                        &mut source,
+                        Rect::new(0, 0, output_size.width, output_size.height).unwrap(),
+                        &budget,
+                        &Kernels::best(),
+                        6,
+                        |_, _| Ok(()),
+                    )
+                    .map_err(|err| {
+                        ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                    })
+                });
+                (result, budget.snapshot().live)
+            });
+            let err = result.expect_err("nested worker panic must surface as Internal");
+            assert_eq!(
+                err.kind(),
+                ProcessingErrorKind::Internal,
+                "case {case}: {err}"
+            );
+            let msg = err.to_string();
+            match case {
+                0 => assert!(msg.contains("injected parallel worker panic"), "{msg}"),
+                1 => assert!(msg.contains("nested gather panic on block 2"), "{msg}"),
+                2 => assert!(
+                    msg.contains("injected parallel worker panic")
+                        || msg.contains("nested gather panic on block 2"),
+                    "{msg}"
+                ),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                live_after, 0,
+                "case {case}: no managed memory reservation may leak"
+            );
+        }
+    }
 }

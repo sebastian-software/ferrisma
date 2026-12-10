@@ -1837,3 +1837,160 @@ fn exif_orientation_2_tiny_crop_buffers_to_release_jpeg_scanline() {
     .unwrap();
     assert_eq!(tight.bytes, generous.bytes);
 }
+
+#[test]
+fn gather_worker_panic_returns_internal_without_deadlocking() {
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::pipeline::{ProcessingError, ProcessingErrorKind, contain_panic};
+
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orientation = Orientation::from_exif(6).unwrap();
+        let mut source =
+            OrientedSource::new(Box::new(GridSource::new(tall_grid(), orientation, false)))
+                .unwrap()
+                .with_threads(4)
+                .with_gather_block_hook(Arc::new(|block| {
+                    assert!(block != 2, "injected gather worker panic on block {block}");
+                }));
+        let budget = MemoryBudget::new(4 << 20);
+        let result = contain_panic(|| {
+            source
+                .read_region(
+                    Rect::new(0, 0, 90, 70).unwrap(),
+                    &budget,
+                    &mut |_, _| Ok(()),
+                )
+                .map_err(|err| {
+                    ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                })
+        });
+        let _ = tx.send((result, budget.snapshot().live));
+    });
+    let (result, live_after) = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("gather worker panic deadlocked instead of returning promptly");
+    handle.join().expect("test runner thread panicked");
+
+    let err = result.expect_err("gather worker panic must surface as Internal");
+    assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+    let msg = err.to_string();
+    assert!(msg.contains("a panic was caught"), "{msg}");
+    assert!(
+        msg.contains("injected gather worker panic on block 2"),
+        "original panic message must be preserved: {msg}"
+    );
+    assert_eq!(live_after, 0, "no managed memory reservation may leak");
+}
+
+#[test]
+fn gather_worker_panic_across_transposing_orientations_and_concurrent_panics() {
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::pipeline::{ProcessingError, ProcessingErrorKind, contain_panic};
+
+    // Exercise all transposing EXIF orientations (5–8), panic on block 0 while
+    // `emit_blocks` may still be submitting the initial window, concurrent
+    // panics across all workers, and an opaque non-string panic payload.
+    for (exif, panic_all, opaque) in [
+        (5_u16, false, false),
+        (6, false, false),
+        (7, false, false),
+        (8, false, false),
+        (6, true, false),
+        (8, false, true),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let orientation = Orientation::from_exif(exif).unwrap();
+            let mut source =
+                OrientedSource::new(Box::new(GridSource::new(tall_grid(), orientation, false)))
+                    .unwrap()
+                    .with_threads(4)
+                    .with_gather_block_hook(Arc::new(move |block| {
+                        if panic_all || block == 0 {
+                            if opaque {
+                                std::panic::panic_any(99_u32);
+                            }
+                            panic!("injected gather panic exif={exif} block={block}");
+                        }
+                    }));
+            let budget = MemoryBudget::new(4 << 20);
+            let result = contain_panic(|| {
+                source
+                    .read_region(
+                        Rect::new(0, 0, 90, 70).unwrap(),
+                        &budget,
+                        &mut |_, _| Ok(()),
+                    )
+                    .map_err(|err| {
+                        ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                    })
+            });
+            let _ = tx.send((result, budget.snapshot().live));
+        });
+        let (result, live_after) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| panic!("exif={exif} panic_all={panic_all} opaque={opaque} hung"));
+        handle.join().expect("test runner thread panicked");
+
+        let err = result.expect_err("gather worker panic must surface as Internal");
+        assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("a panic was caught"), "{msg}");
+        if !opaque {
+            assert!(
+                msg.contains(&format!("injected gather panic exif={exif}")),
+                "original panic message must be preserved: {msg}"
+            );
+        }
+        assert_eq!(live_after, 0, "no managed memory reservation may leak");
+    }
+}
+
+#[test]
+fn gather_sink_panic_wakes_workers_and_releases_memory() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use crate::pipeline::{ProcessingError, ProcessingErrorKind, contain_panic};
+
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orientation = Orientation::from_exif(6).unwrap();
+        let mut source =
+            OrientedSource::new(Box::new(GridSource::new(tall_grid(), orientation, false)))
+                .unwrap()
+                .with_threads(4);
+        let budget = MemoryBudget::new(4 << 20);
+        let result = contain_panic(|| {
+            source
+                .read_region(Rect::new(0, 0, 90, 70).unwrap(), &budget, &mut |y, _| {
+                    assert!(y != 5, "sink panicked mid-gather");
+                    Ok(())
+                })
+                .map_err(|err| {
+                    ProcessingError::new(ProcessingErrorKind::MalformedInput, err.to_string())
+                })
+        });
+        let _ = tx.send((result, budget.snapshot().live));
+    });
+    let (result, live_after) = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("sink panic during parallel gather deadlocked");
+    handle.join().expect("test runner thread panicked");
+
+    let err = result.expect_err("sink panic must surface as Internal");
+    assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+    assert!(
+        err.to_string().contains("sink panicked mid-gather"),
+        "{err}"
+    );
+    assert_eq!(live_after, 0, "no managed memory reservation may leak");
+}
