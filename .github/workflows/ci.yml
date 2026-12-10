@@ -240,10 +240,11 @@ jobs:
       matrix: ${{ fromJSON(needs.affected.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     # JXL runs as three parts per architecture (matrix.part: the pinned
-    # nightly's stage, rust-version, stable; `cargo xtask affected`), each
-    # within the tier-1 budget of 15 minutes (ADR-0027, amendment
-    # 2026-11-17); the timeout is the hang guard above it.
-    timeout-minutes: 20
+    # nightly's stage, rust-version, stable; `cargo xtask affected`). After the
+    # Brotli encoder and full 14-step JXL encoder landed, a cold Rust 1.94
+    # ARM64 checked build takes ~20.5 minutes (warm cache stays well under
+    # 15 minutes); 30 minutes keeps the hang guard above a cold MSRV build.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
