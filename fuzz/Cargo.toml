@@ -36,6 +36,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "parse_xmp_focus"
+path = "fuzz_targets/parse_xmp_focus.rs"
+test = false
+doc = false
+bench = false
+
 # This is a separate workspace, so preserve the root workspace's generated
 # AVIF arithmetic exceptions here as well, including cargo-fuzz's release build.
 [profile.dev.package.ferrisma-libavif]
