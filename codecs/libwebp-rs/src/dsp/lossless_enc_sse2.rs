@@ -356,13 +356,25 @@ pub(crate) fn add_vector_sse2(a: &[u32], b: &[u32], out: &mut [u32], size: i32) 
         storeu_si128(&mut oc[8..12], _mm_add_epi32(a2, b2));
         storeu_si128(&mut oc[12..16], _mm_add_epi32(a3, b3));
     }
-    let (a4, a_tail) = a_rem.as_chunks::<4>();
-    let (b4, b_tail) = b_rem.as_chunks::<4>();
-    let (o4, o_tail) = o_rem.as_chunks_mut::<4>();
-    for ((ac, bc), oc) in a4.iter().zip(b4).zip(o4) {
-        storeu_si128(oc, _mm_add_epi32(loadu_si128(ac), loadu_si128(bc)));
+    let (a8, a_tail) = a_rem.as_chunks::<8>();
+    let (b8, b_tail) = b_rem.as_chunks::<8>();
+    let (o8, o_tail) = o_rem.as_chunks_mut::<8>();
+    if let ([ac], [bc], [oc]) = (a8, b8, o8) {
+        let a0 = loadu_si128(&ac[0..4]);
+        let a1 = loadu_si128(&ac[4..8]);
+        let b0 = loadu_si128(&bc[0..4]);
+        let b1 = loadu_si128(&bc[4..8]);
+        storeu_si128(&mut oc[0..4], _mm_add_epi32(a0, b0));
+        storeu_si128(&mut oc[4..8], _mm_add_epi32(a1, b1));
     }
-    if a_tail.len() == 2 {
+    // Match upstream AddVector_SSE2: only `size & 7 == 4` and `size & 7 == 2`
+    // are handled; a 6-element tail is left untouched (real histogram sizes
+    // are 40 or 280 + 2^k, so `size & 7` is never 6).
+    if a_tail.len() == 4 {
+        let a0 = loadu_si128(a_tail);
+        let b0 = loadu_si128(b_tail);
+        storeu_si128(o_tail, _mm_add_epi32(a0, b0));
+    } else if a_tail.len() == 2 {
         let a0 = loadl_epi64(a_tail);
         let b0 = loadl_epi64(b_tail);
         storel_epi64(o_tail, _mm_add_epi32(a0, b0));
@@ -394,13 +406,23 @@ pub(crate) fn add_vector_eq_sse2(a: &[u32], out: &mut [u32], size: i32) {
         storeu_si128(&mut oc[8..12], _mm_add_epi32(a2, b2));
         storeu_si128(&mut oc[12..16], _mm_add_epi32(a3, b3));
     }
-    let (a4, a_tail) = a_rem.as_chunks::<4>();
-    let (o4, o_tail) = o_rem.as_chunks_mut::<4>();
-    for (ac, oc) in a4.iter().zip(o4) {
-        let sum = _mm_add_epi32(loadu_si128(ac), loadu_si128(oc));
-        storeu_si128(oc, sum);
+    let (a8, a_tail) = a_rem.as_chunks::<8>();
+    let (o8, o_tail) = o_rem.as_chunks_mut::<8>();
+    if let ([ac], [oc]) = (a8, o8) {
+        let a0 = loadu_si128(&ac[0..4]);
+        let a1 = loadu_si128(&ac[4..8]);
+        let b0 = loadu_si128(&oc[0..4]);
+        let b1 = loadu_si128(&oc[4..8]);
+        storeu_si128(&mut oc[0..4], _mm_add_epi32(a0, b0));
+        storeu_si128(&mut oc[4..8], _mm_add_epi32(a1, b1));
     }
-    if a_tail.len() == 2 {
+    // Match upstream AddVectorEq_SSE2: only `size & 7 == 4` and `size & 7 == 2`
+    // are handled; a 6-element tail is left untouched.
+    if a_tail.len() == 4 {
+        let a0 = loadu_si128(a_tail);
+        let b0 = loadu_si128(o_tail);
+        storeu_si128(o_tail, _mm_add_epi32(a0, b0));
+    } else if a_tail.len() == 2 {
         let a0 = loadl_epi64(a_tail);
         let b0 = loadl_epi64(o_tail);
         storel_epi64(o_tail, _mm_add_epi32(a0, b0));
@@ -1278,3 +1300,63 @@ pub(crate) static PREDICTORS_SUB: [crate::dsp::lossless_enc::PredictorSubFunc; 1
     predictor_sub0, // <- padding security sentinels
     predictor_sub0,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{add_vector, add_vector_eq};
+
+    /// Regression test for upstream `AddVector_SSE2` / `AddVectorEq_SSE2` tail
+    /// behavior (issues #463, #464, #465): for even `size >= 16`, upstream
+    /// processes 16-element blocks, an optional 8-element block (`size & 8`),
+    /// and then only `size & 7 == 4` or `size & 7 == 2`, leaving the trailing
+    /// 6 elements untouched whenever `size & 7 == 6` (for example `size = 22`
+    /// or `size = 30`).
+    #[test]
+    fn add_vector_sse2_matches_upstream_tail_behavior() {
+        if !std::arch::is_x86_feature_detected!("sse2") {
+            return;
+        }
+        for size in (16_usize..=64).step_by(2) {
+            let a: Vec<u32> = (0..size)
+                .map(|i| {
+                    u32::try_from(i)
+                        .unwrap()
+                        .wrapping_mul(0x0102_0305)
+                        .wrapping_add(1)
+                })
+                .collect();
+            let b: Vec<u32> = (0..size)
+                .map(|i| {
+                    u32::try_from(i)
+                        .unwrap()
+                        .wrapping_mul(0x0709_0b0d)
+                        .wrapping_add(3)
+                })
+                .collect();
+            let updated = if (size & 7) == 6 { size - 6 } else { size };
+
+            let sentinel = 0xdead_beef_u32;
+            let mut out = vec![sentinel; size];
+            add_vector(&a, &b, &mut out, i32::try_from(size).unwrap());
+            let mut expected = vec![sentinel; size];
+            for i in 0..updated {
+                expected[i] = a[i].wrapping_add(b[i]);
+            }
+            assert_eq!(
+                out, expected,
+                "add_vector_sse2 tail mismatch for size {size}"
+            );
+
+            let mut out_eq = b.clone();
+            add_vector_eq(&a, &mut out_eq, i32::try_from(size).unwrap());
+            let mut expected_eq = b.clone();
+            for i in 0..updated {
+                expected_eq[i] = expected_eq[i].wrapping_add(a[i]);
+            }
+            assert_eq!(
+                out_eq, expected_eq,
+                "add_vector_eq_sse2 tail mismatch for size {size}"
+            );
+        }
+    }
+}
