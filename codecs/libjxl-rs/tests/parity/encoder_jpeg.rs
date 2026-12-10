@@ -5,6 +5,9 @@
 // `JxlEncoderStoreJPEGMetadata`) against the original public C API and both
 // public decoders (`JxlDecoderSetJPEGBuffer` and pixel decode).
 
+#[path = "../support/jpeg_fixtures.rs"]
+mod jpeg_fixtures;
+
 use super::driver;
 use super::{bits, lossy_history, output_schedule, run};
 use jxl::jxl::decode::{
@@ -303,10 +306,10 @@ fn public_encoder_brob_boxes_match_original() {
 fn upstream_encode_and_roundtrip_jpeg_tests_match_original() {
     jxl::jxl::hwy::select_scalar_decoder_for_test();
     jxl::jxl::hwy::select_scalar_encoder_for_test();
-    let flower420_rel = "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_420.jpg";
+    let flower420_rel = "tests/data/decode-test/flower.png.im_q85_420.jpg";
     let flower420_arg = fixture_arg(flower420_rel);
     let flower420_bytes = fixture_bytes(flower420_rel);
-    let cropped_rel = "upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg";
+    let cropped_rel = "tests/data/ycbcr-jpeg-420.jpg";
     let cropped_arg = fixture_arg(cropped_rel);
     let incomplete_bytes = incomplete_huffman_jpeg();
     let incomplete_hex = driver::hex(&incomplete_bytes);
@@ -327,16 +330,16 @@ fn upstream_encode_and_roundtrip_jpeg_tests_match_original() {
     ));
 
     // 3..5. encode_test::JPEGFrameTest (3 valid skip_basic_info / skip_color_encoding combinations)
-    // flower_cropped.jpg is 224x224.
+    // ycbcr-jpeg-420.jpg is 65x33 (4:2:0).
     requests.push(run(
         0,
         0,
-        &format!("s- o0,0,1 Bw:224,h:224,orig:1 G0 j0,{cropped_arg} Z P64 e"),
+        &format!("s- o0,0,1 Bw:65,h:33,orig:1 G0 j0,{cropped_arg} Z P64 e"),
     ));
     requests.push(run(
         0,
         0,
-        &format!("s- o0,0,1 Bw:224,h:224,orig:1 j0,{cropped_arg} Z P64 e"),
+        &format!("s- o0,0,1 Bw:65,h:33,orig:1 j0,{cropped_arg} Z P64 e"),
     ));
     requests.push(run(0, 0, &format!("s- o0,0,1 j0,{cropped_arg} Z P64 e")));
 
@@ -554,15 +557,12 @@ fn public_encoder_jpeg_corpus_options_and_multiframe_match_original() {
         "tests/data/jpeg-reconstruction/rgb-baseline.jpg",
         "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
         "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
+        "tests/data/jpeg-writer/chunked-baseline.jpg",
+        "tests/data/jpeg-writer/large-progressive.jpg",
+        "tests/data/ycbcr-jpeg-420.jpg",
         "tests/data/ycbcr-jpeg-444-3x257.jpg",
         "tests/data/ycbcr-jpeg-440-1x1.jpg",
         "tests/data/ycbcr-jpeg-422-1x1.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_420_non_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_420_partially_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_444_non_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_small.q85_444_partially_interleaved.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_rgb.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_420_R13B.jpg",
     ];
 
     let mut requests = Vec::new();
@@ -576,11 +576,28 @@ fn public_encoder_jpeg_corpus_options_and_multiframe_match_original() {
         requests.push(run(0, 0, &format!("s- U1 J1 j0,{arg} Z P64 e")));
     }
 
+    let icc_bytes = fixture_bytes("tests/data/decode-test/scRGB-v2.icc");
+    let synthetic_corpus = [
+        jpeg_fixtures::non_interleaved_420(),
+        jpeg_fixtures::partially_interleaved_420(),
+        jpeg_fixtures::non_interleaved_444(),
+        jpeg_fixtures::partially_interleaved_444(),
+        jpeg_fixtures::asymmetric_ycbcr(),
+        jpeg_fixtures::luma_subsample_ycbcr(),
+        jpeg_fixtures::restarts_420(),
+        jpeg_fixtures::orientation_icc_jpeg(&icc_bytes),
+    ];
+    for bytes in synthetic_corpus {
+        let hex = driver::hex(&bytes);
+        recon_indices.push(requests.len());
+        recon_jpegs.push(bytes);
+        requests.push(run(0, 0, &format!("s- U1 J1 j0,{hex} Z P64 e")));
+    }
+
     // Effort & option sweeps on baseline 4:4:4 and metadata JPEG.
     let rgb_base = fixture_arg("tests/data/jpeg-reconstruction/rgb-baseline.jpg");
-    let meta_jpg = fixture_arg("upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg");
-    let meta_bytes =
-        fixture_bytes("upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg");
+    let meta_jpg = fixture_arg("tests/data/decode-test/1x1_exif_xmp.jpg");
+    let meta_bytes = fixture_bytes("tests/data/decode-test/1x1_exif_xmp.jpg");
     for effort in [1i64, 3, 7, 9] {
         requests.push(run(
             0,
@@ -711,9 +728,9 @@ fn public_encoder_jpeg_rejections_match_original() {
     let valid_base = fixture_bytes("tests/data/jpeg-metadata/baseline.jpg");
     let valid_prog = fixture_bytes("tests/data/jpeg-metadata/progressive.jpg");
     let valid_rest = fixture_bytes("tests/data/jpeg-metadata/restarts.jpg");
-    let cmyk_arg = fixture_arg("upstream/libjxl/testdata/jxl/flower/flower_small.cmyk.jpg");
+    let cmyk_hex = driver::hex(&jpeg_fixtures::cmyk_4comp_jpeg());
     let base_arg = fixture_arg("tests/data/jpeg-metadata/baseline.jpg");
-    let meta_arg = fixture_arg("upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg");
+    let meta_arg = fixture_arg("tests/data/decode-test/1x1_exif_xmp.jpg");
 
     let mut malformed: Vec<Vec<u8>> = vec![
         // Empty, 1-byte, bad SOI.
@@ -820,12 +837,11 @@ fn public_encoder_jpeg_rejections_match_original() {
     }
 
     // Unsupported CMYK JPEG (4 components): with J1 (fails JBRD) and J0 (fails at ProcessOutput).
-    requests.push(run(0, 0, &format!("s- U1 J1 j0,{cmyk_arg} e")));
-    requests.push(run(0, 0, &format!("s- U1 J0 j0,{cmyk_arg} e Z P64 e")));
+    requests.push(run(0, 0, &format!("s- U1 J1 j0,{cmyk_hex} e")));
+    requests.push(run(0, 0, &format!("s- U1 J0 j0,{cmyk_hex} e Z P64 e")));
     // Unsupported subsampled RGB JPEG (color_transform=NONE with subsampling).
-    let rgb_sub_arg =
-        fixture_arg("upstream/libjxl/testdata/jxl/flower/flower.png.im_q85_rgb_subsample_blue.jpg");
-    requests.push(run(0, 0, &format!("s- U1 J1 j0,{rgb_sub_arg} Z P64 e")));
+    let rgb_sub_hex = driver::hex(&jpeg_fixtures::rgb_subsample_blue_jpeg());
+    requests.push(run(0, 0, &format!("s- U1 J1 j0,{rgb_sub_hex} Z P64 e")));
 
     // API usage errors:
     // 1. Adding JPEG frame to XYB codestream (orig:0).
@@ -873,15 +889,18 @@ fn public_encoder_jpeg_parallel_runner_gate_matches_original() {
         "tests/data/jpeg-reconstruction/rgb-progressive.jpg",
         "tests/data/jpeg-reconstruction/rgb-restarts.jpg",
         "tests/data/jpeg-metadata/gray.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/1x1_exif_xmp.jpg",
-        "upstream/libjxl/testdata/jxl/jpeg_reconstruction/sideways_bench.jpg",
-        "upstream/libjxl/testdata/jxl/flower/flower_cropped.jpg",
+        "tests/data/decode-test/1x1_exif_xmp.jpg",
+        "tests/data/jpeg-writer/chunked-baseline.jpg",
+        "tests/data/jpeg-writer/large-progressive.jpg",
     ];
     let mut requests = Vec::new();
     for rel in cases {
         let arg = fixture_arg(rel);
         requests.push(run(0, 0, &format!("s- U1 J1 j0,{arg} Z P64 e")));
     }
+    let icc_bytes = fixture_bytes("tests/data/decode-test/scRGB-v2.icc");
+    let orient_hex = driver::hex(&jpeg_fixtures::orientation_icc_jpeg(&icc_bytes));
+    requests.push(run(0, 0, &format!("s- U1 J1 j0,{orient_hex} Z P64 e")));
     let count = requests.len();
     let exact = super::compare_counted("jpeg-parallel-runner-gate", requests);
     assert_eq!(exact, count, "every JPEG runner-gate history is exact");

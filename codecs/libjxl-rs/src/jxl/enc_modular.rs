@@ -120,6 +120,14 @@ pub struct ModularFrameEncoder<'a> {
     pub stream_params: Vec<GroupParams>,
 }
 
+impl Drop for ModularFrameEncoder<'_> {
+    /// Matches C++ `std::vector<Image> stream_images_` destruction order
+    /// (last element to first).
+    fn drop(&mut self) {
+        super::base::libcpp_vector::clear(&mut self.stream_images);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct GroupParams {
     pub rect: Rect,

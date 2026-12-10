@@ -629,7 +629,12 @@ fn compute_jpeg_transcoding_data(
     let ysize_blocks = frame_dim.ysize_blocks;
 
     // No-op chroma from luma.
-    enc_state.shared.cmap = ColorCorrelationMap::create_in(memory_manager, xsize, ysize, false)?;
+    enc_state.shared.cmap.assign(ColorCorrelationMap::create_in(
+        memory_manager,
+        xsize,
+        ysize,
+        false,
+    )?);
     enc_state.shared.ac_strategy.fill_dct8_full();
     fill_image(0u8, &mut enc_state.shared.epf_sharpness);
 
@@ -1697,7 +1702,12 @@ unsafe fn compute_encoding_data<'m>(
         shared.epf_sharpness =
             Plane::create_in(dim.xsize_blocks, dim.ysize_blocks, 0, memory_manager)?;
         // ColorCorrelationMap::Create's default XYB=true.
-        shared.cmap = ColorCorrelationMap::create_in(memory_manager, dim.xsize, dim.ysize, true)?;
+        shared.cmap.assign(ColorCorrelationMap::create_in(
+            memory_manager,
+            dim.xsize,
+            dim.ysize,
+            true,
+        )?);
         shared.coeff_order_size = COEFF_ORDER_MAX_SIZE;
         if mutable_frame_header.encoding == FrameEncoding::VAR_DCT {
             shared.coeff_orders.resize(

@@ -200,8 +200,9 @@ fn public_encoder_vardct_dim_shift_and_ec_resampling_match_original() {
         admitted.push(run(0, 0, &script));
     }
 
-    // 4. Rejections: ec_resampling < (1 << dim_shift), dim_shift > 3, dim_shift >= 32.
-    for (dim_shift, ec_resampling) in [(1u32, 1i32), (2, 2), (3, 4), (4, 8), (40, 1)] {
+    // 4. Rejections: ec_resampling < (1 << dim_shift) and dim_shift > 3 (up to 31,
+    // the largest shift defined in C++ `1U << dim_shift` in image_metadata.cc:235).
+    for (dim_shift, ec_resampling) in [(1u32, 1i32), (2, 2), (3, 4), (4, 8), (8, 8), (31, 1)] {
         let script = format!(
             "Bw:16,h:16,ec:1 G0 K0,0,8,0,{dim_shift},0,0,0,0,0,0 \
              s- d0,{} o0,3,{ec_resampling} a0,4,2,0,0,1024,36,16,16 Z p4096 S",
@@ -217,6 +218,21 @@ fn public_encoder_vardct_dim_shift_and_ec_resampling_match_original() {
     assert_eq!(
         rej_exact, rej_count,
         "every dim_shift rejection matches without admission"
+    );
+
+    // `dim_shift >= 32` (such as 40) triggers C++ UB in upstream's `1U << dim_shift`
+    // (`image_metadata.cc:235`) under UBSan; verify the Rust encoder rejects it
+    // cleanly without shift overflow or panic.
+    let ub_script = format!(
+        "0 0 Bw:16,h:16,ec:1 G0 K0,0,8,0,40,0,0,0,0,0,0 \
+         s- d0,{} o0,3,1 a0,4,2,0,0,1024,36,16,16 Z p4096 S",
+        bits(1.0)
+    );
+    let ub_obs = driver::observe(&mut ub_script.split_whitespace());
+    assert!(
+        ub_obs.text.contains(" p:1,"),
+        "Rust must reject dim_shift=40 cleanly during ProcessOutput: {}",
+        ub_obs.text
     );
 }
 

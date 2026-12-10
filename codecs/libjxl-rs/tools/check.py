@@ -643,6 +643,9 @@ DEEP_TESTS = [
     *(f"encoder_public::public_encoder_streaming_gate_4000x3000_h{k}_matches_original" for k in range(8)),
     *(f"encoder_public::encoder_container::public_encoder_output_mode_2_gate_4000x3000_h{k}_matches_original"
       for k in range(4)),
+    # Upstream's 17 RoundtripJpegRecompression* photograph fixtures live in the
+    # optional upstream/libjxl/testdata submodule (initialized in deep / all).
+    "encoder_public::encoder_jpeg::upstream_jxl_test_roundtrip_jpeg_recompression_all_17_match_original",
     "enc_public_photographs_match_the_original_target",
 ]
 # encoder runners (encoder step 13, issue #106). The runner gate of an

@@ -1236,10 +1236,11 @@ pub struct AcStrategyHeuristics<'c, 'p> {
     pub memory_manager: MemoryManagerPtr,
     pub cparams: &'c CompressParams<'p>,
     pub config: AcsConfigScalars,
-    pub mem_per_thread: usize,
-    pub(crate) mem: Option<AlignedMemory>,
+    // `qmem` is declared before `mem` to match C++'s reverse-member drop order.
     pub qmem_per_thread: usize,
     pub(crate) qmem: Option<AlignedMemory>,
+    pub mem_per_thread: usize,
+    pub(crate) mem: Option<AlignedMemory>,
 }
 
 impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {

@@ -590,7 +590,7 @@ fn fwd_palette_iteration(
     }
     if iteration.final_run {
         input.nb_meta_channels += 1;
-        input.channel.drain(begin + 1..end_c as usize + 1);
+        crate::jxl::base::libcpp_vector::erase(&mut input.channel, begin + 1, end_c as usize + 1);
         input.channel.insert(0, pch);
     }
     *nb_colors = nb_colors.wrapping_sub(*nb_deltas);

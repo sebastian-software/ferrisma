@@ -44,9 +44,11 @@ impl std::ops::Deref for DcImage<'_> {
     }
 }
 pub struct ImageFeatures<'a> {
-    pub noise_params: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<NoiseParams>>,
-    pub patches: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<PatchDictionary>>,
+    // Reverse of C++ declaration order (`noise_params`, `patches`, `splines`)
+    // so Rust's forward field drop matches C++'s reverse destructor order.
     pub splines: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<Splines<'a>>>,
+    pub patches: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<PatchDictionary>>,
+    pub noise_params: std::sync::Arc<crate::jxl::base::sync_cell::SyncRefCell<NoiseParams>>,
 }
 impl Default for ImageFeatures<'_> {
     fn default() -> Self {
@@ -76,22 +78,24 @@ pub struct PassesSharedState<'a> {
     memory_manager: MemoryManagerPtr,
     pub metadata: Option<&'a CodecMetadata>,
     pub frame_dim: FrameDimensions,
-    pub ac_strategy: AcStrategyImage,
-    pub matrices: DequantMatrices,
-    pub quantizer: Quantizer,
-    pub raw_quant_field: Plane<i32>,
-    pub epf_sharpness: Plane<u8>,
-    pub cmap: ColorCorrelationMap,
-    pub image_features: ImageFeatures<'a>,
-    pub coeff_order_size: usize,
-    pub coeff_orders: Vec<CoeffOrder>,
-    pub quant_dc: Plane<u8>,
-    pub dc_storage: Image3<f32>,
-    pub dc_source: DcSource,
-    pub block_ctx_map: BlockCtxMap,
-    pub dc_frames: SharedDcFrames,
-    pub reference_frames: SharedReferenceFrames<'a>,
     pub num_histograms: usize,
+    // Owning fields are declared in reverse of C++ `passes_state.h` order so
+    // Rust's forward field drop matches C++'s reverse destructor order.
+    pub reference_frames: SharedReferenceFrames<'a>,
+    pub dc_frames: SharedDcFrames,
+    pub block_ctx_map: BlockCtxMap,
+    pub dc_source: DcSource,
+    pub dc_storage: Image3<f32>,
+    pub quant_dc: Plane<u8>,
+    pub coeff_orders: Vec<CoeffOrder>,
+    pub coeff_order_size: usize,
+    pub image_features: ImageFeatures<'a>,
+    pub cmap: ColorCorrelationMap,
+    pub epf_sharpness: Plane<u8>,
+    pub raw_quant_field: Plane<i32>,
+    pub quantizer: Quantizer,
+    pub matrices: DequantMatrices,
+    pub ac_strategy: AcStrategyImage,
 }
 impl Default for PassesSharedState<'_> {
     fn default() -> Self {
@@ -190,7 +194,12 @@ pub fn initialize_passes_shared_state<'a>(
         Plane::create_in(dim.xsize_blocks, dim.ysize_blocks, 0, memory_manager)?;
     shared.epf_sharpness = Plane::create_in(dim.xsize_blocks, dim.ysize_blocks, 0, memory_manager)?;
     // The original call uses ColorCorrelationMap::Create's default xyb=true.
-    shared.cmap = ColorCorrelationMap::create_in(memory_manager, dim.xsize, dim.ysize, true)?;
+    shared.cmap.assign(ColorCorrelationMap::create_in(
+        memory_manager,
+        dim.xsize,
+        dim.ysize,
+        true,
+    )?);
     shared.coeff_order_size = COEFF_ORDER_MAX_SIZE;
     if encoder
         && shared.coeff_orders.len()

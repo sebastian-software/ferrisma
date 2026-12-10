@@ -342,7 +342,10 @@ pub fn compute_ar_heuristics(
     for (i, &step) in epf_steps.iter().enumerate() {
         epf_steps_lut[usize::from(step)] = i;
     }
-    let mut error_images: [ImageF; NUM_EPF_VALS] = std::array::from_fn(|_| Plane::default());
+    // Reverse-dropping vector matching C++'s `ImageF error_images[kNumEpfVals]`
+    // array destruction order (last element to first).
+    let mut error_images =
+        super::base::libcpp_vector::Vector((0..NUM_EPF_VALS).map(|_| Plane::default()).collect());
     for &val in &epf_steps {
         {
             let epf_sharpness = &mut enc_state.shared.epf_sharpness;
