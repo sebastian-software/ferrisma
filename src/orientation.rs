@@ -7,9 +7,9 @@
 //! to the stored rectangle, reads that region once into a managed buffer, and
 //! emits upright rows. Crop coordinates are therefore display coordinates.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 
 use crate::decoder::{DecodeReport, DecodeSource, DecodedRow, DecoderInfo, SampleType};
@@ -162,6 +162,8 @@ pub(crate) struct OrientedSource<'a> {
     /// Downstream working-set headroom (bytes) to preserve when deciding how
     /// many optional gather blocks beyond block 0 to pre-allocate.
     downstream_headroom: usize,
+    #[cfg(test)]
+    gather_block_hook: Option<std::sync::Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl<'a> OrientedSource<'a> {
@@ -175,6 +177,8 @@ impl<'a> OrientedSource<'a> {
             info,
             threads: 1,
             downstream_headroom: 0,
+            #[cfg(test)]
+            gather_block_hook: None,
         })
     }
 
@@ -186,6 +190,15 @@ impl<'a> OrientedSource<'a> {
     )]
     pub(crate) fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_gather_block_hook(
+        mut self,
+        hook: std::sync::Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> Self {
+        self.gather_block_hook = Some(hook);
         self
     }
 }
@@ -325,6 +338,106 @@ struct GatherJob<T> {
     buffer: ManagedBuffer<T>,
 }
 
+struct GatherQueueState<T> {
+    buf: VecDeque<GatherJob<T>>,
+    waiters: usize,
+    closed: bool,
+}
+
+/// Single-mutex job queue for parallel orientation gather workers.
+///
+/// Unlike `Mutex<Receiver<_>>`, workers release the mutex while waiting on
+/// `not_empty`, so either the calling thread (`QueueCloser`) or a panicking
+/// worker (`PanicCloser`) can close the queue immediately without blocking on
+/// a parked sibling.
+struct GatherQueue<T> {
+    state: Mutex<GatherQueueState<T>>,
+    not_empty: Condvar,
+}
+
+impl<T> GatherQueue<T> {
+    fn new(cap: usize) -> Self {
+        Self {
+            state: Mutex::new(GatherQueueState {
+                buf: VecDeque::with_capacity(cap),
+                waiters: 0,
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: GatherJob<T>) -> Result<(), ()> {
+        let Ok(mut state) = self.state.lock() else {
+            return Err(());
+        };
+        if state.closed {
+            return Err(());
+        }
+        state.buf.push_back(job);
+        let wake = state.waiters > 0;
+        drop(state);
+        if wake {
+            self.not_empty.notify_one();
+        }
+        Ok(())
+    }
+
+    fn pop(&self) -> Option<GatherJob<T>> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        loop {
+            if state.closed {
+                return None;
+            }
+            if let Some(job) = state.buf.pop_front() {
+                return Some(job);
+            }
+            state.waiters += 1;
+            let Ok(mut next) = self.not_empty.wait(state) else {
+                return None;
+            };
+            next.waiters -= 1;
+            state = next;
+        }
+    }
+
+    fn close(&self) {
+        let dropped = match self.state.lock() {
+            Ok(mut state) => {
+                state.closed = true;
+                std::mem::take(&mut state.buf)
+            }
+            Err(_) => VecDeque::new(),
+        };
+        self.not_empty.notify_all();
+        drop(dropped);
+    }
+}
+
+/// Closes the gather queue on every exit from `emit_parallel` (normal return,
+/// error, or unwind) so scoped workers always wake and join promptly.
+struct QueueCloser<'q, T>(&'q GatherQueue<T>);
+
+impl<T> Drop for QueueCloser<'_, T> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Closes the gather queue if a worker unwinds, so sibling workers exit and
+/// `emit_blocks` unblocks instead of waiting forever on `done`.
+struct PanicCloser<'q, T>(&'q GatherQueue<T>);
+
+impl<T> Drop for PanicCloser<'_, T> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.close();
+        }
+    }
+}
+
 /// Gather blocks of display rows on `threads` workers and hand the rows to
 /// `sink` in order on the calling thread. Block 0 is pre-allocated mandatorily
 /// and optional additional blocks up to `min(threads + 1, blocks)` are
@@ -342,6 +455,7 @@ fn emit_parallel<T: RowSample>(
     budget: &MemoryBudget,
     downstream_headroom: usize,
     sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+    #[cfg(test)] gather_block_hook: Option<&(dyn Fn(usize) + Send + Sync)>,
 ) -> Result<(), Error> {
     let blocks = usize::try_from(layout.display.height.div_ceil(BLOCK_ROWS))
         .map_err(|_| Error::GeometryOverflow)?;
@@ -364,45 +478,75 @@ fn emit_parallel<T: RowSample>(
         preallocated.push(budget.allocate_typed::<T>(len)?);
     }
     let window = preallocated.len();
-    let (jobs, job_receiver) = mpsc::sync_channel::<GatherJob<T>>(window);
-    let job_receiver = Mutex::new(job_receiver);
-    let (done_sender, done) = mpsc::channel::<Block<T>>();
+    let queue = GatherQueue::new(window);
     thread::scope(|scope| {
-        for _ in 0..threads.min(window) {
+        let _closer = QueueCloser(&queue);
+        let (done_sender, done) = mpsc::channel::<Block<T>>();
+        let worker_count = threads.min(window);
+        let mut handles = Vec::with_capacity(worker_count);
+        let mut spawn_failed = false;
+        for _ in 0..worker_count {
             let done_sender = done_sender.clone();
-            let job_receiver = &job_receiver;
-            if crate::thread_spawn::spawn(scope, move || {
-                gather_worker(pixels, layout, job_receiver, &done_sender);
-            })
-            .is_err()
-            {
-                // Close the queue before scope joins any started workers.
-                drop(jobs);
-                return Err(Error::ThreadSpawnFailed);
+            let queue = &queue;
+            if let Ok(handle) = crate::thread_spawn::spawn(scope, move || {
+                gather_worker(
+                    pixels,
+                    layout,
+                    queue,
+                    &done_sender,
+                    #[cfg(test)]
+                    gather_block_hook,
+                );
+            }) {
+                handles.push(handle);
+            } else {
+                spawn_failed = true;
+                break;
             }
         }
         drop(done_sender);
-        emit_blocks(layout, blocks, preallocated, jobs, &done, sink)
+        let result = if spawn_failed {
+            Err(Error::ThreadSpawnFailed)
+        } else {
+            emit_blocks(layout, blocks, preallocated, &queue, &done, sink)
+        };
+        // Wake any remaining workers, release unread completions, and join
+        // every worker explicitly so a worker panic resumes with its original
+        // payload instead of `thread::scope`'s generic message.
+        queue.close();
+        drop(done);
+        let mut worker_panic = None;
+        for handle in handles {
+            if let Err(payload) = handle.join()
+                && worker_panic.is_none()
+            {
+                worker_panic = Some(payload);
+            }
+        }
+        if let Some(payload) = worker_panic {
+            std::panic::resume_unwind(payload);
+        }
+        result
     })
 }
 
 fn gather_worker<T: RowSample>(
     pixels: &[T],
     layout: &Layout,
-    jobs: &Mutex<Receiver<GatherJob<T>>>,
+    queue: &GatherQueue<T>,
     done: &Sender<Block<T>>,
+    #[cfg(test)] gather_block_hook: Option<&(dyn Fn(usize) + Send + Sync)>,
 ) {
-    loop {
-        let job = match jobs.lock() {
-            Ok(receiver) => receiver.recv(),
-            Err(_) => return,
-        };
-        let Ok(job) = job else {
-            return;
-        };
+    let _panic_closer = PanicCloser(queue);
+    while let Some(job) = queue.pop() {
         let block = job.block;
+        #[cfg(test)]
+        if let Some(hook) = gather_block_hook {
+            hook(block);
+        }
         let result = gather_block(pixels, layout, job).map(|rows| (block, rows));
-        if done.send(result).is_err() {
+        let is_err = result.is_err();
+        if done.send(result).is_err() || is_err {
             return;
         }
     }
@@ -586,27 +730,25 @@ fn gather_transpose<T: Copy, const N: usize>(
     Ok(())
 }
 
-/// The calling thread's side of `emit_parallel`. It owns the job sender, so
-/// that returning for any reason closes the queue and the workers exit.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "dropping the sender on return is what stops the workers"
-)]
+/// The calling thread's side of `emit_parallel`. `QueueCloser` in
+/// `emit_parallel` closes `queue` on every return or unwind so the workers
+/// always exit.
 fn emit_blocks<T: RowSample>(
     layout: &Layout,
     blocks: usize,
     preallocated: Vec<ManagedBuffer<T>>,
-    jobs: SyncSender<GatherJob<T>>,
+    queue: &GatherQueue<T>,
     done: &Receiver<Block<T>>,
     sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut submitted = 0;
     for buffer in preallocated {
-        jobs.send(GatherJob {
-            block: submitted,
-            buffer,
-        })
-        .map_err(|_| Error::IncompleteDecoderOutput)?;
+        queue
+            .push(GatherJob {
+                block: submitted,
+                buffer,
+            })
+            .map_err(|()| Error::IncompleteDecoderOutput)?;
         submitted += 1;
     }
     let mut finished = BTreeMap::new();
@@ -631,11 +773,12 @@ fn emit_blocks<T: RowSample>(
         // (`<= threads + 1`) blocks are ever live simultaneously with zero
         // allocations during callbacks.
         if submitted < blocks {
-            jobs.send(GatherJob {
-                block: submitted,
-                buffer: rows,
-            })
-            .map_err(|_| Error::IncompleteDecoderOutput)?;
+            queue
+                .push(GatherJob {
+                    block: submitted,
+                    buffer: rows,
+                })
+                .map_err(|()| Error::IncompleteDecoderOutput)?;
             submitted += 1;
         }
     }
@@ -700,6 +843,7 @@ fn reorient<T: RowSample>(
     budget: &MemoryBudget,
     downstream_headroom: usize,
     sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+    #[cfg(test)] gather_block_hook: Option<&(dyn Fn(usize) + Send + Sync)>,
 ) -> Result<(DecodeReport, usize, u64), Error> {
     let region_pixels = u64::from(stored.width).saturating_mul(u64::from(stored.height));
     if orientation.is_horizontal_mirror()
@@ -751,7 +895,16 @@ fn reorient<T: RowSample>(
     // 3 and 4 are single-row copy/reverse passes where a thread pool and
     // parallel block queue add memory and latency overhead (issue #68).
     if will_emit_parallel(orientation.transpose, display.height, threads) {
-        emit_parallel(pixels, &layout, threads, budget, downstream_headroom, sink)?;
+        emit_parallel(
+            pixels,
+            &layout,
+            threads,
+            budget,
+            downstream_headroom,
+            sink,
+            #[cfg(test)]
+            gather_block_hook,
+        )?;
     } else {
         // A transposing gather fills blocks of display rows so that it can
         // tile (`gather_rows`); this holds BLOCK_ROWS rows instead of one.
@@ -850,6 +1003,8 @@ impl DecodeSource for OrientedSource<'_> {
                 budget,
                 downstream_headroom,
                 sink,
+                #[cfg(test)]
+                self.gather_block_hook.as_deref(),
             )?,
             SampleType::F32 => reorient::<f32>(
                 source,
@@ -861,6 +1016,8 @@ impl DecodeSource for OrientedSource<'_> {
                 budget,
                 downstream_headroom,
                 sink,
+                #[cfg(test)]
+                self.gather_block_hook.as_deref(),
             )?,
         };
         Ok(DecodeReport {
