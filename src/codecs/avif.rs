@@ -135,10 +135,7 @@ fn discards(
 
 /// Native planar YUV metadata extracted from the parsed AVIF container and
 /// AV1 sequence header before any pixel decode (ADR-0046, issue #57).
-#[cfg_attr(
-    not(feature = "avif-write"),
-    allow(dead_code, reason = "consumed by the AVIF-to-AVIF native YUV path")
-)]
+#[cfg(feature = "avif-write")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AvifNativeYuvInfo {
     pub yuv_format: ferrisma_avif_read::YuvFormat,
@@ -156,6 +153,7 @@ pub(crate) struct AvifSource<'a> {
     decoder: Decoder<'a>,
     decoded: bool,
     info: DecoderInfo,
+    #[cfg(feature = "avif-write")]
     native_yuv: AvifNativeYuvInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
@@ -300,6 +298,7 @@ impl<'a> AvifSource<'a> {
             rendered_icc: decoded_info.icc,
             rendered_cicp,
         };
+        #[cfg(feature = "avif-write")]
         let native_yuv = AvifNativeYuvInfo {
             yuv_format: decoded_info.yuv_format,
             yuv_range: if container
@@ -328,6 +327,7 @@ impl<'a> AvifSource<'a> {
             decoder,
             decoded: false,
             info,
+            #[cfg(feature = "avif-write")]
             native_yuv,
             orientation,
             discarded,
