@@ -17,6 +17,7 @@ use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
 use super::base::float::mul_add_f32;
 use super::base::libcpp_sort;
 use super::base::override_option::{Override, apply_override};
+use super::base::random::Rng;
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::cms_interface::JxlCmsInterface;
 use super::common::SpeedTier;
@@ -32,6 +33,10 @@ use super::enc_ans_params::HistogramParams;
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_cache::PassesEncoderState;
+use super::enc_debug_image::{
+    dump_image_f32, dump_plane_normalized_f32, dump_plane_normalized_u8, dump_xyb_image,
+    want_debug_output,
+};
 use super::enc_frame::FrameInfo;
 use super::enc_frame_vardct::{FrameResult, encode_frame_image_bundle};
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_FOR_DOTS};
@@ -334,9 +339,12 @@ pub fn find_text_like_patches(
 
     // Look for kPatchSide size squares, naturally aligned, that all have the same
     // pixel values.
-    let mut is_screenshot_like = Plane::<u8>::create(
+    let memory_manager = opsin.memory_manager();
+    let mut is_screenshot_like = Plane::<u8>::create_in(
         frame_dim.xsize.div_ceil(PATCH_SIDE),
         frame_dim.ysize.div_ceil(PATCH_SIDE),
+        0,
+        memory_manager,
     )?;
     zero_fill_image(&mut is_screenshot_like);
     let pw = frame_dim.xsize / PATCH_SIDE;
@@ -405,6 +413,11 @@ pub fn find_text_like_patches(
         }?;
     }
 
+    if want_debug_output(cparams) {
+        // SAFETY: Caller upholds the `JxlDebugImageCallback` contract on `cparams`.
+        unsafe { dump_plane_normalized_u8(cparams, "screenshot_like", &is_screenshot_like) }?;
+    }
+
     const SEARCH_RADIUS: i32 = 1;
 
     let num_seeds = screenshot_area_seeds.load(AtomicOrdering::SeqCst) as usize;
@@ -413,9 +426,11 @@ pub fn find_text_like_patches(
     }
 
     // Search for "similar enough" pixels near the screenshot-like areas.
-    let mut is_background = Plane::<u8>::create(frame_dim.xsize, frame_dim.ysize)?;
+    let mut is_background =
+        Plane::<u8>::create_in(frame_dim.xsize, frame_dim.ysize, 0, memory_manager)?;
     zero_fill_image(&mut is_background);
-    let mut background = Image3::<f32>::create(frame_dim.xsize, frame_dim.ysize)?;
+    let mut background =
+        Image3::<f32>::create_in(frame_dim.xsize, frame_dim.ysize, memory_manager)?;
     zero_fill_image3(&mut background);
     const DISTANCE_LIMIT: u32 = 50;
     let background_stride = background.pixels_per_row() as usize;
@@ -484,6 +499,24 @@ pub fn find_text_like_patches(
     }
     queue.clear();
 
+    let mut ccs = Plane::<f32>::default();
+    let mut rng = Rng::new(0);
+    let mut paint_ccs = false;
+    if want_debug_output(cparams) {
+        // SAFETY: Caller upholds the `JxlDebugImageCallback` contract on `cparams`.
+        unsafe {
+            dump_plane_normalized_u8(cparams, "is_background", &is_background)?;
+            if is_xyb {
+                dump_xyb_image(cparams, "background", &background)?;
+            } else {
+                dump_image_f32(cparams, "background", &background)?;
+            }
+        }
+        ccs = Plane::<f32>::create_in(frame_dim.xsize, frame_dim.ysize, 0, memory_manager)?;
+        zero_fill_image(&mut ccs);
+        paint_ccs = true;
+    }
+
     const VERY_SIMILAR_THRESHOLD: f32 = 0.03;
     const HAS_SIMILAR_THRESHOLD: f32 = 0.03;
     let bg_rows: [&[f32]; 3] =
@@ -499,16 +532,18 @@ pub fn find_text_like_patches(
 
     // Find small CC outside the "similar enough" areas, compute bounding boxes,
     // and run heuristics to exclude some patches.
-    let mut visited = Plane::<u8>::create(frame_dim.xsize, frame_dim.ysize)?;
+    let mut visited = Plane::<u8>::create_in(frame_dim.xsize, frame_dim.ysize, 0, memory_manager)?;
     zero_fill_image(&mut visited);
     let visited_stride = visited.pixels_per_row() as usize;
     let visited_row = visited.pixels_mut().expect("allocated plane");
     let mut stack: Vec<(u32, u32)> = Vec::new();
+    let mut cc: Vec<(u32, u32)> = Vec::new();
     for y in 0..frame_dim.ysize {
         for x in 0..frame_dim.xsize {
             if is_background_row[y * is_background_stride + x] != 0 {
                 continue;
             }
+            cc.clear();
             stack.clear();
             stack.push((x as u32, y as u32));
             let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
@@ -525,6 +560,9 @@ pub fn find_text_like_patches(
                 max_x = max_x.max(cur.0 as usize);
                 min_y = min_y.min(cur.1 as usize);
                 max_y = max_y.max(cur.1 as usize);
+                if paint_ccs {
+                    cc.push(cur);
+                }
                 for dx in -SEARCH_RADIUS..=SEARCH_RADIUS {
                     for dy in -SEARCH_RADIUS..=SEARCH_RADIUS {
                         if dx == 0 && dy == 0 {
@@ -608,11 +646,25 @@ pub fn find_text_like_patches(
             if too_small || too_big {
                 continue;
             }
+            if paint_ccs {
+                let cc_color = rng.uniform_f(0.5, 1.0);
+                for &(px, py) in &cc {
+                    ccs.row_mut(py as usize)[px as usize] = cc_color;
+                }
+            }
             info.push(PatchInfo {
                 patch,
                 positions: vec![(min_x as u32, min_y as u32)],
             });
         }
+    }
+
+    if paint_ccs {
+        if !want_debug_output(cparams) {
+            return Err(StatusCode::GenericError);
+        }
+        // SAFETY: Caller upholds the `JxlDebugImageCallback` contract on `cparams`.
+        unsafe { dump_plane_normalized_f32(cparams, "ccs", &ccs) }?;
     }
 
     if info.is_empty() {
@@ -858,6 +910,17 @@ pub unsafe fn find_best_patch_dictionary<'m>(
     // Recursive application of patches could create very weird issues.
     cparams.patches = Override::OFF;
 
+    if want_debug_output(&cparams) {
+        // SAFETY: Caller upholds the `JxlDebugImageCallback` contract on `cparams`.
+        unsafe {
+            if is_xyb {
+                dump_xyb_image(&cparams, "patch_reference", &reference_frame)?;
+            } else {
+                dump_image_f32(&cparams, "patch_reference", &reference_frame)?;
+            }
+        }
+    }
+
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
     unsafe {
         roundtrip_patch_frame(
@@ -933,7 +996,7 @@ pub unsafe fn roundtrip_patch_frame<'m>(
         ib.set_extra_channels(extra_channels)?;
     }
 
-    let mut special_frame = Box::new(BitWriter::new());
+    let mut special_frame = Box::new(BitWriter::new_in(memory_manager));
     let mut patch_aux_out = AuxOut::default();
     let has_aux = aux_out.is_some();
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
@@ -957,7 +1020,8 @@ pub unsafe fn roundtrip_patch_frame<'m>(
     let encoded = special_frame.get_span().to_vec();
     state.special_frames.push(Some(special_frame));
     if subtract {
-        let mut decoder = SequenceDecoder::with_rendering_pipeline(metadata, false)?;
+        let mut decoder =
+            SequenceDecoder::with_rendering_pipeline_in(memory_manager, metadata, false)?;
         let mut offset = 0usize;
         let mut encoded_size = encoded.len();
         let res = decoder.decode_frame_in_current_scope(&encoded[offset..], false);

@@ -85,6 +85,9 @@ impl AcStrategyImage {
             rect,
         );
     }
+    pub(crate) fn memory_manager(&self) -> MemoryManagerPtr {
+        self.layers.memory_manager()
+    }
     /// Copies `rect` of `other`'s raw strategy bytes into the same rect of
     /// this image: how the encoder's concurrent tile tasks take their tile
     /// from the frame's image and return it (port ADR 0003, "Concurrent

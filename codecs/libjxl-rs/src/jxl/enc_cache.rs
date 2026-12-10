@@ -26,7 +26,7 @@ use super::enc_group::compute_coefficients;
 use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::enc_progressive_split::ProgressiveSplitter;
-use super::enc_quant_weights::dequant_matrices_scale_dc;
+use super::enc_quant_weights::dequant_matrices_scale_dc_in;
 use super::frame_dimensions::GROUP_DIM;
 use super::frame_header::{
     FLAG_SKIP_ADAPTIVE_DC_SMOOTHING, FLAG_USE_DC_FRAME, FrameHeader, FrameType,
@@ -35,6 +35,7 @@ use super::image::Image3;
 use super::image::Plane;
 use super::image_bundle::ImageBundle;
 use super::image_ops::{copy_image3_to, zero_fill_image};
+use super::memory_manager_internal::MemoryManagerPtr;
 use super::passes_state::{DcSource, PassesSharedState};
 #[derive(Default)]
 pub struct PassData {
@@ -66,8 +67,11 @@ impl Default for PassesEncoderState<'_> {
 }
 impl<'a> PassesEncoderState<'a> {
     pub fn new() -> Self {
+        Self::new_in(MemoryManagerPtr::NATIVE)
+    }
+    pub fn new_in(memory_manager: MemoryManagerPtr) -> Self {
         Self {
-            shared: PassesSharedState::new(),
+            shared: PassesSharedState::new_in(memory_manager),
             streaming_mode: false,
             initialize_global_state: true,
             dc_group_index: 0,
@@ -223,7 +227,7 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
         let scale = shared
             .quantizer
             .scale_global_scale(&shared.matrices, enc_state.cparams.quant_ac_rescale);
-        dequant_matrices_scale_dc(&mut shared.matrices, scale)?;
+        dequant_matrices_scale_dc_in(memory_manager, &mut shared.matrices, scale)?;
         shared
             .quantizer
             .recompute_from_global_scale(&shared.matrices);
@@ -310,7 +314,7 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
             }
             ib.set_extra_channels(extra_channels)?;
         }
-        let mut special_frame = Box::new(BitWriter::new());
+        let mut special_frame = Box::new(BitWriter::new_in(memory_manager));
         let dc_frame_info = FrameInfo {
             frame_type: FrameType::DC,
             dc_level: frame_header.dc_level as usize + 1,
@@ -341,7 +345,8 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
         let encoded = special_frame.get_span().to_vec();
         enc_state.special_frames.push(Some(special_frame));
 
-        let mut decoder = SequenceDecoder::with_rendering_pipeline(metadata, false)?;
+        let mut decoder =
+            SequenceDecoder::with_rendering_pipeline_in(memory_manager, metadata, false)?;
         let mut offset = 0usize;
         let mut encoded_size = encoded.len();
         for _ in 0..=cparams.progressive_dc {

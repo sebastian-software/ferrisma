@@ -8,25 +8,38 @@
 //! Each dump converts the planes into 16-bit big-endian interleaved RGB via
 //! [`super::dec_external_image::convert_uint_channels_to_buffer`] and invokes
 //! `cparams.debug_image` with a NUL-terminated label and `JxlColorEncoding`.
-//! Public encoder C API registration (`JxlEncoderSetDebugImageCallback`) is
-//! tracked in issue #106.
 
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::color_encoding_internal::ColorEncoding;
-use super::dec_external_image::convert_uint_channels_to_buffer;
+use super::dec_cache::PixelCallback;
+use super::dec_external_image::convert_channels_to_external;
 use super::dec_xyb::OpsinParams;
 use super::dec_xyb_scalar::xyb_to_rgb;
 use super::enc_params::CompressParams;
+use super::hwy::{Kernel, SimdF32, dispatch, encoder_target};
 use super::image::{Image3, Image3B, Image3F, Plane};
 use super::image_metadata::Orientation;
 use super::image_ops::image_min_max_f32;
 use super::luminance::DEFAULT_INTENSITY_TARGET;
+use super::render_pipeline::stage_xyb_simd;
 use super::types::JxlEndianness;
 use std::ffi::CString;
 
 /// Source `WantDebugOutput(const CompressParams& cparams)`.
 pub fn want_debug_output(cparams: &CompressParams<'_>) -> bool {
     cparams.debug_image.is_some()
+}
+
+fn convert_f32_image3_to_float(from: &Image3<f32>) -> StatusOr<Image3F> {
+    let mut to = Image3F::create_in(from.xsize(), from.ysize(), from.memory_manager())?;
+    for c in 0..3 {
+        for y in 0..from.ysize() {
+            let row_from = from.plane_row(c, y);
+            let row_to = to.plane_row_mut(c, y);
+            row_to[..from.xsize()].copy_from_slice(&row_from[..from.xsize()]);
+        }
+    }
+    Ok(to)
 }
 
 fn convert_u8_image3_to_float(from: &Image3<u8>) -> StatusOr<Image3F> {
@@ -42,6 +55,33 @@ fn convert_u8_image3_to_float(from: &Image3<u8>) -> StatusOr<Image3F> {
         }
     }
     Ok(to)
+}
+
+struct OpsinToLinearRow<'a> {
+    in_rows: [&'a [f32]; 3],
+    out_rows: [&'a mut [f32]; 3],
+    xsize: usize,
+    opsin_params: &'a OpsinParams,
+}
+
+impl Kernel for OpsinToLinearRow<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<D: SimdF32>(self, d: D) {
+        let [in_x, in_y, in_b] = self.in_rows;
+        let [out_r, out_g, out_b] = self.out_rows;
+        let mut x = 0usize;
+        while x < self.xsize {
+            let vx = d.load(&in_x[x..]);
+            let vy = d.load(&in_y[x..]);
+            let vb = d.load(&in_b[x..]);
+            let [r, g, b] = stage_xyb_simd::xyb_to_rgb(d, vx, vy, vb, self.opsin_params);
+            d.store(r, &mut out_r[x..]);
+            d.store(g, &mut out_g[x..]);
+            d.store(b, &mut out_b[x..]);
+            x += D::LANES;
+        }
+    }
 }
 
 unsafe fn dump_float_image_with_encoding(
@@ -69,15 +109,22 @@ unsafe fn dump_float_image_with_encoding(
         Some(float_image.plane(2)),
     ];
     let stride = 6usize.checked_mul(xsize).ok_or(StatusCode::GenericError)?;
-    convert_uint_channels_to_buffer(
-        &channels,
-        16,
-        JxlEndianness::BIG,
-        stride,
-        &mut bytes,
-        byte_len,
-        Orientation::IDENTITY,
-    )?;
+    // SAFETY: `PixelCallback::default()` is absent, `pool` is `None`, and
+    // `bytes` holds `byte_len` writable bytes matching upstream `DumpImageT`.
+    unsafe {
+        convert_channels_to_external(
+            &channels,
+            16,
+            false,
+            JxlEndianness::BIG,
+            stride,
+            None,
+            Some(&mut bytes),
+            byte_len,
+            PixelCallback::default(),
+            Orientation::IDENTITY,
+        )?;
+    }
     // Reinterpret the big-endian byte stream as native-aligned `u16` words,
     // matching upstream's `std::vector<uint16_t> pixels` passed to the callback
     // after `ConvertChannelsToExternal(..., JXL_BIG_ENDIAN, ..., pixels.data())`.
@@ -115,8 +162,12 @@ pub unsafe fn dump_image_f32(
     if !want_debug_output(cparams) {
         return Ok(());
     }
+    // Match upstream `DumpImageT<float>` -> `ConvertToFloat(image)` allocation.
+    let float_image = convert_f32_image3_to_float(image)?;
     // SAFETY: Forwarded from caller.
-    unsafe { dump_float_image_with_encoding(cparams, label, ColorEncoding::srgb(false), image) }
+    unsafe {
+        dump_float_image_with_encoding(cparams, label, ColorEncoding::srgb(false), &float_image)
+    }
 }
 
 /// Source `DumpImage(cparams, label, const Image3<uint8_t>& image)`.
@@ -151,24 +202,52 @@ pub unsafe fn dump_xyb_image(cparams: &CompressParams<'_>, label: &str, image: &
     let mut linear = Image3F::create_in(xsize, ysize, image.memory_manager())?;
     let mut opsin_params = OpsinParams::default();
     opsin_params.init(DEFAULT_INTENSITY_TARGET);
-    for y in 0..ysize {
-        let row_x = image.plane_row(0, y);
-        let row_y = image.plane_row(1, y);
-        let row_b = image.plane_row(2, y);
-        let [out_r, out_g, out_b] = linear.planes_mut();
-        let row_r = out_r.row_mut(y);
-        let row_g = out_g.row_mut(y);
-        let row_ob = out_b.row_mut(y);
-        for x in 0..xsize {
-            let [r, g, b] = xyb_to_rgb(row_x[x], row_y[x], row_b[x], &opsin_params);
-            row_r[x] = r;
-            row_g[x] = g;
-            row_ob[x] = b;
+    if let Some(target) = encoder_target() {
+        for y in 0..ysize {
+            let row_x = image.plane_row(0, y);
+            let row_y = image.plane_row(1, y);
+            let row_b = image.plane_row(2, y);
+            let [out_r, out_g, out_b] = linear.planes_mut();
+            let row_r = out_r.row_mut(y);
+            let row_g = out_g.row_mut(y);
+            let row_ob = out_b.row_mut(y);
+            dispatch(
+                target,
+                OpsinToLinearRow {
+                    in_rows: [row_x, row_y, row_b],
+                    out_rows: [row_r, row_g, row_ob],
+                    xsize,
+                    opsin_params: &opsin_params,
+                },
+            );
+        }
+    } else {
+        for y in 0..ysize {
+            let row_x = image.plane_row(0, y);
+            let row_y = image.plane_row(1, y);
+            let row_b = image.plane_row(2, y);
+            let [out_r, out_g, out_b] = linear.planes_mut();
+            let row_r = out_r.row_mut(y);
+            let row_g = out_g.row_mut(y);
+            let row_ob = out_b.row_mut(y);
+            for x in 0..xsize {
+                let [r, g, b] = xyb_to_rgb(row_x[x], row_y[x], row_b[x], &opsin_params);
+                row_r[x] = r;
+                row_g[x] = g;
+                row_ob[x] = b;
+            }
         }
     }
+    // Match upstream `DumpImageT<float>` -> `ConvertToFloat(linear)` allocation.
+    let float_image = convert_f32_image3_to_float(&linear)?;
     // SAFETY: Forwarded from caller.
     unsafe {
-        dump_float_image_with_encoding(cparams, label, ColorEncoding::linear_srgb(false), &linear)
+        dump_float_image_with_encoding(
+            cparams,
+            label,
+            ColorEncoding::linear_srgb(false),
+            &float_image,
+        )
     }
 }
 

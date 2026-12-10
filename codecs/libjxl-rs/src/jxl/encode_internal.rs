@@ -45,6 +45,7 @@
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::codestream_header::{JxlBlendInfo, JxlFrameHeader};
 use super::common::JXL_SIGNATURE_BOX;
+use super::enc_aux_out::AuxOut;
 use super::enc_fast_lossless::JxlFastLosslessFrameState;
 use super::enc_params::CompressParams;
 use super::encode::{JxlChunkedFrameInputSource, JxlEncoderOutputProcessor};
@@ -55,7 +56,6 @@ use super::padded_bytes::PaddedBytes;
 use super::types::JxlBitDepth;
 use super::types::{JxlDataType, JxlPixelFormat};
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::ops::Bound;
 
 pub fn bits_per_channel(data_type: JxlDataType) -> usize {
@@ -705,6 +705,11 @@ impl Default for JxlEncoderFrameIndexBox {
     }
 }
 
+/// JxlEncoderStats from `lib/jxl/encode_internal.h`.
+pub struct JxlEncoderStats {
+    pub aux_out: Box<AuxOut>,
+}
+
 /// The encoder options of one frame, in source field order.
 #[derive(Clone)]
 pub struct JxlEncoderFrameSettingsValues {
@@ -715,8 +720,9 @@ pub struct JxlEncoderFrameSettingsValues {
     pub frame_name: Vec<u8>,
     pub image_bit_depth: JxlBitDepth,
     pub frame_index_box: bool,
-    /// Set only by JxlEncoderCollectStats, which is not yet ported.
-    pub aux_out: Option<Infallible>,
+    /// Raw pointer to caller-owned `JxlEncoderStats::aux_out`, installed by
+    /// `JxlEncoderCollectStats` (nullable, matching `jxl::AuxOut* aux_out`).
+    pub aux_out: *mut AuxOut,
     pub strip_alpha: i32,
 }
 impl Default for JxlEncoderFrameSettingsValues {
@@ -731,7 +737,7 @@ impl Default for JxlEncoderFrameSettingsValues {
             frame_name: Vec::new(),
             image_bit_depth: JxlBitDepth::default(),
             frame_index_box: false,
-            aux_out: None,
+            aux_out: std::ptr::null_mut(),
             strip_alpha: -1,
         }
     }
@@ -938,6 +944,10 @@ macro_rules! ensure {
 impl JxlEncoderOutputProcessorWrapper {
     /// Buffer-mode constructor backed by the crate's native Rust allocator.
     pub fn new_native() -> Self {
+        Self::new_in(MemoryManagerPtr::NATIVE)
+    }
+    /// Buffer-mode constructor backed by an explicit memory manager handle.
+    pub fn new_in(memory_manager: MemoryManagerPtr) -> Self {
         Self {
             internal_buffers: BTreeMap::new(),
             next_out: std::ptr::null_mut(),
@@ -947,7 +957,7 @@ impl JxlEncoderOutputProcessorWrapper {
             output_position: 0,
             stop_requested: false,
             has_buffer: false,
-            memory_manager: MemoryManagerPtr::NATIVE,
+            memory_manager,
             external_output_processor: None,
         }
     }
@@ -1465,8 +1475,11 @@ impl<'w> JxlOutputProcessorBuffer<'w> {
 }
 impl Drop for JxlOutputProcessorBuffer<'_> {
     fn drop(&mut self) {
-        let result = self.release();
-        debug_assert!(result.is_ok());
+        // Upstream `~JxlOutputProcessorBuffer()` calls `release()` and only
+        // asserts in debug builds (`JXL_DASSERT`); after an OOM failure in
+        // `GetBuffer`, a subsequent `ProcessOutput` can observe an error from
+        // `release()`, so do not panic here in checked builds.
+        let _ = self.release();
     }
 }
 

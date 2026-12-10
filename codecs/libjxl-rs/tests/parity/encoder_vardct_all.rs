@@ -448,6 +448,7 @@ fn internal_vardct_modes_match_original() {
         // SAFETY: `cms` is the default CMS.
         let st = unsafe {
             encode_frame(
+                jxl::jxl::memory_manager_internal::MemoryManagerPtr::NATIVE,
                 &cparams,
                 &frame_info,
                 &metadata,
@@ -455,7 +456,7 @@ fn internal_vardct_modes_match_original() {
                 cms,
                 None,
                 &mut output,
-                true,
+                None,
                 None,
             )
         };

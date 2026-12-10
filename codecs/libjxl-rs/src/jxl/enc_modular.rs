@@ -31,7 +31,7 @@ use super::compressed_dc::dequant_dc;
 use super::dec_ans::HybridUintConfig;
 use super::dec_modular::ModularStreamId;
 use super::enc_ans::{
-    EntropyEncodingData, Token, build_and_encode_histograms, write_tokens_with_allotment,
+    EntropyEncodingData, Token, build_and_encode_histograms_in, write_tokens_with_allotment,
 };
 use super::enc_ans_params::{Histogram, HistogramParams};
 use super::enc_aux_out::{AuxOut, LayerType};
@@ -44,11 +44,12 @@ use super::enc_modular_simd::estimate_cost;
 use super::enc_params::CompressParams;
 use super::enc_patch_dictionary::{PatchDictionaryEncoder, find_best_patch_dictionary};
 use super::enc_progressive_split::ProgressiveSplitter;
-use super::enc_quant_weights::dequant_matrices_set_custom_dc;
+use super::enc_quant_weights::dequant_matrices_set_custom_dc_in;
 use super::fields::bundle;
 use super::frame_dimensions::FrameDimensions;
 use super::frame_header::{ColorTransform, FrameHeader};
 use super::image::{Image3, Plane};
+use super::memory_manager_internal::MemoryManagerPtr;
 use super::modular::encoding::context_predict::{
     NUM_NONREF_PROPERTIES, PixelPosition, predict_no_tree_no_wp, predict_no_tree_wp,
     predictor_has_weighted, weighted,
@@ -99,6 +100,7 @@ const SQUEEZE_CHROMA_QTABLE: [f32; 16] = [
 /// Internal source state; these fields are exposed for differential fixtures,
 /// like other translated codec-internal storage. This is not the C API.
 pub struct ModularFrameEncoder<'a> {
+    pub memory_manager: MemoryManagerPtr,
     pub ac_metadata_size: Vec<usize>,
     pub extra_dc_precision: Vec<u8>,
     pub stream_images: Vec<Image>,
@@ -127,12 +129,31 @@ pub struct GroupParams {
 }
 
 impl<'a> ModularFrameEncoder<'a> {
+    pub fn memory_manager(&self) -> MemoryManagerPtr {
+        self.memory_manager
+    }
+
     pub fn create(
         frame_header: &FrameHeader<'_>,
         cparams_orig: &CompressParams<'a>,
         streaming_mode: bool,
     ) -> StatusOr<Self> {
+        Self::create_in(
+            MemoryManagerPtr::NATIVE,
+            frame_header,
+            cparams_orig,
+            streaming_mode,
+        )
+    }
+
+    pub fn create_in(
+        memory_manager: MemoryManagerPtr,
+        frame_header: &FrameHeader<'_>,
+        cparams_orig: &CompressParams<'a>,
+        streaming_mode: bool,
+    ) -> StatusOr<Self> {
         let mut result = Self {
+            memory_manager,
             ac_metadata_size: Vec::new(),
             extra_dc_precision: Vec::new(),
             stream_images: Vec::new(),
@@ -207,7 +228,8 @@ impl<'a> ModularFrameEncoder<'a> {
             }
         }
         for _ in 0..num_streams {
-            self.stream_images.push(Image::default());
+            self.stream_images
+                .push(Image::empty_in(self.memory_manager));
         }
         if p.responsive < 0 {
             p.responsive = if p.modular_part_is_lossless() { 0 } else { 1 };
@@ -388,7 +410,8 @@ impl<'a> ModularFrameEncoder<'a> {
         };
         let nb_chans = color_channels + extra_channels.len();
         let mut max_bitdepth = metadata.bit_depth.bits_per_sample as i32 + 1;
-        self.stream_images[0] = Image::create(
+        self.stream_images[0] = Image::create_in(
+            self.memory_manager,
             xsize,
             ysize,
             metadata.bit_depth.bits_per_sample as i32,
@@ -597,7 +620,8 @@ impl<'a> ModularFrameEncoder<'a> {
         let nb_chans = extra_channels.len();
         // in the non-float case, there is an implicit 0 sign bit
         let mut max_bitdepth: i32 = 0;
-        self.stream_images[0] = Image::create(
+        self.stream_images[0] = Image::create_in(
+            self.memory_manager,
             xsize,
             ysize,
             metadata.bit_depth.bits_per_sample as i32,
@@ -933,7 +957,13 @@ impl<'a> ModularFrameEncoder<'a> {
             let (before, after) = self.stream_images.split_at_mut(s);
             let full_image = &before[0];
             let gi = &mut after[0];
-            *gi = Image::create(rect.xsize(), rect.ysize(), full_image.bitdepth, 0)?;
+            *gi = Image::create_in(
+                self.memory_manager,
+                rect.xsize(),
+                rect.ysize(),
+                full_image.bitdepth,
+                0,
+            )?;
             let mut c = full_image.nb_meta_channels;
             if !groupwise {
                 while c < full_image.channel.len() {
@@ -965,7 +995,7 @@ impl<'a> ModularFrameEncoder<'a> {
                     continue;
                 }
                 self.gi_channel[s].push(c as u32);
-                let mut gc = Channel::create(r.xsize(), r.ysize())?;
+                let mut gc = Channel::create_in(self.memory_manager, r.xsize(), r.ysize(), 0, 0)?;
                 gc.hshift = fc.hshift;
                 gc.vshift = fc.vshift;
                 for y in 0..r.ysize() {
@@ -1027,7 +1057,8 @@ impl<'a> ModularFrameEncoder<'a> {
                     best_cost = estimate_cost(gi)?;
                     for c in 0..3 {
                         let genuine = &mut gi.channel[gi.nb_meta_channels + c];
-                        orig.push(Channel::create_with_shifts(
+                        orig.push(Channel::create_in(
+                            self.memory_manager,
                             genuine.w,
                             genuine.h,
                             genuine.hshift,
@@ -1316,7 +1347,8 @@ impl<'a> ModularFrameEncoder<'a> {
             HistogramParams::for_modular(&self.cparams, &self.extra_dc_precision, streaming_mode);
         {
             let mut tree_code = EntropyEncodingData::default();
-            build_and_encode_histograms(
+            build_and_encode_histograms_in(
+                self.memory_manager,
                 &params,
                 NUM_TREE_CONTEXTS,
                 &mut self.tree_tokens,
@@ -1337,7 +1369,8 @@ impl<'a> ModularFrameEncoder<'a> {
         params.streaming_mode = streaming_mode;
         params.add_missing_symbols = streaming_mode;
         params.image_widths = self.image_widths.clone();
-        build_and_encode_histograms(
+        build_and_encode_histograms_in(
+            self.memory_manager,
             &params,
             self.tree.len().wrapping_add(1) / 2,
             &mut self.tokens,
@@ -1382,7 +1415,7 @@ impl<'a> ModularFrameEncoder<'a> {
     }
 
     pub fn clear_stream_data(&mut self, stream: &ModularStreamId) {
-        let mut empty_image = Image::default();
+        let mut empty_image = Image::empty_in(self.memory_manager);
         std::mem::swap(
             &mut self.stream_images[stream.id(&self.frame_dim)],
             &mut empty_image,
@@ -2324,7 +2357,8 @@ impl<'a> ModularFrameEncoder<'a> {
         } else {
             0
         };
-        self.stream_images[0] = Image::create(
+        self.stream_images[0] = Image::create_in(
+            self.memory_manager,
             xsize,
             ysize,
             metadata.bit_depth.bits_per_sample as i32,
@@ -2348,9 +2382,17 @@ impl<'a> ModularFrameEncoder<'a> {
                     self.cparams.manual_xyb_factors[1],
                     self.cparams.manual_xyb_factors[2],
                 ];
-                dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &manual)?;
+                dequant_matrices_set_custom_dc_in(
+                    self.memory_manager,
+                    &mut enc_state.shared.matrices,
+                    &manual,
+                )?;
             } else {
-                dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &enc_factors)?;
+                dequant_matrices_set_custom_dc_in(
+                    self.memory_manager,
+                    &mut enc_state.shared.matrices,
+                    &enc_factors,
+                )?;
                 max_bitdepth = 12;
             }
         }
@@ -2810,7 +2852,7 @@ impl<'a> ModularFrameEncoder<'a> {
             let qt = ModularStreamId::quant_table(idx)?;
             return mfe.encode_stream(writer, None, LayerType::Header, &qt);
         }
-        let mut image = Image::create(size_x, size_y, 8, 3)?;
+        let mut image = Image::create_in(writer.memory_manager(), size_x, size_y, 8, 3)?;
         for c in 0..3 {
             for y in 0..size_y {
                 let row = image.channel[c].row_mut(y);
@@ -2845,7 +2887,7 @@ impl<'a> ModularFrameEncoder<'a> {
         if size_x * size_y * 3 != qtable.len() {
             return Err(StatusCode::GenericError);
         }
-        let mut image = Image::create(size_x, size_y, 8, 3)?;
+        let mut image = Image::create_in(self.memory_manager, size_x, size_y, 8, 3)?;
         for c in 0..3 {
             for y in 0..size_y {
                 let row = image.channel[c].row_mut(y);

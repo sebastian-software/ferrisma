@@ -40,6 +40,7 @@ use super::enc_ac_strategy::{AcStrategyHeuristics, AcsConfigScalars, AcsPlanes};
 use super::enc_adaptive_quantization::{
     find_best_quantizer, initial_quant_dc, initial_quant_field,
 };
+use super::enc_aux_out::AuxOut;
 use super::enc_cache::PassesEncoderState;
 use super::enc_chroma_from_luma::{CfLHeuristics, compute_tile, init_dc_storage};
 use super::enc_frame_vardct::FrameResult;
@@ -48,7 +49,7 @@ use super::enc_heuristics::find_best_block_entropy_model;
 use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, ENC_TILE_DIM_IN_BLOCKS};
 use super::enc_patch_dictionary::{PatchDictionaryEncoder, find_best_patch_dictionary};
-use super::enc_quant_weights::{dequant_matrices_set_custom, dequant_matrices_set_custom_dc};
+use super::enc_quant_weights::{dequant_matrices_set_custom, dequant_matrices_set_custom_dc_in};
 use super::enc_splines::find_splines;
 use super::frame_dimensions::BLOCK_DIM;
 use super::frame_header::FrameHeader;
@@ -80,7 +81,11 @@ fn find_best_dequant_matrices(
         let encodings = vec![QuantEncoding::dct(&dct_params); NUM_QUANT_TABLES as usize];
         dequant_matrices_set_custom(dequant_matrices, &encodings, modular_frame_encoder)?;
         let dc_weights = [1.0f32 / wp[0], 1.0f32 / wp[1], 1.0f32 / wp[2]];
-        dequant_matrices_set_custom_dc(dequant_matrices, &dc_weights)?;
+        dequant_matrices_set_custom_dc_in(
+            modular_frame_encoder.memory_manager(),
+            dequant_matrices,
+            &dc_weights,
+        )?;
     }
     Ok(())
 }
@@ -350,6 +355,7 @@ pub unsafe fn lossy_frame_heuristics(
     rect: Rect,
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     let cparams = enc_state.cparams.clone();
     let streaming_mode = enc_state.streaming_mode;
@@ -381,7 +387,9 @@ pub unsafe fn lossy_frame_heuristics(
     if !streaming_mode && apply_override(cparams.patches, cparams.speed_tier <= SpeedTier::Squirrel)
     {
         // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
-        unsafe { find_best_patch_dictionary(opsin, enc_state, cms, pool, None, true) }?;
+        unsafe {
+            find_best_patch_dictionary(opsin, enc_state, cms, pool, aux_out.as_deref_mut(), true)
+        }?;
         let patches = enc_state.shared.image_features.patches.borrow();
         let references = enc_state.shared.reference_frames.borrow();
         PatchDictionaryEncoder::subtract_from(&patches, &references, opsin)?;
@@ -620,7 +628,11 @@ pub unsafe fn lossy_frame_heuristics(
         }?;
     }
 
-    acs_heuristics.finalize(&frame_dim, &enc_state.shared.ac_strategy, None)?;
+    acs_heuristics.finalize(
+        &frame_dim,
+        &enc_state.shared.ac_strategy,
+        aux_out.as_deref_mut(),
+    )?;
 
     // Refine quantization levels.
     if !streaming_mode && !cparams.disable_perceptual_optimizations {
@@ -637,7 +649,7 @@ pub unsafe fn lossy_frame_heuristics(
                 enc_state,
                 cms,
                 pool,
-                None,
+                aux_out,
                 1.0,
             )?;
         }

@@ -614,6 +614,8 @@ HEAVY_TESTS = [
     "encoder_public::encoder_jpeg::upstream_jxl_test_roundtrip_jpeg_recompression_all_17_match_original",
     "encoder_public::encoder_jpeg::public_encoder_jpeg_corpus_options_and_multiframe_match_original",
     "enc_public_brob_and_jpeg_recompression_matches_the_original_target",
+    "encoder_public::encoder_step13::public_encoder_step13_upstream_mt_and_out_of_order_match_original",
+    "enc_public_step13_runner_alloc_stats_debug_match_the_original_target",
 ]
 
 # Test tiers (ADR-0027, amendment 2026-11-17; owner decisions D1 to D4 of

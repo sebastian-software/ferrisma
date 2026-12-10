@@ -224,6 +224,15 @@ impl AlignedMemory {
         unsafe { std::slice::from_raw_parts_mut(self.bytes_mut().as_mut_ptr().cast(), len) }
     }
 
+    pub(crate) fn i32s_mut(&mut self) -> &mut [i32] {
+        assert_eq!(self.size % 4, 0);
+        let len = self.size / 4;
+        // SAFETY: create aligns to 128 bytes, all i32 bit patterns are valid,
+        // the checked byte count covers whole initialized elements, and the
+        // owner gives exclusive access for the entire returned slice lifetime.
+        unsafe { std::slice::from_raw_parts_mut(self.bytes_mut().as_mut_ptr().cast(), len) }
+    }
+
     pub(crate) fn f32s_mut(&mut self) -> &mut [f32] {
         assert_eq!(self.size % 4, 0);
         let len = self.size / 4;
@@ -353,6 +362,111 @@ impl Drop for AlignedMemory {
                 memory_manager_free(manager.as_ptr(), self.allocation.as_ptr().cast());
             },
         }
+    }
+}
+
+/// Source `AlignedArray<T>` (`lib/jxl/memory_manager_internal.h`): a fixed-size
+/// array of `T` values constructed in place inside an [`AlignedMemory`] owned
+/// by the caller's `JxlMemoryManager`.
+pub(crate) struct AlignedArray<T> {
+    storage: Option<AlignedMemory>,
+    len: usize,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> Default for AlignedArray<T> {
+    fn default() -> Self {
+        Self {
+            storage: None,
+            len: 0,
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+// SAFETY: `AlignedArray<T>` exclusively owns `len` values of `T` inside its
+// `AlignedMemory`; transferring or sharing it obeys the same bounds as `Vec<T>`.
+unsafe impl<T: Send> Send for AlignedArray<T> {}
+// SAFETY: Shared references expose `&[T]`.
+unsafe impl<T: Sync> Sync for AlignedArray<T> {}
+
+impl<T: Default> AlignedArray<T> {
+    pub(crate) fn create(memory_manager: MemoryManagerPtr, len: usize) -> StatusOr<Self> {
+        assert!(
+            std::mem::align_of::<T>() <= ALIGNMENT,
+            "AlignedArray<T> requires align_of::<T>() <= ALIGNMENT (128)"
+        );
+        let storage_size = len
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or(StatusCode::GenericError)?;
+        let mut storage = AlignedMemory::create(memory_manager, storage_size, 0)?;
+        let base = storage.bytes_mut().as_mut_ptr().cast::<T>();
+        for i in 0..len {
+            // SAFETY: `storage` is 128-byte aligned (>= align_of::<T>()) and
+            // has `len * size_of::<T>()` exclusively owned writable bytes.
+            unsafe { base.add(i).write(T::default()) };
+        }
+        Ok(Self {
+            storage: Some(storage),
+            len,
+            _marker: std::marker::PhantomData,
+        })
+    }
+}
+
+impl<T> AlignedArray<T> {
+    pub(crate) fn as_slice(&self) -> &[T] {
+        let Some(storage) = self.storage.as_ref() else {
+            return &[];
+        };
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `create` initialized all `self.len` elements in `storage`.
+        unsafe { std::slice::from_raw_parts(storage.bytes().as_ptr().cast::<T>(), self.len) }
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        let len = self.len;
+        let Some(storage) = self.storage.as_mut() else {
+            return &mut [];
+        };
+        if len == 0 {
+            return &mut [];
+        }
+        // SAFETY: `create` initialized all `len` elements in `storage`, and
+        // `&mut self` guarantees exclusive access.
+        unsafe { std::slice::from_raw_parts_mut(storage.bytes_mut().as_mut_ptr().cast::<T>(), len) }
+    }
+}
+
+impl<T> std::ops::Deref for AlignedArray<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> std::ops::DerefMut for AlignedArray<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+impl<T> Drop for AlignedArray<T> {
+    fn drop(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        if let Some(storage) = self.storage.as_mut() {
+            let base = storage.bytes_mut().as_mut_ptr().cast::<T>();
+            for i in 0..self.len {
+                // SAFETY: `create` initialized each element `0..self.len`, and
+                // we drop each element exactly once before `storage` is freed.
+                unsafe { std::ptr::drop_in_place(base.add(i)) };
+            }
+        }
+        self.len = 0;
     }
 }
 

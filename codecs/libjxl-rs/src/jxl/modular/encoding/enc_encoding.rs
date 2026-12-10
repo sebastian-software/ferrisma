@@ -187,11 +187,12 @@ fn encode_modular_channel_maans(
     skip_encoder_fast_path: bool,
 ) -> Status {
     let channel = &image.channel[chan as usize];
+    let memory_manager = channel.memory_manager();
     let mut tokenp = *tokenpp;
     if channel.w == 0 || channel.h == 0 {
         return Err(StatusCode::GenericError);
     }
-    let mut predictor_img = Image3F::create(channel.w, channel.h)?;
+    let mut predictor_img = Image3F::create_in(channel.w, channel.h, memory_manager)?;
     let mut static_props = [chan, group_id as i32];
     let (mut use_wp, mut is_wp_only, mut is_gradient_only) = (false, false, false);
     let mut num_props = 0;
@@ -415,7 +416,13 @@ fn encode_modular_channel_maans(
     } else if !use_wp && !skip_encoder_fast_path {
         let onerow = channel.plane.pixels_per_row();
         let mut properties = vec![0; num_props];
-        let mut references = Channel::create(properties.len() - NUM_NONREF_PROPERTIES, channel.w)?;
+        let mut references = Channel::create_in(
+            memory_manager,
+            properties.len() - NUM_NONREF_PROPERTIES,
+            channel.w,
+            0,
+            0,
+        )?;
         for y in 0..channel.h {
             let p = channel.row(y);
             precompute_references(channel, y, image, chan as u32, &mut references);
@@ -449,7 +456,13 @@ fn encode_modular_channel_maans(
     } else {
         let onerow = channel.plane.pixels_per_row();
         let mut properties = vec![0; num_props];
-        let mut references = Channel::create(properties.len() - NUM_NONREF_PROPERTIES, channel.w)?;
+        let mut references = Channel::create_in(
+            memory_manager,
+            properties.len() - NUM_NONREF_PROPERTIES,
+            channel.w,
+            0,
+            0,
+        )?;
         let mut wp_state = weighted::State::new(wp_header, channel.w, channel.h);
         for y in 0..channel.h {
             let p = channel.row(y);
@@ -650,9 +663,12 @@ fn gather_tree_data(
     let threshold = ((u64::MAX >> 32) as f64 * fraction) as u64;
     // The source's local use_sample lambda has precisely Rng(0)'s two words.
     let mut rng = Rng::new(0);
-    let mut references = Channel::create(
+    let mut references = Channel::create_in(
+        channel.memory_manager(),
         properties.len().wrapping_sub(NUM_NONREF_PROPERTIES),
         channel.w,
+        0,
+        0,
     )?;
     let mut wp_state = weighted::State::new(wp_header, channel.w, channel.h);
     let reserve = mul_add_f64(fraction * channel.h as f64, channel.w as f64, 64.0) as usize;

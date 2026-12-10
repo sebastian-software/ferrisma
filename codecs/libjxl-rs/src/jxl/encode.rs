@@ -46,14 +46,16 @@
 //! The fast-lossless branch of AddImageFrameInternal is translated in
 //! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
-//! JxlEncoderSetParallelRunner (encoder step 13) stores the caller's runner
-//! in a ThreadPool that every RunOnPool schedule of the frame encoder
-//! receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder schedules
-//! under a runner".
-//! Untranslated public functions and encoder steps are tracked separately:
-//! `JxlEncoderSetDebugImageCallback` / `JxlEncoderCollectStats` / full
-//! encoder allocator propagation (#106), and the exported encoder C ABI (#105,
-//! ADR 0001).
+//! JxlEncoderSetParallelRunner (encoder step 13, issue #106) stores the
+//! caller's runner in a ThreadPool that every RunOnPool schedule of the frame
+//! encoder receives; see `enc_frame_vardct.rs` and port ADR 0003, "Encoder
+//! schedules under a runner". Step 13 also translates
+//! `JxlEncoderSetDebugImageCallback` (with `enc_debug_image.rs` /
+//! `enc_debug_tree.rs` and `enc_patch_dictionary.rs` `Dump*` hooks),
+//! `JxlEncoderStatsCreate`, `JxlEncoderStatsDestroy`, `JxlEncoderStatsGet`,
+//! `JxlEncoderStatsMerge`, `JxlEncoderCollectStats`, and full caller
+//! `JxlMemoryManager` propagation across all encoder owners.
+//! Remaining untranslated public C ABI exports are tracked in #105 (ADR 0001).
 //!
 //! Language-required deviations, each local to its representation:
 //! - The encoder object is allocated through the caller's memory manager and
@@ -66,8 +68,10 @@
 //!   settings, each vector from its last element, as the source's reverse
 //!   member order and libc++'s vector clear do.
 //! - The thread pool is a MemoryManagerUniquePtr owner, allocated through the
-//!   encoder's manager as in JxlEncoderSetParallelRunner. The statistics owner,
-//!   which only untranslated functions install, has no field yet.
+//!   encoder's manager as in JxlEncoderSetParallelRunner. Frame settings carry
+//!   the caller's non-owning `aux_out` pointer installed by
+//!   `JxlEncoderCollectStats`, pointing into the heap-allocated
+//!   `JxlEncoderStats` created by `JxlEncoderStatsCreate`.
 //! - The output processor of encode.h is a `repr(C)` struct of optional C
 //!   function pointers with its opaque value, as in the source.
 //! - JXL_API_ERROR and JXL_API_ERROR_NOSET return JXL_ENC_ERROR; the release
@@ -94,7 +98,7 @@ use super::color_encoding::{ColorSpace, JxlColorEncoding};
 use super::color_encoding_internal::ColorEncoding;
 use super::common::SpeedTier;
 use super::decode::{Aliased, JPEGXL_MAJOR_VERSION, JPEGXL_MINOR_VERSION, JPEGXL_PATCH_VERSION};
-use super::enc_aux_out::LayerType;
+use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_fast_lossless::{
     JxlFastLosslessFrameState, jxl_fast_lossless_prepare_frame, jxl_fast_lossless_process_frame,
@@ -103,8 +107,10 @@ use super::enc_fields::write_codestream_headers;
 use super::enc_frame::FrameInfo;
 use super::enc_frame_vardct::{EncodeFrameError, FrameAdmission, encode_frame};
 use super::enc_icc_codec::write_icc;
+pub use super::enc_params::JxlDebugImageCallback;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::encode_internal::JxlEncoderFrameIndexBoxEntry;
+pub use super::encode_internal::JxlEncoderStats;
 use super::jpeg::enc_jpeg_data::{
     Blobs, encode_jpeg_data, parse_jpg, set_blobs_from_jpeg_data, set_color_encoding_from_jpeg_data,
 };
@@ -125,8 +131,7 @@ use super::frame_header::{BlendMode, BlendingInfo, ColorTransform};
 use super::image_metadata::{CodecMetadata, ExtraChannel, ExtraChannelInfo};
 use super::luminance::set_intensity_target;
 use super::memory_manager::{
-    JxlMemoryManager, default_alloc, default_free, memory_manager_alloc, memory_manager_free,
-    memory_manager_init,
+    JxlMemoryManager, memory_manager_alloc, memory_manager_free, memory_manager_init,
 };
 use super::memory_manager_internal::{MemoryManagerPtr, MemoryManagerUniquePtr};
 use super::modular::options::Predictor;
@@ -260,6 +265,40 @@ impl JxlEncoderFrameSettingId {
     pub const STRIP_ALPHA: Self = Self(41);
     pub const JPEG_RECON_LFS: Self = Self(42);
     pub const FILL_ENUM: Self = Self(65535);
+}
+
+/// `JxlEncoderStatsKey` from `lib/include/jxl/stats.h`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct JxlEncoderStatsKey(pub u32);
+impl JxlEncoderStatsKey {
+    pub const HEADER_BITS: Self = Self(0);
+    pub const TOC_BITS: Self = Self(1);
+    pub const DICTIONARY_BITS: Self = Self(2);
+    pub const SPLINES_BITS: Self = Self(3);
+    pub const NOISE_BITS: Self = Self(4);
+    pub const QUANT_BITS: Self = Self(5);
+    pub const MODULAR_TREE_BITS: Self = Self(6);
+    pub const MODULAR_GLOBAL_BITS: Self = Self(7);
+    pub const DC_BITS: Self = Self(8);
+    pub const MODULAR_DC_GROUP_BITS: Self = Self(9);
+    pub const CONTROL_FIELDS_BITS: Self = Self(10);
+    pub const COEF_ORDER_BITS: Self = Self(11);
+    pub const AC_HISTOGRAM_BITS: Self = Self(12);
+    pub const AC_BITS: Self = Self(13);
+    pub const MODULAR_AC_GROUP_BITS: Self = Self(14);
+    pub const NUM_SMALL_BLOCKS: Self = Self(15);
+    pub const NUM_DCT4X8_BLOCKS: Self = Self(16);
+    pub const NUM_AFV_BLOCKS: Self = Self(17);
+    pub const NUM_DCT8_BLOCKS: Self = Self(18);
+    pub const NUM_DCT8X32_BLOCKS: Self = Self(19);
+    pub const NUM_DCT16_BLOCKS: Self = Self(20);
+    pub const NUM_DCT16X32_BLOCKS: Self = Self(21);
+    pub const NUM_DCT32_BLOCKS: Self = Self(22);
+    pub const NUM_DCT32X64_BLOCKS: Self = Self(23);
+    pub const NUM_DCT64_BLOCKS: Self = Self(24);
+    pub const NUM_BUTTERAUGLI_ITERS: Self = Self(25);
+    pub const NUM_STATS: Self = Self(26);
 }
 
 /// The source checkpoints at which the encoder returns an admission result.
@@ -2268,11 +2307,41 @@ fn enqueued_api_error(enc: &mut JxlEncoder, error_code: JxlEncoderError) -> Enqu
     EnqueuedInputFailure::Failed
 }
 
-/// The default memory manager after MemoryManagerInit with a null manager.
-fn uses_default_memory_manager(enc: &JxlEncoder) -> bool {
-    let manager = enc.memory_manager.get();
-    manager.alloc.map(|f| f as usize) == Some(default_alloc as *const () as usize)
-        && manager.free.map(|f| f as usize) == Some(default_free as *const () as usize)
+/// Source `BrotliCompress(quality, in, in_size, PaddedBytes* out)` from
+/// `lib/jxl/encode.cc`: compresses into `out` using a 128 KiB temporary
+/// `PaddedBytes` allocated through `out.memory_manager()`.
+fn brotli_compress_into(quality: u32, input: &[u8], out: &mut PaddedBytes) -> Status {
+    use crate::brotli::enc::{BrotliEncoderOperation, BrotliEncoderParameter, EncoderInstance};
+    let memory_manager = out.memory_manager();
+    let mut enc = EncoderInstance::new().ok_or(StatusCode::GenericError)?;
+    enc.set_parameter(BrotliEncoderParameter::Quality, quality);
+    enc.set_parameter(BrotliEncoderParameter::SizeHint, input.len() as u32);
+    const BUFFER_SIZE: usize = 128 * 1024;
+    let mut temp_buffer = PaddedBytes::with_initial_space_in(memory_manager, BUFFER_SIZE)?;
+    let mut next_in = input;
+    let mut total_out = 0usize;
+    loop {
+        let mut next_out = &mut temp_buffer.bytes_mut()[..BUFFER_SIZE];
+        if !enc.compress_stream(
+            BrotliEncoderOperation::Finish,
+            &mut next_in,
+            &mut next_out,
+            Some(&mut total_out),
+        ) {
+            return Err(StatusCode::GenericError);
+        }
+        let out_size = BUFFER_SIZE - next_out.len();
+        let old_len = out.len();
+        let new_len = old_len
+            .checked_add(out_size)
+            .ok_or(StatusCode::GenericError)?;
+        out.resize(new_len)?;
+        out.bytes_mut()[old_len..new_len].copy_from_slice(&temp_buffer.as_slice()[..out_size]);
+        if enc.is_finished() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// JxlEncoderFrameIndexBox::AddFrame.
@@ -2794,8 +2863,18 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         if required_level == -1 {
             return Err(enqueued_api_error(enc, JxlEncoderError::API_USAGE));
         }
+        let first_frame_aux_ptr = enc
+            .input_queue
+            .iter()
+            .find_map(|qi| qi.frame.as_deref().map(|f| f.option_values.aux_out))
+            .unwrap_or(ptr::null_mut());
+        // SAFETY: If non-null, `JxlEncoderCollectStats`'s caller keeps the
+        // `JxlEncoderStats` instance live and unaliased during encoding.
+        let mut header_aux = unsafe { first_frame_aux_ptr.as_mut() };
         let mut writer = BitWriter::new_in(manager);
-        if write_codestream_headers(&mut enc.metadata, &mut writer, None).is_err() {
+        if write_codestream_headers(&mut enc.metadata, &mut writer, header_aux.as_deref_mut())
+            .is_err()
+        {
             return Err(enqueued_api_error(enc, JxlEncoderError::GENERIC));
         }
         // Only send ICC (at least several hundred bytes) if fields aren't enough.
@@ -2804,7 +2883,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
                 enc.metadata.m.color_encoding.icc(),
                 &mut writer,
                 LayerType::Header,
-                None,
+                header_aux.as_deref_mut(),
             )
             .is_err()
         {
@@ -2813,7 +2892,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         writer.with_max_bits(
             8,
             LayerType::Header,
-            None,
+            header_aux,
             |w, _| {
                 w.zero_pad_to_byte();
                 Ok(())
@@ -2923,12 +3002,10 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
             } else {
                 4
             };
-            let brotli_bytes =
-                crate::brotli::enc::brotli_compress_box(quality, &queued_box.contents)
-                    .map_err(|_| enqueued_api_error(enc, JxlEncoderError::GENERIC))?;
             let mut compressed = PaddedBytes::new(manager);
             compressed.append(&queued_box.box_type)?;
-            compressed.append(&brotli_bytes)?;
+            brotli_compress_into(quality, &queued_box.contents, &mut compressed)
+                .map_err(|_| enqueued_api_error(enc, JxlEncoderError::GENERIC))?;
             append_box_with_contents(enc, &make_box_type(b"brob"), compressed.as_slice())?;
             return Ok(());
         }
@@ -3092,12 +3169,15 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
         frame_info.name = input_frame.option_values.frame_name.clone();
         let mut frame_cparams = input_frame.option_values.cparams.clone();
         frame_cparams.output_mode = output_mode;
-        let default_memory_manager = uses_default_memory_manager(enc);
         let mut jxlp_ctr = enc.jxlp_counter as u32;
+        // SAFETY: If non-null, `JxlEncoderCollectStats`'s caller keeps the
+        // `JxlEncoderStats` instance live and unaliased during encoding.
+        let frame_aux = unsafe { input_frame.option_values.aux_out.as_mut() };
         // SAFETY: `enc.cms` is the default CMS or a caller CMS admitted under
         // `jxl_encoder_set_cms`'s contract.
         match unsafe {
             encode_frame(
+                manager,
                 &frame_cparams,
                 &frame_info,
                 &enc.metadata,
@@ -3105,7 +3185,7 @@ fn process_one_enqueued_input(enc: &mut JxlEncoder) -> Result<(), EnqueuedInputF
                 &enc.cms,
                 enc.thread_pool.as_deref(),
                 &mut enc.output_processor,
-                default_memory_manager,
+                frame_aux,
                 Some(&mut jxlp_ctr),
             )
         } {
@@ -3418,3 +3498,133 @@ pub unsafe fn jxl_encoder_set_output_processor(
     JxlEncoderStatus::SUCCESS
 }
 // end encoder streaming
+
+/// `JxlEncoderSetDebugImageCallback` from `lib/jxl/encode.cc`.
+///
+/// # Safety
+/// `frame_settings` must satisfy the same lifetime/aliasing contract as
+/// [`jxl_encoder_set_frame_lossless`]. When `callback` is `Some`, it and
+/// `opaque` must satisfy the `JxlDebugImageCallback` contract in `jxl/encode.h`
+/// for the lifetime of any frame queued with these settings and must not unwind.
+pub unsafe fn jxl_encoder_set_debug_image_callback(
+    frame_settings: *mut JxlEncoderFrameSettings,
+    callback: Option<JxlDebugImageCallback>,
+    opaque: *mut c_void,
+) {
+    // SAFETY: Caller supplies the frame-settings contract.
+    let (settings, _enc) = unsafe { settings_and_encoder(frame_settings) };
+    settings.values.cparams.debug_image = callback;
+    settings.values.cparams.debug_image_opaque = opaque;
+}
+
+/// `JxlEncoderStatsCreate` from `lib/jxl/encode.cc`.
+pub fn jxl_encoder_stats_create() -> *mut JxlEncoderStats {
+    Box::into_raw(Box::new(JxlEncoderStats {
+        aux_out: Box::new(AuxOut::default()),
+    }))
+}
+
+/// `JxlEncoderStatsDestroy` from `lib/jxl/encode.cc`.
+///
+/// # Safety
+/// `stats` must be null or a pointer returned by [`jxl_encoder_stats_create`]
+/// that is not used again after this call.
+pub unsafe fn jxl_encoder_stats_destroy(stats: *mut JxlEncoderStats) {
+    if !stats.is_null() {
+        // SAFETY: Caller transfers ownership of the box created by
+        // `jxl_encoder_stats_create`.
+        drop(unsafe { Box::from_raw(stats) });
+    }
+}
+
+/// `JxlEncoderCollectStats` from `lib/jxl/encode.cc`.
+///
+/// # Safety
+/// `frame_settings` must satisfy the same lifetime/aliasing contract as
+/// [`jxl_encoder_set_frame_lossless`]. When `stats` is non-null, it must be a
+/// live pointer from [`jxl_encoder_stats_create`] that outlives every encoding
+/// step using these settings (and any frames queued with them).
+pub unsafe fn jxl_encoder_collect_stats(
+    frame_settings: *mut JxlEncoderFrameSettings,
+    stats: *mut JxlEncoderStats,
+) {
+    if stats.is_null() {
+        return;
+    }
+    // SAFETY: Caller supplies valid `frame_settings` and live `stats`.
+    let (settings, _enc) = unsafe { settings_and_encoder(frame_settings) };
+    // SAFETY: `stats` is non-null and live per caller contract.
+    settings.values.aux_out = unsafe { &raw mut *(*stats).aux_out };
+}
+
+/// `JxlEncoderStatsGet` from `lib/jxl/encode.cc`.
+///
+/// Preserves the pinned upstream `encode.cc:3042-3102` switch mapping verbatim
+/// (including upstream's shifted DCT block keys `JXL_ENC_STAT_NUM_DCT8X32_BLOCKS`
+/// through `JXL_ENC_STAT_NUM_DCT32_BLOCKS`).
+///
+/// # Safety
+/// `stats` must be null or a live pointer from [`jxl_encoder_stats_create`].
+pub unsafe fn jxl_encoder_stats_get(
+    stats: *const JxlEncoderStats,
+    key: JxlEncoderStatsKey,
+) -> usize {
+    if stats.is_null() {
+        return 0;
+    }
+    // SAFETY: `stats` is non-null and live per caller contract.
+    let aux_out = unsafe { &*(*stats).aux_out };
+    match key {
+        JxlEncoderStatsKey::HEADER_BITS => aux_out.layer(LayerType::Header).total_bits,
+        JxlEncoderStatsKey::TOC_BITS => aux_out.layer(LayerType::Toc).total_bits,
+        JxlEncoderStatsKey::DICTIONARY_BITS => aux_out.layer(LayerType::Dictionary).total_bits,
+        JxlEncoderStatsKey::SPLINES_BITS => aux_out.layer(LayerType::Splines).total_bits,
+        JxlEncoderStatsKey::NOISE_BITS => aux_out.layer(LayerType::Noise).total_bits,
+        JxlEncoderStatsKey::QUANT_BITS => aux_out.layer(LayerType::Quant).total_bits,
+        JxlEncoderStatsKey::MODULAR_TREE_BITS => aux_out.layer(LayerType::ModularTree).total_bits,
+        JxlEncoderStatsKey::MODULAR_GLOBAL_BITS => {
+            aux_out.layer(LayerType::ModularGlobal).total_bits
+        }
+        JxlEncoderStatsKey::DC_BITS => aux_out.layer(LayerType::Dc).total_bits,
+        JxlEncoderStatsKey::MODULAR_DC_GROUP_BITS => {
+            aux_out.layer(LayerType::ModularDcGroup).total_bits
+        }
+        JxlEncoderStatsKey::CONTROL_FIELDS_BITS => {
+            aux_out.layer(LayerType::ControlFields).total_bits
+        }
+        JxlEncoderStatsKey::COEF_ORDER_BITS => aux_out.layer(LayerType::Order).total_bits,
+        JxlEncoderStatsKey::AC_HISTOGRAM_BITS => aux_out.layer(LayerType::Ac).total_bits,
+        JxlEncoderStatsKey::AC_BITS => aux_out.layer(LayerType::AcTokens).total_bits,
+        JxlEncoderStatsKey::MODULAR_AC_GROUP_BITS => {
+            aux_out.layer(LayerType::ModularAcGroup).total_bits
+        }
+        JxlEncoderStatsKey::NUM_SMALL_BLOCKS => aux_out.num_small_blocks,
+        JxlEncoderStatsKey::NUM_DCT4X8_BLOCKS => aux_out.num_dct4x8_blocks,
+        JxlEncoderStatsKey::NUM_AFV_BLOCKS => aux_out.num_afv_blocks,
+        JxlEncoderStatsKey::NUM_DCT8_BLOCKS => aux_out.num_dct8_blocks,
+        // Match pinned upstream `encode.cc:3085-3095` verbatim.
+        JxlEncoderStatsKey::NUM_DCT8X32_BLOCKS => aux_out.num_dct16_blocks,
+        JxlEncoderStatsKey::NUM_DCT16_BLOCKS => aux_out.num_dct16x32_blocks,
+        JxlEncoderStatsKey::NUM_DCT16X32_BLOCKS => aux_out.num_dct32_blocks,
+        JxlEncoderStatsKey::NUM_DCT32_BLOCKS => aux_out.num_dct32x64_blocks,
+        JxlEncoderStatsKey::NUM_DCT32X64_BLOCKS => aux_out.num_dct32x64_blocks,
+        JxlEncoderStatsKey::NUM_DCT64_BLOCKS => aux_out.num_dct64_blocks,
+        JxlEncoderStatsKey::NUM_BUTTERAUGLI_ITERS => aux_out.num_butteraugli_iters as usize,
+        _ => 0,
+    }
+}
+
+/// `JxlEncoderStatsMerge` from `lib/jxl/encode.cc`.
+///
+/// # Safety
+/// Each non-null pointer must be a live `JxlEncoderStats` from
+/// [`jxl_encoder_stats_create`]. When both are non-null they must not alias.
+pub unsafe fn jxl_encoder_stats_merge(stats: *mut JxlEncoderStats, other: *const JxlEncoderStats) {
+    if stats.is_null() || other.is_null() {
+        return;
+    }
+    // SAFETY: Non-null, live, non-aliasing per caller contract.
+    unsafe {
+        (*stats).aux_out.assimilate(&(*other).aux_out);
+    }
+}

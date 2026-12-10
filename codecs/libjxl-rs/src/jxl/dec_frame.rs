@@ -2919,13 +2919,25 @@ impl<'m> SequenceDecoder<'m> {
         metadata: &'m super::image_metadata::CodecMetadata,
         use_slow_rendering_pipeline: bool,
     ) -> Result<Self, StatusCode> {
+        Self::with_rendering_pipeline_in(
+            MemoryManagerPtr::NATIVE,
+            metadata,
+            use_slow_rendering_pipeline,
+        )
+    }
+    /// Construct every frame's FrameDecoder with an explicit memory manager.
+    pub fn with_rendering_pipeline_in(
+        memory_manager: MemoryManagerPtr,
+        metadata: &'m super::image_metadata::CodecMetadata,
+        use_slow_rendering_pipeline: bool,
+    ) -> Result<Self, StatusCode> {
         admit_sequence_metadata(metadata)?;
-        let mut state = PassesDecoderState::new();
+        let mut state = PassesDecoderState::new_in(memory_manager);
         state.output_encoding_info.set_from_metadata(metadata)?;
         Ok(Self {
             state,
             output: std::sync::Arc::new(crate::jxl::base::sync_cell::SyncRefCell::new(
-                ImageBundle::new(Some(&metadata.m)),
+                ImageBundle::new_in(memory_manager, Some(&metadata.m)),
             )),
             metadata,
             use_slow_rendering_pipeline,

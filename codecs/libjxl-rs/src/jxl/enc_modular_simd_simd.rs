@@ -27,6 +27,7 @@ use super::enc_ans_params::Histogram;
 use super::enc_ans_simd::{ge_u32, gt_u32, lt_u32, store_u32};
 use super::enc_cluster_simd::{histogram_condition_d, histogram_entropy_d};
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
+use super::memory_manager_internal::AlignedMemory;
 use super::modular::modular_image::Image;
 
 /// `estimate_cost_detail::kLastThreshold`.
@@ -132,10 +133,10 @@ pub fn estimate_cost_d<D: SimdF32>(d: D, img: &Image) -> StatusOr<f32> {
     }
     max_w = max_w.div_ceil(lanes) * lanes;
     max_w = max_w.max(2 * lanes);
-    let mut max_diff_row = vec![0u32; max_w];
-    let mut token_row = vec![0u32; max_w];
-    let mut primer = vec![0i32; max_w];
-    let mut top_primer = vec![0i32; max_w];
+    let mut buffer = AlignedMemory::create(img.memory_manager(), max_w * 2 * size_of::<u32>(), 0)?;
+    let (max_diff_row, token_row) = buffer.u32s_mut().split_at_mut(max_w);
+    let mut primer = [0i32; 17];
+    let mut top_primer = [0i32; 17];
 
     let mut histo: [Histogram; LAST_CTX + 1] = std::array::from_fn(|_| Histogram::default());
     let mut extra_bits_lanes = d.set_i32(0);

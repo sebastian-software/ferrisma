@@ -92,6 +92,16 @@ impl EntropyEncodingData {
         tokens: &[Vec<Token>],
         clustered: &mut [Histogram],
     ) -> Status {
+        self.choose_uint_configs_in(MemoryManagerPtr::NATIVE, params, tokens, clustered)
+    }
+
+    pub fn choose_uint_configs_in(
+        &mut self,
+        memory_manager: MemoryManagerPtr,
+        params: &HistogramParams,
+        tokens: &[Vec<Token>],
+        clustered: &mut [Histogram],
+    ) -> Status {
         self.log_alpha_size = if self.use_prefix_code {
             PREFIX_MAX_BITS
         } else if params.streaming_mode || self.lz77.enabled {
@@ -198,11 +208,7 @@ impl EntropyEncodingData {
                     .unwrap_or(0),
             );
         }
-        let mut tmp = AlignedMemory::create(
-            super::memory_manager_internal::MemoryManagerPtr::NATIVE,
-            (max_volume + max_vec_size) * 4,
-            0,
-        )?;
+        let mut tmp = AlignedMemory::create(memory_manager, (max_volume + max_vec_size) * 4, 0)?;
         for h in 0..num_histo {
             let mut best_cost = f32::MAX;
             for &cfg in &configs {
@@ -286,6 +292,34 @@ impl EntropyEncodingData {
         params: &HistogramParams,
         tokens: &[Vec<Token>],
         builder: &mut [Histogram],
+        writer: Option<&mut BitWriter>,
+        layer: LayerType,
+        aux: Option<&mut AuxOut>,
+    ) -> StatusOr<usize> {
+        let memory_manager = writer
+            .as_deref()
+            .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
+        self.build_and_store_entropy_codes_in(
+            memory_manager,
+            params,
+            tokens,
+            builder,
+            writer,
+            layer,
+            aux,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve source BuildAndStoreEntropyCodes(memory_manager, ...) parameters"
+    )]
+    pub fn build_and_store_entropy_codes_in(
+        &mut self,
+        memory_manager: MemoryManagerPtr,
+        params: &HistogramParams,
+        tokens: &[Vec<Token>],
+        builder: &mut [Histogram],
         mut writer: Option<&mut BitWriter>,
         layer: LayerType,
         mut aux: Option<&mut AuxOut>,
@@ -330,7 +364,7 @@ impl EntropyEncodingData {
                 aux.layer_mut(layer).clustered_entropy += f64::from(histo.shannon_entropy());
             }
         }
-        self.choose_uint_configs(params, tokens, &mut clustered)?;
+        self.choose_uint_configs_in(memory_manager, params, tokens, &mut clustered)?;
         let mut size_writer = SizeWriter::default();
         let mut cost = if self.use_prefix_code { 1usize } else { 3 };
         if let Some(w) = writer.as_deref_mut() {
@@ -363,16 +397,14 @@ impl EntropyEncodingData {
             if params.streaming_mode {
                 // The source appends this writer before encoding. Keep it even
                 // on error, without cloning all encoding data to split borrows.
-                let memory_manager = writer
-                    .as_deref()
-                    .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
                 let mut histo_writer = BitWriter::new_in(memory_manager);
                 let status = histo_writer.with_max_bits(
                     256 + alphabet_size * 24,
                     layer,
                     aux.as_deref_mut(),
                     |w, _| {
-                        cost += self.build_and_store_ans_encoding_data(
+                        cost += self.build_and_store_ans_encoding_data_in(
+                            memory_manager,
                             params.ans_histogram_strategy,
                             histogram,
                             Some(w),
@@ -392,7 +424,8 @@ impl EntropyEncodingData {
                     layer,
                     aux.as_deref_mut(),
                     |w, _| {
-                        cost += self.build_and_store_ans_encoding_data(
+                        cost += self.build_and_store_ans_encoding_data_in(
+                            memory_manager,
                             params.ans_histogram_strategy,
                             histogram,
                             Some(w),
@@ -402,7 +435,8 @@ impl EntropyEncodingData {
                     true,
                 )?;
             } else {
-                cost += self.build_and_store_ans_encoding_data(
+                cost += self.build_and_store_ans_encoding_data_in(
+                    memory_manager,
                     params.ans_histogram_strategy,
                     histogram,
                     None,
@@ -452,6 +486,35 @@ pub fn encode_histograms(
 }
 
 pub fn build_and_encode_histograms(
+    params: &HistogramParams,
+    num_contexts: usize,
+    tokens: &mut Vec<Vec<Token>>,
+    codes: &mut EntropyEncodingData,
+    writer: Option<&mut BitWriter>,
+    layer: LayerType,
+    aux: Option<&mut AuxOut>,
+) -> StatusOr<usize> {
+    let memory_manager = writer
+        .as_deref()
+        .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
+    build_and_encode_histograms_in(
+        memory_manager,
+        params,
+        num_contexts,
+        tokens,
+        codes,
+        writer,
+        layer,
+        aux,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve source BuildAndEncodeHistograms(memory_manager, ...) parameters"
+)]
+pub fn build_and_encode_histograms_in(
+    memory_manager: MemoryManagerPtr,
     params: &HistogramParams,
     mut num_contexts: usize,
     tokens: &mut Vec<Vec<Token>>,
@@ -556,16 +619,14 @@ pub fn build_and_encode_histograms(
                     .map(|_| ANSEncSymbolInfo::default())
                     .collect(),
             );
-            let memory_manager = writer
-                .as_deref()
-                .map_or(MemoryManagerPtr::NATIVE, BitWriter::memory_manager);
             let mut histo_writer = BitWriter::new_in(memory_manager);
             let status = histo_writer.with_max_bits(
                 256 + ANS_MAX_ALPHABET_SIZE * 24,
                 LayerType::Header,
                 None,
                 |w, _| {
-                    codes.build_and_store_ans_encoding_data(
+                    codes.build_and_store_ans_encoding_data_in(
+                        memory_manager,
                         params.ans_histogram_strategy,
                         &Histogram::flat(ANS_MAX_ALPHABET_SIZE as i32, ANS_TAB_SIZE as i32),
                         Some(w),
@@ -577,7 +638,8 @@ pub fn build_and_encode_histograms(
             codes.encoded_histograms.push(histo_writer);
             status?;
         }
-        cost += codes.build_and_store_entropy_codes(
+        cost += codes.build_and_store_entropy_codes_in(
+            memory_manager,
             params,
             tokens,
             &mut builder,

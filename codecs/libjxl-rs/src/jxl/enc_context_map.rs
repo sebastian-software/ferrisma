@@ -7,7 +7,7 @@
 use super::ac_context::{BlockCtxMap, DEFAULT_CTX_MAP};
 use super::base::bits::ceil_log2_nonzero;
 use super::base::status::Status;
-use super::enc_ans::{EntropyEncodingData, Token, build_and_encode_histograms, write_tokens};
+use super::enc_ans::{EntropyEncodingData, Token, build_and_encode_histograms_in, write_tokens};
 use super::enc_ans_params::{HistogramParams, HybridUintMethod};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
@@ -105,7 +105,9 @@ pub fn encode_context_map(
         uint_method: HybridUintMethod::ContextMap,
         ..HistogramParams::default()
     };
-    let ans_cost = build_and_encode_histograms(
+    let memory_manager = writer.memory_manager();
+    let ans_cost = build_and_encode_histograms_in(
+        memory_manager,
         &params,
         1,
         &mut tokens,
@@ -114,7 +116,8 @@ pub fn encode_context_map(
         LayerType::Header,
         None,
     )?;
-    let mtf_cost = build_and_encode_histograms(
+    let mtf_cost = build_and_encode_histograms_in(
+        memory_manager,
         &params,
         1,
         &mut mtf_tokens,
@@ -161,7 +164,8 @@ pub fn encode_context_map(
                 w.write(1, 0);
                 w.write(1, u64::from(use_mtf));
                 let mut codes = EntropyEncodingData::default();
-                build_and_encode_histograms(
+                build_and_encode_histograms_in(
+                    memory_manager,
                     &params,
                     1,
                     &mut tokens,

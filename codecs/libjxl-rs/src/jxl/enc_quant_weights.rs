@@ -215,8 +215,20 @@ pub fn dequant_matrices_encode_dc(
 }
 
 pub fn dequant_matrices_set_custom_dc(matrices: &mut DequantMatrices, dc: &[f32; 3]) -> Status {
+    dequant_matrices_set_custom_dc_in(
+        super::memory_manager_internal::MemoryManagerPtr::NATIVE,
+        matrices,
+        dc,
+    )
+}
+
+pub fn dequant_matrices_set_custom_dc_in(
+    memory_manager: super::memory_manager_internal::MemoryManagerPtr,
+    matrices: &mut DequantMatrices,
+    dc: &[f32; 3],
+) -> Status {
     matrices.set_dc_quant(dc);
-    let mut writer = BitWriter::new();
+    let mut writer = BitWriter::new_in(memory_manager);
     dequant_matrices_encode_dc(matrices, &mut writer, LayerType::Header, None)?;
     writer.zero_pad_to_byte();
     let mut reader = BitReader::new(writer.get_span());
@@ -227,20 +239,42 @@ pub fn dequant_matrices_set_custom_dc(matrices: &mut DequantMatrices, dc: &[f32;
 }
 
 pub fn dequant_matrices_scale_dc(matrices: &mut DequantMatrices, scale: f32) -> Status {
+    dequant_matrices_scale_dc_in(
+        super::memory_manager_internal::MemoryManagerPtr::NATIVE,
+        matrices,
+        scale,
+    )
+}
+
+pub fn dequant_matrices_scale_dc_in(
+    memory_manager: super::memory_manager_internal::MemoryManagerPtr,
+    matrices: &mut DequantMatrices,
+    scale: f32,
+) -> Status {
     let mut dc = [0.0f32; 3];
     for (c, value) in dc.iter_mut().enumerate() {
         *value = matrices.inv_dc_quant(c) * (1.0 / scale);
     }
-    dequant_matrices_set_custom_dc(matrices, &dc)?;
+    dequant_matrices_set_custom_dc_in(memory_manager, matrices, &dc)?;
     Ok(())
 }
 
 pub fn dequant_matrices_roundtrip(matrices: &mut DequantMatrices) -> Status {
-    let mut writer = BitWriter::new();
+    dequant_matrices_roundtrip_in(
+        super::memory_manager_internal::MemoryManagerPtr::NATIVE,
+        matrices,
+    )
+}
+
+pub fn dequant_matrices_roundtrip_in(
+    memory_manager: super::memory_manager_internal::MemoryManagerPtr,
+    matrices: &mut DequantMatrices,
+) -> Status {
+    let mut writer = BitWriter::new_in(memory_manager);
     dequant_matrices_encode(matrices, &mut writer, LayerType::Header, None, None)?;
     writer.zero_pad_to_byte();
     let mut reader = BitReader::new(writer.get_span());
-    let decoded = matrices.decode(&mut reader, None);
+    let decoded = matrices.decode_in(memory_manager, &mut reader, None);
     let closed = reader.close();
     decoded?;
     closed
@@ -254,6 +288,7 @@ pub fn dequant_matrices_set_custom(
     if encodings.len() != NUM_QUANT_TABLES as usize {
         return Err(StatusCode::GenericError);
     }
+    let memory_manager = encoder.memory_manager();
     let encodings_vec = encodings.to_vec();
     matrices.set_encodings(&encodings_vec);
     for (i, enc) in encodings.iter().enumerate() {
@@ -266,5 +301,5 @@ pub fn dequant_matrices_set_custom(
             )?;
         }
     }
-    dequant_matrices_roundtrip(matrices)
+    dequant_matrices_roundtrip_in(memory_manager, matrices)
 }

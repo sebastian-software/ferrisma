@@ -13,15 +13,22 @@ fn average(x: i32, y: i32) -> i32 {
     (x + y + i32::from(x > y)) >> 1
 }
 pub fn fwd_h_squeeze(input: &mut Image, c: i32, rc: i32) -> Status {
+    let memory_manager = input.memory_manager();
     let chin = &input.channel[c as usize];
-    let mut chout = Channel::create_with_shifts(
+    let mut chout = Channel::create_in(
+        memory_manager,
         chin.w.wrapping_add(1) / 2,
         chin.h,
         chin.hshift + 1,
         chin.vshift,
     )?;
-    let mut residual =
-        Channel::create_with_shifts(chin.w - chout.w, chout.h, chin.hshift + 1, chin.vshift)?;
+    let mut residual = Channel::create_in(
+        memory_manager,
+        chin.w - chout.w,
+        chout.h,
+        chin.hshift + 1,
+        chin.vshift,
+    )?;
     chout.component = chin.component;
     residual.component = chin.component;
     for y in 0..chout.h {
@@ -59,15 +66,22 @@ pub fn fwd_h_squeeze(input: &mut Image, c: i32, rc: i32) -> Status {
     Ok(())
 }
 pub fn fwd_v_squeeze(input: &mut Image, c: i32, rc: i32) -> Status {
+    let memory_manager = input.memory_manager();
     let chin = &input.channel[c as usize];
-    let mut chout = Channel::create_with_shifts(
+    let mut chout = Channel::create_in(
+        memory_manager,
         chin.w,
         chin.h.wrapping_add(1) / 2,
         chin.hshift,
         chin.vshift + 1,
     )?;
-    let mut residual =
-        Channel::create_with_shifts(chin.w, chin.h - chout.h, chin.hshift, chin.vshift + 1)?;
+    let mut residual = Channel::create_in(
+        memory_manager,
+        chin.w,
+        chin.h - chout.h,
+        chin.hshift,
+        chin.vshift + 1,
+    )?;
     chout.component = chin.component;
     residual.component = chin.component;
     for y in 0..residual.h {

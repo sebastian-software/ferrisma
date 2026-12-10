@@ -91,7 +91,7 @@ use super::enc_patch_dictionary::PatchDictionaryEncoder;
 use super::enc_photon_noise::simulate_photon_noise;
 use super::enc_quant_weights::{
     dequant_matrices_encode, dequant_matrices_encode_dc, dequant_matrices_set_custom,
-    dequant_matrices_set_custom_dc,
+    dequant_matrices_set_custom_dc_in,
 };
 use super::enc_splines::encode_splines;
 use super::enc_toc::{write_toc_permutation, write_toc_sizes};
@@ -119,8 +119,10 @@ use super::image_ops::{
     pad_image_to_block_multiple_in_place, zero_fill_image, zero_fill_image3,
 };
 use super::jpeg::jpeg_data::JpegData;
+use super::memory_manager_internal::MemoryManagerPtr;
 use super::modular::options::{Predictor, TreeMode};
 use super::noise::{NUM_NOISE_POINTS, NoiseParams};
+use super::padded_bytes::PaddedBytes;
 use super::quant_weights::{NUM_QUANT_TABLES, QuantEncoding};
 use super::quantizer::{GLOBAL_SCALE_DENOM, Quantizer, ZERO_BIAS_DEFAULT};
 use super::toc::{ac_group_index, num_toc_entries};
@@ -180,27 +182,18 @@ fn admission<T>(checkpoint: FrameAdmission) -> FrameResult<T> {
 ///   frames with arbitrary offsets/sizes, blending modes and extra-channel
 ///   blend info, reference slots (`save_as_reference`), durations, timecodes,
 ///   frame names, and preview frames (`is_preview` / `have_preview`);
-/// - the default memory manager, with or without a parallel runner;
+/// - the default or a caller memory manager, with or without a parallel runner,
+///   with or without statistics collection or debug-image callbacks;
 /// - any size, on the one-shot path or on the streaming path, in output modes
 ///   0, 1 and 2 (plus internal `-1`).
-///
-/// Unported boundaries (custom memory managers and debug-image callbacks) keep
-/// their admission checkpoint until translated (ADR 0001).
 pub fn admitted_frame_profile(
     cparams: &CompressParams<'_>,
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
-    default_memory_manager: bool,
 ) -> bool {
     if cparams.modular_mode {
-        return admitted_modular_profile(
-            cparams,
-            frame_info,
-            metadata,
-            frame_data,
-            default_memory_manager,
-        );
+        return admitted_modular_profile(cparams, frame_info, metadata, frame_data);
     }
     let m = &metadata.m;
     let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
@@ -218,8 +211,7 @@ pub fn admitted_frame_profile(
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty();
-    default_memory_manager
-        && !cparams.modular_mode
+    !cparams.modular_mode
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
         && (cparams.butteraugli_distance >= MIN_BUTTERAUGLI_DISTANCE || frame_data.is_jpeg())
@@ -227,7 +219,6 @@ pub fn admitted_frame_profile(
         && cparams.quant_ac_rescale == CompressParams::default().quant_ac_rescale
         // Output modes 0 and 1 (encoder step 2), 2 (encoder container), and internal -1.
         && (-1..=2).contains(&cparams.output_mode)
-        && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
         && (is_regular_frame || is_dc_frame)
         // A stripped alpha channel keeps its input channel in the adapter;
@@ -265,7 +256,6 @@ fn admitted_modular_profile(
     frame_info: &FrameInfo,
     metadata: &CodecMetadata,
     frame_data: &JxlEncoderChunkedFrameAdapter<'_>,
-    default_memory_manager: bool,
 ) -> bool {
     let m = &metadata.m;
     let is_regular_frame = frame_info.frame_type == FrameType::REGULAR
@@ -291,15 +281,13 @@ fn admitted_modular_profile(
         && frame_info.duration == 0
         && frame_info.timecode == 0
         && frame_info.name.is_empty();
-    default_memory_manager
-        && cparams.modular_mode
+    cparams.modular_mode
         && ((cparams.color_transform == ColorTransform::XYB && m.xyb_encoded)
             || (cparams.color_transform == ColorTransform::NONE && !m.xyb_encoded))
         && (!cparams.max_error_mode || is_dc_frame)
         && (cparams.dots == Override::DEFAULT || cparams.dots == Override::OFF)
         && (0..=2).contains(&cparams.progressive_dc)
         && (-1..=2).contains(&cparams.output_mode)
-        && cparams.debug_image.is_none()
         && admitted_extra_channels(m)
         && (is_regular_frame || is_patch_reference_frame || is_dc_frame)
         && frame_data.channels().len() > m.num_extra_channels as usize
@@ -813,7 +801,7 @@ fn compute_jpeg_transcoding_data(
     let ysize_blocks = frame_dim.ysize_blocks;
 
     // No-op chroma from luma.
-    enc_state.shared.cmap = ColorCorrelationMap::create(xsize, ysize, false)?;
+    enc_state.shared.cmap = ColorCorrelationMap::create_in(memory_manager, xsize, ysize, false)?;
     enc_state.shared.ac_strategy.fill_dct8_full();
     fill_image(0u8, &mut enc_state.shared.epf_sharpness);
 
@@ -851,7 +839,11 @@ fn compute_jpeg_transcoding_data(
         }
         qt_dc[c] = qt[DCT_BLOCK_SIZE * c];
     }
-    dequant_matrices_set_custom_dc(&mut enc_state.shared.matrices, &dcquantization)?;
+    dequant_matrices_set_custom_dc_in(
+        memory_manager,
+        &mut enc_state.shared.matrices,
+        &dcquantization,
+    )?;
     let dcquantization_r = [
         1.0f32 / dcquantization[0],
         1.0f32 / dcquantization[1],
@@ -1229,6 +1221,7 @@ unsafe fn compute_var_dct_encoding_data(
     pool: Option<&ThreadPool>,
     enc_modular: &mut ModularFrameEncoder<'_>,
     enc_state: &mut PassesEncoderState<'_>,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     if rect.xsize() % BLOCK_DIM != 0 || rect.ysize() % BLOCK_DIM != 0 {
         return Err(StatusCode::GenericError.into());
@@ -1254,6 +1247,7 @@ unsafe fn compute_var_dct_encoding_data(
             rect,
             cms,
             pool,
+            aux_out.as_deref_mut(),
         )
     }?;
     observe(
@@ -1273,7 +1267,7 @@ unsafe fn compute_var_dct_encoding_data(
             pool,
             enc_state,
             enc_modular,
-            None,
+            aux_out,
         )
     }?;
     observe(
@@ -1409,13 +1403,22 @@ fn tokenize_all_coefficients(
 }
 
 /// EncodeGlobalDCInfo.
-fn encode_global_dc_info(enc_state: &PassesEncoderState<'_>, writer: &mut BitWriter) -> Status {
+fn encode_global_dc_info(
+    enc_state: &PassesEncoderState<'_>,
+    writer: &mut BitWriter,
+    mut aux_out: Option<&mut AuxOut>,
+) -> Status {
     let shared = &enc_state.shared;
     // Encode quantizer DC and global scale.
     let mut params = shared.quantizer.get_params();
-    write_quantizer_params(&mut params, writer, LayerType::Quant, None)?;
-    encode_block_ctx_map(&shared.block_ctx_map, writer, None)?;
-    color_correlation_encode_dc(&shared.cmap.base(), writer, LayerType::Dc, None)?;
+    write_quantizer_params(
+        &mut params,
+        writer,
+        LayerType::Quant,
+        aux_out.as_deref_mut(),
+    )?;
+    encode_block_ctx_map(&shared.block_ctx_map, writer, aux_out.as_deref_mut())?;
+    color_correlation_encode_dc(&shared.cmap.base(), writer, LayerType::Dc, aux_out)?;
     Ok(())
 }
 
@@ -1425,12 +1428,13 @@ fn encode_global_ac_info(
     enc_state: &mut PassesEncoderState<'_>,
     writer: &mut BitWriter,
     enc_modular: &mut ModularFrameEncoder<'_>,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     dequant_matrices_encode(
         &enc_state.shared.matrices,
         writer,
         LayerType::Quant,
-        None,
+        aux_out.as_deref_mut(),
         Some(enc_modular),
     )?;
     let num_histo_bits = ceil_log2_nonzero(enc_state.shared.frame_dim.num_groups);
@@ -1439,7 +1443,7 @@ fn encode_global_ac_info(
         writer.with_max_bits(
             num_histo_bits,
             LayerType::Ac,
-            None,
+            aux_out.as_deref_mut(),
             |w, _| {
                 w.write(num_histo_bits, num_histograms as u64 - 1);
                 Ok(())
@@ -1457,7 +1461,7 @@ fn encode_global_ac_info(
             writer.with_max_bits(
                 order_bits,
                 LayerType::Order,
-                None,
+                aux_out.as_deref_mut(),
                 |w, _| u32_coder::write(ORDER_ENC, used_orders, w),
                 false,
             )?;
@@ -1467,7 +1471,7 @@ fn encode_global_ac_info(
                 &enc_state.shared.coeff_orders[i * size..],
                 writer,
                 LayerType::Order,
-                None,
+                aux_out.as_deref_mut(),
             )?;
         }
 
@@ -1508,20 +1512,39 @@ fn encode_global_ac_info(
             &mut pass.codes,
             Some(writer),
             LayerType::Ac,
-            None,
+            aux_out.as_deref_mut(),
         )?;
     }
     Ok(())
 }
 
-/// EncodeGroups for a VarDCT frame without patches, splines or noise (their
-/// encoders are admission results).
+fn resize_group_aux_outs(
+    aux_outs: &mut Vec<Option<Box<AuxOut>>>,
+    num_threads: usize,
+    aux_out: Option<&mut AuxOut>,
+) -> Status {
+    if let Some(aux) = aux_out {
+        while aux_outs.len() > num_threads {
+            aux.assimilate(aux_outs.last().unwrap().as_deref().unwrap());
+            aux_outs.pop();
+        }
+        while num_threads > aux_outs.len() {
+            aux_outs.push(Some(Box::new(AuxOut::default())));
+        }
+    } else {
+        aux_outs.resize_with(num_threads, || None);
+    }
+    Ok(())
+}
+
+/// EncodeGroups from `lib/jxl/enc_frame.cc`.
 fn encode_groups(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
     enc_modular: &mut ModularFrameEncoder<'_>,
     pool: Option<&ThreadPool>,
     group_codes: &mut Vec<BitWriter>,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     let frame_dim = enc_state.shared.frame_dim;
     let num_groups = frame_dim.num_groups;
@@ -1537,9 +1560,10 @@ fn encode_groups(
     if !group_codes.is_empty() {
         return Err(StatusCode::GenericError.into());
     }
+    let memory_manager = enc_state.shared.memory_manager();
     group_codes.reserve(num_toc_entries);
     for _ in 0..num_toc_entries {
-        group_codes.push(BitWriter::new());
+        group_codes.push(BitWriter::new_in(memory_manager));
     }
     let output_index = |index: usize| if is_small_image { 0 } else { index };
 
@@ -1547,7 +1571,12 @@ fn encode_groups(
         let out = &mut group_codes[output_index(0)];
         if frame_header.flags & FLAG_PATCHES != 0 {
             let patches = enc_state.shared.image_features.patches.borrow();
-            PatchDictionaryEncoder::encode(&patches, out, LayerType::Dictionary, None)?;
+            PatchDictionaryEncoder::encode(
+                &patches,
+                out,
+                LayerType::Dictionary,
+                aux_out.as_deref_mut(),
+            )?;
         }
         if frame_header.flags & FLAG_SPLINES != 0 {
             let splines = enc_state.shared.image_features.splines.borrow();
@@ -1556,43 +1585,50 @@ fn encode_groups(
                 out,
                 LayerType::Splines,
                 &HistogramParams::default(),
-                None,
+                aux_out.as_deref_mut(),
             )?;
         }
         if frame_header.flags & FLAG_NOISE != 0 {
             let noise_params = enc_state.shared.image_features.noise_params.borrow();
-            encode_noise(&noise_params, out, LayerType::Noise, None)?;
+            encode_noise(&noise_params, out, LayerType::Noise, aux_out.as_deref_mut())?;
         }
-        dequant_matrices_encode_dc(&enc_state.shared.matrices, out, LayerType::Quant, None)?;
+        dequant_matrices_encode_dc(
+            &enc_state.shared.matrices,
+            out,
+            LayerType::Quant,
+            aux_out.as_deref_mut(),
+        )?;
         if frame_header.encoding == FrameEncoding::VAR_DCT {
-            encode_global_dc_info(enc_state, out)?;
+            encode_global_dc_info(enc_state, out, aux_out.as_deref_mut())?;
         }
-        enc_modular.encode_global_info(enc_state.streaming_mode, out, None)?;
+        enc_modular.encode_global_info(enc_state.streaming_mode, out, aux_out.as_deref_mut())?;
         enc_modular.encode_stream(
             out,
-            None,
+            aux_out.as_deref_mut(),
             LayerType::ModularGlobal,
             &ModularStreamId::global(),
         )?;
     }
 
-    // The section writers, the frame encoder and the encoder state of one
-    // group task.
+    let mut aux_outs: Vec<Option<Box<AuxOut>>> = Vec::new();
+    // The section writers, frame encoder, encoder state, per-thread AuxOuts,
+    // and optional destination AuxOut of one group task.
     type State<'s, 'm, 'e> = (
         &'s mut Vec<BitWriter>,
         &'s mut ModularFrameEncoder<'m>,
         &'s PassesEncoderState<'e>,
+        &'s mut Vec<Option<Box<AuxOut>>>,
+        Option<&'s mut AuxOut>,
     );
-    // resize_aux_outs: without an aux_out, which the public encoder never
-    // has, the per-thread AuxOut array holds null pointers, so there is
-    // nothing to size or to assimilate.
-    let resize_aux_outs =
-        |_state: &mut State<'_, '_, '_>, _num_threads: usize| -> Status { Ok(()) };
+    let resize_aux_outs = |state: &mut State<'_, '_, '_>, num_threads: usize| -> Status {
+        resize_group_aux_outs(state.3, num_threads, state.4.as_deref_mut())
+    };
     let process_dc_group =
-        |state: &mut State<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+        |state: &mut State<'_, '_, '_>, group_index: u32, thread: usize| -> Status {
             let group_codes = &mut *state.0;
             let enc_modular = &mut *state.1;
             let enc_state = state.2;
+            let mut my_aux_out = state.3[thread].as_deref_mut();
             let group_index = group_index as usize;
             let input_index = if enc_state.streaming_mode {
                 0
@@ -1607,7 +1643,7 @@ fn encode_groups(
                 output.with_max_bits(
                     2,
                     LayerType::Dc,
-                    None,
+                    my_aux_out.as_deref_mut(),
                     |w, _| {
                         w.write(2, u64::from(precision));
                         Ok(())
@@ -1616,14 +1652,14 @@ fn encode_groups(
                 )?;
                 enc_modular.encode_stream(
                     output,
-                    None,
+                    my_aux_out.as_deref_mut(),
                     LayerType::Dc,
                     &ModularStreamId::var_dct_dc(group_index),
                 )?;
             }
             enc_modular.encode_stream(
                 output,
-                None,
+                my_aux_out.as_deref_mut(),
                 LayerType::ModularDcGroup,
                 &ModularStreamId::modular_dc(group_index),
             )?;
@@ -1635,7 +1671,7 @@ fn encode_groups(
                     output.with_max_bits(
                         nb_bits,
                         LayerType::ControlFields,
-                        None,
+                        my_aux_out.as_deref_mut(),
                         |w, _| {
                             w.write(nb_bits, size as u64 - 1);
                             Ok(())
@@ -1645,7 +1681,7 @@ fn encode_groups(
                 }
                 enc_modular.encode_stream(
                     output,
-                    None,
+                    my_aux_out,
                     LayerType::ControlFields,
                     &ModularStreamId::ac_metadata(group_index),
                 )?;
@@ -1656,16 +1692,28 @@ fn encode_groups(
         if frame_dim.num_dc_groups != 1 {
             return Err(StatusCode::GenericError.into());
         }
-        // resize_aux_outs(1), then the current DC group on the calling thread.
+        resize_group_aux_outs(&mut aux_outs, 1, aux_out.as_deref_mut())?;
         let dc_group_index = enc_state.dc_group_index as u32;
-        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        let mut state: State<'_, '_, '_> = (
+            &mut *group_codes,
+            &mut *enc_modular,
+            &*enc_state,
+            &mut aux_outs,
+            aux_out.as_deref_mut(),
+        );
         process_dc_group(&mut state, dc_group_index, 0)?;
     } else {
-        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        let mut state: State<'_, '_, '_> = (
+            &mut *group_codes,
+            &mut *enc_modular,
+            &*enc_state,
+            &mut aux_outs,
+            aux_out.as_deref_mut(),
+        );
         // SAFETY: The tasks write only the exclusively borrowed section
-        // writers and frame encoder and read the encoder state through a
-        // shared borrow; none of them holds a thread-affine value, and
-        // nothing else uses these owners until the call returns.
+        // writers, frame encoder, and per-thread AuxOuts and read the encoder
+        // state through a shared borrow; none of them holds a thread-affine
+        // value, and nothing else uses these owners until the call returns.
         unsafe {
             run_on_pool_exclusive(
                 pool,
@@ -1679,14 +1727,15 @@ fn encode_groups(
     }
     if frame_header.encoding == FrameEncoding::VAR_DCT {
         let output = &mut group_codes[output_index(global_ac_index)];
-        encode_global_ac_info(enc_state, output, enc_modular)?;
+        encode_global_ac_info(enc_state, output, enc_modular, aux_out.as_deref_mut())?;
     }
 
     let process_group =
-        |state: &mut State<'_, '_, '_>, group_index: u32, _thread: usize| -> Status {
+        |state: &mut State<'_, '_, '_>, group_index: u32, thread: usize| -> Status {
             let group_codes = &mut *state.0;
             let enc_modular = &mut *state.1;
             let enc_state = state.2;
+            let mut my_aux_out = state.3[thread].as_deref_mut();
             let group_index = group_index as usize;
             let ac_group_id = if enc_state.streaming_mode {
                 enc_modular.compute_streaming_absolute_ac_group_id(
@@ -1711,13 +1760,13 @@ fn encode_groups(
                         enc_state.histogram_idx[group_index],
                         enc_state,
                         output,
-                        None,
+                        my_aux_out.as_deref_mut(),
                     )?;
                 }
                 // Write all modular encoded data (color?, alpha, depth, extra channels)
                 enc_modular.encode_stream(
                     output,
-                    None,
+                    my_aux_out.as_deref_mut(),
                     LayerType::ModularAcGroup,
                     &ModularStreamId::modular_ac(ac_group_id, i),
                 )?;
@@ -1725,7 +1774,13 @@ fn encode_groups(
             Ok(())
         };
     {
-        let mut state: State<'_, '_, '_> = (&mut *group_codes, &mut *enc_modular, &*enc_state);
+        let mut state: State<'_, '_, '_> = (
+            &mut *group_codes,
+            &mut *enc_modular,
+            &*enc_state,
+            &mut aux_outs,
+            aux_out.as_deref_mut(),
+        );
         // SAFETY: As for the DC groups above.
         unsafe {
             run_on_pool_exclusive(
@@ -1738,12 +1793,14 @@ fn encode_groups(
             )
         }?;
     }
+    // Resizing aux_outs to 0 also Assimilates the array.
+    let _ = resize_group_aux_outs(&mut aux_outs, 0, aux_out.as_deref_mut());
 
     for bw in group_codes.iter_mut() {
         bw.with_max_bits(
             8,
             LayerType::Ac,
-            None,
+            aux_out.as_deref_mut(),
             |w, _| {
                 w.zero_pad_to_byte(); // end of group.
                 Ok(())
@@ -1781,6 +1838,7 @@ unsafe fn compute_encoding_data<'m>(
     enc_modular: &mut ModularFrameEncoder<'m>,
     enc_state: &mut PassesEncoderState<'m>,
     group_codes: &mut Vec<BitWriter>,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     if x0 + xsize > frame_data.xsize() || y0 + ysize > frame_data.ysize() {
         return Err(StatusCode::GenericError.into());
@@ -1804,13 +1862,14 @@ unsafe fn compute_encoding_data<'m>(
         }
         shared.bind_own_reference_frames();
         let dim = shared.frame_dim;
-        shared.ac_strategy = AcStrategyImage::create(dim.xsize_blocks, dim.ysize_blocks)?;
+        shared.ac_strategy =
+            AcStrategyImage::create_in(memory_manager, dim.xsize_blocks, dim.ysize_blocks)?;
         shared.raw_quant_field =
             Plane::create_in(dim.xsize_blocks, dim.ysize_blocks, 0, memory_manager)?;
         shared.epf_sharpness =
             Plane::create_in(dim.xsize_blocks, dim.ysize_blocks, 0, memory_manager)?;
         // ColorCorrelationMap::Create's default XYB=true.
-        shared.cmap = ColorCorrelationMap::create(dim.xsize, dim.ysize, true)?;
+        shared.cmap = ColorCorrelationMap::create_in(memory_manager, dim.xsize, dim.ysize, true)?;
         shared.coeff_order_size = COEFF_ORDER_MAX_SIZE;
         if mutable_frame_header.encoding == FrameEncoding::VAR_DCT {
             shared.coeff_orders.resize(
@@ -1999,6 +2058,7 @@ unsafe fn compute_encoding_data<'m>(
                     pool,
                     enc_modular,
                     enc_state,
+                    aux_out.as_deref_mut(),
                 )
             }?;
         }
@@ -2024,7 +2084,7 @@ unsafe fn compute_encoding_data<'m>(
                 enc_state,
                 cms,
                 pool,
-                None,
+                aux_out.as_deref_mut(),
                 /*do_color=*/ cparams.modular_mode,
             )
         }?;
@@ -2054,6 +2114,7 @@ unsafe fn compute_encoding_data<'m>(
         enc_modular,
         pool,
         group_codes,
+        aux_out,
     )?;
     if enc_state.streaming_mode {
         let group_index = enc_state.dc_group_index;
@@ -2199,7 +2260,9 @@ fn permute_groups(
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
 /// duration of this call.
+#[expect(clippy::too_many_arguments, reason = "Matches upstream EncodeFrame")]
 unsafe fn encode_frame_one_shot<'m>(
+    memory_manager: MemoryManagerPtr,
     cparams: &CompressParams<'m>,
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
@@ -2207,8 +2270,9 @@ unsafe fn encode_frame_one_shot<'m>(
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
-    let mut enc_state = Box::new(PassesEncoderState::new());
+    let mut enc_state = Box::new(PassesEncoderState::new_in(memory_manager));
     set_progressive_mode(cparams, &mut enc_state.progressive_splitter);
     let mut frame_header = FrameHeader::new(Some(metadata));
     let jpeg_data = frame_data.jpeg_data();
@@ -2223,7 +2287,8 @@ unsafe fn encode_frame_one_shot<'m>(
         &mut frame_header,
     )?;
     let num_passes = enc_state.progressive_splitter.get_num_passes();
-    let mut enc_modular = ModularFrameEncoder::create(&frame_header, cparams, false)?;
+    let mut enc_modular =
+        ModularFrameEncoder::create_in(memory_manager, &frame_header, cparams, false)?;
     let mut group_codes = Vec::new();
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
     unsafe {
@@ -2243,10 +2308,11 @@ unsafe fn encode_frame_one_shot<'m>(
             &mut enc_modular,
             &mut enc_state,
             &mut group_codes,
+            aux_out.as_deref_mut(),
         )
     }?;
 
-    let mut writer = BitWriter::new();
+    let mut writer = BitWriter::new_in(memory_manager);
     let special: Vec<&BitWriter> = enc_state
         .special_frames
         .iter()
@@ -2257,7 +2323,7 @@ unsafe fn encode_frame_one_shot<'m>(
         })
         .collect();
     writer.append_byte_aligned_writers(&special)?;
-    write_frame_header(&mut frame_header, &mut writer, None)?;
+    write_frame_header(&mut frame_header, &mut writer, aux_out.as_deref_mut())?;
 
     let mut permutation = Vec::new();
     permute_groups(
@@ -2276,8 +2342,8 @@ unsafe fn encode_frame_one_shot<'m>(
         }
         group_sizes.push(bw.bits_written() / 8);
     }
-    write_toc_permutation(&permutation, &mut writer, None)?;
-    write_toc_sizes(&group_sizes, &mut writer, None)?;
+    write_toc_permutation(&permutation, &mut writer, aux_out.as_deref_mut())?;
+    write_toc_sizes(&group_sizes, &mut writer, aux_out)?;
 
     let refs: Vec<&BitWriter> = group_codes.iter().collect();
     writer.append_byte_aligned_writers(&refs)?;
@@ -2443,18 +2509,20 @@ fn remove_unused_histograms(codes: &mut EntropyEncodingData) {
 fn output_ac_global(
     enc_state: &mut PassesEncoderState<'_>,
     frame_dim: &FrameDimensions,
+    mut aux_out: Option<&mut AuxOut>,
 ) -> StatusOr<BitWriter> {
     if frame_dim.num_groups <= 1 {
         return Err(StatusCode::GenericError);
     }
-    let mut writer = BitWriter::new();
+    let memory_manager = enc_state.shared.memory_manager();
+    let mut writer = BitWriter::new_in(memory_manager);
     {
         let num_histo_bits = ceil_log2_nonzero(frame_dim.num_groups);
         let num_dc_groups = frame_dim.num_dc_groups;
         writer.with_max_bits(
             num_histo_bits + 1,
             LayerType::Ac,
-            None,
+            aux_out.as_deref_mut(),
             |w, _| {
                 w.write(1, 1); // default dequant matrices
                 w.write(num_histo_bits, num_dc_groups as u64 - 1);
@@ -2471,7 +2539,7 @@ fn output_ac_global(
         writer.with_max_bits(
             order_bits,
             LayerType::Order,
-            None,
+            aux_out.as_deref_mut(),
             |w, _| u32_coder::write(ORDER_ENC, used_orders, w),
             false,
         )?;
@@ -2481,7 +2549,7 @@ fn output_ac_global(
             &enc_state.shared.coeff_orders[i * size..],
             &mut writer,
             LayerType::Order,
-            None,
+            aux_out.as_deref_mut(),
         )?;
         // Fix up context map and entropy codes to remove any fix histograms
         // that were not selected by clustering.
@@ -2490,13 +2558,13 @@ fn output_ac_global(
             &mut enc_state.passes[i].codes,
             &mut writer,
             LayerType::Ac,
-            None,
+            aux_out.as_deref_mut(),
         )?;
     }
     writer.with_max_bits(
         8,
         LayerType::Ac,
-        None,
+        aux_out,
         |w, _| {
             w.zero_pad_to_byte(); // end of group.
             Ok(())
@@ -2586,6 +2654,7 @@ fn write_group_section(
     reason = "Preserve the source's EncodeFrameStreaming parameters"
 )]
 unsafe fn encode_frame_streaming<'m>(
+    memory_manager: MemoryManagerPtr,
     cparams: &CompressParams<'m>,
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
@@ -2593,10 +2662,11 @@ unsafe fn encode_frame_streaming<'m>(
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
+    mut aux_out: Option<&mut AuxOut>,
     jxlp_counter: Option<&mut u32>,
 ) -> FrameResult {
     let output_mode = cparams.output_mode;
-    let mut enc_state = Box::new(PassesEncoderState::new());
+    let mut enc_state = Box::new(PassesEncoderState::new_in(memory_manager));
     set_progressive_mode(cparams, &mut enc_state.progressive_splitter);
     let mut frame_header = FrameHeader::new(Some(metadata));
     let jpeg_data = frame_data.jpeg_data();
@@ -2611,7 +2681,8 @@ unsafe fn encode_frame_streaming<'m>(
         &mut frame_header,
     )?;
     let num_passes = enc_state.progressive_splitter.get_num_passes();
-    let mut enc_modular = ModularFrameEncoder::create(&frame_header, cparams, true)?;
+    let mut enc_modular =
+        ModularFrameEncoder::create_in(memory_manager, &frame_header, cparams, true)?;
     let mut permutation = Vec::new();
     let mut dc_group_order = Vec::new();
     let full_dim = frame_header.to_frame_dimensions();
@@ -2629,8 +2700,8 @@ unsafe fn encode_frame_streaming<'m>(
     let dc_group_xsize = frame_data.xsize().div_ceil(dc_group_size);
     let mut min_dc_global_size = 0;
     let mut group_data_offset = 0;
-    let mut frame_header_bytes: Vec<u8> = Vec::new();
-    let mut dc_global_bytes: Vec<u8> = Vec::new();
+    let mut frame_header_bytes = PaddedBytes::new(memory_manager);
+    let mut dc_global_bytes = PaddedBytes::new(memory_manager);
     let mut group_sizes: Vec<usize> = Vec::new();
     let streaming_output = output_mode == 1;
     let streaming = output_mode >= 1;
@@ -2711,14 +2782,15 @@ unsafe fn encode_frame_streaming<'m>(
                 &mut enc_modular,
                 &mut enc_state,
                 &mut group_codes,
+                aux_out.as_deref_mut(),
             )
         }?;
         if !enc_state.special_frames.is_empty() {
             return Err(StatusCode::GenericError.into());
         }
         if i == 0 {
-            let mut writer = BitWriter::new();
-            write_frame_header(&mut frame_header, &mut writer, None)?;
+            let mut writer = BitWriter::new_in(memory_manager);
+            write_frame_header(&mut frame_header, &mut writer, aux_out.as_deref_mut())?;
             write_toc_permutation(
                 if streaming_output {
                     &permutation
@@ -2726,14 +2798,11 @@ unsafe fn encode_frame_streaming<'m>(
                     &group_order_perm
                 },
                 &mut writer,
-                None,
+                aux_out.as_deref_mut(),
             )?;
-            frame_header_bytes = writer.take_bytes().as_slice().to_vec();
+            frame_header_bytes = writer.take_bytes();
             if streaming_output {
-                dc_global_bytes = std::mem::take(&mut group_codes[0])
-                    .take_bytes()
-                    .as_slice()
-                    .to_vec();
+                dc_global_bytes = std::mem::take(&mut group_codes[0]).take_bytes();
                 compute_group_data_offset(
                     frame_header_bytes.len(),
                     dc_global_bytes.len(),
@@ -2749,7 +2818,7 @@ unsafe fn encode_frame_streaming<'m>(
                     output_processor,
                     jxlp_base,
                     /*is_last=*/ false,
-                    &frame_header_bytes,
+                    frame_header_bytes.as_slice(),
                 )?;
                 let bytes = std::mem::take(&mut group_codes[0]).take_bytes();
                 write_group_section(
@@ -2812,7 +2881,7 @@ unsafe fn encode_frame_streaming<'m>(
         }
     }
     if frame_header.encoding == FrameEncoding::VAR_DCT {
-        let mut writer = output_ac_global(&mut enc_state, &full_dim)?;
+        let mut writer = output_ac_global(&mut enc_state, &full_dim, aux_out.as_deref_mut())?;
         writer.shrink()?;
         if streaming {
             let bytes = writer.take_bytes();
@@ -2830,7 +2899,7 @@ unsafe fn encode_frame_streaming<'m>(
         // empty.
         write_group_section(&[], &mut group_sizes, &mut sections, output_processor)?;
     } else {
-        global_group_codes[1 + dc_group_order.len()] = Some(BitWriter::new());
+        global_group_codes[1 + dc_group_order.len()] = Some(BitWriter::new_in(memory_manager));
     }
     if streaming_output {
         if group_sizes.len() != permutation.len() {
@@ -2845,13 +2914,13 @@ unsafe fn encode_frame_streaming<'m>(
             min_dc_global_size,
         );
         group_sizes[0] += padding_size;
-        let mut toc_writer = BitWriter::new();
-        write_toc_sizes(&group_sizes, &mut toc_writer, None)?;
+        let mut toc_writer = BitWriter::new_in(memory_manager);
+        write_toc_sizes(&group_sizes, &mut toc_writer, aux_out)?;
         let toc_bytes = toc_writer.take_bytes();
         let padding_bytes = vec![0u8; padding_size];
-        append_data(output_processor, &frame_header_bytes)?;
+        append_data(output_processor, frame_header_bytes.as_slice())?;
         append_data(output_processor, toc_bytes.as_slice())?;
-        append_data(output_processor, &dc_global_bytes)?;
+        append_data(output_processor, dc_global_bytes.as_slice())?;
         append_data(output_processor, &padding_bytes)?;
         if output_processor.current_position() != start_pos + group_data_offset {
             return Err(StatusCode::GenericError.into());
@@ -2874,8 +2943,8 @@ unsafe fn encode_frame_streaming<'m>(
             };
             codestream_sizes[cs_pos] = group_sizes[permutation[canonical_idx] as usize];
         }
-        let mut toc_writer = BitWriter::new();
-        write_toc_sizes(&codestream_sizes, &mut toc_writer, None)?;
+        let mut toc_writer = BitWriter::new_in(memory_manager);
+        write_toc_sizes(&codestream_sizes, &mut toc_writer, aux_out)?;
         let toc_bytes = toc_writer.take_bytes();
         write_jxlp(
             output_processor,
@@ -2914,10 +2983,10 @@ unsafe fn encode_frame_streaming<'m>(
                 .collect::<Result<Vec<_>, _>>()?;
             group_sizes = reordered_sizes;
         }
-        let mut combined = BitWriter::new();
-        write_frame_header(&mut frame_header, &mut combined, None)?;
-        write_toc_permutation(&group_order_perm, &mut combined, None)?;
-        write_toc_sizes(&group_sizes, &mut combined, None)?;
+        let mut combined = BitWriter::new_in(memory_manager);
+        write_frame_header(&mut frame_header, &mut combined, aux_out.as_deref_mut())?;
+        write_toc_permutation(&group_order_perm, &mut combined, aux_out.as_deref_mut())?;
+        write_toc_sizes(&group_sizes, &mut combined, aux_out)?;
         append_data(output_processor, combined.take_bytes().as_slice())?;
         for g in codes {
             append_data(output_processor, g.take_bytes().as_slice())?;
@@ -3200,10 +3269,7 @@ fn tectonic_plate_settings_more_palette<'c>(
 }
 
 /// EncodeFrame for the buffer-backed input adapter: the setting resolution,
-/// then the streaming or one-shot path. `default_memory_manager` states
-/// whether the encoder uses the default manager, which the admitted profile
-/// requires: the original routes every image allocation of the frame encoder
-/// through the caller's manager.
+/// then the streaming or one-shot path.
 ///
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
@@ -3213,6 +3279,7 @@ fn tectonic_plate_settings_more_palette<'c>(
     reason = "Preserve the source's EncodeFrame parameters"
 )]
 pub unsafe fn encode_frame<'m>(
+    memory_manager: MemoryManagerPtr,
     cparams_orig: &CompressParams<'m>,
     frame_info: &FrameInfo,
     metadata: &'m CodecMetadata,
@@ -3220,7 +3287,7 @@ pub unsafe fn encode_frame<'m>(
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     output_processor: &mut JxlEncoderOutputProcessorWrapper,
-    default_memory_manager: bool,
+    mut aux_out: Option<&mut AuxOut>,
     jxlp_counter: Option<&mut u32>, // encoder container
 ) -> FrameResult {
     let mut cparams = cparams_orig.clone();
@@ -3255,18 +3322,25 @@ pub unsafe fn encode_frame<'m>(
         cparams_attempt.options.wp_tree_mode = TreeMode::NoWP;
         all_params.push(cparams_attempt);
 
-        let run_trials = |trials: &[CompressParams<'m>]| -> FrameResult<Vec<usize>> {
+        let run_trials = |trials: &[CompressParams<'m>],
+                          aux_out: Option<&mut AuxOut>|
+         -> FrameResult<Vec<usize>> {
             let mut sizes = vec![0usize; trials.len()];
             let mut trial_err: Option<EncodeFrameError> = None;
-            let mut state = (&mut sizes, &mut trial_err);
-            let process_variant = |state: &mut (&mut Vec<usize>, &mut Option<EncodeFrameError>),
+            let mut state = (&mut sizes, &mut trial_err, aux_out);
+            let process_variant = |state: &mut (
+                &mut Vec<usize>,
+                &mut Option<EncodeFrameError>,
+                Option<&mut AuxOut>,
+            ),
                                    task: u32,
                                    _thread: usize|
              -> Status {
-                let mut local_output = JxlEncoderOutputProcessorWrapper::new_native();
+                let mut local_output = JxlEncoderOutputProcessorWrapper::new_in(memory_manager);
                 // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
                 match unsafe {
                     encode_frame(
+                        memory_manager,
                         &trials[task as usize],
                         frame_info,
                         metadata,
@@ -3274,7 +3348,7 @@ pub unsafe fn encode_frame<'m>(
                         cms,
                         None,
                         &mut local_output,
-                        default_memory_manager,
+                        state.2.as_deref_mut(),
                         None,
                     )
                 } {
@@ -3307,7 +3381,7 @@ pub unsafe fn encode_frame<'m>(
             Ok(sizes)
         };
 
-        let size_test = run_trials(&all_params)?;
+        let size_test = run_trials(&all_params, aux_out.as_deref_mut())?;
         let all_params_test = all_params;
         let mut best_idx_test = 0usize;
 
@@ -3318,7 +3392,7 @@ pub unsafe fn encode_frame<'m>(
             tectonic_plate_settings_more_palette(&cparams)
         };
 
-        let size = run_trials(&all_params)?;
+        let size = run_trials(&all_params, aux_out.as_deref_mut())?;
 
         let mut best_idx = 0usize;
         for i in 1..all_params.len() {
@@ -3381,13 +3455,7 @@ pub unsafe fn encode_frame<'m>(
     }
 
     let streaming = can_do_streaming_encoding(&cparams, frame_info, metadata, frame_data);
-    if !admitted_frame_profile(
-        &cparams,
-        frame_info,
-        metadata,
-        frame_data,
-        default_memory_manager,
-    ) {
+    if !admitted_frame_profile(&cparams, frame_info, metadata, frame_data) {
         return admission(if streaming {
             FrameAdmission::StreamingFrame
         } else {
@@ -3398,6 +3466,7 @@ pub unsafe fn encode_frame<'m>(
         // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
         return unsafe {
             encode_frame_streaming(
+                memory_manager,
                 &cparams,
                 frame_info,
                 metadata,
@@ -3405,6 +3474,7 @@ pub unsafe fn encode_frame<'m>(
                 cms,
                 pool,
                 output_processor,
+                aux_out,
                 jxlp_counter,
             )
         };
@@ -3418,6 +3488,7 @@ pub unsafe fn encode_frame<'m>(
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
     unsafe {
         encode_frame_one_shot(
+            memory_manager,
             &cparams,
             frame_info,
             metadata,
@@ -3425,6 +3496,7 @@ pub unsafe fn encode_frame<'m>(
             cms,
             pool,
             output_processor,
+            aux_out,
         )
     }
 }
@@ -3447,7 +3519,7 @@ pub unsafe fn encode_frame_image_bundle<'m>(
     cms: &JxlCmsInterface,
     pool: Option<&ThreadPool>,
     writer: &mut BitWriter,
-    _aux_out: Option<&mut AuxOut>,
+    aux_out: Option<&mut AuxOut>,
 ) -> FrameResult {
     let xsize = ib.xsize();
     let ysize = ib.ysize();
@@ -3526,10 +3598,12 @@ pub unsafe fn encode_frame_image_bundle<'m>(
     fi.timecode = ib.timecode;
     fi.name = ib.name.clone();
 
-    let mut output_processor = JxlEncoderOutputProcessorWrapper::new_native();
+    let memory_manager = ib.memory_manager();
+    let mut output_processor = JxlEncoderOutputProcessorWrapper::new_in(memory_manager);
     // SAFETY: Caller guarantees `cms` upholds `cms_interface.h`.
     unsafe {
         encode_frame(
+            memory_manager,
             cparams_orig,
             &fi,
             metadata,
@@ -3537,7 +3611,7 @@ pub unsafe fn encode_frame_image_bundle<'m>(
             cms,
             pool,
             &mut output_processor,
-            true,
+            aux_out,
             None,
         )
     }?;
