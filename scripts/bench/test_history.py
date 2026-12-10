@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -308,6 +309,99 @@ class IsaDetectionTests(unittest.TestCase):
         )
         self.assertEqual(history.classify_hardware_class("Linux", "x86_64"), "linux-x86_64")
         self.assertEqual(history.classify_hardware_class("Darwin", "x86_64"), "other-darwin-x86_64")
+
+    def test_detect_rust_toolchain_uses_generous_timeout_and_parses_output(self) -> None:
+        captured_kwargs: dict[str, object] = {}
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            captured_kwargs["cmd"] = cmd
+            captured_kwargs.update(kwargs)
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout=(
+                    "rustc 1.99.0-nightly (123456789 2026-09-07)\n"
+                    "binary: rustc\n"
+                    "host: aarch64-apple-darwin\n"
+                ),
+                stderr="",
+            )
+
+        with patch.object(history.subprocess, "run", side_effect=fake_run):
+            detected = history._detect_rust_toolchain()
+
+        self.assertEqual(captured_kwargs["cmd"], ["rustc", "-vV"])
+        self.assertEqual(captured_kwargs["timeout"], history.TOOLCHAIN_PROBE_TIMEOUT_S)
+        self.assertGreaterEqual(history.TOOLCHAIN_PROBE_TIMEOUT_S, 60.0)
+        self.assertEqual(
+            detected,
+            "rustc 1.99.0-nightly (123456789 2026-09-07) (host: aarch64-apple-darwin)",
+        )
+
+    def test_detect_rust_toolchain_handles_timeout_without_crashing(self) -> None:
+        err_buf = io.StringIO()
+        with (
+            patch.object(
+                history.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(
+                    cmd=["rustc", "-vV"],
+                    timeout=history.TOOLCHAIN_PROBE_TIMEOUT_S,
+                ),
+            ),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            detected = history._detect_rust_toolchain()
+
+        self.assertEqual(detected, "unavailable")
+        self.assertIn("timed out", err_buf.getvalue())
+        self.assertIn("rustc", err_buf.getvalue())
+
+    def test_detect_rust_toolchain_handles_nonzero_exit_with_warning(self) -> None:
+        err_buf = io.StringIO()
+        with (
+            patch.object(
+                history.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    args=["rustc", "-vV"],
+                    returncode=1,
+                    stdout="",
+                    stderr="error: toolchain sync failed\n",
+                ),
+            ),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            detected = history._detect_rust_toolchain()
+
+        self.assertEqual(detected, "unavailable")
+        self.assertIn("exited with status 1", err_buf.getvalue())
+        self.assertIn("toolchain sync failed", err_buf.getvalue())
+
+    def test_detect_git_metadata_handles_timeout_with_env_fallback(self) -> None:
+        timeouts: list[object] = []
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            timeouts.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=history.GIT_PROBE_TIMEOUT_S)
+
+        err_buf = io.StringIO()
+        with (
+            patch.object(history.subprocess, "run", side_effect=fake_run),
+            patch.dict(
+                os.environ,
+                {"GITHUB_SHA": "deadbeef" * 5, "GITHUB_REF_NAME": "main"},
+            ),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            commit, branch, dirty = history._detect_git_metadata()
+
+        self.assertEqual(commit, "deadbeef" * 5)
+        self.assertEqual(branch, "main")
+        self.assertIsNone(dirty)
+        self.assertTrue(timeouts)
+        self.assertTrue(all(t == history.GIT_PROBE_TIMEOUT_S for t in timeouts))
+        self.assertIn("timed out", err_buf.getvalue())
 
 
 class HistoryStoreAndStatsTests(unittest.TestCase):
