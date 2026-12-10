@@ -547,3 +547,121 @@ pub unsafe fn avif_decoder_color_sequence_headers(
     }
     Ok(headers)
 }
+
+/// Classification of a failed `avifDecoderNthImage` / `avifDecoderNextImage`
+/// call so callers can distinguish resource failures (codec memory allocation
+/// or worker thread startup) from corrupt or unsupported bitstreams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvifDecodeFailureKind {
+    /// Corrupt/malformed bitstream or non-resource decode failure.
+    Decode,
+    /// Codec memory allocation failure (`ENOMEM`, `AOM_CODEC_MEM_ERROR`, or
+    /// plane/scaler allocation failure).
+    Allocation,
+    /// Codec worker thread creation or thread synchronization init failure.
+    ThreadSpawn,
+}
+
+fn diag_bytes(diag: &avifDiagnostics) -> &[u8] {
+    let len = diag
+        .error
+        .iter()
+        .position(|&ch| ch == 0)
+        .unwrap_or(diag.error.len());
+    // SAFETY: `c_char` and `u8` have identical size and alignment, and
+    // `diag.error` is initialized for all elements.
+    unsafe { std::slice::from_raw_parts(diag.error.as_ptr().cast::<u8>(), len) }
+}
+
+fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Classify why `avifDecoderNthImage` / `avifDecoderNextImage` failed without
+/// modifying any frozen translated libavif/dav1d/libaom source.
+///
+/// # Safety
+/// `decoder` must be null or point to a live, exclusively accessed
+/// `avifDecoder` immediately after a non-OK decode call.
+pub unsafe fn avif_decoder_classify_decode_failure(
+    decoder: *const avifDecoder,
+    result: avifResult,
+) -> AvifDecodeFailureKind {
+    if result == AVIF_RESULT_OUT_OF_MEMORY {
+        return AvifDecodeFailureKind::Allocation;
+    }
+    if decoder.is_null() {
+        return AvifDecodeFailureKind::Decode;
+    }
+    let category = if result == AVIF_RESULT_DECODE_COLOR_FAILED {
+        AVIF_ITEM_COLOR
+    } else if result == AVIF_RESULT_DECODE_ALPHA_FAILED {
+        AVIF_ITEM_ALPHA
+    } else {
+        return AvifDecodeFailureKind::Decode;
+    };
+    // SAFETY: Caller guarantees `decoder` is live and exclusively accessed.
+    let diag = diag_bytes(unsafe { &(*decoder).diag });
+    if diag.starts_with(b"Allocation of YUV planes failed:")
+        || diag.starts_with(b"Allocation of alpha plane failed:")
+        || diag == b"ScalePlane() failed (1)"
+        || diag == b"ScalePlane_12() failed (1)"
+        || bytes_contains(diag, b"Memory allocation error")
+    {
+        return AvifDecodeFailureKind::Allocation;
+    }
+    // SAFETY: `decoder.data` is owned by the live decoder.
+    let data = unsafe { (*decoder).data };
+    if data.is_null() {
+        return AvifDecodeFailureKind::Decode;
+    }
+    // SAFETY: `tileInfos` is an inline array indexed by `avifItemCategory`.
+    let info = unsafe { &(*data).tileInfos[category as usize] };
+    let Some(tile_idx) = info.firstTileIndex.checked_add(info.decodedTileCount) else {
+        return AvifDecodeFailureKind::Decode;
+    };
+    // SAFETY: `data.tiles` owns `count` initialized tiles.
+    let tile_count = unsafe { (*data).tiles.count };
+    let tiles = unsafe { (*data).tiles.tile };
+    if tile_idx >= tile_count || tiles.is_null() {
+        return AvifDecodeFailureKind::Decode;
+    }
+    // SAFETY: `tile_idx < tile_count` stays within `data.tiles`.
+    let codec = unsafe { (*tiles.add(tile_idx as usize)).codec };
+    if codec.is_null() {
+        return AvifDecodeFailureKind::Decode;
+    }
+    // SAFETY: Non-null `codec` belongs to the live tile.
+    let internal = unsafe { (*codec).internal };
+    if internal.is_null() {
+        return AvifDecodeFailureKind::Decode;
+    }
+    // SAFETY: `codecChoice` names the codec implementation that allocated `internal`.
+    let choice = unsafe { (*decoder).codecChoice };
+    if choice == AVIF_CODEC_CHOICE_DAV1D {
+        // SAFETY: `avifCodecCreateDav1d` allocates `crate::codec_dav1d::avifCodecInternal`.
+        let dav1d_internal = internal.cast::<crate::codec_dav1d::avifCodecInternal>();
+        let dav1d_ctx = unsafe { (*dav1d_internal).dav1dContext };
+        if dav1d_ctx.is_null() && diag == b"tile->codec->getNextImage() failed" {
+            // `dav1d_open` failed before reading any AV1 bitstream bytes.
+            // Under libavif's validated `Dav1dSettings`, every `dav1d_open`
+            // failure is either `ENOMEM` (1 thread) or `ENOMEM` / `pthread_*`
+            // worker startup failure (>1 threads).
+            return if unsafe { (*codec).maxThreads } > 1 {
+                AvifDecodeFailureKind::ThreadSpawn
+            } else {
+                AvifDecodeFailureKind::Allocation
+            };
+        }
+    } else if choice == AVIF_CODEC_CHOICE_AOM {
+        #[cfg(feature = "codec-aom-decode")]
+        {
+            // SAFETY: `avifCodecCreateAOM` allocates `crate::codec_aom::avifCodecInternal`.
+            let aom_internal = internal.cast::<crate::codec_aom::avifCodecInternal>();
+            if unsafe { (*aom_internal).decoder.err } == crate::codec_aom::AOM_CODEC_MEM_ERROR {
+                return AvifDecodeFailureKind::Allocation;
+            }
+        }
+    }
+    AvifDecodeFailureKind::Decode
+}

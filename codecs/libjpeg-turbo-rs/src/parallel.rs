@@ -102,10 +102,51 @@ pub(crate) enum ParallelOutcome<E> {
     Done(u32),
     /// The input or state is not eligible; caller should run single-threaded.
     Fallback,
+    /// Starting a parallel worker thread failed.
+    ThreadSpawn,
     /// A libjpeg error occurred during entropy decoding.
     DecodeError(ErrorExit),
     /// The caller's row sink returned an error.
     SinkError(E),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only fault injection: when `Some(n)`, fail the `n`-th scoped worker
+    /// spawn attempt on this thread (0-based) with `WouldBlock`.
+    static FAIL_SPAWN_AFTER: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn spawn_scoped_worker<'scope, 'env, F, T>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    f: F,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>>
+where
+    F: FnOnce() -> T + Send + 'scope,
+    T: Send + 'scope,
+{
+    #[cfg(test)]
+    {
+        let should_fail = FAIL_SPAWN_AFTER.with(|cell| match cell.get() {
+            Some(0) => {
+                cell.set(None);
+                true
+            }
+            Some(n) => {
+                cell.set(Some(n - 1));
+                false
+            }
+            None => false,
+        });
+        if should_fail {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "injected thread spawn failure",
+            ));
+        }
+    }
+    std::thread::Builder::new().spawn_scoped(scope, f)
 }
 
 /// Per-component metadata hoisted once per scan for single-pass IDCT.
@@ -2785,10 +2826,11 @@ fn run_dri_row_aligned<E>(
             }
 
             let mut ok = true;
+            let mut spawn_failed = false;
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(threads_here);
                 for (&(iv_lo, iv_hi, imcu_lo, _), out_slice) in ranges.iter().zip(slices) {
-                    handles.push(scope.spawn(move || -> bool {
+                    let spawned = spawn_scoped_worker(scope, move || -> bool {
                         let mut worker = WorkerRenderState::new(ctx);
                         let mut mcu_buf = vec![[0 as JCOEF; DCTSIZE2]; ctx.blocks_in_mcu];
                         let origin = [0usize; MAX_COMPONENTS];
@@ -2847,7 +2889,13 @@ fn run_dri_row_aligned<E>(
                             }
                         }
                         true
-                    }));
+                    });
+                    if let Ok(handle) = spawned {
+                        handles.push(handle);
+                    } else {
+                        spawn_failed = true;
+                        break;
+                    }
                 }
                 for h in handles {
                     if !h.join().unwrap_or(false) {
@@ -2855,6 +2903,9 @@ fn run_dri_row_aligned<E>(
                     }
                 }
             });
+            if spawn_failed {
+                return ParallelOutcome::ThreadSpawn;
+            }
 
             if ok {
                 let base_y = (band_start_imcu * ctx.lines_per_imcu) as u32;
@@ -2917,12 +2968,13 @@ fn run_dri_row_aligned<E>(
             }
 
             let mut ok = true;
+            let mut spawn_failed = false;
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(threads_here);
                 for (&(iv_lo, iv_hi, imcu_lo, _), comp_slices) in
                     iv_ranges.iter().zip(worker_plane_slices)
                 {
-                    handles.push(scope.spawn(move || -> bool {
+                    let spawned = spawn_scoped_worker(scope, move || -> bool {
                         let worker_cinfo = WorkerRenderState::new_idct_cinfo(ctx);
                         let mut mcu_buf = vec![[0 as JCOEF; DCTSIZE2]; ctx.blocks_in_mcu];
                         let mut comp_slices = comp_slices;
@@ -2980,7 +3032,13 @@ fn run_dri_row_aligned<E>(
                             }
                         }
                         true
-                    }));
+                    });
+                    if let Ok(handle) = spawned {
+                        handles.push(handle);
+                    } else {
+                        spawn_failed = true;
+                        break;
+                    }
                 }
                 for h in handles {
                     if !h.join().unwrap_or(false) {
@@ -2988,6 +3046,9 @@ fn run_dri_row_aligned<E>(
                     }
                 }
             });
+            if spawn_failed {
+                return ParallelOutcome::ThreadSpawn;
+            }
 
             if !ok {
                 if emitted_rows == 0 {
@@ -3125,11 +3186,12 @@ fn run_dri_row_aligned<E>(
             }
 
             let planes_ref = &band_planes;
+            let mut spawn_failed = false;
             std::thread::scope(|scope| {
                 for (&(rg_start, rg_cnt, scanline_start, _), out_slice) in
                     up_ranges.iter().zip(out_slices)
                 {
-                    scope.spawn(move || {
+                    if spawn_scoped_worker(scope, move || {
                         let (mut cinfo, mut spare_row) = WorkerRenderState::new_upsample_only(ctx);
                         WorkerRenderState::upsample_and_convert(
                             &mut cinfo,
@@ -3142,9 +3204,17 @@ fn run_dri_row_aligned<E>(
                             scanline_start,
                             out_slice,
                         );
-                    });
+                    })
+                    .is_err()
+                    {
+                        spawn_failed = true;
+                        break;
+                    }
                 }
             });
+            if spawn_failed {
+                return ParallelOutcome::ThreadSpawn;
+            }
 
             for r in 0..total_band_rows {
                 let off = r * ctx.row_bytes;
@@ -3413,10 +3483,11 @@ fn run_dri_general<E>(
         let mut worker_results: Vec<GeneralDriResult> = (0..huff_threads).map(|_| None).collect();
         let imcu_offsets_ref = &imcu_block_offsets;
 
+        let mut spawn_failed = false;
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(huff_threads);
             for &(c_lo, c_hi) in &iv_chunks {
-                handles.push(scope.spawn(move || -> GeneralDriResult {
+                let spawned = spawn_scoped_worker(scope, move || -> GeneralDriResult {
                     let est_mcus = (c_hi - c_lo) * restart_interval;
                     let mut dst_offs = Vec::with_capacity(est_mcus);
                     let mut flat_blocks = Vec::with_capacity(est_mcus * blocks_in_mcu);
@@ -3470,12 +3541,21 @@ fn run_dri_general<E>(
                         }
                     }
                     Some((dst_offs, flat_blocks))
-                }));
+                });
+                if let Ok(handle) = spawned {
+                    handles.push(handle);
+                } else {
+                    spawn_failed = true;
+                    break;
+                }
             }
             for (slot, h) in worker_results.iter_mut().zip(handles) {
                 *slot = h.join().unwrap_or(None);
             }
         });
+        if spawn_failed {
+            return ParallelOutcome::ThreadSpawn;
+        }
 
         for res in worker_results {
             let Some((dst_offs, flat_blocks)) = res else {
@@ -3565,11 +3645,12 @@ fn run_dri_general<E>(
 
         let blocks_ref = &band_blocks;
         let offsets_ref = &imcu_block_offsets;
+        let mut spawn_failed = false;
         std::thread::scope(|scope| {
             for ((rel_start, take, chunk_start_imcu, _, above, below), out_slice) in
                 chunk_specs.iter().zip(out_slices)
             {
-                scope.spawn(move || {
+                if spawn_scoped_worker(scope, move || {
                     let mut worker = WorkerRenderState::new(ctx);
                     let local_base = offsets_ref[*rel_start];
                     let local_offsets: Vec<usize> = offsets_ref[*rel_start..=*rel_start + *take]
@@ -3587,9 +3668,17 @@ fn run_dri_general<E>(
                         below,
                         out_slice,
                     );
-                });
+                })
+                .is_err()
+                {
+                    spawn_failed = true;
+                    break;
+                }
             }
         });
+        if spawn_failed {
+            return ParallelOutcome::ThreadSpawn;
+        }
 
         let base_y = (band_start * ctx.lines_per_imcu) as u32;
         for r in 0..total_band_rows {
@@ -4058,8 +4147,9 @@ fn run_pipelined_onepass<E>(
         let work_cv_ref = &work_cv;
         let done_cv_ref = &done_cv;
 
+        let mut spawn_failed = false;
         for _ in 0..worker_count {
-            scope.spawn(move || {
+            if spawn_scoped_worker(scope, move || {
                 let mut worker = WorkerRenderState::new(ctx);
                 loop {
                     let mut slot = {
@@ -4102,7 +4192,20 @@ fn run_pipelined_onepass<E>(
                     guard.completed.insert(slot.strip_id, slot);
                     done_cv_ref.notify_one();
                 }
-            });
+            })
+            .is_err()
+            {
+                spawn_failed = true;
+                break;
+            }
+        }
+        if spawn_failed {
+            let mut guard = state.lock().unwrap();
+            guard.cancelled = true;
+            guard.closed = true;
+            work_cv.notify_all();
+            outcome_err = Some(ParallelOutcome::ThreadSpawn);
+            return;
         }
 
         // Main producer + ordered-emitter loop on the calling thread.
@@ -4499,10 +4602,11 @@ fn run_multipass_parallel<E>(
             rest = tail;
         }
 
+        let mut spawn_failed = false;
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(active_threads);
             for (&(chunk_start, take, postpone_here, _), out_slice) in ranges.iter().zip(slices) {
-                handles.push(scope.spawn(move || {
+                let spawned = spawn_scoped_worker(scope, move || {
                     let mut worker = WorkerRenderState::new(ctx);
                     worker.render_multipass_strip(
                         ctx,
@@ -4514,7 +4618,13 @@ fn run_multipass_parallel<E>(
                         postpone_here,
                         out_slice,
                     )
-                }));
+                });
+                if let Ok(handle) = spawned {
+                    handles.push(handle);
+                } else {
+                    spawn_failed = true;
+                    break;
+                }
             }
             for h in handles {
                 let (_, saved) = h.join().expect("progressive worker panicked");
@@ -4523,6 +4633,9 @@ fn run_multipass_parallel<E>(
                 }
             }
         });
+        if spawn_failed {
+            return ParallelOutcome::ThreadSpawn;
+        }
 
         for r in 0..max_rows_this_band {
             let off = r * ctx.row_bytes;
@@ -4627,4 +4740,228 @@ pub(crate) fn stream_rows_parallel<E>(
 
     // Path 2A: Non-DRI (or DRI partial-crop / fallback) pipelined post-entropy.
     run_pipelined_onepass(cinfo, &ctx, threads, budget, wanted, sink)
+}
+
+#[cfg(test)]
+mod thread_spawn_tests {
+    use super::FAIL_SPAWN_AFTER;
+    use crate::{Decoder, Error, OutputOptions, PixelFormat, StreamError};
+
+    struct SpawnFailGuard;
+
+    impl Drop for SpawnFailGuard {
+        fn drop(&mut self) {
+            FAIL_SPAWN_AFTER.with(|cell| cell.set(None));
+        }
+    }
+
+    struct ZeroBitWriter<'a> {
+        out: &'a mut Vec<u8>,
+        buf: u32,
+        bits: u8,
+    }
+
+    impl<'a> ZeroBitWriter<'a> {
+        fn new(out: &'a mut Vec<u8>) -> Self {
+            Self {
+                out,
+                buf: 0,
+                bits: 0,
+            }
+        }
+
+        fn write_bits(&mut self, value: u32, count: u8) {
+            self.buf = (self.buf << count) | (value & ((1u32 << count) - 1));
+            self.bits += count;
+            while self.bits >= 8 {
+                self.bits -= 8;
+                let byte = ((self.buf >> self.bits) & 0xFF) as u8;
+                self.out.push(byte);
+                if byte == 0xFF {
+                    self.out.push(0x00);
+                }
+            }
+        }
+
+        fn flush_ones(&mut self) {
+            if self.bits > 0 {
+                let pad = 8 - self.bits;
+                self.write_bits((1u32 << pad) - 1, pad);
+            }
+        }
+    }
+
+    /// Minimal valid DHT: DC symbol 0 -> `0` (1 bit), AC EOB symbol 0x00 -> `0` (1 bit).
+    fn write_minimal_tables(out: &mut Vec<u8>) {
+        // DQT table 0: all 16s.
+        out.extend_from_slice(&[0xFF, 0xDB, 0x00, 67, 0x00]);
+        out.extend_from_slice(&[16u8; 64]);
+        // DHT DC table 0: one 1-bit code for symbol 0.
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 20, 0x00, 1]);
+        out.extend_from_slice(&[0u8; 15]);
+        out.push(0x00);
+        // DHT AC table 0: one 1-bit code for EOB (0x00).
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 20, 0x10, 1]);
+        out.extend_from_slice(&[0u8; 15]);
+        out.push(0x00);
+    }
+
+    fn build_baseline(width: u16, height: u16, yuv420: bool, restart_interval: u16) -> Vec<u8> {
+        let (h0, v0, blocks_per_mcu) = if yuv420 {
+            (2u8, 2u8, 6usize)
+        } else {
+            (1, 1, 3)
+        };
+        let mcu_cols = usize::from(width).div_ceil(usize::from(h0) * 8);
+        let mcu_rows = usize::from(height).div_ceil(usize::from(v0) * 8);
+        let total_mcus = mcu_cols * mcu_rows;
+
+        let mut out = vec![0xFF, 0xD8];
+        write_minimal_tables(&mut out);
+        // SOF0
+        out.extend_from_slice(&[0xFF, 0xC0, 0x00, 17, 8]);
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&[3, 1, (h0 << 4) | v0, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        if restart_interval > 0 {
+            out.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04]);
+            out.extend_from_slice(&restart_interval.to_be_bytes());
+        }
+        // SOS
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+        let mut bw = ZeroBitWriter::new(&mut out);
+        let mut rst = 0u8;
+        for mcu in 0..total_mcus {
+            for _ in 0..blocks_per_mcu {
+                bw.write_bits(0, 2); // DC=0 (`0`) + AC EOB (`0`)
+            }
+            if restart_interval > 0
+                && mcu + 1 < total_mcus
+                && (mcu + 1).is_multiple_of(usize::from(restart_interval))
+            {
+                bw.flush_ones();
+                bw.out.push(0xFF);
+                bw.out.push(0xD0 + (rst & 7));
+                rst = (rst + 1) & 7;
+            }
+        }
+        bw.flush_ones();
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    fn build_progressive(width: u16, height: u16) -> Vec<u8> {
+        let mcu_cols = usize::from(width).div_ceil(16);
+        let mcu_rows = usize::from(height).div_ceil(16);
+        let total_mcus = mcu_cols * mcu_rows;
+
+        let mut out = vec![0xFF, 0xD8];
+        write_minimal_tables(&mut out);
+        // SOF2 (progressive 4:2:0)
+        out.extend_from_slice(&[0xFF, 0xC2, 0x00, 17, 8]);
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        // Scan 1: interleaved DC (Ss=0, Se=0)
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+        {
+            let mut bw = ZeroBitWriter::new(&mut out);
+            for _ in 0..total_mcus * 6 {
+                bw.write_bits(0, 1); // DC=0 (`0`)
+            }
+            bw.flush_ones();
+        }
+        // Scans 2..4: non-interleaved AC per component (Ss=1, Se=63)
+        for &(comp_id, h, v) in &[(1u8, 2usize, 2usize), (2, 1, 1), (3, 1, 1)] {
+            let blocks = (mcu_cols * h) * (mcu_rows * v);
+            out.extend_from_slice(&[0xFF, 0xDA, 0x00, 8, 1, comp_id, 0, 1, 63, 0]);
+            let mut bw = ZeroBitWriter::new(&mut out);
+            for _ in 0..blocks {
+                bw.write_bits(0, 1); // AC EOB (`0`)
+            }
+            bw.flush_ones();
+        }
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    fn assert_spawn_failure(jpeg: &[u8], fail_after: usize, label: &str) {
+        let _guard = SpawnFailGuard;
+        let opts = OutputOptions {
+            format: Some(PixelFormat::Rgb),
+            ..OutputOptions::default()
+        };
+
+        // 1. Streaming `for_each_row` path.
+        let mut scanlines = Decoder::new(jpeg).unwrap().start(&opts).unwrap();
+        scanlines.set_threads(4);
+        let height = scanlines.info().height;
+        FAIL_SPAWN_AFTER.with(|cell| cell.set(Some(fail_after)));
+        let err = scanlines
+            .for_each_row::<()>(height, |_, _| Ok(()))
+            .expect_err(label);
+        assert_eq!(
+            err,
+            StreamError::Decode(Error::ThreadSpawn),
+            "{label} (for_each_row, fail_after={fail_after})"
+        );
+        assert_eq!(
+            FAIL_SPAWN_AFTER.with(std::cell::Cell::get),
+            None,
+            "{label}: expected fault counter to fire"
+        );
+
+        // 2. Buffered `read_rows` path.
+        let mut scanlines = Decoder::new(jpeg).unwrap().start(&opts).unwrap();
+        scanlines.set_threads(4);
+        let mut buf = vec![0u8; scanlines.info().row_bytes() * height as usize];
+        FAIL_SPAWN_AFTER.with(|cell| cell.set(Some(fail_after)));
+        let err = scanlines.read_rows(&mut buf).expect_err(label);
+        assert_eq!(
+            err,
+            Error::ThreadSpawn,
+            "{label} (read_rows, fail_after={fail_after})"
+        );
+        assert_eq!(
+            FAIL_SPAWN_AFTER.with(std::cell::Cell::get),
+            None,
+            "{label}: expected fault counter to fire"
+        );
+    }
+
+    #[test]
+    fn thread_spawn_failures_return_typed_error_across_all_parallel_paths() {
+        // Site 1: DRI row-aligned non-context (4:4:4, 64 MCUs per iMCU row).
+        let dri_non_context = build_baseline(512, 512, false, 64);
+        for fail_after in [0, 1] {
+            assert_spawn_failure(&dri_non_context, fail_after, "dri-non-context");
+        }
+
+        // Sites 2 & 3: DRI row-aligned context (4:2:0, 32 MCUs per iMCU row):
+        // fail_after 0/1 hits phase 1 (Huffman+IDCT), fail_after 4/5 hits phase 2 (upsample).
+        let dri_context = build_baseline(512, 512, true, 32);
+        for fail_after in [0, 1, 4, 5] {
+            assert_spawn_failure(&dri_context, fail_after, "dri-context");
+        }
+
+        // Sites 4 & 5: DRI general (4:2:0, non-row-aligned interval 17):
+        // fail_after 0/1 hits Huffman phase, fail_after 4/5 hits render phase.
+        let dri_general = build_baseline(512, 512, true, 17);
+        for fail_after in [0, 1, 4, 5] {
+            assert_spawn_failure(&dri_general, fail_after, "dri-general");
+        }
+
+        // Site 6: Baseline non-DRI pipelined post-entropy (4:2:0).
+        // Failing after 1 or 2 workers started must wake and join them without deadlock.
+        let pipelined = build_baseline(512, 512, true, 0);
+        for fail_after in [0, 1, 2] {
+            assert_spawn_failure(&pipelined, fail_after, "pipelined-onepass");
+        }
+
+        // Site 7: Progressive/multi-scan parallel render (4:2:0).
+        let progressive = build_progressive(512, 512);
+        for fail_after in [0, 1] {
+            assert_spawn_failure(&progressive, fail_after, "multipass-progressive");
+        }
+    }
 }

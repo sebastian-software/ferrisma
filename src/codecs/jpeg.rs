@@ -59,6 +59,18 @@ fn expected_output(layout: ChannelLayout) -> (PixelFormat, u32) {
         (PixelFormat::Rgb, 3)
     }
 }
+fn map_jpeg_error(error: jpeg::decode::Error) -> Error {
+    match error {
+        jpeg::decode::Error::ThreadSpawn => Error::ThreadSpawnFailed,
+        jpeg::decode::Error::Library(message)
+            if message.code == jpeg::jerror::J_MESSAGE_CODE::JERR_OUT_OF_MEMORY =>
+        {
+            Error::AllocationFailed
+        }
+        _ => Error::DecodeFailed,
+    }
+}
+
 fn decoder(bytes: &[u8]) -> Result<Decoder<'_>, Error> {
     // Missing entropy or EOI markers must not be disguised by libjpeg's
     // synthetic-EOI recovery warning.
@@ -69,7 +81,7 @@ fn decoder(bytes: &[u8]) -> Result<Decoder<'_>, Error> {
             ..DecoderOptions::default()
         },
     )
-    .map_err(|_| Error::DecodeFailed)
+    .map_err(map_jpeg_error)
 }
 fn start_scanlines<'a>(
     decoder: Decoder<'a>,
@@ -82,6 +94,7 @@ fn start_scanlines<'a>(
             StartError::ScanLimitExceeded { max_scans } => Error::JpegScanLimitExceeded {
                 limit: max_scans.get(),
             },
+            StartError::Decode(error) => map_jpeg_error(error),
             _ => Error::DecodeFailed,
         })
 }
@@ -103,9 +116,7 @@ impl<'a> JpegSource<'a> {
             ChannelLayout::Rgb
         };
         let output = output_options(layout);
-        let info = decoder
-            .output_info(&output)
-            .map_err(|_| Error::DecodeFailed)?;
+        let info = decoder.output_info(&output).map_err(map_jpeg_error)?;
         let size = Size::new(info.width, info.height)?;
         if (info.format, info.components) != expected_output(layout) {
             return Err(Error::UnsupportedLayout);
@@ -120,7 +131,7 @@ impl<'a> JpegSource<'a> {
             Some(Err(())) => return Err(Error::DecodeFailed),
         };
         let mut discarded = segment_discards(bytes);
-        let rendered_icc = decoder.icc_profile().map_err(|_| Error::DecodeFailed)?;
+        let rendered_icc = decoder.icc_profile().map_err(map_jpeg_error)?;
         discarded.insert_if(rendered_icc.is_some(), Discarded::IccProfile);
         Ok(Self {
             bytes,
@@ -231,17 +242,14 @@ fn finish_with_tail(
     let remaining = height - scanlines.next_row();
     let mut tail_rows = 0;
     if remaining > 0 {
-        if scanlines
-            .skip_rows(remaining - 1)
-            .map_err(|_| Error::DecodeFailed)?
-            != remaining - 1
-            || scanlines.read_rows(row).map_err(|_| Error::DecodeFailed)? != 1
+        if scanlines.skip_rows(remaining - 1).map_err(map_jpeg_error)? != remaining - 1
+            || scanlines.read_rows(row).map_err(map_jpeg_error)? != 1
         {
             return Err(Error::DecodeFailed);
         }
         tail_rows = 1;
     }
-    scanlines.finish().map_err(|_| Error::DecodeFailed)?;
+    scanlines.finish().map_err(map_jpeg_error)?;
     Ok(tail_rows)
 }
 
@@ -276,7 +284,7 @@ fn deliver_region_rows(
                 Ok(())
             })
             .map_err(|error| match error {
-                StreamError::Decode(_) => Error::DecodeFailed,
+                StreamError::Decode(err) => map_jpeg_error(err),
                 StreamError::Sink(err) => err,
             })?;
         if delivered != region.height {
@@ -284,11 +292,7 @@ fn deliver_region_rows(
         }
     } else {
         for y in region.y..region.bottom() {
-            if scanlines
-                .read_rows(row_buf)
-                .map_err(|_| Error::DecodeFailed)?
-                != 1
-            {
+            if scanlines.read_rows(row_buf).map_err(map_jpeg_error)? != 1 {
                 return Err(Error::DecodeFailed);
             }
             sink(
@@ -356,14 +360,10 @@ impl DecodeSource for JpegSource<'_> {
         let crop_x = region.x.saturating_sub(1);
         let crop_right = region.right() + u32::from(region.right() < self.info.size.width);
         let crop_width = crop_right - crop_x;
-        let (decoded_x, _) = scanlines
-            .crop(crop_x, crop_width)
-            .map_err(|_| Error::DecodeFailed)?;
+        let (decoded_x, _) = scanlines.crop(crop_x, crop_width).map_err(map_jpeg_error)?;
         let row_bytes = scanlines.info().row_bytes();
         let mut row = budget.allocate(row_bytes)?;
-        let skipped = scanlines
-            .skip_rows(region.y)
-            .map_err(|_| Error::DecodeFailed)?;
+        let skipped = scanlines.skip_rows(region.y).map_err(map_jpeg_error)?;
         if skipped != region.y {
             return Err(Error::DecodeFailed);
         }
@@ -1144,6 +1144,40 @@ mod tests {
                 &mut |_, _| Ok(())
             ),
             Err(Error::DecodeFailed)
+        );
+    }
+
+    #[test]
+    fn thread_spawn_and_oom_errors_map_to_resource_exhausted() {
+        use crate::pipeline::{ProcessingError, ProcessingErrorKind};
+        use jpeg::decode::Message;
+        use jpeg::jerror::J_MESSAGE_CODE;
+
+        let spawn_err = super::map_jpeg_error(jpeg::decode::Error::ThreadSpawn);
+        assert_eq!(spawn_err, Error::ThreadSpawnFailed);
+        assert_eq!(
+            ProcessingError::from(spawn_err).kind(),
+            ProcessingErrorKind::ResourceExhausted
+        );
+
+        let oom_err = super::map_jpeg_error(jpeg::decode::Error::Library(Message {
+            code: J_MESSAGE_CODE::JERR_OUT_OF_MEMORY,
+            text: "Insufficient memory".to_owned(),
+        }));
+        assert_eq!(oom_err, Error::AllocationFailed);
+        assert_eq!(
+            ProcessingError::from(oom_err).kind(),
+            ProcessingErrorKind::ResourceExhausted
+        );
+
+        let corrupt_err = super::map_jpeg_error(jpeg::decode::Error::Library(Message {
+            code: J_MESSAGE_CODE::JERR_NO_SOI,
+            text: "Not a JPEG file".to_owned(),
+        }));
+        assert_eq!(corrupt_err, Error::DecodeFailed);
+        assert_eq!(
+            ProcessingError::from(corrupt_err).kind(),
+            ProcessingErrorKind::MalformedInput
         );
     }
 }

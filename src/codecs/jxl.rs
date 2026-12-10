@@ -284,13 +284,20 @@ mod tests {
 
     #[test]
     fn thread_spawn_and_allocation_errors_map_to_distinct_engine_errors() {
+        use crate::pipeline::{ProcessingError, ProcessingErrorKind};
+
+        let spawn = super::map_error(ferrisma_jxl_decoder::Error::ThreadSpawn);
+        assert_eq!(spawn, crate::error::Error::ThreadSpawnFailed);
         assert_eq!(
-            super::map_error(ferrisma_jxl_decoder::Error::ThreadSpawn),
-            crate::error::Error::ThreadSpawnFailed
+            ProcessingError::from(spawn).kind(),
+            ProcessingErrorKind::ResourceExhausted
         );
+
+        let alloc = super::map_error(ferrisma_jxl_decoder::Error::Allocation);
+        assert_eq!(alloc, crate::error::Error::AllocationFailed);
         assert_eq!(
-            super::map_error(ferrisma_jxl_decoder::Error::Allocation),
-            crate::error::Error::AllocationFailed
+            ProcessingError::from(alloc).kind(),
+            ProcessingErrorKind::ResourceExhausted
         );
         assert_eq!(
             super::map_error(ferrisma_jxl_decoder::Error::PixelLimit {

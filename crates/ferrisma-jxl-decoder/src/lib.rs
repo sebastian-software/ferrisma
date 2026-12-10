@@ -322,10 +322,16 @@ struct CappedMemoryManager {
     total_bytes: AtomicU64,
     live_allocs: AtomicU64,
     allocation_failed: AtomicBool,
+    #[cfg(test)]
+    fail_os_oom_after: AtomicU64,
 }
 
 impl CappedMemoryManager {
     fn new(in_use_cap: u64, total_cap: u64) -> Self {
+        #[cfg(test)]
+        let fail_os_oom_after = TEST_OS_OOM_AFTER
+            .with(std::cell::Cell::take)
+            .map_or(u64::MAX, |n| n as u64);
         Self {
             in_use_cap,
             total_cap,
@@ -334,6 +340,32 @@ impl CappedMemoryManager {
             total_bytes: AtomicU64::new(0),
             live_allocs: AtomicU64::new(0),
             allocation_failed: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_os_oom_after: AtomicU64::new(fail_os_oom_after),
+        }
+    }
+
+    #[cfg(test)]
+    fn should_simulate_os_oom(&self) -> bool {
+        let mut remaining = self.fail_os_oom_after.load(Ordering::Acquire);
+        loop {
+            if remaining == u64::MAX {
+                return false;
+            }
+            let next = if remaining == 0 {
+                u64::MAX
+            } else {
+                remaining - 1
+            };
+            match self.fail_os_oom_after.compare_exchange_weak(
+                remaining,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return remaining == 0,
+                Err(actual) => remaining = actual,
+            }
         }
     }
 
@@ -405,9 +437,17 @@ impl CappedMemoryManager {
             self.allocation_failed.store(true, Ordering::Release);
             return std::ptr::null_mut();
         }
-        // SAFETY: `layout` has non-zero size (`>= 1 + ALLOC_HEADER`) and
-        // valid power-of-two alignment `ALLOC_ALIGN`.
-        let base = unsafe { alloc(layout) };
+        #[cfg(test)]
+        let simulated_oom = self.should_simulate_os_oom();
+        #[cfg(not(test))]
+        let simulated_oom = false;
+        let base = if simulated_oom {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: `layout` has non-zero size (`>= 1 + ALLOC_HEADER`) and
+            // valid power-of-two alignment `ALLOC_ALIGN`.
+            unsafe { alloc(layout) }
+        };
         if base.is_null() {
             self.rollback_reserve(bytes);
             self.allocation_failed.store(true, Ordering::Release);
@@ -641,6 +681,10 @@ thread_local! {
     /// Test-only override for `(in_use_cap, total_cap)` on `MemoryManagerGuard`.
     static TEST_MEMORY_CAP_OVERRIDE: std::cell::Cell<Option<(u64, u64)>> =
         const { std::cell::Cell::new(None) };
+    /// Test-only fault injection: when `Some(n)`, simulate OS `alloc` returning
+    /// null on the `n`-th allocation (0-based) of the next `CappedMemoryManager`.
+    static TEST_OS_OOM_AFTER: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// Test-only observation: peak live codec-internal bytes recorded by the
     /// last destroyed `MemoryManagerGuard` on this thread.
     static LAST_PEAK_CODEC_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -743,20 +787,20 @@ impl<'a> Decoder<'a> {
                 api::jxl_decoder_set_lazy_thread_parallel_runner(decoder.get(), runner_ptr)
             } != Status::SUCCESS
             {
-                return Err(Error::Decode);
+                return Err(decoder.decode_error());
             }
         }
         if let Some(limits) = limits
             && api::jxl_decoder_set_frame_limits(decoder.get(), limits) != Status::SUCCESS
         {
-            return Err(Error::Decode);
+            return Err(decoder.decode_error());
         }
         let events = (Status::BASIC_INFO.0
             | Status::COLOR_ENCODING.0
             | Status::FRAME.0
             | Status::FULL_IMAGE.0) as i32;
         if api::jxl_decoder_subscribe_events(decoder.get(), events) != Status::SUCCESS {
-            return Err(Error::Decode);
+            return Err(decoder.decode_error());
         }
         // Associated (premultiplied) alpha is converted to straight alpha
         // by libjxl's own step (`JxlDecoderSetUnpremultiplyAlpha`, ported
@@ -764,7 +808,7 @@ impl<'a> Decoder<'a> {
         // bit-identical with the original's (owner decision 2026-11-15,
         // ADR-0043). It has no effect without associated alpha.
         if api::jxl_decoder_set_unpremultiply_alpha(decoder.get(), 1) != Status::SUCCESS {
-            return Err(Error::Decode);
+            return Err(decoder.decode_error());
         }
         // Default keep_orientation=false makes dimensions and samples upright.
         // SAFETY: `input` is immutable and remains live through this decoder's
@@ -772,7 +816,7 @@ impl<'a> Decoder<'a> {
         if unsafe { api::jxl_decoder_set_input(decoder.get(), input.as_ptr(), input.len()) }
             != Status::SUCCESS
         {
-            return Err(Error::Decode);
+            return Err(decoder.decode_error());
         }
         api::jxl_decoder_close_input(decoder.get());
         Ok(decoder)
@@ -820,7 +864,7 @@ impl<'a> Decoder<'a> {
     fn check_frame_header(&mut self, max_pixels: u64) -> Result<(), Error> {
         let mut header = JxlFrameHeader::default();
         if api::jxl_decoder_get_frame_header(self.get(), Some(&mut header)) != Status::SUCCESS {
-            return Err(Error::Decode);
+            return Err(self.decode_error());
         }
         let pixels = u64::from(header.layer_info.xsize) * u64::from(header.layer_info.ysize);
         if pixels > max_pixels {
@@ -851,7 +895,7 @@ impl<'a> Decoder<'a> {
     fn info(&mut self, max_pixels: u64) -> Result<ImageInfo, Error> {
         let mut basic = JxlBasicInfo::zeroed();
         if api::jxl_decoder_get_basic_info(self.get(), Some(&mut basic)) != Status::SUCCESS {
-            return Err(Error::Decode);
+            return Err(self.decode_error());
         }
         let pixels = u64::from(basic.xsize) * u64::from(basic.ysize);
         if pixels == 0 {
@@ -910,8 +954,13 @@ impl<'a> Decoder<'a> {
             JxlColorProfileTarget::DATA,
             Some(&mut size),
         ) != Status::SUCCESS
-            || size > 16 * 1024 * 1024
         {
+            if self.memory_manager.manager().allocation_failed() {
+                return Err(Error::Allocation);
+            }
+            return Err(Error::ProfileTooLarge);
+        }
+        if size > 16 * 1024 * 1024 {
             return Err(Error::ProfileTooLarge);
         }
         let mut profile = Vec::new();
@@ -930,7 +979,7 @@ impl<'a> Decoder<'a> {
             )
         } != Status::SUCCESS
         {
-            return Err(Error::Decode);
+            return Err(self.decode_error());
         }
         Ok(profile)
     }
@@ -1342,7 +1391,11 @@ fn drive(
                     break Err(Error::Decode);
                 }
                 if let Err(err) = register(decoder.get(), &expected.format()) {
-                    break Err(err);
+                    break Err(if decoder.memory_manager.manager().allocation_failed() {
+                        Error::Allocation
+                    } else {
+                        err
+                    });
                 }
             }
             Status::FULL_IMAGE => full = true,
@@ -2657,6 +2710,79 @@ mod tests {
             decode_into(&skinny_16mp_in_1x1, &tiny_info, &mut tiny_out, 100_000_000),
             Err(Error::Allocation)
         );
+    }
+
+    #[test]
+    fn os_oom_inside_memory_manager_reports_allocation_error_without_leaks() {
+        struct OomGuard;
+        impl Drop for OomGuard {
+            fn drop(&mut self) {
+                super::TEST_OS_OOM_AFTER.with(|cell| cell.set(None));
+            }
+        }
+        let _guard = OomGuard;
+
+        // 1. OS OOM during `inspect` (both decoder creation and later internal
+        //    ICC decompression allocations) must surface as `Error::Allocation`,
+        //    never `Error::Decode`.
+        let icc_jxl = std::fs::read(format!(
+            "{ROOT}tests/fixtures/jxl-color/icc-unrecognized-pq.jxl"
+        ))
+        .unwrap();
+        let mut inspect_oom_hits = 0usize;
+        for fail_after in 0..8 {
+            super::TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(fail_after)));
+            match inspect(&icc_jxl, 1 << 24) {
+                Err(Error::Allocation) => inspect_oom_hits += 1,
+                Ok(_) => break,
+                Err(other) => panic!("inspect fail_after={fail_after} returned {other:?}"),
+            }
+        }
+        assert!(
+            inspect_oom_hits >= 2,
+            "expected OS OOM to trigger both at decoder creation and mid-inspect"
+        );
+
+        // 2. OS OOM mid-decode on a multigroup image (well below the cap) must
+        //    roll back reserved bytes cleanly (zero leaks) and report
+        //    `Error::Allocation` across 1T, 4T, and region-callback paths.
+        let multigroup = std::fs::read(format!(
+            "{ROOT}tests/fixtures/jxl-deep/d10-2049x40-a0-d1.jxl"
+        ))
+        .unwrap();
+        let info = inspect(&multigroup, 1 << 24).unwrap();
+        let mut out = vec![f32::NAN; info.sample_count().unwrap()];
+        for fail_after in [0, 1, 5, 10] {
+            super::TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(fail_after)));
+            assert_eq!(
+                decode_into_with_threads(&multigroup, &info, &mut out, 1 << 24, 1),
+                Err(Error::Allocation),
+                "1T decode fail_after={fail_after}"
+            );
+            super::TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(fail_after)));
+            assert_eq!(
+                decode_into_with_threads(&multigroup, &info, &mut out, 1 << 24, 4),
+                Err(Error::Allocation),
+                "4T decode fail_after={fail_after}"
+            );
+        }
+        let crop = rect(0, 0, 16, 16);
+        let mut crop_out = vec![f32::NAN; info.region_sample_count(crop).unwrap()];
+        for fail_after in [0, 5, 10] {
+            super::TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(fail_after)));
+            assert_eq!(
+                decode_region_into_with_threads(
+                    &multigroup,
+                    &info,
+                    crop,
+                    &mut crop_out,
+                    1 << 24,
+                    4
+                ),
+                Err(Error::Allocation),
+                "4T region decode fail_after={fail_after}"
+            );
+        }
     }
 
     #[test]
