@@ -5237,3 +5237,254 @@ mod step4 {
         );
     }
 }
+
+/// Step 13 (#106) SIMD parity: parallel runners (`@t1..@t8`, `@r1..@r8`,
+/// deterministic out-of-order `@f123,8`), custom `JxlMemoryManager` exact
+/// size-tracking allocation histories & OOM paths (including SIMD vector-width
+/// scratch allocations in `enc_group_simd`, `enc_xyb_simd`, `enc_ac_strategy`,
+/// `enc_chroma_from_luma`, and `enc_modular_simd_simd`), `JxlEncoderStats*` /
+/// `JxlEncoderCollectStats`, and `JxlEncoderSetDebugImageCallback` (including
+/// SIMD `DumpXybImage` and `ConvertChannelsToExternal`) against the SIMD oracle
+/// (NEON on AArch64, AVX2 under Rosetta 2 x86-64).
+#[test]
+fn enc_public_step13_runner_alloc_stats_debug_match_the_original_target() {
+    let _guard = lock();
+    hwy::set_encoder_simd_for_test(Some(true));
+
+    fn observe_simd(req: &str) -> String {
+        let mut args = req.split_whitespace();
+        assert_eq!(args.next(), Some("epub-run"));
+        let obs = driver::observe(&mut args);
+        assert!(obs.admission.is_none(), "unexpected admission in {req}");
+        obs.text
+    }
+
+    fn rgb_patch_sheet_128() -> Vec<u8> {
+        let mut pixels = vec![0u8; 128 * 128 * 3];
+        for px in pixels.as_chunks_mut::<3>().0 {
+            px[0] = 240;
+            px[1] = 242;
+            px[2] = 238;
+        }
+        let glyphs: [[u8; 6]; 4] = [
+            [0b111110, 0b100010, 0b100010, 0b111110, 0b100010, 0b100010],
+            [0b111100, 0b100010, 0b111100, 0b100010, 0b100010, 0b111100],
+            [0b011110, 0b100000, 0b100000, 0b100000, 0b100000, 0b011110],
+            [0b111110, 0b100000, 0b111100, 0b100000, 0b100000, 0b111110],
+        ];
+        for row in 0..8 {
+            for col in 0..8 {
+                let glyph = &glyphs[(row * 3 + col) % glyphs.len()];
+                let y0 = 18 + row * 12;
+                let x0 = 18 + col * 12;
+                for (dy, &bits_row) in glyph.iter().enumerate() {
+                    for dx in 0..6 {
+                        if (bits_row >> (5 - dx)) & 1 != 0 {
+                            let off = ((y0 + dy) * 128 + (x0 + dx)) * 3;
+                            pixels[off] = 20;
+                            pixels[off + 1] = 28;
+                            pixels[off + 2] = 44;
+                        }
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
+    let baseline_jpg = format!(
+        "@{}",
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/jpeg-writer/baseline.jpg")
+            .to_str()
+            .expect("UTF-8 fixture path")
+    );
+    let patch_hex = driver::hex(&rgb_patch_sheet_128());
+
+    let mut reqs = Vec::new();
+
+    // 1. Custom allocator size-tracking (mm = 3) across SIMD VarDCT (e3/e7/e8,
+    //    resampling=2, streaming, alpha), Modular (exercises SIMD EstimateCost
+    //    AlignedMemory), brob container, and JPEG jbrd recompression.
+    reqs.push(run(3, 0, "V"));
+    reqs.push(run(3, 0, "@0 @0 x @0"));
+    reqs.push(run(
+        3,
+        0,
+        &lossy_history(33, 29, false, 0, 1, 1.0, 0, "", " o0,0,3"),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &lossy_history(41, 37, false, 0, 2, 1.0, 1, "", " o0,0,7"),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &lossy_history(32, 32, false, 0, 3, 1.5, 0, "", " o0,0,8"),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &lossy_history(64, 64, false, 0, 4, 2.0, 0, "", " o0,0,5 o0,2,2"),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &lossy_history(257, 257, false, 0, 1, 1.0, 0, "", " o0,0,3 o0,34,1 o0,40,1"),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &format!(
+            "Bw:48,h:48,orig:1 G0 s- y0,1 o0,0,7 a0,3,2,0,0,{},2,48,48 Z P64",
+            48 * 48 * 3,
+        ),
+    ));
+    reqs.push(run(
+        3,
+        0,
+        &format!(
+            "U1 X Bw:16,h:16 G0 s- o0,0,3 d0,{} O786d6c20,256,1 a0,3,2,0,0,{},1,16,16 Z P64",
+            bits(1.0),
+            16 * 16 * 3,
+        ),
+    ));
+    reqs.push(run(3, 0, &format!("U1 J1 s- j0,{baseline_jpg} Z P64")));
+
+    // 2. Custom allocator OOM fault injection under SIMD.
+    reqs.push(run(3, 1, "V"));
+    reqs.push(run(3, 2, "s-"));
+    let oom_vardct = lossy_history(24, 24, false, 0, 1, 1.0, 0, "", " o0,0,3");
+    for fail in 3..=25 {
+        reqs.push(run(3, fail, &oom_vardct));
+    }
+    let oom_modular = format!(
+        "Bw:24,h:24,orig:1 G0 s- y0,1 o0,0,5 a0,3,2,0,0,{},1,24,24 Z P64",
+        24 * 24 * 3,
+    );
+    for fail in 3..=20 {
+        reqs.push(run(3, fail, &oom_modular));
+    }
+
+    // 3. JxlEncoderStats* & JxlEncoderCollectStats under SIMD (VarDCT e7/e8,
+    //    Modular, multi-frame merge, and parallel runner).
+    reqs.push(run(
+        0,
+        0,
+        &format!(
+            "$c Bw:64,h:64 G0 s- $a0,0 o0,0,7 d0,{} a0,3,2,0,0,{},2,64,64 Z P64 $g0 $d0",
+            bits(1.0),
+            64 * 64 * 3,
+        ),
+    ));
+    reqs.push(run(
+        0,
+        0,
+        &format!(
+            "$c Bw:128,h:128 G0 s- $a0,0 o0,0,8 o0,6,1 o0,8,1 d0,{} \
+             a0,3,2,0,0,{},x{patch_hex} Z P64 $g0 $d0",
+            bits(1.0),
+            128 * 128 * 3,
+        ),
+    ));
+    reqs.push(run(
+        0,
+        0,
+        &format!(
+            "$c $c Bw:48,h:48,anim:1,tn:1,td:10 G0 \
+             s- $a0,0 o0,0,7 d0,{} h0,1,0,0,0,0,0,0,0,0,0,0,0,0,0 \
+             s- $a1,1 o1,0,5 d1,{} h1,2,0,0,0,0,0,0,0,0,0,0,0,0,0 \
+             a0,3,2,0,0,{},1,48,48 a1,3,2,0,0,{},2,48,48 Z P64 \
+             $g0 $g1 $m0,1 $g0 $d0 $d1",
+            bits(1.0),
+            bits(1.5),
+            48 * 48 * 3,
+            48 * 48 * 3,
+        ),
+    ));
+    let mt_stats = format!(
+        "@t4 $c Bw:260,h:260 G0 s- $a0,0 o0,0,7 d0,{} a0,3,2,0,0,{},2,260,260 Z P64 $g0 $d0",
+        bits(1.0),
+        260 * 260 * 3,
+    );
+    reqs.push(run(0, 0, &mt_stats));
+
+    // 4. JxlEncoderSetDebugImageCallback under SIMD (XYB + original-profile,
+    //    exercising SIMD DumpXybImage and ConvertChannelsToExternal, mm=0 & mm=3).
+    let xyb_debug = format!(
+        "Bw:128,h:128 G0 s- !s0,1 o0,0,7 o0,8,1 d0,{} \
+         a0,3,2,0,0,{},x{patch_hex} Z P64 !r",
+        bits(1.0),
+        128 * 128 * 3,
+    );
+    let orig_debug = format!(
+        "Bw:128,h:128,orig:1 G0 s- !s0,1 y0,1 o0,0,7 o0,8,1 \
+         a0,3,2,0,0,{},x{patch_hex} Z P64 !r",
+        128 * 128 * 3,
+    );
+    reqs.push(run(0, 0, &xyb_debug));
+    reqs.push(run(3, 0, &xyb_debug));
+    reqs.push(run(0, 0, &orig_debug));
+
+    let originals = simd_common::oracle(&reqs);
+    for (req, cpp) in reqs.iter().zip(&originals) {
+        let rust = observe_simd(req);
+        assert_eq!(
+            rust,
+            *cpp,
+            "SIMD ({}) step13 mismatch: {req}",
+            target().name()
+        );
+    }
+
+    // 5. Parallel runner independence under SIMD (RoundtripResample2MT,
+    //    multi-group VarDCT EPF=3, and multi-group Modular across @t1..@t8,
+    //    @r1..@r8, and deterministic out-of-order @f123,8).
+    let mt_bases = [
+        format!(
+            "Bw:516,h:516 G0 s- o0,2,2 o0,0,3 d0,{} a0,3,2,0,0,{},1,516,516 Z P64",
+            bits(1.0),
+            516 * 516 * 3,
+        ),
+        format!(
+            "Bw:260,h:260 G0 s- o0,9,3 d0,{} a0,3,2,0,0,{},2,260,260 Z P64",
+            bits(1.0),
+            260 * 260 * 3,
+        ),
+        format!(
+            "Bw:300,h:300,orig:1 G0 s- y0,1 o0,0,5 a0,3,2,0,0,{},3,300,300 Z P64",
+            300 * 300 * 3,
+        ),
+    ];
+    let serial_reqs: Vec<String> = mt_bases.iter().map(|b| run(0, 0, b)).collect();
+    let serial_cpp = simd_common::oracle(&serial_reqs);
+    for (base, cpp_serial) in mt_bases.iter().zip(&serial_cpp) {
+        assert_eq!(
+            observe_simd(&run(0, 0, base)),
+            *cpp_serial,
+            "SIMD ({}) step13 serial mismatch",
+            target().name()
+        );
+        for runner in [
+            "@t1", "@t2", "@t4", "@t8", "@r1", "@r2", "@r4", "@r8", "@f123,8",
+        ] {
+            let runner_req = run(0, 0, &format!("{runner} {base}"));
+            let rust_mt = observe_simd(&runner_req).replacen(" @:0/0", "", 1);
+            assert_eq!(
+                rust_mt,
+                *cpp_serial,
+                "SIMD ({}) step13 runner {runner} diverged from serial original",
+                target().name()
+            );
+        }
+    }
+
+    hwy::set_encoder_simd_for_test(None);
+    println!(
+        "step13 on {}: {} alloc/oom/stats/debug histories + {}x9 runner histories matched byte-for-byte",
+        target().name(),
+        reqs.len(),
+        mt_bases.len(),
+    );
+}

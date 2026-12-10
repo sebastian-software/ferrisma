@@ -15,7 +15,9 @@ use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::memory_manager_internal::MemoryManagerPtr;
 
-pub use super::enc_entropy::{build_and_encode_histograms, encode_histograms};
+pub use super::enc_entropy::{
+    build_and_encode_histograms, build_and_encode_histograms_in, encode_histograms,
+};
 
 pub(crate) const RECIPROCAL_PRECISION: u32 = 32 + ANS_LOG_TAB_SIZE;
 

@@ -39,6 +39,7 @@ use super::enc_cache::PassesEncoderState;
 use super::enc_transforms::{dc_from_lowest_frequencies, transform_from_pixels};
 use super::frame_dimensions::{BLOCK_DIM, DCT_BLOCK_SIZE};
 use super::image::Image3;
+use super::memory_manager_internal::AlignedMemory;
 use super::quant_weights::DequantMatrices;
 use super::quantizer::{DEFAULT_QUANT_BIAS, Quantizer};
 use super::quantizer_inl::adjust_quant_bias;
@@ -528,14 +529,19 @@ pub fn compute_coefficients(
     let dc_stride = dc.pixels_per_row() as usize;
     let opsin_stride = opsin.pixels_per_row() as usize;
 
-    // MaxVectorSize() / sizeof(float) of the scalar target is 4.
-    let dct_scratch_size = 3 * 4 * MAX_BLOCK_DIM;
+    // MaxVectorSize() / sizeof(float) of the scalar target is 1.
+    let dct_scratch_size = 3 * MAX_BLOCK_DIM;
+    let memory_manager = enc_state.shared.memory_manager();
 
     // TODO(veluca): consider strategies to reduce this memory.
-    let mut mem = vec![0i32; 3 * MAX_COEFF_AREA];
-    let mut fmem = vec![0f32; 5 * MAX_COEFF_AREA + dct_scratch_size];
-    let (coeffs_in, scratch_space) = fmem.split_at_mut(3 * MAX_COEFF_AREA);
-    let quantized = &mut mem[..];
+    let mut mem = AlignedMemory::create(memory_manager, 3 * MAX_COEFF_AREA * size_of::<i32>(), 0)?;
+    let mut fmem = AlignedMemory::create(
+        memory_manager,
+        (5 * MAX_COEFF_AREA + dct_scratch_size) * size_of::<f32>(),
+        0,
+    )?;
+    let (coeffs_in, scratch_space) = fmem.f32s_mut().split_at_mut(3 * MAX_COEFF_AREA);
+    let quantized = mem.i32s_mut();
     {
         // Only use error diffusion in Squirrel mode or slower.
         let error_diffusion = enc_state.cparams.speed_tier <= SpeedTier::Squirrel;

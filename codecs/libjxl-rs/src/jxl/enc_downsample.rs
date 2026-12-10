@@ -228,7 +228,7 @@ fn downsample_image2_sharper_plane(input: &ImageF, output: &mut ImageF) -> Statu
 
     let mut box_downsample = ImageF::create_in(input.xsize(), input.ysize(), 0, mm)?;
     copy_image_to(input, &mut box_downsample)?;
-    let box_downsample = downsample_image(&box_downsample, 2)?;
+    box_downsample = downsample_image(&box_downsample, 2)?;
 
     let mut mask = ImageF::create_in(box_downsample.xsize(), box_downsample.ysize(), 0, mm)?;
     create_mask(&box_downsample, &mut mask);

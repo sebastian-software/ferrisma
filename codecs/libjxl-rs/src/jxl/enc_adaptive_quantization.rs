@@ -977,7 +977,7 @@ unsafe fn roundtrip_image<'a>(
     let num_special_frames = enc_state.special_frames.len();
     let num_passes = enc_state.progressive_splitter.get_num_passes();
     let mut modular_frame_encoder =
-        ModularFrameEncoder::create(frame_header, &enc_state.cparams, false)?;
+        ModularFrameEncoder::create_in(memory_manager, frame_header, &enc_state.cparams, false)?;
     // SAFETY: Caller guarantees `cms` satisfies `cms_interface.h`.
     unsafe {
         initialize_passes_encoder_with_cms(
@@ -1059,6 +1059,7 @@ where
     use super::dec_cache::{GroupDecCache, PassesDecoderState, PipelineOptions};
     use super::dec_group::{AcGroupDecoderState, decode_group_for_roundtrip};
     use super::image_ops::fill_plane;
+    use super::memory_manager_internal::AlignedArray;
 
     dec_state.init(frame_header)?;
     dec_state.init_for_ac(num_passes)?;
@@ -1088,9 +1089,9 @@ where
 
     type State<'s, 'a, 'p> = (
         &'s mut PassesDecoderState<'a, 'p>,
-        &'s mut Vec<GroupDecCache>,
+        &'s mut AlignedArray<GroupDecCache>,
     );
-    let mut group_dec_caches: Vec<GroupDecCache> = Vec::new();
+    let mut group_dec_caches: AlignedArray<GroupDecCache> = AlignedArray::default();
     let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
         state
             .0
@@ -1098,8 +1099,7 @@ where
             .as_mut()
             .expect("PreparePipeline built the pipeline")
             .prepare_for_threads(num_threads, false)?;
-        state.1.clear();
-        state.1.resize_with(num_threads, GroupDecCache::default);
+        *state.1 = AlignedArray::<GroupDecCache>::create(memory_manager, num_threads)?;
         Ok(())
     };
     let process_group =
@@ -1211,6 +1211,7 @@ unsafe fn find_best_quantization(
         quant_field,
     )?;
 
+    let mut tile_distmap;
     let mut initial_quant_field =
         ImageF::create_in(quant_field.xsize(), quant_field.ysize(), 0, mm)?;
     copy_image_to(quant_field, &mut initial_quant_field)?;
@@ -1256,8 +1257,7 @@ unsafe fn find_best_quantization(
             scale_image_f32(-1.0, &mut diffmap);
         }
         let _ = score;
-        let tile_distmap =
-            tile_dist_map(&diffmap, 8 * resampling, 0, &enc_state.shared.ac_strategy)?;
+        tile_distmap = tile_dist_map(&diffmap, 8 * resampling, 0, &enc_state.shared.ac_strategy)?;
         if let Some(aux) = aux_out.as_deref_mut() {
             aux.num_butteraugli_iters += 1;
         }

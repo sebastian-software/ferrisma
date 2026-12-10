@@ -53,7 +53,7 @@ fn compare_counted(family: &str, requests: Vec<String>) -> usize {
 /// the epub-probe line of each, from one replay (`epub-both`), so that a
 /// history is encoded once per reference instead of once for its result and
 /// once for the probe. Every line is from a run of the original in this test.
-struct Originals {
+pub(super) struct Originals {
     runs: Vec<String>,
     probes: Vec<String>,
 }
@@ -215,7 +215,7 @@ fn without_runner_state(history: &str, request: &str) -> String {
 /// comparison, and is not counted as exact. Histories that are not eligible
 /// take the plain comparison. Returns the number of exact histories, as the
 /// plain comparison does.
-fn compare_with_runners(
+pub(super) fn compare_with_runners(
     family: &str,
     requests: Vec<String>,
     originals: Option<Originals>,
@@ -1452,8 +1452,10 @@ fn public_encoder_lossy_vardct_admissions_and_rejections_match_original() {
             &lossy_history(16, 16, false, 0, 4, 0.5, 0, "", settings),
         ));
     }
+    // Custom memory manager (admitted in step 13, checked with exact sizes and
+    // allocation/free interleaving via mm = 3).
     requests.push(run(
-        1,
+        3,
         0,
         &lossy_history(16, 16, false, 0, 4, 0.5, 0, "", ""),
     ));
@@ -3161,4 +3163,7 @@ mod encoder_animation;
 // encoder steps 11 & 12 brob boxes and JPEG recompression (issues #108 and #107)
 #[path = "encoder_jpeg.rs"]
 mod encoder_jpeg;
+
+#[path = "encoder_step13.rs"]
+mod encoder_step13;
 // end encoder steps 11 & 12 brob boxes and JPEG recompression

@@ -31,6 +31,7 @@ use super::enc_bit_writer::BitWriter;
 use super::enc_entropy::build_and_encode_histograms;
 use super::frame_dimensions::{BLOCK_DIM, DCT_BLOCK_SIZE, FrameDimensions, GROUP_DIM_IN_BLOCKS};
 use super::lehmer_code::compute_lehmer_code;
+use super::memory_manager_internal::{AlignedArray, AlignedMemory};
 
 fn tokenize_permutation(
     order: &[CoeffOrder],
@@ -114,6 +115,7 @@ pub fn compute_used_orders(
     (ret, ret_customize)
 }
 
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct PosAndCount {
     pos: u32,
@@ -223,7 +225,8 @@ pub fn compute_coeff_order(
             }
         }
     }
-    let mut mem = vec![PosAndCount::default(); MAX_COEFF_AREA];
+    let mut mem =
+        AlignedArray::<PosAndCount>::create(ac_strategy.memory_manager(), MAX_COEFF_AREA)?;
 
     let mut natural_order_buffer: Vec<CoeffOrder> = Vec::new();
 
@@ -340,7 +343,12 @@ pub fn encode_coeff_orders(
     layer: LayerType,
     mut aux: Option<&mut AuxOut>,
 ) -> Status {
-    let mut mem = vec![0 as CoeffOrder; MAX_COEFF_AREA];
+    let mut mem = AlignedMemory::create(
+        writer.memory_manager(),
+        MAX_COEFF_AREA * size_of::<CoeffOrder>(),
+        0,
+    )?;
+    let order_zigzag = mem.u32s_mut();
     let mut computed = 0u16;
     let mut tokens = vec![Vec::new()];
     let mut natural_order_lut: Vec<CoeffOrder> = Vec::new();
@@ -365,7 +373,7 @@ pub fn encode_coeff_orders(
                 &order[coeff_order_offset(usize::from(ord), c)..],
                 acs,
                 &mut tokens[0],
-                &mut mem,
+                order_zigzag,
                 &natural_order_lut,
             )?;
         }

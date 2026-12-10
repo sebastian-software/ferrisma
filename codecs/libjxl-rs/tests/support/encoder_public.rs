@@ -8,6 +8,10 @@
 // the translated WriteCodestreamHeaders, as the oracle does with the
 // original.
 #![allow(dead_code)]
+use jxl::jxl::base::data_parallel::{
+    JXL_PARALLEL_RET_RUNNER_ERROR, JXL_PARALLEL_RET_SUCCESS, JxlParallelRetCode,
+    JxlParallelRunFunction, JxlParallelRunInit, ThreadPool,
+};
 use jxl::jxl::cms::jxl_cms::get_default_cms;
 use jxl::jxl::codestream_header::{
     JxlBasicInfo, JxlBlendInfo, JxlBlendMode, JxlExtraChannelInfo, JxlExtraChannelType,
@@ -19,10 +23,13 @@ use jxl::jxl::color_encoding::{
 use jxl::jxl::enc_aux_out::LayerType;
 use jxl::jxl::enc_bit_writer::BitWriter;
 use jxl::jxl::enc_fields::write_codestream_headers;
-use jxl::jxl::encode::{self as api, JxlEncoder, JxlEncoderFrameSettings, JxlEncoderStatus};
+use jxl::jxl::encode::{
+    self as api, JxlEncoder, JxlEncoderFrameSettings, JxlEncoderStats, JxlEncoderStatsKey,
+    JxlEncoderStatus,
+};
 use jxl::jxl::encode_internal::{
     JxlEncoderChunkedFrameAdapter, JxlEncoderFrameSettingsValues, JxlEncoderOutputProcessorWrapper,
-    JxlEncoderQueuedFrame, append_data,
+    JxlEncoderQueuedBox, JxlEncoderQueuedFrame, append_data,
 };
 use jxl::jxl::memory_manager::{JxlMemoryManager, memory_manager_init};
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
@@ -36,8 +43,9 @@ use jxl::threads::thread_parallel_runner::{
 };
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
+use std::sync::Mutex;
 
 pub use api::JxlEncoderAdmission;
 
@@ -76,46 +84,162 @@ fn digest(data: &[u8]) -> u64 {
     h
 }
 
-struct Allocator {
+struct AllocatorState {
     calls: usize,
     fail: usize,
     next: usize,
+    log_sizes: bool,
+    obj_tag: Option<&'static str>,
+    obj_size: usize,
     live: BTreeMap<usize, (usize, Layout)>,
     events: Vec<String>,
 }
 
+struct Allocator {
+    state: Mutex<AllocatorState>,
+}
+
+impl Allocator {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(AllocatorState {
+                calls: 0,
+                fail: 0,
+                next: 0,
+                log_sizes: false,
+                obj_tag: None,
+                obj_size: 0,
+                live: BTreeMap::new(),
+                events: Vec::new(),
+            }),
+        }
+    }
+
+    fn set_tag(&self, tag: Option<&'static str>, size: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.obj_tag = tag;
+        s.obj_size = size;
+    }
+}
+
 unsafe extern "C" fn allocate(opaque: *mut c_void, size: usize) -> *mut c_void {
-    // SAFETY: The driver retains this allocator for the encoder's lifetime and
-    // callbacks never run concurrently.
-    let a = unsafe { &mut *opaque.cast::<Allocator>() };
-    a.calls += 1;
-    // Every manager allocation in these histories is an object whose size is
-    // a property of the language layout, so only order and identity are kept.
-    a.events.push("A".into());
-    if a.calls == a.fail {
+    // SAFETY: The driver retains this allocator for the encoder's lifetime;
+    // the Mutex serializes worker-thread callbacks.
+    let a = unsafe { &*opaque.cast::<Allocator>() };
+    let mut s = a.state.lock().unwrap();
+    s.calls += 1;
+    if s.log_sizes {
+        if let Some(tag) = s.obj_tag
+            && size == s.obj_size
+        {
+            s.events.push(tag.into());
+        } else {
+            s.events.push(format!("A{size}"));
+        }
+    } else {
+        s.events.push("A".into());
+    }
+    if s.calls == s.fail {
         return std::ptr::null_mut();
     }
     let layout = Layout::from_size_align(size.max(1), 16).unwrap();
     // SAFETY: Nonzero checked layout, retained for the matching free.
     let p = unsafe { alloc(layout) };
     if !p.is_null() {
-        a.next += 1;
-        a.live.insert(p as usize, (a.next, layout));
+        s.next += 1;
+        let id = s.next;
+        s.live.insert(p as usize, (id, layout));
     }
     p.cast()
 }
 
 unsafe extern "C" fn release(opaque: *mut c_void, p: *mut c_void) {
     // SAFETY: As in allocate.
-    let a = unsafe { &mut *opaque.cast::<Allocator>() };
+    let a = unsafe { &*opaque.cast::<Allocator>() };
+    let mut s = a.state.lock().unwrap();
     if p.is_null() {
-        a.events.push("F0".into());
+        s.events.push("F0".into());
         return;
     }
-    let (id, layout) = a.live.remove(&(p as usize)).unwrap();
-    a.events.push(format!("F{id}"));
+    let (id, layout) = s.live.remove(&(p as usize)).unwrap();
+    if s.log_sizes {
+        s.events.push("F".into());
+    } else {
+        s.events.push(format!("F{id}"));
+    }
     // SAFETY: Unique callback-returned pointer and its saved layout.
     unsafe { dealloc(p.cast(), layout) };
+}
+
+struct FakeRunner {
+    seed: u64,
+    num_threads: usize,
+}
+
+unsafe extern "C" fn fake_parallel_runner(
+    runner_opaque: *mut c_void,
+    jpegxl_opaque: *mut c_void,
+    init: JxlParallelRunInit,
+    func: JxlParallelRunFunction,
+    start_range: u32,
+    end_range: u32,
+) -> JxlParallelRetCode {
+    // SAFETY: `runner_opaque` is a live `FakeRunner` owned by the driver.
+    let fr = unsafe { &*runner_opaque.cast::<FakeRunner>() };
+    // SAFETY: Forwarded runner callbacks obey parallel_runner.h.
+    if unsafe { init(jpegxl_opaque, fr.num_threads) } != JXL_PARALLEL_RET_SUCCESS {
+        return JXL_PARALLEL_RET_RUNNER_ERROR;
+    }
+    let count = end_range - start_range;
+    let mut order: Vec<u32> = (start_range..end_range).collect();
+    let mut state = fr.seed ^ (u64::from(start_range) << 32) ^ u64::from(end_range);
+    if state == 0 {
+        state = 0x9e37_79b9_7f4a_7c15;
+    }
+    let mut i = count;
+    while i > 1 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let j = (state % u64::from(i)) as usize;
+        order.swap((i - 1) as usize, j);
+        i -= 1;
+    }
+    for idx in order {
+        // SAFETY: Forwarded runner callback obeys parallel_runner.h.
+        unsafe { func(jpegxl_opaque, idx, (idx as usize) % fr.num_threads) };
+    }
+    JXL_PARALLEL_RET_SUCCESS
+}
+
+unsafe extern "C" fn debug_image_cb(
+    opaque: *mut c_void,
+    label: *const c_char,
+    xsize: usize,
+    ysize: usize,
+    color: *const JxlColorEncoding,
+    pixels: *const u16,
+) {
+    // SAFETY: `opaque` is the driver's boxed `Vec<String>` log; `label`,
+    // `color`, and `pixels` satisfy the `JxlDebugImageCallback` contract.
+    let log = unsafe { &mut *opaque.cast::<Vec<String>>() };
+    let label_str = if label.is_null() {
+        ""
+    } else {
+        unsafe { CStr::from_ptr(label) }.to_str().unwrap()
+    };
+    let color = unsafe { &*color };
+    let byte_len = 3 * xsize * ysize * 2;
+    let bytes = if byte_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(pixels.cast::<u8>(), byte_len) }
+    };
+    log.push(format!(
+        "{label_str},{xsize},{ysize},{},{}",
+        encoding(color),
+        digest(bytes)
+    ));
 }
 
 /// cs.wp.prim.tf.gamma-bits.ri with fixed custom coordinates, or the full
@@ -253,7 +377,7 @@ fn values(v: &JxlEncoderFrameSettingsValues) -> String {
         v.image_bit_depth.bits_per_sample,
         v.image_bit_depth.exponent_bits_per_sample,
         b(v.frame_index_box),
-        b(v.aux_out.is_some()),
+        b(!v.aux_out.is_null()),
         v.strip_alpha
     )
     .unwrap();
@@ -513,14 +637,26 @@ pub struct Driver {
     // encoder container: the caller buffer of the 'P' ProcessEncoder loop.
     compressed: Option<(Vec<u8>, usize)>,
     // end encoder container
-    // The runners of the '@' operations: (1 thread, 2 resizable) and handle.
+    // The runners of the '@' operations: (1 thread, 2 resizable, 3 fake) and handle.
     runners: Vec<(i32, *mut c_void)>,
+    // Stats objects created by '$c'.
+    stats: Vec<*mut JxlEncoderStats>,
+    // Boxed so its address stays stable when passed as `debug_image_opaque`.
+    #[expect(
+        clippy::box_collection,
+        reason = "Stable heap address for opaque callback pointer"
+    )]
+    debug_images: Box<Vec<String>>,
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
         // SAFETY: The driver owns the encoder; null after Destroy.
         unsafe { api::jxl_encoder_destroy(self.enc) };
+        for &st in &self.stats {
+            // SAFETY: Each non-null handle was created by `jxl_encoder_stats_create`.
+            unsafe { api::jxl_encoder_stats_destroy(st) };
+        }
         // The runners outlive every encoder call that can reach them.
         for &(kind, runner) in &self.runners {
             // SAFETY: Each handle is a live runner of its kind, created by
@@ -528,6 +664,8 @@ impl Drop for Driver {
             unsafe {
                 if kind == 2 {
                     jxl_resizable_parallel_runner_destroy(runner);
+                } else if kind == 3 {
+                    drop(Box::from_raw(runner.cast::<FakeRunner>()));
                 } else {
                     jxl_thread_parallel_runner_destroy(runner);
                 }
@@ -538,13 +676,7 @@ impl Drop for Driver {
 
 impl Driver {
     pub fn new() -> Self {
-        let mut allocator = Box::new(Allocator {
-            calls: 0,
-            fail: 0,
-            next: 0,
-            live: BTreeMap::new(),
-            events: Vec::new(),
-        });
+        let mut allocator = Box::new(Allocator::new());
         let manager = Box::new(JxlMemoryManager {
             opaque: (&mut *allocator as *mut Allocator).cast(),
             alloc: Some(allocate),
@@ -565,46 +697,62 @@ impl Driver {
             sources: Vec::new(),
             compressed: None,
             runners: Vec::new(),
+            stats: Vec::new(),
+            debug_images: Box::new(Vec::new()),
         }
     }
 
     /// The '@' operation, as the oracle's SetRunner: @0 a null runner,
     /// @t<n> the translated thread runner with n worker threads, @r<n> the
-    /// translated resizable runner after SetThreads(n).
+    /// translated resizable runner after SetThreads(n), @f<seed>,<n> the
+    /// deterministic out-of-order fake runner.
     fn set_runner(&mut self, arg: &str) -> JxlEncoderStatus {
-        if arg == "0" {
+        self.allocator
+            .set_tag(Some("Atp"), std::mem::size_of::<ThreadPool>());
+        let status = if arg == "0" {
             // SAFETY: No runner.
-            return unsafe {
-                api::jxl_encoder_set_parallel_runner(self.enc(), None, std::ptr::null_mut())
-            };
-        }
-        let threads: usize = arg[1..].parse().unwrap();
-        if let Some(_resizable) = arg.strip_prefix('r') {
+            unsafe { api::jxl_encoder_set_parallel_runner(self.enc(), None, std::ptr::null_mut()) }
+        } else if let Some(rest) = arg.strip_prefix('f') {
+            let mut parts = rest.split(',');
+            let seed: u64 = parts.next().unwrap().parse().unwrap();
+            let num_threads: usize = parts.next().unwrap().parse().unwrap();
+            let runner = Box::into_raw(Box::new(FakeRunner { seed, num_threads })).cast::<c_void>();
+            self.runners.push((3, runner));
+            // SAFETY: `runner` lives until `Driver::drop`, after the encoder.
+            unsafe {
+                api::jxl_encoder_set_parallel_runner(self.enc(), Some(fake_parallel_runner), runner)
+            }
+        } else if let Some(rest) = arg.strip_prefix('r') {
+            let threads: usize = rest.parse().unwrap();
             let runner = jxl_resizable_parallel_runner_create(std::ptr::null());
             self.runners.push((2, runner));
             // SAFETY: The new runner is idle. It obeys parallel_runner.h and
             // lives until the driver is dropped, after the encoder.
-            return unsafe {
+            unsafe {
                 jxl_resizable_parallel_runner_set_threads(runner, threads);
                 api::jxl_encoder_set_parallel_runner(
                     self.enc(),
                     Some(jxl_resizable_parallel_runner),
                     runner,
                 )
-            };
-        }
-        assert!(arg.starts_with('t'), "encoder runner");
-        // SAFETY: A null manager selects the default allocator; the runner
-        // obeys parallel_runner.h and lives until the driver is dropped.
-        unsafe {
-            let runner = jxl_thread_parallel_runner_create(std::ptr::null(), threads);
-            self.runners.push((1, runner));
-            api::jxl_encoder_set_parallel_runner(
-                self.enc(),
-                Some(jxl_thread_parallel_runner),
-                runner,
-            )
-        }
+            }
+        } else {
+            assert!(arg.starts_with('t'), "encoder runner");
+            let threads: usize = arg[1..].parse().unwrap();
+            // SAFETY: A null manager selects the default allocator; the runner
+            // obeys parallel_runner.h and lives until the driver is dropped.
+            unsafe {
+                let runner = jxl_thread_parallel_runner_create(std::ptr::null(), threads);
+                self.runners.push((1, runner));
+                api::jxl_encoder_set_parallel_runner(
+                    self.enc(),
+                    Some(jxl_thread_parallel_runner),
+                    runner,
+                )
+            }
+        };
+        self.allocator.set_tag(None, 0);
+        status
     }
 
     fn enc(&mut self) -> &mut JxlEncoder {
@@ -614,16 +762,23 @@ impl Driver {
     }
 
     pub fn create(&mut self, mm: i32, fail: usize) -> bool {
-        self.allocator.fail = fail;
-        self.print_events = mm == 1;
+        {
+            let mut s = self.allocator.state.lock().unwrap();
+            s.fail = fail;
+            s.log_sizes = mm == 3;
+        }
+        self.print_events = mm == 1 || mm == 3;
         let manager: *const JxlMemoryManager = if mm != 0 {
             &*self.manager
         } else {
             std::ptr::null()
         };
+        self.allocator
+            .set_tag(Some("Aenc"), std::mem::size_of::<JxlEncoder>());
         // SAFETY: The boxed manager and allocator outlive the encoder, and
         // the allocator returns 16-byte aligned blocks.
         self.enc = unsafe { api::jxl_encoder_create(manager) };
+        self.allocator.set_tag(None, 0);
         write!(self.out, "create:{}", u8::from(!self.enc.is_null())).unwrap();
         !self.enc.is_null()
     }
@@ -634,8 +789,23 @@ impl Driver {
         self.enc = std::ptr::null_mut();
         self.out.push_str(" E");
         if self.print_events {
-            for e in &self.allocator.events {
-                write!(self.out, " {e}").unwrap();
+            let s = self.allocator.state.lock().unwrap();
+            let gdc = format!(
+                "A{}",
+                std::mem::size_of::<jxl::jxl::dec_cache::GroupDecCache>() + 2048
+            );
+            for (i, e) in s.events.iter().enumerate() {
+                if s.log_sizes
+                    && *e == gdc
+                    && s.events.get(i + 1).is_some_and(|next| next == "A1837056")
+                {
+                    self.out.push_str(" Agdc");
+                } else {
+                    write!(self.out, " {e}").unwrap();
+                }
+            }
+            if s.log_sizes && !s.live.is_empty() {
+                write!(self.out, " L{}", s.live.len()).unwrap();
             }
         }
         std::mem::take(&mut self.out)
@@ -846,8 +1016,11 @@ impl Driver {
                 } else {
                     self.settings(arg).cast_const()
                 };
+                self.allocator
+                    .set_tag(Some("Afs"), std::mem::size_of::<JxlEncoderFrameSettings>());
                 // SAFETY: The live encoder and a live or null source.
                 let created = unsafe { api::jxl_encoder_frame_settings_create(self.enc, source) };
+                self.allocator.set_tag(None, 0);
                 if created.is_null() {
                     "-".into()
                 } else {
@@ -969,11 +1142,13 @@ impl Driver {
                     pattern(size, 7, float_format(&format))
                 };
                 let buffer = (!null).then(|| &pixels[..size]);
-                s(
-                    unsafe {
-                        api::jxl_encoder_add_image_frame(self.settings(f[0]), &format, buffer)
-                    },
-                )
+                self.allocator
+                    .set_tag(Some("Aqf"), std::mem::size_of::<JxlEncoderQueuedFrame>());
+                let status = unsafe {
+                    api::jxl_encoder_add_image_frame(self.settings(f[0]), &format, buffer)
+                };
+                self.allocator.set_tag(None, 0);
+                s(status)
             }
             'j' => {
                 let jpeg = if f[1] == "-" {
@@ -984,8 +1159,12 @@ impl Driver {
                 } else {
                     unhex(f[1])
                 };
+                self.allocator
+                    .set_tag(Some("Aqf"), std::mem::size_of::<JxlEncoderQueuedFrame>());
                 // SAFETY: `self.settings(f[0])` is owned by this encoder.
-                s(unsafe { api::jxl_encoder_add_jpeg_frame(self.settings(f[0]), &jpeg) })
+                let status = unsafe { api::jxl_encoder_add_jpeg_frame(self.settings(f[0]), &jpeg) };
+                self.allocator.set_tag(None, 0);
+                s(status)
             }
             'E' => {
                 let format = format(f, 1);
@@ -1036,12 +1215,16 @@ impl Driver {
                     }
                     None => pattern(size, 5, false),
                 };
-                s(api::jxl_encoder_add_box(
+                self.allocator
+                    .set_tag(Some("Aqb"), std::mem::size_of::<JxlEncoderQueuedBox>());
+                let status = api::jxl_encoder_add_box(
                     self.enc(),
                     &box_type,
                     &contents[..size],
                     f[2].parse().unwrap(),
-                ))
+                );
+                self.allocator.set_tag(None, 0);
+                s(status)
             }
             'F' => {
                 api::jxl_encoder_close_frames(self.enc());
@@ -1173,11 +1356,14 @@ impl Driver {
                 source.ec_stride = ec_row + pad;
                 let callbacks = source.callbacks();
                 let is_last: i32 = f[1].parse().unwrap();
+                self.allocator
+                    .set_tag(Some("Aqf"), std::mem::size_of::<JxlEncoderQueuedFrame>());
                 // SAFETY: The boxed source outlives the encoder (the driver
                 // destroys the encoder first) and follows encode.h.
                 let status = unsafe {
                     api::jxl_encoder_add_chunked_frame(self.settings(f[0]), is_last, callbacks)
                 };
+                self.allocator.set_tag(None, 0);
                 let events = compress(&source.events);
                 self.sources.push(source);
                 format!("{};{}", status.0, events)
@@ -1185,6 +1371,104 @@ impl Driver {
             'i' => s(api::jxl_encoder_flush_input(self.enc())),
             'r' => format!("0;{}", self.processor.report()),
             // end encoder streaming
+            // encoder step 13: JxlEncoderStats* and JxlEncoderSetDebugImageCallback.
+            '$' => {
+                let sub = arg.chars().next().unwrap();
+                let sf: Vec<&str> = arg[1..].split(',').collect();
+                let get_stats =
+                    |tok: &str, stats: &[*mut JxlEncoderStats]| -> *mut JxlEncoderStats {
+                        if tok == "-" {
+                            std::ptr::null_mut()
+                        } else {
+                            stats[tok.parse::<usize>().unwrap()]
+                        }
+                    };
+                match sub {
+                    'c' => {
+                        let st = api::jxl_encoder_stats_create();
+                        self.stats.push(st);
+                        u8::from(!st.is_null()).to_string()
+                    }
+                    'a' => {
+                        let st = get_stats(sf[1], &self.stats);
+                        // SAFETY: Live frame settings and live or null stats.
+                        unsafe { api::jxl_encoder_collect_stats(self.settings(sf[0]), st) };
+                        "0".into()
+                    }
+                    'g' => {
+                        let st = get_stats(sf[0], &self.stats).cast_const();
+                        let mut out = String::new();
+                        for k in 0..=JxlEncoderStatsKey::NUM_STATS.0 {
+                            if k != 0 {
+                                out.push(',');
+                            }
+                            // SAFETY: Live or null stats.
+                            let val =
+                                unsafe { api::jxl_encoder_stats_get(st, JxlEncoderStatsKey(k)) };
+                            write!(out, "{val}").unwrap();
+                        }
+                        out
+                    }
+                    'm' => {
+                        let dst = get_stats(sf[0], &self.stats);
+                        let src = get_stats(sf[1], &self.stats).cast_const();
+                        // SAFETY: Live or null non-aliasing stats pointers.
+                        unsafe { api::jxl_encoder_stats_merge(dst, src) };
+                        "0".into()
+                    }
+                    'd' => {
+                        if sf[0] == "-" {
+                            // SAFETY: Null pointer is a documented no-op.
+                            unsafe { api::jxl_encoder_stats_destroy(std::ptr::null_mut()) };
+                        } else {
+                            let idx: usize = sf[0].parse().unwrap();
+                            let st = self.stats[idx];
+                            // SAFETY: Live stats owned by the driver.
+                            unsafe { api::jxl_encoder_stats_destroy(st) };
+                            self.stats[idx] = std::ptr::null_mut();
+                        }
+                        "0".into()
+                    }
+                    _ => panic!("encoder stats op"),
+                }
+            }
+            '!' => {
+                let sub = arg.chars().next().unwrap();
+                match sub {
+                    's' => {
+                        let df: Vec<&str> = arg[1..].split(',').collect();
+                        let enable: i32 = df[1].parse().unwrap();
+                        let (cb, opaque): (Option<api::JxlDebugImageCallback>, *mut c_void) =
+                            if enable != 0 {
+                                (
+                                    Some(debug_image_cb),
+                                    (&mut *self.debug_images as *mut Vec<String>).cast(),
+                                )
+                            } else {
+                                (None, std::ptr::null_mut())
+                            };
+                        // SAFETY: Live frame settings; `debug_images` lives
+                        // until `Driver::drop`, after the encoder.
+                        unsafe {
+                            api::jxl_encoder_set_debug_image_callback(
+                                self.settings(df[0]),
+                                cb,
+                                opaque,
+                            )
+                        };
+                        "0".into()
+                    }
+                    'r' => {
+                        let mut out = self.debug_images.len().to_string();
+                        for entry in self.debug_images.drain(..) {
+                            out.push(';');
+                            out.push_str(&entry);
+                        }
+                        out
+                    }
+                    _ => panic!("encoder debug op"),
+                }
+            }
             _ => panic!("encoder public op"),
         }
     }

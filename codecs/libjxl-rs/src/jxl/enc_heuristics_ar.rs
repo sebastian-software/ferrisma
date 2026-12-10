@@ -169,9 +169,10 @@ where
     // The decoder state and the per-thread group caches of a group task.
     type State<'s, 'a, 'p> = (
         &'s mut PassesDecoderState<'a, 'p>,
-        &'s mut Vec<GroupDecCache>,
+        &'s mut super::memory_manager_internal::AlignedArray<GroupDecCache>,
     );
-    let mut group_dec_caches: Vec<GroupDecCache> = Vec::new();
+    let mut group_dec_caches: super::memory_manager_internal::AlignedArray<GroupDecCache> =
+        super::memory_manager_internal::AlignedArray::default();
     let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
         state
             .0
@@ -179,9 +180,10 @@ where
             .as_mut()
             .expect("PreparePipeline built the pipeline")
             .prepare_for_threads(num_threads, false)?;
-        // AlignedArray<GroupDecCache>::Create(memory_manager, num_threads).
-        state.1.clear();
-        state.1.resize_with(num_threads, GroupDecCache::default);
+        *state.1 = super::memory_manager_internal::AlignedArray::<GroupDecCache>::create(
+            memory_manager,
+            num_threads,
+        )?;
         Ok(())
     };
     let process_group =

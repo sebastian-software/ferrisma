@@ -182,6 +182,7 @@ fn fwd_palette_iteration(
     if !lossy && *nb_colors < 2 {
         return Err(StatusCode::GenericError);
     }
+    let memory_manager = input.memory_manager();
     if !lossy && nb == 1 {
         if *nb_colors == 0 {
             return Err(StatusCode::GenericError);
@@ -202,7 +203,7 @@ fn fwd_palette_iteration(
                     }
                 }
             }
-            let mut pch = Channel::create(idx as usize, 1)?;
+            let mut pch = Channel::create_in(memory_manager, idx as usize, 1, 0, 0)?;
             pch.hshift = -1;
             pch.vshift = -1;
             *nb_colors = idx as u32;
@@ -236,7 +237,7 @@ fn fwd_palette_iteration(
                 }
             }
         }
-        let mut pch = Channel::create(idx as usize, 1)?;
+        let mut pch = Channel::create_in(memory_manager, idx as usize, 1, 0, 0)?;
         pch.hshift = -1;
         pch.vshift = -1;
         *nb_colors = idx as u32;
@@ -258,9 +259,9 @@ fn fwd_palette_iteration(
         input.channel.insert(0, pch);
         return Ok(());
     }
-    let mut quantized_input = Image::create(0, 0, 8, 0)?;
+    let mut quantized_input = Image::empty_in(memory_manager);
     if lossy {
-        quantized_input = Image::create(w, h, input.bitdepth, nb as i32)?;
+        quantized_input = Image::create_in(memory_manager, w, h, input.bitdepth, nb as i32)?;
         for c in 0..nb {
             copy_image_to(
                 &input.channel[begin + c].plane,
@@ -359,7 +360,7 @@ fn fwd_palette_iteration(
     for (k, color) in implicit_colors.into_iter().enumerate() {
         inverse.insert(color, (*nb_colors as usize).wrapping_add(k));
     }
-    let mut pch = Channel::create(*nb_colors as usize, nb)?;
+    let mut pch = Channel::create_in(memory_manager, *nb_colors as usize, nb, 0, 0)?;
     pch.hshift = -1;
     pch.vshift = -1;
     let onerow = pch.plane.pixels_per_row();

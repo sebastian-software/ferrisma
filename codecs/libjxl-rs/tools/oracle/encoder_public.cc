@@ -28,6 +28,7 @@
 #include <jxl/color_encoding.h>
 #include <jxl/encode.h>
 #include <jxl/memory_manager.h>
+#include <jxl/stats.h>
 #include <jxl/types.h>
 
 #include <algorithm>
@@ -37,6 +38,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -48,6 +50,7 @@
 #include "decoder_public_driver.h"
 #include "encoder_streaming.h"
 #include "lib/jxl/color_encoding_internal.h"
+#include "lib/jxl/dec_cache.h"
 #include "lib/jxl/enc_aux_out.h"
 #include "lib/jxl/enc_bit_writer.h"
 #include "lib/jxl/enc_fields.h"
@@ -86,17 +89,31 @@ uint64_t Digest(const uint8_t* data, size_t size) {
   return h;
 }
 
-// Every manager allocation in these histories is an object whose size is a
-// property of the language layout (the encoder, frame settings, queued frames
-// and boxes), so the log records order and identity, not sizes.
+// In mm=1 mode, records order and identity ("A", "F<id>"). In mm=3 mode,
+// tags the five language-layout objects (Aenc, Afs, Atp, Aqf, Aqb) and records
+// exact requested byte sizes ("A<size>") for every other allocation (AlignedMemory,
+// Image, Plane, PaddedBytes, BitWriter). Thread-safe for parallel runners.
 struct Allocator {
+  std::mutex mu;
   size_t calls = 0, fail = 0, next = 0;
+  bool log_sizes = false;
+  const char* obj_tag = nullptr;
+  size_t obj_size = 0;
   std::map<void*, size_t> live;
   std::vector<std::string> events;
   static void* Alloc(void* opaque, size_t size) {
     auto& a = *static_cast<Allocator*>(opaque);
+    std::lock_guard<std::mutex> lock(a.mu);
     ++a.calls;
-    a.events.push_back("A");
+    if (a.log_sizes) {
+      if (a.obj_tag && size == a.obj_size) {
+        a.events.push_back(a.obj_tag);
+      } else {
+        a.events.push_back("A" + std::to_string(size));
+      }
+    } else {
+      a.events.push_back("A");
+    }
     if (a.calls == a.fail) return nullptr;
     void* p = std::malloc(size);
     if (p) a.live[p] = ++a.next;
@@ -104,11 +121,48 @@ struct Allocator {
   }
   static void Free(void* opaque, void* p) {
     auto& a = *static_cast<Allocator*>(opaque);
-    a.events.push_back("F" + std::to_string(p ? a.live.at(p) : 0));
+    std::lock_guard<std::mutex> lock(a.mu);
+    size_t id = p ? a.live.at(p) : 0;
+    if (a.log_sizes) {
+      a.events.push_back(p ? "F" : "F0");
+    } else {
+      a.events.push_back("F" + std::to_string(id));
+    }
     a.live.erase(p);
     std::free(p);
   }
 };
+
+struct FakeRunner {
+  uint64_t seed;
+  size_t num_threads;
+};
+
+JxlParallelRetCode FakeParallelRunnerFn(void* runner_opaque, void* jpegxl_opaque,
+                                        JxlParallelRunInit init,
+                                        JxlParallelRunFunction func,
+                                        uint32_t start_range, uint32_t end_range) {
+  auto* fr = static_cast<FakeRunner*>(runner_opaque);
+  if (init(jpegxl_opaque, fr->num_threads) != JXL_PARALLEL_RET_SUCCESS) {
+    return JXL_PARALLEL_RET_RUNNER_ERROR;
+  }
+  uint32_t count = end_range - start_range;
+  std::vector<uint32_t> order(count);
+  for (uint32_t i = 0; i < count; ++i) order[i] = start_range + i;
+  uint64_t state = fr->seed ^ (uint64_t(start_range) << 32) ^ uint64_t(end_range);
+  if (state == 0) state = 0x9e3779b97f4a7c15ull;
+  for (uint32_t i = count; i > 1; --i) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    uint32_t j = uint32_t(state % i);
+    std::swap(order[i - 1], order[j]);
+  }
+  for (uint32_t idx : order) {
+    func(jpegxl_opaque, idx, idx % fr->num_threads);
+  }
+  return JXL_PARALLEL_RET_SUCCESS;
+}
 
 std::string Blend(const JxlBlendInfo& b) {
   std::ostringstream o;
@@ -200,10 +254,15 @@ class Driver {
       : out_(out), ev_(evidence ? evidence : &out), run_(run), mm_(mm), probe_(probe) {}
   ~Driver() {
     if (enc_) JxlEncoderDestroy(enc_);
+    for (JxlEncoderStats* s : stats_) {
+      if (s) JxlEncoderStatsDestroy(s);
+    }
     // The runners outlive every encoder call that can reach them.
     for (const auto& runner : runners_) {
       if (runner.first == 2) {
         JxlResizableParallelRunnerDestroy(runner.second);
+      } else if (runner.first == 3) {
+        delete static_cast<FakeRunner*>(runner.second);
       } else {
         JxlThreadParallelRunnerDestroy(runner.second);
       }
@@ -211,12 +270,16 @@ class Driver {
   }
 
   // mm 0: default manager; 1: custom manager with its event log; 2: custom
-  // manager without the log.
+  // manager without the log; 3: custom manager with exact byte-size log.
   bool Create(int mm, size_t fail) {
     allocator_.fail = fail;
-    print_events_ = mm == 1;
+    allocator_.log_sizes = mm == 3;
+    print_events_ = mm == 1 || mm == 3;
     JxlMemoryManager manager{&allocator_, Allocator::Alloc, Allocator::Free};
+    allocator_.obj_tag = "Aenc";
+    allocator_.obj_size = sizeof(JxlEncoder);
     enc_ = JxlEncoderCreate(mm ? &manager : nullptr);
+    allocator_.obj_tag = nullptr;
     out_ << "create:" << (enc_ ? 1 : 0);
     return enc_ != nullptr;
   }
@@ -234,8 +297,21 @@ class Driver {
     JxlEncoderDestroy(enc_);
     enc_ = nullptr;
     out_ << " E";
-    if (print_events_)
-      for (const auto& e : allocator_.events) out_ << ' ' << e;
+    if (print_events_) {
+      const std::string gdc = "A" + std::to_string(sizeof(jxl::GroupDecCache) + 2048);
+      for (size_t i = 0; i < allocator_.events.size(); ++i) {
+        const auto& e = allocator_.events[i];
+        if (allocator_.log_sizes && e == gdc && i + 1 < allocator_.events.size() &&
+            allocator_.events[i + 1] == "A1837056") {
+          out_ << " Agdc";
+        } else {
+          out_ << ' ' << e;
+        }
+      }
+      if (allocator_.log_sizes && !allocator_.live.empty()) {
+        out_ << " L" << allocator_.live.size();
+      }
+    }
   }
 
   void Op(const std::string& op) {
@@ -259,12 +335,28 @@ class Driver {
   // @0: JxlEncoderSetParallelRunner(enc, nullptr, nullptr), as encode_test's
   // DefaultParallelRunnerTest; @t<n>: the original thread runner with n
   // worker threads; @r<n>: the original resizable runner after
-  // JxlResizableParallelRunnerSetThreads(n). Each runner lives until the
+  // JxlResizableParallelRunnerSetThreads(n); @f<seed>,<n>: deterministic
+  // out-of-order fake runner with n thread ids. Each runner lives until the
   // driver is destroyed, also when the encoder refuses it. The Rust driver
   // uses the translated runners with the same arguments.
   JxlEncoderStatus SetRunner(const std::string& arg) {
+    struct TagGuard {
+      Allocator& a;
+      TagGuard(Allocator& a) : a(a) {
+        a.obj_tag = "Atp";
+        a.obj_size = sizeof(jxl::ThreadPool);
+      }
+      ~TagGuard() { a.obj_tag = nullptr; }
+    } guard(allocator_);
     if (arg == "0") return JxlEncoderSetParallelRunner(enc_, nullptr, nullptr);
-    if (arg.size() < 2 || (arg[0] != 't' && arg[0] != 'r')) {
+    if (arg.size() < 2) throw std::runtime_error("encoder runner");
+    if (arg[0] == 'f') {
+      auto parts = Split(arg.substr(1));
+      auto* runner = new FakeRunner{std::stoull(parts.at(0)), std::stoul(parts.at(1))};
+      runners_.emplace_back(3, runner);
+      return JxlEncoderSetParallelRunner(enc_, FakeParallelRunnerFn, runner);
+    }
+    if (arg[0] != 't' && arg[0] != 'r') {
       throw std::runtime_error("encoder runner");
     }
     size_t threads = std::stoul(arg.substr(1));
@@ -277,6 +369,17 @@ class Driver {
     void* runner = JxlThreadParallelRunnerCreate(nullptr, threads);
     runners_.emplace_back(1, runner);
     return JxlEncoderSetParallelRunner(enc_, JxlThreadParallelRunner, runner);
+  }
+
+  static void DebugImageCb(void* opaque, const char* label, size_t xsize, size_t ysize,
+                           const JxlColorEncoding* color, const uint16_t* pixels) {
+    auto& log = *static_cast<std::vector<std::string>*>(opaque);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(pixels);
+    size_t byte_len = 3 * xsize * ysize * 2;
+    std::ostringstream o;
+    o << (label ? label : "") << ',' << xsize << ',' << ysize << ',' << Encoding(*color) << ','
+      << Digest(bytes, byte_len);
+    log.push_back(o.str());
   }
 
   // The original's internal state at the admission checkpoints, observed
@@ -486,7 +589,10 @@ class Driver {
         break;
       case 's': {
         const JxlEncoderFrameSettings* source = arg == "-" ? nullptr : Settings(arg);
+        allocator_.obj_tag = "Afs";
+        allocator_.obj_size = sizeof(JxlEncoderFrameSettings);
         JxlEncoderFrameSettings* created = JxlEncoderFrameSettingsCreate(enc_, source);
+        allocator_.obj_tag = nullptr;
         if (created) {
           o << settings_.size();
           settings_.push_back(created);
@@ -575,8 +681,11 @@ class Driver {
           if (pixels.size() != size) throw std::runtime_error("pixel size");
           pixels.push_back(0);
         }
+        allocator_.obj_tag = "Aqf";
+        allocator_.obj_size = sizeof(jxl::JxlEncoderQueuedFrame);
         o << JxlEncoderAddImageFrame(Settings(f[0]), &format, null ? nullptr : pixels.data(),
                                      size);
+        allocator_.obj_tag = nullptr;
         break;
       }
       case 'j': {
@@ -590,8 +699,11 @@ class Driver {
         } else {
           jpeg = Unhex(f[1]);
         }
+        allocator_.obj_tag = "Aqf";
+        allocator_.obj_size = sizeof(jxl::JxlEncoderQueuedFrame);
         o << JxlEncoderAddJPEGFrame(Settings(f[0]), jpeg.empty() ? nullptr : jpeg.data(),
                                     jpeg.size());
+        allocator_.obj_tag = nullptr;
         break;
       }
       case 'E': {
@@ -623,8 +735,11 @@ class Driver {
           if (contents.size() != std::stoul(f[1])) throw std::runtime_error("box contents size");
           contents.push_back(0);
         }
+        allocator_.obj_tag = "Aqb";
+        allocator_.obj_size = sizeof(jxl::JxlEncoderQueuedBox);
         o << JxlEncoderAddBox(enc_, reinterpret_cast<const char*>(type.data()), contents.data(), std::stoul(f[1]),
                               std::stoi(f[2]));
+        allocator_.obj_tag = nullptr;
         break;
       }
       case 'F': JxlEncoderCloseFrames(enc_); o << 0; break;
@@ -705,8 +820,11 @@ class Driver {
               ec_row, ys, pad));
         }
         source->ec_stride = ec_row + pad;
+        allocator_.obj_tag = "Aqf";
+        allocator_.obj_size = sizeof(jxl::JxlEncoderQueuedFrame);
         JxlEncoderStatus status =
             JxlEncoderAddChunkedFrame(Settings(f[0]), int(std::stoul(f[1])), source->Callbacks());
+        allocator_.obj_tag = nullptr;
         o << status << ';' << encoder_streaming::Compress(source->events);
         sources_.push_back(std::move(source));
         break;
@@ -714,6 +832,60 @@ class Driver {
       case 'i': o << JxlEncoderFlushInput(enc_); break;
       case 'r': o << 0 << ';' << processor_.Report(HexOf); break;
       // end encoder streaming
+      // encoder step 13: JxlEncoderStats* and JxlEncoderSetDebugImageCallback.
+      case '$': {
+        char sub = arg[0];
+        auto sf = Split(arg.substr(1));
+        auto get_stats = [&](const std::string& tok) -> JxlEncoderStats* {
+          return tok == "-" ? nullptr : stats_.at(std::stoul(tok));
+        };
+        if (sub == 'c') {
+          JxlEncoderStats* st = JxlEncoderStatsCreate();
+          stats_.push_back(st);
+          o << (st ? 1 : 0);
+        } else if (sub == 'a') {
+          JxlEncoderCollectStats(Settings(sf[0]), get_stats(sf[1]));
+          o << 0;
+        } else if (sub == 'g') {
+          const JxlEncoderStats* st = get_stats(sf[0]);
+          for (int k = 0; k <= JXL_ENC_NUM_STATS; ++k) {
+            if (k) o << ',';
+            o << JxlEncoderStatsGet(st, static_cast<JxlEncoderStatsKey>(k));
+          }
+        } else if (sub == 'm') {
+          JxlEncoderStatsMerge(get_stats(sf[0]), get_stats(sf[1]));
+          o << 0;
+        } else if (sub == 'd') {
+          if (sf[0] == "-") {
+            JxlEncoderStatsDestroy(nullptr);
+          } else {
+            size_t idx = std::stoul(sf[0]);
+            JxlEncoderStatsDestroy(stats_.at(idx));
+            stats_[idx] = nullptr;
+          }
+          o << 0;
+        } else {
+          throw std::runtime_error("encoder stats op");
+        }
+        break;
+      }
+      case '!': {
+        char sub = arg[0];
+        if (sub == 's') {
+          auto df = Split(arg.substr(1));
+          int enable = std::stoi(df[1]);
+          JxlEncoderSetDebugImageCallback(Settings(df[0]), enable ? DebugImageCb : nullptr,
+                                          enable ? &debug_images_ : nullptr);
+          o << 0;
+        } else if (sub == 'r') {
+          o << debug_images_.size();
+          for (const auto& entry : debug_images_) o << ';' << entry;
+          debug_images_.clear();
+        } else {
+          throw std::runtime_error("encoder debug op");
+        }
+        break;
+      }
       default: throw std::runtime_error("encoder public op");
     }
     return o.str();
@@ -917,8 +1089,12 @@ class Driver {
   Allocator allocator_;
   bool print_events_ = false;
   std::vector<JxlEncoderFrameSettings*> settings_;
-  // The runners of the '@' operations: (1 thread, 2 resizable) and handle.
+  // The runners of the '@' operations: (1 thread, 2 resizable, 3 fake) and handle.
   std::vector<std::pair<int, void*>> runners_;
+  // Stats objects created by '$c'.
+  std::vector<JxlEncoderStats*> stats_;
+  // Debug images recorded by '!s' callback.
+  std::vector<std::string> debug_images_;
   // Extra channels of each queued frame with a successful buffer call.
   std::map<const jxl::JxlEncoderQueuedFrame*, std::set<size_t>> ec_set_;
   // encoder container: the caller buffer of the 'P' ProcessEncoder loop.
