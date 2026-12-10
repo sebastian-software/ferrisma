@@ -374,6 +374,130 @@ fn public_transcode_rejects_unknown_jxl_colour_space() {
     }
 }
 
+// Regression for issue #488: a non-animated JXL declaring a 1x1 image can
+// carry a custom-size regular or reference-only frame far larger than
+// `max_input_pixels`, a zero-duration layer flood, or a skinny frame whose
+// internal allocations exceed the declared-size-derived codec memory cap.
+// Each must fail fast with its true error kind (never `MalformedInput` and
+// never unbounded allocations).
+#[cfg(feature = "jpeg-xl-read")]
+#[test]
+fn workspace_jxl_oversized_frames_layer_flood_and_allocator_cap_fail_with_true_errors() {
+    use crate::codecs::jxl::JxlSource;
+    use crate::decoder::DecodeSource;
+    use crate::error::Error;
+    use crate::geometry::Rect;
+    use crate::memory::MemoryBudget;
+
+    let cases: [(&str, &[u8], Error); 4] = [
+        (
+            "oversized-regular-frame",
+            include_bytes!("../tests/fixtures/hostile/jxl-oversized-regular-frame.jxl"),
+            Error::InputPixelLimitExceeded {
+                pixels: 900_000_000,
+                limit: 100_000_000,
+            },
+        ),
+        (
+            "oversized-reference-frame",
+            include_bytes!("../tests/fixtures/hostile/jxl-oversized-reference-frame.jxl"),
+            Error::InputPixelLimitExceeded {
+                pixels: 900_000_000,
+                limit: 100_000_000,
+            },
+        ),
+        (
+            "zero-duration-layer-flood",
+            include_bytes!("../tests/fixtures/hostile/jxl-zero-duration-layer-flood.jxl"),
+            Error::JxlFrameLimitExceeded {
+                frames: 65,
+                limit: 64,
+            },
+        ),
+        (
+            "skinny-allocator-cap",
+            include_bytes!("../tests/fixtures/hostile/jxl-skinny-allocator-cap.jxl"),
+            Error::AllocationFailed,
+        ),
+    ];
+
+    for (name, bytes, expected) in cases {
+        let mut source = JxlSource::new(bytes).unwrap_or_else(|e| panic!("{name} setup: {e}"));
+        let size = source.info().size;
+        assert_eq!((size.width, size.height), (1, 1), "{name}");
+        let region = Rect::new(0, 0, size.width, size.height).unwrap();
+        let budget = MemoryBudget::new(1 << 20);
+        let err = source
+            .read_region(region, &budget, &mut |_, _| Ok(()))
+            .unwrap_err();
+        assert_eq!(err, expected, "{name}");
+        assert_eq!(budget.snapshot().live, 0, "{name} leaked managed bytes");
+    }
+}
+
+#[cfg(all(feature = "jpeg-xl-read", feature = "webp-write"))]
+#[test]
+fn public_transcode_rejects_oversized_jxl_frames_layer_flood_and_allocator_cap() {
+    use crate::pipeline::{
+        ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings,
+        ProcessingErrorKind as Kind, TransformOptions, transcode,
+    };
+
+    let cases: [(&str, &[u8], Kind); 4] = [
+        (
+            "oversized-regular-frame",
+            include_bytes!("../tests/fixtures/hostile/jxl-oversized-regular-frame.jxl"),
+            Kind::InputLimitExceeded,
+        ),
+        (
+            "oversized-reference-frame",
+            include_bytes!("../tests/fixtures/hostile/jxl-oversized-reference-frame.jxl"),
+            Kind::InputLimitExceeded,
+        ),
+        (
+            "zero-duration-layer-flood",
+            include_bytes!("../tests/fixtures/hostile/jxl-zero-duration-layer-flood.jxl"),
+            Kind::InputLimitExceeded,
+        ),
+        (
+            "skinny-allocator-cap",
+            include_bytes!("../tests/fixtures/hostile/jxl-skinny-allocator-cap.jxl"),
+            Kind::ResourceExhausted,
+        ),
+    ];
+
+    for (name, bytes, expected) in cases {
+        for profile_policy in [
+            InputProfilePolicy::Strict,
+            InputProfilePolicy::AssumeSrgbIfMissing,
+            #[cfg(feature = "icc")]
+            InputProfilePolicy::UseRenderedIcc,
+        ] {
+            let options = TransformOptions::new(OutputGeometry::Exact {
+                width: 1,
+                height: 1,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
+            .with_profile_policy(profile_policy);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                transcode(bytes, ImageFormat::JpegXl, &options)
+            }))
+            .unwrap_or_else(|_| panic!("{name} panicked under {profile_policy:?}"));
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.kind(),
+                expected,
+                "{name} under {profile_policy:?}: {error}"
+            );
+            assert_eq!(
+                error.refusal_reason(),
+                None,
+                "{name} under {profile_policy:?}: limits/exhaustion have no refusal reason"
+            );
+        }
+    }
+}
+
 // Every upstream libavif test file, including grid, alpha, clap, gain-map,
 // animation, HDR and proof-of-concept inputs, must end in a controlled public
 // result under each explicit color policy. Selected files pin the expected

@@ -1660,6 +1660,8 @@ impl From<Error> for ProcessingError {
             Error::InputPixelLimitExceeded { .. } => Kind::InputLimitExceeded,
             #[cfg(feature = "jpeg-read")]
             Error::JpegScanLimitExceeded { .. } => Kind::InputLimitExceeded,
+            #[cfg(feature = "jpeg-xl-read")]
+            Error::JxlFrameLimitExceeded { .. } => Kind::InputLimitExceeded,
             Error::DecodeFailed
             | Error::IncompleteDecoderOutput
             | Error::NonFinitePixelSample

@@ -160,6 +160,9 @@ fn map_error(error: ferrisma_jxl_decoder::Error) -> Error {
         ferrisma_jxl_decoder::Error::PixelLimit { pixels, limit } => {
             Error::InputPixelLimitExceeded { pixels, limit }
         }
+        ferrisma_jxl_decoder::Error::FrameLimit { frames, limit } => {
+            Error::JxlFrameLimitExceeded { frames, limit }
+        }
         ferrisma_jxl_decoder::Error::BufferSize | ferrisma_jxl_decoder::Error::Decode => {
             Error::DecodeFailed
         }
@@ -288,6 +291,26 @@ mod tests {
         assert_eq!(
             super::map_error(ferrisma_jxl_decoder::Error::Allocation),
             crate::error::Error::AllocationFailed
+        );
+        assert_eq!(
+            super::map_error(ferrisma_jxl_decoder::Error::PixelLimit {
+                pixels: 900_000_000,
+                limit: 100_000_000,
+            }),
+            crate::error::Error::InputPixelLimitExceeded {
+                pixels: 900_000_000,
+                limit: 100_000_000,
+            }
+        );
+        assert_eq!(
+            super::map_error(ferrisma_jxl_decoder::Error::FrameLimit {
+                frames: 65,
+                limit: 64,
+            }),
+            crate::error::Error::JxlFrameLimitExceeded {
+                frames: 65,
+                limit: 64,
+            }
         );
     }
 
