@@ -36,12 +36,26 @@
 //!   apply a primaries matrix and alpha premultiplication before narrowing once.
 //! - [`Kernels::linear_to_srgb_u16`]: sRGB OETF and half-away-from-zero
 //!   quantization to `0..=max` (`u16`), computed in `f64` lanes.
+//! - [`Kernels::pq_eotf_unit`], [`Kernels::pq_eotf_unit_f64`],
+//!   [`Kernels::pq_oetf_unit_f64`], [`Kernels::hlg_inverse_oetf`], and
+//!   [`Kernels::pow_positive_f64`]: high-precision `f64`-lane SMPTE ST 2084
+//!   (PQ) and ITU-R BT.2100 (HLG) transfer and positive-base power kernels for
+//!   HDR pass-through and BT.2408 tone mapping.
+//! - [`Kernels::linear_to_pq_u16`] and [`Kernels::linear_to_hlg_u16`]: PQ and
+//!   HLG OETF with half-away-from-zero quantization to `0..=max` (`u16`) and
+//!   exact `f64` half-code tie refinement.
 //!
-//! Equivalence: `axpy`, `vertical_rgba`, `vertical_rgba_add`, and
-//! `linear_to_srgb_u16` are bit-identical at every ISA level (`vertical_rgba`
-//! and chunked `vertical_rgba_add` also match zeroing `out` followed by
-//! per-tap `axpy` bit for bit, and `linear_to_srgb_u16` matches the exact `f64`
-//! sRGB OETF on every `f32` and `max`). For in-range inputs `[-1, 1]` (the
+//! Equivalence: `axpy`, `vertical_rgba`, `vertical_rgba_add`,
+//! `linear_to_srgb_u16`, `linear_to_pq_u16`, and `linear_to_hlg_u16` are
+//! bit-identical at every ISA level (`vertical_rgba` and chunked
+//! `vertical_rgba_add` also match zeroing `out` followed by per-tap `axpy`
+//! bit for bit, and the `linear_to_*_u16` kernels match the exact `f64` OETF
+//! on every finite `f32` and `max`). The `f64`-output HDR kernels
+//! (`pq_eotf_unit`, `pq_eotf_unit_f64`, `pq_oetf_unit_f64`, `hlg_inverse_oetf`,
+//! `pow_positive_f64`) are bit-identical across SIMD levels and stay within
+//! `< 2e-13` relative error (`< 4e-14` absolute for `pq_oetf_unit_f64`) of the
+//! scalar `f64::powf`/`exp` reference so engine callers can narrow to `f32`
+//! with exact tie refinement. For in-range inputs `[-1, 1]` (the
 //! polynomial path, including tails and in-range lanes of mixed-range vectors),
 //! `srgb_to_linear` is bit-identical in full `f64` across all SIMD levels
 //! (`Neon`, `Avx2`, `Avx512`) and agrees within `< 1.4e-10` relative error
@@ -511,6 +525,145 @@ impl Kernels {
             return Err(KernelError::NonFiniteSample);
         }
         (self.table.linear_to_srgb_u16)(linear, max, out);
+        Ok(())
+    }
+
+    /// Normalized SMPTE ST 2084 PQ EOTF (`[0, 1] -> [0, 1]`, where `1.0` equals
+    /// `10,000` cd/m²) on `f32` samples returning `f64`, evaluated in `f64`
+    /// SIMD lanes (`< 5e-11` relative error for all normal `f32` outputs,
+    /// `< 2e-13` for `e >= 1e-6`, bit-identical across `Neon`/`Avx2`/`Avx512`).
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `src` and `dst` differ in length.
+    pub fn pq_eotf_unit(&self, src: &[f32], dst: &mut [f64]) -> Result<(), KernelError> {
+        if src.len() != dst.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        (self.table.pq_eotf_unit)(src, dst);
+        Ok(())
+    }
+
+    /// Normalized SMPTE ST 2084 PQ EOTF (`[0, 1] -> [0, 1]`) on `f64` samples
+    /// returning `f64`, evaluated in `f64` SIMD lanes.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `src` and `dst` differ in length.
+    pub fn pq_eotf_unit_f64(&self, src: &[f64], dst: &mut [f64]) -> Result<(), KernelError> {
+        if src.len() != dst.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        (self.table.pq_eotf_unit_f64)(src, dst);
+        Ok(())
+    }
+
+    /// Normalized SMPTE ST 2084 inverse PQ EOTF (`[0, 1] -> [0, 1]`) on `f64`
+    /// samples returning `f64`, evaluated in `f64` SIMD lanes (`< 4e-14`
+    /// absolute error across `[0, 1]`).
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `src` and `dst` differ in length.
+    pub fn pq_oetf_unit_f64(&self, src: &[f64], dst: &mut [f64]) -> Result<(), KernelError> {
+        if src.len() != dst.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        (self.table.pq_oetf_unit_f64)(src, dst);
+        Ok(())
+    }
+
+    /// ITU-R BT.2100 / ARIB STD-B67 HLG inverse OETF (`[0, 1] -> [0, 1]`) on
+    /// `f32` samples returning `f64`, evaluated in `f64` SIMD lanes (`< 2e-14`
+    /// relative error across `[0, 1]`).
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `src` and `dst` differ in length.
+    pub fn hlg_inverse_oetf(&self, src: &[f32], dst: &mut [f64]) -> Result<(), KernelError> {
+        if src.len() != dst.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        (self.table.hlg_inverse_oetf)(src, dst);
+        Ok(())
+    }
+
+    /// Positive-base power `base[i].powf(exp)` in `f64` SIMD lanes for
+    /// non-negative normal `base` values (inputs `<= 0.0` map to `0.0`), used
+    /// for the ITU-R BT.2100 HLG scene-to-display OOTF (`Y_S^(gamma - 1)`).
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `base` and `dst` differ in length.
+    /// [`KernelError::NonFiniteSample`] if `exp` is not finite.
+    pub fn pow_positive_f64(
+        &self,
+        base: &[f64],
+        exp: f64,
+        dst: &mut [f64],
+    ) -> Result<(), KernelError> {
+        if base.len() != dst.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        if !exp.is_finite() {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.pow_positive_f64)(base, exp, dst);
+        Ok(())
+    }
+
+    /// Clamp finite normalized linear HDR samples to `[0, 1]`, apply the SMPTE
+    /// ST 2084 PQ inverse EOTF in `f64` lanes, scale by `max` (`2^depth - 1`),
+    /// and round half away from zero to `u16`. Lanes inside the half-code guard
+    /// band around `k + 0.5` are refined with the exact `f64::powf` reference,
+    /// guaranteeing bit-identical codes across every ISA level and against the
+    /// scalar `f64` reference for every finite `f32` and `max`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `linear` and `out` differ in length.
+    /// [`KernelError::NonFiniteSample`] if any sample in `linear` is not finite.
+    pub fn linear_to_pq_u16(
+        &self,
+        linear: &[f32],
+        max: u16,
+        out: &mut [u16],
+    ) -> Result<(), KernelError> {
+        if linear.len() != out.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        let mut max_bits = 0_u32;
+        for &sample in linear {
+            max_bits = max_bits.max(sample.to_bits() & 0x7FFF_FFFF);
+        }
+        if max_bits >= 0x7F80_0000 {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.linear_to_pq_u16)(linear, max, out);
+        Ok(())
+    }
+
+    /// Clamp finite normalized scene-linear HDR samples to `[0, 1]`, apply the
+    /// ITU-R BT.2100 HLG OETF in `f64` lanes, scale by `max` (`2^depth - 1`),
+    /// and round half away from zero to `u16`. Lanes inside the half-code guard
+    /// band around `k + 0.5` are refined with the exact `f64::ln` reference,
+    /// guaranteeing bit-identical codes across every ISA level and against the
+    /// scalar `f64` reference for every finite `f32` and `max`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `linear` and `out` differ in length.
+    /// [`KernelError::NonFiniteSample`] if any sample in `linear` is not finite.
+    pub fn linear_to_hlg_u16(
+        &self,
+        linear: &[f32],
+        max: u16,
+        out: &mut [u16],
+    ) -> Result<(), KernelError> {
+        if linear.len() != out.len() {
+            return Err(KernelError::LengthMismatch);
+        }
+        let mut max_bits = 0_u32;
+        for &sample in linear {
+            max_bits = max_bits.max(sample.to_bits() & 0x7FFF_FFFF);
+        }
+        if max_bits >= 0x7F80_0000 {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.linear_to_hlg_u16)(linear, max, out);
         Ok(())
     }
 }

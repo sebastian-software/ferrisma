@@ -1012,6 +1012,7 @@ impl RowConversion for IccConversion {
         &self,
         row: DecodedRow<'_>,
         linear: &mut [f32],
+        _kernels: &ferrisma_kernels::Kernels,
     ) -> Result<bool, Error> {
         if !self.has_fused_table() {
             return Ok(false);
@@ -2745,8 +2746,9 @@ mod tests {
         assert_eq!(conv.input_channels(), 1);
         assert_eq!(conv.scratch_channels(), (0, 0));
         let mut linear = vec![0.0_f32; 256 * 4];
+        let kernels = ferrisma_kernels::Kernels::best();
         assert!(
-            conv.convert_to_linear_rgba(DecodedRow::U8(&gray), &mut linear)
+            conv.convert_to_linear_rgba(DecodedRow::U8(&gray), &mut linear, &kernels)
                 .unwrap()
         );
         for (px, rgb) in linear
@@ -2792,7 +2794,7 @@ mod tests {
         assert_eq!(conv.scratch_channels(), (0, 0));
         let mut linear = vec![0.0_f32; 256 * 4];
         assert!(
-            conv.convert_to_linear_rgba(DecodedRow::U8(&with_alpha), &mut linear)
+            conv.convert_to_linear_rgba(DecodedRow::U8(&with_alpha), &mut linear, &kernels)
                 .unwrap()
         );
         for ((px, rgb), &v) in linear
@@ -3783,7 +3785,7 @@ mod tests {
         assert_eq!(conv.scratch_channels(), (0, 0));
         let mut fused = vec![0.0_f32; 256 * 4];
         assert!(
-            conv.convert_to_linear_rgba(DecodedRow::U8(&rgb), &mut fused)
+            conv.convert_to_linear_rgba(DecodedRow::U8(&rgb), &mut fused, &kernels)
                 .unwrap()
         );
         let mut converted = vec![0.0_f32; rgb.len()];
@@ -3810,7 +3812,7 @@ mod tests {
         assert_eq!(conv.scratch_channels(), (0, 0));
         let mut fused = vec![0.0_f32; 256 * 4];
         assert!(
-            conv.convert_to_linear_rgba(DecodedRow::U8(&rgba), &mut fused)
+            conv.convert_to_linear_rgba(DecodedRow::U8(&rgba), &mut fused, &kernels)
                 .unwrap()
         );
         let mut converted = vec![0.0_f32; rgba.len()];

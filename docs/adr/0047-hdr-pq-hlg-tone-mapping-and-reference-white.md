@@ -2,9 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Last reviewed:** 2026-12-09
+- **Last reviewed:** 2026-12-11
 - **Supersedes:** None (extends [ADR-0015](0015-typed-output-color-signals.md) and [ADR-0016](0016-working-color-space-and-transform-boundaries.md) rule 7 with explicit opt-in HDR-to-HDR pass-through and HDR-to-SDR tone mapping)
-- **Related:** [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0040](0040-stable-public-contract-and-compatibility-policy.md), [0042](0042-no-silent-loss-refuse-or-report.md), [0043](0043-formats-behave-alike.md), [0045](0045-recipe-api.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [supported matrix](../supported-matrix.md), [silent-drops audit](../silent-drops-audit-2026-11-15.md), issue #28
+- **Related:** [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0040](0040-stable-public-contract-and-compatibility-policy.md), [0042](0042-no-silent-loss-refuse-or-report.md), [0043](0043-formats-behave-alike.md), [0045](0045-recipe-api.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [supported matrix](../supported-matrix.md), [silent-drops audit](../silent-drops-audit-2026-11-15.md), issue #28, issue #511
 
 ## Context
 
@@ -172,17 +172,30 @@ and narrows once to `f32` for the linear-light working pipeline:
    Consistent with ADR-0016 rule 5, out-of-sRGB-gamut linear values stay
    unclipped through linear-light resampling and are bounded at the final sRGB
    output quantization stage.
-5. **Zero-full-frame streaming and parallel deferral:** both `HdrToneMapSource`
+5. **Zero-full-frame streaming, parallel deferral, and SIMD / exact-table acceleration (amended 2026-12-11, issue #511):** both `HdrToneMapSource`
    (SDR tone mapping) and `HdrLinearSource` (HDR pass-through, added 2026-12-09)
    implement `DecodeSource` (`SampleType::F32`) and
    `RowConversion::convert_to_linear_rgba` with `(0, 0)` scratch channels so
    `execute_fast` / `parallel_execute`, `execute_quality`, and `Recipe` run
    linearization/tone mapping directly on worker threads with zero extra
-   full-frame or per-thread scratch allocations. Under `HdrPolicy::Preserve`,
-   the output quantizer (`quantize_into` / `quantize_linear_row` / `final_rgba`)
-   dispatches on `OutputTransfer::{Srgb, Pq, Hlg}` and bypasses the 1:1 sRGB
-   identity shortcut so PQ/HLG pass-through always encodes exact PQ/HLG samples
-   at the resolved 10–16-bit output depth.
+   full-frame or per-thread scratch allocations. On the fast path, HDR row
+   decoding and BT.2408 tone mapping run in L1-resident 64-pixel chunks using
+   `ferrisma-kernels` `LanesF64` SIMD kernels (`pq_eotf_unit`,
+   `pq_eotf_unit_f64`, `pq_oetf_unit_f64`, `hlg_inverse_oetf`,
+   `pow_positive_f64`), 256-entry exact `f64` LUTs for `U8` inputs, and
+   narrowing tie-refinement (`narrow_hdr_linear_sample`, `narrow_tonemap_rgb`,
+   `narrow_tonemap_gray`) so emitted `f32` working samples remain bit-identical
+   to the scalar `f64::powf`/`exp` reference while avoiding per-sample scalar
+   transcendentals. Under `HdrPolicy::Preserve`, the output quantizer
+   (`quantize_into` / `quantize_linear_row` / `final_rgba`) dispatches on
+   `OutputTransfer::{Srgb, Pq, Hlg}` and bypasses the 1:1 sRGB identity
+   shortcut so PQ/HLG pass-through always encodes exact PQ/HLG samples at the
+   resolved 10–16-bit output depth: 10-bit (`max_code = 1023`) and 12-bit
+   (`max_code = 4095`) PQ and HLG outputs use lazily built `OnceLock`
+   IEEE-754 bit-prefix bucketed exact monotone threshold tables (10–25 KiB
+   each, bit-identical to the scalar `f64` OETF across every `f32` in `[0, 1]`),
+   while 11-bit and 13–16-bit HDR outputs use `ferrisma-kernels`
+   `linear_to_pq_u16` / `linear_to_hlg_u16` with half-code tie refinement.
 
 ### 5. Zero silent loss observability & HDR metadata (ADR-0042)
 
@@ -330,3 +343,62 @@ and narrows once to `f32` for the linear-light working pipeline:
   `HdrOutputReport` / `HdrContentLightLevel` (`hdr_output=`), and
   `Discarded::HdrMetadata` (`hdr-metadata`) across `transcode`, `Recipe`, and
   the CLI.
+- 2026-12-11 — **Issue #511: eliminate per-sample scalar `f64::powf` / `ln` / `exp` on HDR input, BT.2408 tone mapping, and HDR output quantization.**
+  - **Change:**
+    - **HDR output (`src/hdr.rs::quantize_row_hdr`):** added lazily initialized `OnceLock` exact monotone `u32` threshold tables (`HdrOutputTable`, 10–25 KiB L1-resident with IEEE-754 `f32` bit-prefix bucket indexing; max bucket span `1` for PQ 10-bit, `2` for HLG 10-bit, `4` for PQ 12-bit, `7` for HLG 12-bit) for 10-bit (`max_code = 1023`) and 12-bit (`max_code = 4095`) PQ and HLG outputs, and routed 11-bit and 13–16-bit HDR outputs through `Kernels::linear_to_pq_u16` and `Kernels::linear_to_hlg_u16` (with per-lane half-code tie refinement).
+    - **HDR input & tone mapping (`crates/ferrisma-kernels` + `src/hdr.rs`):** added `LanesF64` division-free `fast_log2` (`m in [2/3, 4/3)`, degree-15 Estrin, `< 5e-14` abs), `exp2_small` (degree-7 on `[-0.26, 0.0]`, `< 2e-15` rel), `log2_pq_ratio` (degree-8 on `[PQ_C1, 1.0]`, `< 4e-14` abs), direct `hlg_inverse_oetf` polynomial (degree-14 on `[0.5, 1.0]`, `< 2.4e-14` rel, plus fast all-`<= 0.5` branch), and 4× vector unrolling across 7 safe kernels (`pq_eotf_unit`, `pq_eotf_unit_f64`, `pq_oetf_unit_f64`, `hlg_inverse_oetf`, `pow_positive_f64`, `linear_to_pq_u16`, `linear_to_hlg_u16`) at `Scalar`, `Neon`, `Avx2`, and opt-in `Avx512` (zero assembly, `#![forbid(unsafe_code)]` preserved in the engine crate). `RowConversion::convert_to_linear_rgba` now receives `&Kernels`, processes 64-pixel L1-resident chunks (`HdrRowConversion`, `HdrLinearRowConversion`), precomputes `ToneMapParams` constants (removing per-pixel `hlg_system_gamma` and `hlg_inverse_oetf(0.75)` calls), bypasses `pq_oetf` and below-knee BT.2408 roll-off on PQ inputs, eliminates per-channel rescale copies in `map_linear_chunk_rgb`, uses exact 256-entry `f64` LUTs for `U8` inputs, and refines only samples near an `f32` rounding boundary so outputs remain **bit-identical** to the scalar `f64` reference.
+  - **Correctness & accuracy evidence:**
+    - Exhaustive sweep over all **1,065,353,217** `f32` values in `[0.0, 1.0]` (`cargo test --release -p ferrisma --lib hdr_output_tables_match_reference_exhaustively_over_all_unit_f32 -- --ignored`): **0 mismatches** across all 4 tables (PQ 10-bit, PQ 12-bit, HLG 10-bit, HLG 12-bit), plus edge-case tests for `NaN`, `±Inf`, `-0.0`, subnormals, and every rounding midpoint (`hdr_output_tables_match_reference_on_every_threshold_and_edge_case`).
+    - Kernel differential tests (`crates/ferrisma-kernels/tests/differential.rs`) verified on both native AArch64 NEON and Rosetta 2 x86-64 AVX2 (`ROSETTA_ADVERTISE_AVX=1 --target x86_64-apple-darwin`): **0 code mismatches** for `linear_to_pq_u16` and `linear_to_hlg_u16` across all half-code neighborhoods at 8/10/12/16-bit, and `< 2e-13` relative error (`< 4e-14` absolute for `pq_oetf_unit_f64`) across `Scalar`/`Neon`/`Avx2`.
+    - Engine unit tests (`accelerated_hdr_conversions_are_bit_identical_to_scalar_f64_reference`, `deferred_and_direct_conversions_are_bit_identical_across_layouts`, `hdr_linear_source_direct_matches_deferred_across_layouts`): **exact bit-identity** (`0` ULP difference) against the scalar `f64::powf`/`exp` reference across PQ/HLG, `U8`/`F32`, all 4 layouts, and all 3 operators.
+  - **Reproducible microbenchmarks** (Apple M1 Ultra, 20 CPUs, 64 GiB RAM, macOS 27.2.0, `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`, NEON, best of 3; baseline at commit `56fcf930` vs after #511):
+
+    ```sh
+    cargo test --release -p ferrisma --lib bench_issue_511 -- --ignored --nocapture
+    ```
+
+    | Case | Baseline (`56fcf930`) | After #511 | Speedup |
+    | --- | ---: | ---: | ---: |
+    | `quantize_row_hdr` PQ 10-bit (1.71 MP) | 147.54 ms | 6.74 ms | 21.89× |
+    | `quantize_row_hdr` PQ 12-bit (1.71 MP) | 148.45 ms | 9.16 ms | 16.21× |
+    | `quantize_row_hdr` PQ 16-bit (1.71 MP) | 146.51 ms | 47.03 ms | 3.12× |
+    | `quantize_row_hdr` HLG 10-bit (1.71 MP) | 17.68 ms | 7.72 ms | 2.29× |
+    | `quantize_row_hdr` HLG 12-bit (1.71 MP) | 17.65 ms | 11.64 ms | 1.52× |
+    | `quantize_row_hdr` HLG 16-bit (1.71 MP) | 17.64 ms | 14.15 ms | 1.25× |
+    | `quantize_row_deep` SDR sRGB 10-bit (ref, 1.71 MP) | 11.10 ms | 11.33 ms | 0.98× |
+    | `PQ BT.2020 -> sRGB BT.2408` (mixed, 24 MP F32) | 6377.48 ms | 975.28 ms | 6.54× |
+    | `PQ BT.2020 -> sRGB BT.2408` (bright, 24 MP F32) | 6570.55 ms | 938.13 ms | 7.00× |
+    | `HLG Display BT.2020 -> sRGB BT.2408` (mixed, 24 MP F32) | 4189.08 ms | 635.26 ms | 6.59× |
+    | `HLG Scene BT.2020 -> sRGB BT.2408` (mixed, 24 MP F32) | 3218.37 ms | 498.99 ms | 6.45× |
+    | `PQ BT.2020 -> sRGB Reinhard` (mixed, 24 MP F32) | 2796.55 ms | 742.29 ms | 3.77× |
+    | `HdrLinear PQ Preserve` (mixed, 24 MP F32) | 2145.38 ms | 586.52 ms | 3.66× |
+    | `HdrLinear HLG Preserve` (mixed, 24 MP F32) | 197.90 ms | 158.27 ms | 1.25× |
+    | `linearize_row` SDR F32 sRGB (ref, 24 MP F32) | 150.37 ms | 156.58 ms | 0.96× |
+
+  - **Reproducible 24 MP end-to-end CLI benchmarks** (same host; 3 runs each under `/usr/bin/time -l`, minimum `transform_us`/`total_us`, maximum RSS; inputs generated from committed `codecs/libavif-rs/upstream/libavif/tests/data/seine_hdr_rec2020.avif` and `tests/fixtures/avif-color/cicp-hlg.avif` scaled to `6000×4000` 10-bit AVIF; baseline binary at `56fcf930` vs after #511):
+
+    ```sh
+    # Generate 24 MP 10-bit AVIF test inputs from committed fixtures:
+    ferrisma codecs/libavif-rs/upstream/libavif/tests/data/seine_hdr_rec2020.avif /tmp/bench-24mp-pq-10b.avif 6000 4000 --hdr=preserve --avif-depth=10 --avif-speed=10 --encoder-threads=0
+    ferrisma tests/fixtures/avif-color/cicp-hlg.avif /tmp/bench-24mp-hlg-10b.avif 6000 4000 --hdr=preserve --avif-depth=10 --avif-speed=10 --encoder-threads=0
+    ferrisma codecs/libavif-rs/upstream/libavif/tests/data/seine_hdr_rec2020.avif /tmp/bench-24mp-sdr-10b.avif 6000 4000 --hdr=tonemap --avif-depth=10 --avif-speed=10 --encoder-threads=0
+
+    # Timed invocations (3 reps each under /usr/bin/time -l):
+    ferrisma /tmp/bench-24mp-pq-10b.avif /tmp/out.webp 1600 1067 --hdr=tonemap --transform-threads=1 --encoder-threads=1
+    ferrisma /tmp/bench-24mp-pq-10b.avif /tmp/out.webp 1600 1067 --hdr=tonemap --transform-threads=8 --encoder-threads=1
+    ferrisma /tmp/bench-24mp-pq-10b.avif /tmp/out.avif 1600 1067 --hdr=preserve --avif-depth=10 --avif-speed=10 --transform-threads=1 --encoder-threads=1
+    ferrisma /tmp/bench-24mp-pq-10b.avif /tmp/out.avif 1600 1067 --hdr=preserve --avif-depth=10 --avif-speed=10 --transform-threads=8 --encoder-threads=1
+    ferrisma /tmp/bench-24mp-hlg-10b.avif /tmp/out.webp 1600 1067 --hdr=tonemap --transform-threads=1 --encoder-threads=1
+    ferrisma /tmp/bench-24mp-hlg-10b.avif /tmp/out.webp 1600 1067 --hdr=tonemap --transform-threads=8 --encoder-threads=1
+    ```
+
+    | Case | Baseline `transform` | After #511 `transform` | Speedup | Baseline `total` | After #511 `total` | RSS before → after | `peak_managed` | Output SHA-256 |
+    | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+    | PQ 24 MP → 1600×1067 WebP (tonemap, `t=1`) | 6246.5 ms | 913.1 ms | 6.84× | 6619.5 ms | 1291.2 ms | 310.5 → 310.6 MiB | 166.1 MiB | identical |
+    | PQ 24 MP → 1600×1067 WebP (tonemap, `t=8`) | 819.4 ms | 109.6 ms | 7.48× | 1004.8 ms | 298.6 ms | 339.7 → 339.1 MiB | 175.7 MiB | identical |
+    | PQ 24 MP → 1600×1067 PQ 10-bit AVIF (preserve, `t=1`) | 2260.9 ms | 613.4 ms | 3.69× | 2579.8 ms | 931.9 ms | 357.8 → 358.9 MiB | 169.4 MiB | identical |
+    | PQ 24 MP → 1600×1067 PQ 10-bit AVIF (preserve, `t=8`) | 268.0 ms | 52.8 ms | 5.07× | 403.2 ms | 182.7 ms | 389.2 → 388.8 MiB | 179.0 MiB | identical |
+    | HLG 24 MP → 1600×1067 WebP (tonemap, `t=1`) | 4402.5 ms | 1048.7 ms | 4.20× | 4738.2 ms | 1390.9 ms | 308.7 → 309.0 MiB | 166.1 MiB | identical |
+    | HLG 24 MP → 1600×1067 WebP (tonemap, `t=8`) | 567.8 ms | 127.7 ms | 4.45× | 726.6 ms | 288.0 ms | 338.6 → 339.5 MiB | 176.3 MiB | identical |
+    | SDR 24 MP → 1600×1067 SDR 10-bit AVIF (control, `t=1`) | 206.9 ms | 206.8 ms | 1.00× | 566.8 ms | 567.3 ms | 359.4 → 359.2 MiB | 169.4 MiB | identical |
+    | SDR 24 MP → 1600×1067 WebP (control, `t=1`) | 204.1 ms | 204.2 ms | 1.00× | 612.6 ms | 618.3 ms | 310.8 → 310.9 MiB | 166.1 MiB | identical |
