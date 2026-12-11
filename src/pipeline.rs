@@ -1758,9 +1758,9 @@ impl From<Error> for ProcessingError {
     }
 }
 
-pub(crate) struct ExplicitSrgb<'a> {
-    pub(crate) decoder: Box<dyn DecodeSource + 'a>,
-    pub(crate) info: DecoderInfo,
+struct ExplicitSrgb<'a> {
+    decoder: Box<dyn DecodeSource + 'a>,
+    info: DecoderInfo,
 }
 impl DecodeSource for ExplicitSrgb<'_> {
     fn info(&self) -> &DecoderInfo {
@@ -2466,6 +2466,284 @@ pub(crate) fn resolve_output_depth_for_hdr(
     Ok(resolved)
 }
 
+/// Inputs for [`prepare_source_stack`], shared by [`transcode`] and
+/// [`Engine::run`] so both entry points enforce the same alpha-mode,
+/// orientation, input-pixel, HDR, color-policy, and discard contract
+/// (ADR-0042, ADR-0043, ADR-0047).
+#[derive(Clone, Copy)]
+pub(crate) struct SourceStackOptions<'a> {
+    pub(crate) decode_threads: usize,
+    pub(crate) max_input_pixels: u64,
+    /// Full-resolution pixel count when decode-side half-scaling already
+    /// shrank the decoded dimensions.
+    pub(crate) pixel_count_override: Option<u64>,
+    pub(crate) profile_policy: InputProfilePolicy,
+    pub(crate) hdr_policy: HdrPolicy,
+    pub(crate) control: ProcessingControl<'a>,
+    #[cfg(feature = "icc")]
+    pub(crate) icc_cache: Option<&'a crate::cms::IccTableCache>,
+}
+
+/// Source-side HDR metadata and classification carried from
+/// [`prepare_source_stack`] into per-target output planning.
+#[derive(Clone, Copy)]
+pub(crate) struct HdrSourceContext {
+    metadata: crate::hdr::SourceHdrMetadata,
+    preserve_pair: Option<(HdrPrimaries, HdrTransfer)>,
+    input_transfer: Option<HdrTransfer>,
+}
+
+impl HdrSourceContext {
+    /// True when [`HdrPolicy::Preserve`] is active on a supported typed HDR
+    /// input.
+    pub(crate) fn is_preserving(self) -> bool {
+        self.preserve_pair.is_some()
+    }
+
+    /// Resolve per-target HDR output signaling and whether input HDR metadata
+    /// is discarded by `output_format` (ADR-0042, ADR-0047).
+    pub(crate) fn resolve_target_output(
+        self,
+        output_format: OutputFormat,
+    ) -> (Option<crate::hdr::HdrOutputSignal>, bool) {
+        if let Some((primaries, transfer)) = self.preserve_pair {
+            let (signal, drops_meta) = crate::hdr::resolve_hdr_preserve_output(
+                primaries,
+                transfer,
+                self.metadata,
+                output_format,
+            );
+            (Some(signal), drops_meta)
+        } else {
+            (
+                None,
+                crate::hdr::sdr_drops_hdr_metadata(self.metadata, self.input_transfer),
+            )
+        }
+    }
+}
+
+/// A decode source validated and wrapped through the full engine stack
+/// (cancellation, straight-alpha check, hidden-color probe, orientation,
+/// pixel limit, HDR, ICC/CICP color policy, and gray-to-RGB expansion).
+pub(crate) struct PreparedSource<'a> {
+    pub(crate) source: Box<dyn DecodeSource + 'a>,
+    pub(crate) color_signal: ColorSignal,
+    pub(crate) base_discarded: DiscardedSet,
+    pub(crate) hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
+    pub(crate) hdr: HdrSourceContext,
+}
+
+fn color_refusal_error(color: &ColorEncoding) -> ProcessingError {
+    // Under `UseRenderedIcc` the ICC stage emits linear sRGB, so ICC
+    // reaches this check only under the other two policies.
+    let reason = match color {
+        ColorEncoding::Unspecified => Some(RefusalReason::ColorSignalMissing),
+        ColorEncoding::Icc(_) | ColorEncoding::IccAndCicp { .. } => {
+            Some(RefusalReason::RenderedIccRequiresOptIn)
+        }
+        ColorEncoding::Cicp([_, 16 | 18, ..]) => Some(RefusalReason::HdrTransfer),
+        ColorEncoding::Cicp(_) => Some(RefusalReason::UnsupportedColorEncoding),
+    };
+    ProcessingError::refused(
+        ProcessingErrorKind::UnsupportedColor,
+        reason,
+        "unsupported or ambiguous rendered color profile; a color-management transform is required",
+    )
+}
+
+fn apply_color_and_hdr_stack<'a>(
+    source: Box<dyn DecodeSource + 'a>,
+    options: SourceStackOptions<'a>,
+    mut base_discarded: DiscardedSet,
+    hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hdr_metadata: crate::hdr::SourceHdrMetadata,
+) -> Result<PreparedSource<'a>, ProcessingError> {
+    let mut color_signal = ColorSignal::Cicp;
+    // Explicitly opt-in HDR (BT.2100 PQ/HLG) handling (ADR-0047):
+    // - `HdrPolicy::ToneMapToSdr`: tone-map into linear-light sRGB `[1, 8, 0, 1]`
+    //   and record `Discarded::HdrDynamicRange` (ADR-0042).
+    // - `HdrPolicy::Preserve`: decode into optical linear light in the source's
+    //   native primaries (`HdrLinearSource`), resample in linear light, and
+    //   re-encode with the exact same PQ/HLG transfer and primaries at 10+ bits
+    //   into AVIF or JPEG XL (ADR-0043).
+    let mut hdr_tone_mapping = None;
+    let mut hdr_preserve_pair: Option<(HdrPrimaries, HdrTransfer)> = None;
+    let mut hdr_input_transfer: Option<HdrTransfer> = None;
+    let hdr_classified = if source.info().rendered_icc.is_none()
+        && let Some(cicp) = source.info().rendered_cicp
+    {
+        crate::hdr::classify_hdr_cicp(cicp)
+    } else {
+        None
+    };
+    let source: Box<dyn DecodeSource + 'a> = match (options.hdr_policy, hdr_classified) {
+        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
+            let (wrapped, hdr_report) =
+                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
+            hdr_tone_mapping = Some(hdr_report);
+            hdr_input_transfer = Some(transfer);
+            base_discarded.insert(Discarded::HdrDynamicRange);
+            Box::new(wrapped)
+        }
+        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
+            hdr_preserve_pair = Some((primaries, transfer));
+            hdr_input_transfer = Some(transfer);
+            Box::new(crate::hdr::HdrLinearSource::new(source, transfer)?)
+        }
+        _ => source,
+    };
+    // A typed signal the engine converts itself (sRGB, Display P3, linear
+    // sRGB) without a profile beside it takes the same route under every
+    // policy: `UseRenderedIcc` permits a profile conversion, it does not
+    // require one (working decision 2026-11-15, delegated, revisable by the
+    // owner; ADR-0043 D1 for JPEG XL enum and AVIF `nclx`, ADR-0015).
+    let typed = source.info().rendered_icc.is_none()
+        && source
+            .info()
+            .rendered_cicp
+            .is_some_and(crate::color_contract::is_typed_working_family);
+    let source: Box<dyn DecodeSource + 'a> =
+        if options.profile_policy == InputProfilePolicy::UseRenderedIcc && !typed {
+            #[cfg(feature = "icc")]
+            {
+                color_signal = if source.info().rendered_cicp.is_some() {
+                    ColorSignal::RenderedIccWithAgreeingCicp
+                } else {
+                    ColorSignal::RenderedIcc
+                };
+                // Validate the ICC profile and any CICP signal here to keep
+                // color-error precedence intact, while deferring lookup-table
+                // setup and budget admission until after all request, crop,
+                // depth, and encoder validations succeed.
+                Box::new(crate::cms::IccSrgbSource::new_deferred(
+                    source,
+                    options.icc_cache,
+                )?)
+            }
+            #[cfg(not(feature = "icc"))]
+            {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::FeatureDisabled,
+                    "enable the icc Cargo feature",
+                ));
+            }
+        } else {
+            source
+        };
+    let actual: Box<dyn DecodeSource + 'a> = if source.info().rendered_icc.is_none()
+        && source.info().rendered_cicp.is_none()
+        && options.profile_policy == InputProfilePolicy::AssumeSrgbIfMissing
+    {
+        let mut info = source.info().clone();
+        info.rendered_cicp = Some([1, 13, 0, 1]);
+        color_signal = ColorSignal::AssumedSrgb;
+        Box::new(ExplicitSrgb {
+            decoder: source,
+            info,
+        })
+    } else {
+        source
+    };
+    let color = actual.info().semantics().color;
+    if !matches!(color, ColorEncoding::Cicp(cicp) if crate::color_contract::is_typed_working_family(cicp))
+    {
+        return Err(color_refusal_error(&color));
+    }
+    // Gray reaches the graph as RGB: the one expansion of every format
+    // (ADR-0043 D2), after color handling (a gray ICC profile was already
+    // converted to RGB by the rendered-ICC stage).
+    let source = crate::gray::GrayToRgb::wrap(actual);
+    Ok(PreparedSource {
+        source,
+        color_signal,
+        base_discarded,
+        hidden_color,
+        hdr_tone_mapping,
+        hdr: HdrSourceContext {
+            metadata: hdr_metadata,
+            preserve_pair: hdr_preserve_pair,
+            input_transfer: hdr_input_transfer,
+        },
+    })
+}
+
+/// Wrap an opened codec source with cancellation, alpha-mode validation,
+/// hidden-color probing, upright orientation, input-pixel limit enforcement,
+/// HDR/ICC/CICP color handling, and gray-to-RGB expansion.
+pub(crate) fn prepare_source_stack<'a>(
+    source: Box<dyn DecodeSource + 'a>,
+    options: SourceStackOptions<'a>,
+) -> Result<PreparedSource<'a>, ProcessingError> {
+    let mut source = options.control.wrap_source(source);
+    // Alpha is processed straight (ADR-0014); an association the reader
+    // did not convert is refused under every policy, before color, rather
+    // than guessed (ADR-0015).
+    if matches!(
+        source.info().layout,
+        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
+    ) && source.info().alpha != crate::color::AlphaMode::Straight
+    {
+        return Err(Error::UnsupportedAlphaMode.into());
+    }
+    source.set_decode_threads(options.decode_threads);
+    // ADR-0042 D2: what the codec reads past, from its headers, and hidden
+    // color under zero alpha, noticed in the rows it delivers.
+    let base_discarded = source.discarded();
+    let hdr_metadata = source.hdr_metadata();
+    let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let source: Box<dyn DecodeSource + 'a> = if matches!(
+        source.info().layout,
+        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
+    ) {
+        Box::new(crate::discarded::HiddenColorProbe::new(
+            source,
+            hidden_color.clone(),
+        ))
+    } else {
+        source
+    };
+    // Present an upright image to the graph; crops are display coordinates.
+    let source: Box<dyn DecodeSource + 'a> = if source.orientation().is_identity() {
+        source
+    } else {
+        Box::new(OrientedSource::new(source)?.with_threads(options.decode_threads))
+    };
+    let dimensions = source.info().size;
+    let pixels = options
+        .pixel_count_override
+        .unwrap_or_else(|| u64::from(dimensions.width) * u64::from(dimensions.height));
+    if pixels > options.max_input_pixels {
+        return Err(ProcessingError::new(
+            ProcessingErrorKind::InputLimitExceeded,
+            format!(
+                "image has {pixels} pixels; configured limit is {}",
+                options.max_input_pixels
+            ),
+        ));
+    }
+    apply_color_and_hdr_stack(source, options, base_discarded, hidden_color, hdr_metadata)
+}
+
+/// Combine source-level discards with per-target `HdrMetadata`,
+/// `PrecisionReduced`, and observed `HiddenColor` discards (ADR-0042 D2).
+pub(crate) fn finalize_target_discarded(
+    mut base_discarded: DiscardedSet,
+    discard_hdr_metadata: bool,
+    input_depth: u8,
+    output_depth: u8,
+    hidden_color: &std::sync::atomic::AtomicBool,
+) -> DiscardedSet {
+    base_discarded.insert_if(discard_hdr_metadata, Discarded::HdrMetadata);
+    base_discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
+    base_discarded.insert_if(
+        hidden_color.load(std::sync::atomic::Ordering::Relaxed),
+        Discarded::HiddenColor,
+    );
+    base_discarded
+}
+
 #[allow(clippy::too_many_lines)] // The stages stay visible in a small facade.
 fn run(
     encoded: &[u8],
@@ -2742,162 +3020,30 @@ fn run(
         decode_threads: transform_threads,
         jpeg_progressive: source.is_progressive_jpeg(),
     });
-    let mut source = control.wrap_source(source);
-    // Alpha is processed straight (ADR-0014); an association the reader
-    // did not convert is refused under every policy, before color, rather
-    // than guessed (ADR-0015).
-    if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) && source.info().alpha != crate::color::AlphaMode::Straight
-    {
-        return Err(Error::UnsupportedAlphaMode.into());
-    }
     let decoder_backend = decoder_backend(format, options.avif_decoder);
-    source.set_decode_threads(transform_threads);
-    // ADR-0042 D2: what the codec reads past, from its headers, and hidden
-    // color under zero alpha, noticed in the rows it delivers.
-    let mut discarded = source.discarded();
-    let hdr_metadata = source.hdr_metadata();
-    let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let source: Box<dyn DecodeSource + '_> = if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) {
-        Box::new(crate::discarded::HiddenColorProbe::new(
-            source,
-            hidden_color.clone(),
-        ))
-    } else {
-        source
-    };
-    // Present an upright image to the graph; crops are display coordinates.
-    let source: Box<dyn DecodeSource + '_> = if source.orientation().is_identity() {
-        source
-    } else {
-        Box::new(OrientedSource::new(source)?.with_threads(transform_threads))
-    };
-    let dimensions = source.info().size;
-    let pixels = half_scale.as_ref().map_or_else(
-        || u64::from(dimensions.width) * u64::from(dimensions.height),
-        |scale| u64::from(scale.original_crop.width) * u64::from(scale.original_crop.height),
-    );
-    if pixels > options.max_input_pixels {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InputLimitExceeded,
-            format!(
-                "image has {pixels} pixels; configured limit is {}",
-                options.max_input_pixels
-            ),
-        ));
-    }
-    let budget = MemoryBudget::new(options.max_managed_bytes);
-    let mut color_signal = ColorSignal::Cicp;
-    // Explicitly opt-in HDR (BT.2100 PQ/HLG) handling (ADR-0047):
-    // - `HdrPolicy::ToneMapToSdr`: tone-map into linear-light sRGB `[1, 8, 0, 1]`
-    //   and record `Discarded::HdrDynamicRange` (ADR-0042).
-    // - `HdrPolicy::Preserve`: decode into optical linear light in the source's
-    //   native primaries (`HdrLinearSource`), resample in linear light, and
-    //   re-encode with the exact same PQ/HLG transfer and primaries at 10+ bits
-    //   into AVIF or JPEG XL (ADR-0043).
-    let mut hdr_tone_mapping = None;
-    let mut hdr_preserve_pair: Option<(HdrPrimaries, HdrTransfer)> = None;
-    let mut hdr_input_transfer: Option<HdrTransfer> = None;
-    let hdr_classified = if source.info().rendered_icc.is_none()
-        && let Some(cicp) = source.info().rendered_cicp
-    {
-        crate::hdr::classify_hdr_cicp(cicp)
-    } else {
-        None
-    };
-    let source: Box<dyn DecodeSource + '_> = match (options.hdr_policy, hdr_classified) {
-        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
-            let (wrapped, hdr_report) =
-                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
-            hdr_tone_mapping = Some(hdr_report);
-            hdr_input_transfer = Some(transfer);
-            discarded.insert(Discarded::HdrDynamicRange);
-            Box::new(wrapped)
-        }
-        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
-            hdr_preserve_pair = Some((primaries, transfer));
-            hdr_input_transfer = Some(transfer);
-            Box::new(crate::hdr::HdrLinearSource::new(source, transfer)?)
-        }
-        _ => source,
-    };
-    // A typed signal the engine converts itself (sRGB, Display P3, linear
-    // sRGB) without a profile beside it takes the same route under every
-    // policy: `UseRenderedIcc` permits a profile conversion, it does not
-    // require one (working decision 2026-11-15, delegated, revisable by the
-    // owner; ADR-0043 D1 for JPEG XL enum and AVIF `nclx`, ADR-0015).
-    let typed = source.info().rendered_icc.is_none()
-        && source
-            .info()
-            .rendered_cicp
-            .is_some_and(crate::color_contract::is_typed_working_family);
-    let source: Box<dyn DecodeSource + '_> =
-        if options.profile_policy == InputProfilePolicy::UseRenderedIcc && !typed {
+    let PreparedSource {
+        source: mut actual,
+        color_signal,
+        base_discarded,
+        hidden_color,
+        hdr_tone_mapping,
+        hdr,
+    } = prepare_source_stack(
+        source,
+        SourceStackOptions {
+            decode_threads: transform_threads,
+            max_input_pixels: options.max_input_pixels,
+            pixel_count_override: half_scale.as_ref().map(|scale| {
+                u64::from(scale.original_crop.width) * u64::from(scale.original_crop.height)
+            }),
+            profile_policy: options.profile_policy,
+            hdr_policy: options.hdr_policy,
+            control,
             #[cfg(feature = "icc")]
-            {
-                color_signal = if source.info().rendered_cicp.is_some() {
-                    ColorSignal::RenderedIccWithAgreeingCicp
-                } else {
-                    ColorSignal::RenderedIcc
-                };
-                // Validate the ICC profile and any CICP signal here to keep
-                // color-error precedence intact, while deferring lookup-table
-                // setup and budget admission until after all request, crop,
-                // depth, and encoder validations succeed.
-                Box::new(crate::cms::IccSrgbSource::new_deferred(source, icc_cache)?)
-            }
-            #[cfg(not(feature = "icc"))]
-            {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::FeatureDisabled,
-                    "enable the icc Cargo feature",
-                ));
-            }
-        } else {
-            source
-        };
-    let actual: Box<dyn DecodeSource + '_> = if source.info().rendered_icc.is_none()
-        && source.info().rendered_cicp.is_none()
-        && options.profile_policy == InputProfilePolicy::AssumeSrgbIfMissing
-    {
-        let mut info = source.info().clone();
-        info.rendered_cicp = Some([1, 13, 0, 1]);
-        color_signal = ColorSignal::AssumedSrgb;
-        Box::new(ExplicitSrgb {
-            decoder: source,
-            info,
-        })
-    } else {
-        source
-    };
-    let color = actual.info().semantics().color;
-    if !matches!(color, ColorEncoding::Cicp(cicp) if crate::color_contract::is_typed_working_family(cicp))
-    {
-        // Under `UseRenderedIcc` the ICC stage emits linear sRGB, so ICC
-        // reaches this check only under the other two policies.
-        let reason = match color {
-            ColorEncoding::Unspecified => Some(RefusalReason::ColorSignalMissing),
-            ColorEncoding::Icc(_) | ColorEncoding::IccAndCicp { .. } => {
-                Some(RefusalReason::RenderedIccRequiresOptIn)
-            }
-            ColorEncoding::Cicp([_, 16 | 18, ..]) => Some(RefusalReason::HdrTransfer),
-            ColorEncoding::Cicp(_) => Some(RefusalReason::UnsupportedColorEncoding),
-        };
-        return Err(ProcessingError::refused(
-            ProcessingErrorKind::UnsupportedColor,
-            reason,
-            "unsupported or ambiguous rendered color profile; a color-management transform is required",
-        ));
-    }
-    // Gray reaches the graph as RGB: the one expansion of every format
-    // (ADR-0043 D2), after color handling (a gray ICC profile was already
-    // converted to RGB by the rendered-ICC stage).
-    let mut actual = crate::gray::GrayToRgb::wrap(actual);
+            icc_cache,
+        },
+    )?;
+    let budget = MemoryBudget::new(options.max_managed_bytes);
     let size = actual.info().size;
     let crop = if let Some(crop) = options.crop {
         Rect::new(crop.x, crop.y, crop.width, crop.height)?
@@ -2935,29 +3081,13 @@ fn run(
         admitted,
         output_format,
         backend,
-        hdr_preserve_pair.is_some(),
+        hdr.is_preserving(),
     )?;
-    let hdr_output = if let Some((primaries, transfer)) = hdr_preserve_pair {
-        let (signal, discard_hdr_meta) = crate::hdr::resolve_hdr_preserve_output(
-            primaries,
-            transfer,
-            hdr_metadata,
-            output_format,
-        );
-        discarded.insert_if(discard_hdr_meta, Discarded::HdrMetadata);
-        Some(signal)
-    } else {
-        discarded.insert_if(
-            crate::hdr::sdr_drops_hdr_metadata(hdr_metadata, hdr_input_transfer),
-            Discarded::HdrMetadata,
-        );
-        None
-    };
+    let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(output_format);
     let output_transfer = hdr_output.map_or(
         crate::hdr::OutputTransfer::Srgb,
         crate::hdr::HdrOutputSignal::output_transfer,
     );
-    discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
     let request_rect = Rect::new(0, 0, target_size.width, target_size.height)?;
     control.check()?;
     let mut output_sink = match backend {
@@ -3171,9 +3301,12 @@ fn run(
         DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
         DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
     };
-    discarded.insert_if(
-        hidden_color.load(std::sync::atomic::Ordering::Relaxed),
-        Discarded::HiddenColor,
+    let discarded = finalize_target_discarded(
+        base_discarded,
+        discard_hdr_metadata,
+        input_depth,
+        output_depth,
+        &hidden_color,
     );
     let report = ProcessingReport {
         input_access,
