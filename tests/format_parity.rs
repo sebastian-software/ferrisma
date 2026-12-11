@@ -1788,11 +1788,11 @@ fn oversized_icc_above_cms_cap_is_refused_alike_in_every_format() {
 ///
 /// - JPEG cannot represent > 16 MiB in APP2 (`255 * 65_519 = 16,707,345` B < 16 MiB;
 ///   format reason).
-/// - AVIF rejects at open before copy with `UnsupportedColor`, `None`.
-/// - JPEG XL rejects at open with `UnsupportedInput`, `None` (drift #518).
-/// - WebP has no reader cap (drift #518), so `Strict`/`AssumeSrgbIfMissing`
-///   return `RenderedIccRequiresOptIn` and `UseRenderedIcc` hits the CMS 4 MiB
-///   cap (`UnsupportedColor`, `None`).
+/// - AVIF and JPEG XL both reject at open before copy with `UnsupportedColor`,
+///   `None` via `CodecFailure::ProfileTooLarge` (unified in #543).
+/// - WebP has no reader cap (remaining drift under #518), so
+///   `Strict`/`AssumeSrgbIfMissing` return `RenderedIccRequiresOptIn` and
+///   `UseRenderedIcc` hits the CMS 4 MiB cap (`UnsupportedColor`, `None`).
 #[test]
 fn oversized_icc_above_reader_cap_pins_current_format_drift() {
     let over_16_mib = synthetic_icc(16 * 1024 * 1024 + 1);
@@ -1803,28 +1803,24 @@ fn oversized_icc_above_reader_cap_pins_current_format_drift() {
         &[],
     );
     let jxl = with_jxl_icc(&read("tests/fixtures/orientation/jxl-1.jxl"), &over_16_mib);
-    for policy in POLICIES {
-        // Known drift (#518): JXL maps `ProfileTooLarge` to `UnsupportedInput`
-        // rather than AVIF's `UnsupportedColor`.
-        assert_eq!(
-            outcome(&jxl, ImageFormat::JpegXl, policy, &[]),
-            refused_no_reason(ProcessingErrorKind::UnsupportedInput),
-            "JXL > 16 MiB ICC under {policy:?}"
-        );
-    }
+    #[allow(unused_mut)]
+    let mut capped_readers: Vec<(&str, ImageFormat, &[u8])> =
+        vec![("JXL > 16 MiB ICC", ImageFormat::JpegXl, &jxl)];
     #[cfg(feature = "avif-read")]
-    {
-        let avif = with_avif_icc(
-            &read("tests/fixtures/avif-color/icc-nclx-1-13-6.avif"),
-            &over_16_mib,
+    let avif = with_avif_icc(
+        &read("tests/fixtures/avif-color/icc-nclx-1-13-6.avif"),
+        &over_16_mib,
+    );
+    #[cfg(feature = "avif-read")]
+    capped_readers.push(("AVIF > 16 MiB ICC", ImageFormat::Avif, &avif));
+    for policy in POLICIES {
+        assert_row(
+            "oversized ICC (> 16 MiB reader cap)",
+            &capped_readers,
+            policy,
+            &[],
+            &refused_no_reason(ProcessingErrorKind::UnsupportedColor),
         );
-        for policy in POLICIES {
-            assert_eq!(
-                outcome(&avif, ImageFormat::Avif, policy, &[]),
-                refused_no_reason(ProcessingErrorKind::UnsupportedColor),
-                "AVIF > 16 MiB ICC under {policy:?}"
-            );
-        }
     }
     // Known drift (#518): WebP copies the `ICCP` chunk without a reader cap.
     for policy in [STRICT, ASSUME] {

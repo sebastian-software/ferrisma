@@ -3,6 +3,7 @@
 
 use webp::api::decode::{self, ColorMode, Config, Container, Features, Format, Output};
 
+use super::CodecFailure;
 use crate::color::AlphaMode;
 use crate::decoder::{
     ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo,
@@ -27,41 +28,60 @@ pub(crate) struct WebpSource<'a> {
     multithreaded: bool,
 }
 
-pub(super) fn decode_error(error: decode::DecodeError) -> Error {
+#[allow(
+    clippy::match_same_arms,
+    reason = "enumerate every known #[non_exhaustive] DecodeError variant before the fallback arm"
+)]
+pub(super) fn map_decode_error(error: decode::DecodeError) -> CodecFailure {
     match error {
         // libwebp uses `VP8_STATUS_OUT_OF_MEMORY` for both allocation
         // failures and worker thread creation failures (ADR-0042 D3).
-        decode::DecodeError::OutOfMemory => Error::AllocationFailed,
-        _ => Error::DecodeFailed,
+        decode::DecodeError::OutOfMemory => CodecFailure::Allocation,
+        decode::DecodeError::UnsupportedFeature => CodecFailure::UnsupportedCodecLayout,
+        decode::DecodeError::InvalidParam
+        | decode::DecodeError::BitstreamError
+        | decode::DecodeError::Suspended
+        | decode::DecodeError::UserAbort
+        | decode::DecodeError::NotEnoughData
+        | decode::DecodeError::FrameFailed
+        | decode::DecodeError::InvalidCrop { .. }
+        | decode::DecodeError::InvalidScale { .. }
+        | decode::DecodeError::InvalidStride { .. }
+        | decode::DecodeError::BufferTooShort { .. }
+        | decode::DecodeError::OutputMismatch { .. }
+        | decode::DecodeError::InvalidParameter { .. } => CodecFailure::Malformed,
+        // `DecodeError` is `#[non_exhaustive]`.
+        _ => CodecFailure::Malformed,
     }
 }
 
 impl<'a> WebpSource<'a> {
     pub(crate) fn new_bounded(bytes: &'a [u8], max_pixels: u64) -> Result<Self, Error> {
-        let features = Features::parse(bytes).map_err(decode_error)?;
+        let features = Features::parse(bytes).map_err(map_decode_error)?;
         if features.has_animation {
-            return Err(Error::UnsupportedAnimation);
+            return Err(CodecFailure::Animation.into());
         }
         let size = Size::new(features.width, features.height)?;
         let pixels = u64::from(size.width) * u64::from(size.height);
         if pixels > max_pixels {
-            return Err(Error::InputPixelLimitExceeded {
+            return Err(CodecFailure::PixelLimit {
                 pixels,
                 limit: max_pixels,
-            });
+            }
+            .into());
         }
-        let format = features.format.ok_or(Error::DecodeFailed)?;
+        let format = features.format.ok_or(CodecFailure::Malformed)?;
         // Container metadata is attached to the image, while the codec's RGB
         // conversion has already produced the samples it describes.
-        let container = Container::new(bytes).map_err(decode_error)?;
+        let container = Container::new(bytes).map_err(map_decode_error)?;
         let orientation = match container.exif().map(|payload| {
             super::exif::orientation(payload.strip_prefix(b"Exif\0\0").unwrap_or(payload))
         }) {
             None | Some(Ok(None)) => Orientation::IDENTITY,
             Some(Ok(Some(value))) => {
-                Orientation::from_exif(value).ok_or(Error::UnsupportedImageTransform)?
+                Orientation::from_exif(value).ok_or(CodecFailure::UnsupportedTransform)?
             }
-            Some(Err(())) => return Err(Error::DecodeFailed),
+            Some(Err(())) => return Err(CodecFailure::Malformed.into()),
         };
         let access = if format == Format::Lossy {
             DecodeAccess::CodecRegionRequest
@@ -117,9 +137,11 @@ impl<'a> WebpSource<'a> {
         output: &mut [u8],
     ) -> Result<(), Error> {
         let config = self.decode_config(window.x, window.y, window.width, window.height);
-        let output_size = config.output_size(&self.features).map_err(decode_error)?;
+        let output_size = config
+            .output_size(&self.features)
+            .map_err(map_decode_error)?;
         if output_size != (window.width, window.height) {
-            return Err(Error::UnsupportedCodecLayout);
+            return Err(CodecFailure::UnsupportedCodecLayout.into());
         }
         decode::decode_into(
             self.bytes,
@@ -129,7 +151,7 @@ impl<'a> WebpSource<'a> {
                 stride,
             },
         )
-        .map_err(decode_error)?;
+        .map_err(map_decode_error)?;
         Ok(())
     }
 
@@ -188,7 +210,7 @@ impl DecodeSource for WebpSource<'_> {
         let mut scratch_len = None;
         if lossy {
             let scratch = decode::lossy_rows_scratch_size(self.info.size.width, self.color_mode())
-                .map_err(decode_error)?;
+                .map_err(map_decode_error)?;
             // The complete frame and small crops can use less memory without
             // a callback. VP8 dimensions are at most 16383 in either axis.
             let retained = (region.width as usize) * (region.height as usize) * channels;
@@ -236,7 +258,7 @@ impl DecodeSource for WebpSource<'_> {
                     true
                 },
             )
-            .map_err(decode_error)?;
+            .map_err(map_decode_error)?;
             Rect::new(0, 0, self.info.size.width, window.bottom())?
         } else {
             self.decode_contiguous(window, stride, decoded.as_mut_slice())?;
@@ -833,11 +855,19 @@ mod tests {
     #[test]
     fn out_of_memory_decode_error_maps_to_allocation_failed() {
         assert_eq!(
-            decode_error(decode::DecodeError::OutOfMemory),
+            map_decode_error(decode::DecodeError::OutOfMemory),
+            CodecFailure::Allocation
+        );
+        assert_eq!(
+            Error::from(map_decode_error(decode::DecodeError::OutOfMemory)),
             Error::AllocationFailed
         );
         assert_eq!(
-            decode_error(decode::DecodeError::BitstreamError),
+            map_decode_error(decode::DecodeError::UnsupportedFeature),
+            CodecFailure::UnsupportedCodecLayout
+        );
+        assert_eq!(
+            Error::from(map_decode_error(decode::DecodeError::BitstreamError)),
             Error::DecodeFailed
         );
     }

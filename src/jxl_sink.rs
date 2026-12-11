@@ -35,6 +35,7 @@
 use ferrisma_jxl_encoder as bridge;
 use jxl::jxl::enc_frame::{LosslessSampleDepth, LosslessThunderConfig};
 
+use crate::codecs::CodecFailure;
 use crate::encoder_backend::EncodedImage;
 use crate::error::Error;
 use crate::geometry::Size;
@@ -514,7 +515,7 @@ impl JxlSink {
     pub(crate) fn validate(options: &TransformOptions) -> Result<(), Error> {
         Self::mode(options)?;
         if options.max_output_bytes() == 0 {
-            return Err(Error::InvalidEncodeOptions);
+            return Err(CodecFailure::InvalidEncodeOptions.into());
         }
         Ok(())
     }
@@ -523,13 +524,14 @@ impl JxlSink {
         // Another output's settings never reach this sink: the facade
         // selects it by the settings' format.
         let OutputSettings::JpegXl(jpeg_xl) = options.output() else {
-            return Err(Error::InvalidEncodeOptions);
+            return Err(CodecFailure::InvalidEncodeOptions.into());
         };
         match jpeg_xl {
             JpegXlOptions::Lossless(lossless) if lossless.effort() == 2 => Ok(Mode::Lossless),
-            JpegXlOptions::Lossless(_) => Err(Error::UnsupportedEncoderProfile(
+            JpegXlOptions::Lossless(_) => Err(CodecFailure::UnsupportedEncoderProfile(
                 "only lossless effort 2 is admitted by the workspace encoder",
-            )),
+            )
+            .into()),
             // `contains` is false for NaN.
             JpegXlOptions::Lossy(lossy)
                 if (JpegXlOptions::MIN_LOSSY_DISTANCE..JpegXlOptions::MAX_LOSSY_DISTANCE)
@@ -539,9 +541,10 @@ impl JxlSink {
                     distance: lossy.distance(),
                 })
             }
-            JpegXlOptions::Lossy(_) => Err(Error::UnsupportedEncoderProfile(
+            JpegXlOptions::Lossy(_) => Err(CodecFailure::UnsupportedEncoderProfile(
                 "the lossy distance must be at least 0.05 and below 3.0",
-            )),
+            )
+            .into()),
         }
     }
 
@@ -569,7 +572,7 @@ impl JxlSink {
         may_have_alpha: bool,
     ) -> Result<Self, Error> {
         if !(8..=16).contains(&depth) {
-            return Err(Error::InvalidEncodeOptions);
+            return Err(CodecFailure::InvalidEncodeOptions.into());
         }
         Self::validate(options)?;
         let mode = Self::mode(options)?;
@@ -580,14 +583,15 @@ impl JxlSink {
             || height > MAX_LEVEL5_DIMENSION
             || pixels > MAX_LEVEL5_PIXELS
         {
-            return Err(Error::UnsupportedEncoderProfile(
+            return Err(CodecFailure::UnsupportedEncoderProfile(
                 "output exceeds the JPEG XL level 5 dimension or pixel limit",
-            ));
+            )
+            .into());
         }
         if let Mode::Lossless = mode {
             // Size-header admission happens in the codec's own metadata setter.
             LosslessThunderConfig::new(width, height, false, LosslessSampleDepth::Uint8).map_err(
-                |_| Error::UnsupportedEncoderProfile("the encoder rejected the image size"),
+                |_| CodecFailure::UnsupportedEncoderProfile("the encoder rejected the image size"),
             )?;
         }
         let stored_channels = if may_have_alpha { 4 } else { 3 };
@@ -765,19 +769,13 @@ impl JxlSink {
                 self.max_output_bytes,
             ),
         };
-        result.map_err(|error| match error {
-            // Not reachable for the admitted request (effort 2, 8-to-16-bit RGB
-            // with optional straight alpha, enum sRGB); typed, never a
-            // fallback.
-            bridge::Error::NotAdmitted(_) => Error::UnsupportedEncoderProfile(
+        // Not reachable for the admitted request (effort 2, 8-to-16-bit RGB
+        // with optional straight alpha, enum sRGB); typed, never a fallback.
+        result.map_err(|error| {
+            map_bridge_error(
+                error,
                 "the workspace encoder does not admit this lossless request",
-            ),
-            bridge::Error::OutputLimit { limit } => Error::OutputLimitExceeded {
-                needed: limit.saturating_add(1),
-                limit,
-            },
-            bridge::Error::OutOfMemory => Error::AllocationFailed,
-            _ => Error::EncodeFailed,
+            )
         })?;
         Ok((
             EncodedImage::new(
@@ -817,21 +815,15 @@ impl JxlSink {
             .ok_or(Error::GeometryOverflow)?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(total_codec_bytes)?;
         let mut bytes = Vec::new();
+        // Not reachable for the admitted request (patches off, 8-to-16-bit
+        // straight alpha, enum sRGB); kept typed, never a fallback.
         let threads = self
             .encode_lossy(image, samples, distance, &mut bytes)
-            .map_err(|error| match error {
-                // Not reachable for the admitted request (patches off, 8-to-16-bit
-                // straight alpha, enum sRGB); kept typed, never a fallback.
-                bridge::Error::NotAdmitted(_) => Error::UnsupportedEncoderProfile(
+            .map_err(|error| {
+                map_bridge_error(
+                    error,
                     "the workspace encoder does not admit this lossy request",
-                ),
-                bridge::Error::OutputLimit { limit } => Error::OutputLimitExceeded {
-                    needed: limit.saturating_add(1),
-                    limit,
-                },
-                bridge::Error::OutOfMemory => Error::AllocationFailed,
-                bridge::Error::ThreadSpawn => Error::ThreadSpawnFailed,
-                _ => Error::EncodeFailed,
+                )
             })?;
         Ok((
             EncodedImage::new(
@@ -868,5 +860,31 @@ impl JxlSink {
         encoder.close_input();
         encoder.process_output_into(bytes, self.max_output_bytes)?;
         Ok(encoder.encoder_threads())
+    }
+}
+
+#[allow(
+    clippy::match_same_arms,
+    reason = "enumerate every known #[non_exhaustive] bridge::Error variant before the fallback arm"
+)]
+pub(crate) fn map_bridge_error(
+    error: bridge::Error,
+    not_admitted_reason: &'static str,
+) -> CodecFailure {
+    match error {
+        bridge::Error::NotAdmitted(_) => {
+            CodecFailure::UnsupportedEncoderProfile(not_admitted_reason)
+        }
+        bridge::Error::OutputLimit { limit } => CodecFailure::OutputLimit {
+            needed: limit.saturating_add(1),
+            limit,
+        },
+        bridge::Error::OutOfMemory => CodecFailure::Allocation,
+        bridge::Error::ThreadSpawn => CodecFailure::ThreadSpawn,
+        bridge::Error::ApiUsage(_) | bridge::Error::Misuse(_) | bridge::Error::Failed(_) => {
+            CodecFailure::EncodeFailed
+        }
+        // `ferrisma_jxl_encoder::Error` is `#[non_exhaustive]`.
+        _ => CodecFailure::EncodeFailed,
     }
 }

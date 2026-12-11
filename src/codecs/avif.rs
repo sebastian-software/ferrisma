@@ -21,6 +21,7 @@
 
 use ferrisma_avif_read::{Codec, ContainerFindings, Decoder, ReadError, Samples, StrictReadError};
 
+use super::CodecFailure;
 #[cfg(test)]
 use super::avif_meta::PrimaryProperties;
 use super::avif_meta::{Nclx, SequenceColor};
@@ -43,15 +44,26 @@ fn codec(decoder: AvifDecoder) -> Codec {
     }
 }
 
-pub(super) fn bridge_error(error: ReadError) -> Error {
+pub(super) fn map_read_error(error: ReadError) -> CodecFailure {
     match error {
-        ReadError::Allocation => Error::AllocationFailed,
-        ReadError::ThreadSpawn => Error::ThreadSpawnFailed,
-        ReadError::InvalidInput | ReadError::OutputSize => Error::DecodeFailed,
-        ReadError::Unsupported => Error::UnsupportedCodecLayout,
-        ReadError::ProfileTooLarge => Error::UnsupportedColorEncoding,
-        ReadError::Animation => Error::UnsupportedAnimation,
-        ReadError::PixelLimit { pixels, limit } => Error::InputPixelLimitExceeded { pixels, limit },
+        ReadError::Allocation => CodecFailure::Allocation,
+        ReadError::ThreadSpawn => CodecFailure::ThreadSpawn,
+        ReadError::InvalidInput | ReadError::OutputSize => CodecFailure::Malformed,
+        ReadError::Unsupported => CodecFailure::UnsupportedCodecLayout,
+        ReadError::ProfileTooLarge => CodecFailure::ProfileTooLarge,
+        ReadError::Animation => CodecFailure::Animation,
+        ReadError::PixelLimit { pixels, limit } => CodecFailure::PixelLimit { pixels, limit },
+    }
+}
+
+pub(super) fn map_strict_error(error: StrictReadError) -> CodecFailure {
+    match error {
+        StrictReadError::Read(error) => map_read_error(error),
+        StrictReadError::AlphaOrientationMismatch => CodecFailure::AlphaOrientationMismatch,
+        StrictReadError::UnsupportedImageTransform => CodecFailure::UnsupportedTransform,
+        StrictReadError::UnsupportedEssentialProperty(kind) => {
+            CodecFailure::UnsupportedEssentialProperty(kind)
+        }
     }
 }
 
@@ -69,7 +81,7 @@ fn rendered_cicp_from_signals(
 ) -> Result<Option<[u8; 4]>, Error> {
     // Constant-luminance BT.2020 needs a separately verified output contract.
     if sequence.matrix == 10 {
-        return Err(Error::UnsupportedLayout);
+        return Err(CodecFailure::UnsupportedLayout.into());
     }
     let (primaries, transfer) = if let Some(nclx) = nclx {
         let field_conflicts =
@@ -79,11 +91,11 @@ fn rendered_cicp_from_signals(
             || field_conflicts(nclx.primaries, sequence.primaries)
             || field_conflicts(nclx.transfer, sequence.transfer)
         {
-            return Err(Error::ContradictoryColorSignals);
+            return Err(CodecFailure::ContradictoryColorSignals.into());
         }
         (
-            u8::try_from(nclx.primaries).map_err(|_| Error::UnsupportedColorEncoding)?,
-            u8::try_from(nclx.transfer).map_err(|_| Error::UnsupportedColorEncoding)?,
+            u8::try_from(nclx.primaries).map_err(|_| CodecFailure::UnsupportedColorEncoding)?,
+            u8::try_from(nclx.transfer).map_err(|_| CodecFailure::UnsupportedColorEncoding)?,
         )
     } else {
         (sequence.primaries, sequence.transfer)
@@ -174,38 +186,33 @@ impl<'a> AvifSource<'a> {
         avif_decoder: AvifDecoder,
     ) -> Result<Self, Error> {
         let (decoder, decoded_info) = Decoder::parse_strict(bytes, max_pixels, codec(avif_decoder))
-            .map_err(|error| match error {
-                StrictReadError::Read(error) => bridge_error(error),
-                StrictReadError::AlphaOrientationMismatch => Error::AvifAlphaOrientationMismatch,
-                StrictReadError::UnsupportedImageTransform => Error::UnsupportedImageTransform,
-                StrictReadError::UnsupportedEssentialProperty(kind) => {
-                    Error::UnsupportedEssentialProperty(kind)
-                }
-            })?;
+            .map_err(map_strict_error)?;
         let container = decoded_info.container;
         // irot/imir are applied by the pipeline (ADR-0019); clap and an imir
         // that precedes irot are not supported yet.
         if container.clean_aperture || container.mirror_before_rotation {
-            return Err(Error::UnsupportedImageTransform);
+            return Err(CodecFailure::UnsupportedTransform.into());
         }
         let orientation = Orientation::from_avif(container.rotation, container.mirror)
-            .ok_or(Error::UnsupportedImageTransform)?;
+            .ok_or(CodecFailure::UnsupportedTransform)?;
         let size = Size::new(decoded_info.width, decoded_info.height)?;
         let rendered_pixels = u64::from(size.width) * u64::from(size.height);
         if rendered_pixels > max_pixels {
-            return Err(Error::InputPixelLimitExceeded {
+            return Err(CodecFailure::PixelLimit {
                 pixels: rendered_pixels,
                 limit: max_pixels,
-            });
+            }
+            .into());
         }
         let coded_pixels = u64::from(decoded_info.sequence.max_width)
             .checked_mul(u64::from(decoded_info.sequence.max_height))
             .ok_or(Error::GeometryOverflow)?;
         if coded_pixels > max_pixels {
-            return Err(Error::InputPixelLimitExceeded {
+            return Err(CodecFailure::PixelLimit {
                 pixels: coded_pixels,
                 limit: max_pixels,
-            });
+            }
+            .into());
         }
         let sequence = SequenceColor {
             bit_depth: decoded_info.sequence.depth,
@@ -238,16 +245,16 @@ impl<'a> AvifSource<'a> {
         };
         let has_alpha = decoded_info.alpha;
         if decoded_info.image_count > 1 {
-            return Err(Error::UnsupportedAnimation);
+            return Err(CodecFailure::Animation.into());
         }
         if decoded_info.depth != u32::from(sequence.bit_depth)
             || decoded_info.image_count != 1
             || decoded_info.alpha_premultiplied && !has_alpha
         {
-            return Err(Error::DecodeFailed);
+            return Err(CodecFailure::Malformed.into());
         }
         if decoded_info.transform_flags & 2 != 0 {
-            return Err(Error::UnsupportedImageTransform);
+            return Err(CodecFailure::UnsupportedTransform.into());
         }
         // libavif's parsed image describes container signaling. Retain the
         // independent AV1 sequence-header check above for emitted RGB meaning.
@@ -257,7 +264,7 @@ impl<'a> AvifSource<'a> {
                 || decoded_info.matrix != nclx.matrix
                 || decoded_info.full_range != nclx.full_range)
         {
-            return Err(Error::ContradictoryColorSignals);
+            return Err(CodecFailure::ContradictoryColorSignals.into());
         }
         let discarded = discards(
             container.findings,
@@ -343,7 +350,7 @@ impl<'a> AvifSource<'a> {
 
     #[cfg(feature = "avif-write")]
     pub(crate) fn decode_native_yuv(&mut self) -> Result<ferrisma_avif_read::YuvFrame<'_>, Error> {
-        let frame = self.decoder.decode_yuv().map_err(bridge_error)?;
+        let frame = self.decoder.decode_yuv().map_err(map_read_error)?;
         self.decoded = true;
         Ok(frame)
     }
@@ -415,7 +422,7 @@ impl DecodeSource for AvifSource<'_> {
                     size.height,
                     samples(self.info.layout),
                 )
-                .map_err(bridge_error)?;
+                .map_err(map_read_error)?;
             self.decoded = true;
             for y in region.y..region.bottom() {
                 let start = usize::try_from(y)
@@ -438,7 +445,7 @@ impl DecodeSource for AvifSource<'_> {
                     size.height,
                     samples(self.info.layout),
                 )
-                .map_err(bridge_error)?;
+                .map_err(map_read_error)?;
             self.decoded = true;
             for y in region.y..region.bottom() {
                 let start = usize::try_from(y)
@@ -997,24 +1004,31 @@ mod single_parse_tests {
 
     #[test]
     fn resource_errors_map_to_resource_exhausted() {
+        use super::super::CodecFailure;
         use crate::pipeline::{ProcessingError, ProcessingErrorKind};
         use ferrisma_avif_read::ReadError;
 
-        let alloc = super::bridge_error(ReadError::Allocation);
+        let alloc_failure = super::map_read_error(ReadError::Allocation);
+        assert_eq!(alloc_failure, CodecFailure::Allocation);
+        let alloc = Error::from(alloc_failure);
         assert_eq!(alloc, Error::AllocationFailed);
         assert_eq!(
             ProcessingError::from(alloc).kind(),
             ProcessingErrorKind::ResourceExhausted
         );
 
-        let spawn = super::bridge_error(ReadError::ThreadSpawn);
+        let spawn_failure = super::map_read_error(ReadError::ThreadSpawn);
+        assert_eq!(spawn_failure, CodecFailure::ThreadSpawn);
+        let spawn = Error::from(spawn_failure);
         assert_eq!(spawn, Error::ThreadSpawnFailed);
         assert_eq!(
             ProcessingError::from(spawn).kind(),
             ProcessingErrorKind::ResourceExhausted
         );
 
-        let corrupt = super::bridge_error(ReadError::InvalidInput);
+        let corrupt_failure = super::map_read_error(ReadError::InvalidInput);
+        assert_eq!(corrupt_failure, CodecFailure::Malformed);
+        let corrupt = Error::from(corrupt_failure);
         assert_eq!(corrupt, Error::DecodeFailed);
         assert_eq!(
             ProcessingError::from(corrupt).kind(),

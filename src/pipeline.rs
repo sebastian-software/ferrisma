@@ -1681,12 +1681,9 @@ impl From<Error> for ProcessingError {
             | Error::GeometryOverflow
             | Error::OutOfBounds => Kind::InvalidOptions,
             Error::InvalidEncodeOptions => Kind::InvalidOptions,
-            #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
-            Error::InputPixelLimitExceeded { .. } => Kind::InputLimitExceeded,
-            #[cfg(feature = "jpeg-read")]
-            Error::JpegScanLimitExceeded { .. } => Kind::InputLimitExceeded,
-            #[cfg(feature = "jpeg-xl-read")]
-            Error::JxlFrameLimitExceeded { .. } => Kind::InputLimitExceeded,
+            Error::InputPixelLimitExceeded { .. }
+            | Error::JpegScanLimitExceeded { .. }
+            | Error::JxlFrameLimitExceeded { .. } => Kind::InputLimitExceeded,
             Error::DecodeFailed
             | Error::IncompleteDecoderOutput
             | Error::NonFinitePixelSample
@@ -1695,20 +1692,18 @@ impl From<Error> for ProcessingError {
             | Error::UnsupportedCodecLayout
             | Error::UnsupportedLayout
             | Error::UnsupportedPixelOperation
-            | Error::ChromaPhaseRequiresResampling => Kind::UnsupportedInput,
-            Error::UnsupportedAnimation => Kind::UnsupportedInput,
-            Error::UnsupportedImageTransform => Kind::UnsupportedInput,
-            #[cfg(feature = "avif-read")]
-            Error::AvifAlphaOrientationMismatch => Kind::UnsupportedInput,
-            Error::UnsupportedColorEncoding | Error::HdrTransfer => Kind::UnsupportedColor,
+            | Error::ChromaPhaseRequiresResampling
+            | Error::UnsupportedAnimation
+            | Error::UnsupportedImageTransform
+            | Error::AvifAlphaOrientationMismatch
+            | Error::UnsupportedEssentialProperty(_) => Kind::UnsupportedInput,
+            Error::UnsupportedColorEncoding
+            | Error::HdrTransfer
+            | Error::ContradictoryColorSignals => Kind::UnsupportedColor,
             #[cfg(feature = "icc")]
             Error::CicpBesideIcc(_) | Error::RenderedIccMissing | Error::IccColorSpaceMismatch => {
                 Kind::UnsupportedColor
             }
-            #[cfg(feature = "avif-read")]
-            Error::ContradictoryColorSignals => Kind::UnsupportedColor,
-            #[cfg(feature = "avif-read")]
-            Error::UnsupportedEssentialProperty(_) => Kind::UnsupportedInput,
             Error::AllocationFailed | Error::ThreadSpawnFailed | Error::BudgetExceeded { .. } => {
                 Kind::ResourceExhausted
             }
@@ -1716,7 +1711,6 @@ impl From<Error> for ProcessingError {
             Error::Cancelled | Error::CallerCancelled | Error::DeadlineExceeded => Kind::Cancelled,
             Error::EncodeFailed => Kind::EncodeFailed,
             Error::IncompleteOutput => Kind::Internal,
-            #[cfg(feature = "jpeg-xl-write")]
             Error::UnsupportedEncoderProfile(_) => Kind::InvalidOptions,
             Error::UnknownNode
             | Error::PixelFormatMismatch
@@ -1734,20 +1728,18 @@ impl From<Error> for ProcessingError {
             #[cfg(feature = "icc")]
             Error::IccColorSpaceMismatch => Some(RefusalReason::IccColorSpaceMismatch),
             Error::HdrTransfer => Some(RefusalReason::HdrTransfer),
-            #[cfg(feature = "avif-read")]
             Error::ContradictoryColorSignals => Some(RefusalReason::ContradictoryColorSignals),
-            #[cfg(feature = "avif-read")]
             Error::UnsupportedEssentialProperty(_) => {
                 Some(RefusalReason::UnsupportedEssentialProperty)
             }
             Error::UnsupportedLayout => Some(RefusalReason::UnsupportedLayout),
             Error::UnsupportedAlphaMode => Some(RefusalReason::AlphaAssociation),
-            Error::UnsupportedImageTransform => Some(RefusalReason::GeometricTransform),
+            Error::UnsupportedImageTransform | Error::AvifAlphaOrientationMismatch => {
+                Some(RefusalReason::GeometricTransform)
+            }
             Error::ChromaPhaseRequiresResampling => {
                 Some(RefusalReason::ChromaPhaseRequiresResampling)
             }
-            #[cfg(feature = "avif-read")]
-            Error::AvifAlphaOrientationMismatch => Some(RefusalReason::GeometricTransform),
             // `UnsupportedColorEncoding` and `UnsupportedCodecLayout` remain
             // for profile, transform and wrapper failures without a
             // documented class; the engine-internal pixel-operation errors
