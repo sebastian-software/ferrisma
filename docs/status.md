@@ -5,8 +5,11 @@ and codec workspace. This page summarizes the components and how they fit
 together. The [release gates guide](release-gates.md) links the decisions and
 checks for publishing a candidate.
 
-**Distribution update, 2026-11-30.** The [0.1.0 Rust preview](https://crates.io/crates/ferrisma/0.1.0)
-ships the engine and CLI. The [npm package](https://www.npmjs.com/package/ferrisma)
+**Distribution update, 2026-12-08.** The
+[0.2.0 Rust preview on crates.io](https://crates.io/crates/ferrisma)
+([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0))
+ships the engine and CLI (following the initial 0.1.0 preview on 2026-11-27).
+The [npm package](https://www.npmjs.com/package/ferrisma)
 at 0.0.0 remains a name reservation. The name and domain are recorded in
 [ADR-0038](adr/0038-ferrisma-project-name.md). The domain `ferrisma.dev` has
 served this project's homepage since 2026-11-20. Before that, on 2026-11-13, it

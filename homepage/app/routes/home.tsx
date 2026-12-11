@@ -357,7 +357,7 @@ function Status() {
           <div>
             <h3>Works today</h3>
             <ul>
-              <li>The Rust facade and feature-gated CLI are available in the <a href="https://crates.io/crates/ferrisma/0.1.0">0.1.0 preview on crates.io</a> for Rust 1.99 or later.</li>
+              <li>The Rust facade and feature-gated CLI are available in the <a href="https://crates.io/crates/ferrisma">0.2.0 preview on crates.io</a> for Rust 1.99 or later.</li>
               <li>Still images in SDR, plus opt-in BT.2100 PQ/HLG HDR (preserve or tone-map): JPEG, WebP, JPEG XL and AVIF in; AVIF, WebP and JPEG XL out, WebP and JPEG XL lossy or lossless.</li>
               <li>Verified on macOS ARM64 and GNU Linux x86-64.</li>
             </ul>

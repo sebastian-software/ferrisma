@@ -1,16 +1,18 @@
 # Getting started
 
-Ferrisma is an experimental Rust image pipeline. Its M1 release
-and audit gates remain open; see [current status](status.md).
+Ferrisma is an experimental Rust image pipeline. See
+[current status](status.md) and the [release gates](release-gates.md) for what
+remains before 1.0 and the stable API.
 
 ## Install the CLI
 
-The [0.1.0 preview on crates.io](https://crates.io/crates/ferrisma/0.1.0)
+The [Ferrisma crate on crates.io](https://crates.io/crates/ferrisma)
 includes the CLI behind the `cli` feature. On macOS ARM64 or GNU Linux
-x86-64 with Rust 1.99 or later, install it and check the compiled features:
+x86-64 with Rust 1.99 or later, install the latest release and check the
+compiled features:
 
 ```sh
-cargo install --locked --version '=0.1.0' --features cli ferrisma
+cargo install --locked --features cli ferrisma
 ferrisma --version
 ```
 
@@ -68,17 +70,18 @@ previous file's ordinary permission bits. Ownership, access control lists,
 and other metadata come from new file creation. Other hard links continue
 to refer to the prior file.
 
-The `cli` feature enables JPEG, still WebP, JPEG XL and AVIF input, AVIF and
-still WebP output, and ICC support. The AVIF encoder is the workspace
+The `cli` feature enables JPEG, still WebP, JPEG XL and AVIF input, AVIF,
+still WebP and JPEG XL (`jpeg-xl-write`) output, and ICC support. The AVIF encoder is the workspace
 libavif/AOM writer (`avif-write`; `AvifOptions` in Rust, `--avif-*` on
 the command line), the only one since 2026-11-15:
 `rav1e`, `--avif-encoder=` and `AvifEncoder` were removed. The separate
 [`ferrisma-avif-adapter`](../crates/ferrisma-libavif/README.md) delegates
 to the same implementation. `--avif-quality`, `--avif-alpha-quality`,
 `--avif-speed`, `--avif-depth` and `--avif-chroma` go unchanged to it on
-libavif's scales (quality 0–100 in 64 quantizer steps, speed 0–10, depth 8
-or 10), with `avifenc`'s defaults: quality and alpha quality 60, speed 6,
-8 bits, 4:4:4. A quality
+libavif's scales (quality 0–100 in 64 quantizer steps, speed 0–10, depth 8,
+10 or 12), with `avifenc`'s defaults: quality and alpha quality 60, speed 6,
+depth following the input (largest of 8, 10 or 12 up to the input's depth),
+4:4:4. A quality
 tuned for the former rav1e encoder is not comparable: at equal SSIMULACRA2
 on the recorded photographs, rav1e 70/80/90 matched roughly libavif
 50/55/78 ([evidence](benchmarks/M2-avif-encoder-default-evidence-2026-11-12.md)).
@@ -92,8 +95,12 @@ feature they build on Rust 1.99 or later. See the [measured AVIF input trade-off
 
 WebP lossy uses libwebp's own quality (`--webp-quality=`, 1–100, default
 75) and method (`--webp-method=`, 0–6, default 4). Lossless uses only
-`--webp-level=0..9`; the lossy settings, the `--avif-*` flags and multiple
-encoder threads are refused for that output. Still WebP output embeds an sRGB ICC
+`--webp-level=0..9`; the lossy settings and other formats' flags (`--avif-*`,
+`--jxl-*`) are refused for that output. For both lossy and lossless WebP,
+`--encoder-threads` above 1 (or `0` for automatic) turns on libwebp's
+`thread_level` switch (at most 2 threads, with identical output bytes;
+lossless uses the extra thread at level 9 and for palette images at level 8).
+Still WebP output embeds an sRGB ICC
 profile for the rendered samples and drops source EXIF orientation and XMP.
 `--max-output-mb` caps the retained file. WebP and JPEG XL check while
 collecting encoded bytes. The AVIF writer checks the size of the codec's
