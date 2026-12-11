@@ -210,6 +210,7 @@ jobs:
           python3 tools/check_translation.py
           python3 -I tools/stable_rust.py --check
           python3 -I tools/optimize_aom_overheads.py --check
+          python3 -I tools/aom_codec_features.py --check
           python3 -I tools/enable_aom_dispatch.py --check
           python3 -I tools/enable_aom_dispatch.py --linux --check
           # The x86 kernels change only through the printer (port ADR 0058,
@@ -222,6 +223,25 @@ jobs:
           python3 -I tools/enable_dav1d_dispatch.py --check
           python3 tools/generate_licenses.py --check
           python3 -m unittest discover -s tests/ports -p '*_test.py'
+      # libavif-rs ADR 0059 (issue #501): replay the declared writing tools from
+      # the base commit and require every manifest, translated unit, and AOM
+      # dispatch header to match byte for byte. Fast-paths when no guarded file
+      # changed.
+      - name: Check owned AVIF translated sources replay from base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$PR_BASE"
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PR_BASE"
+          elif [ "$EVENT" = push ] && [ -n "$PUSH_BASE" ] && ! [[ "$PUSH_BASE" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$PUSH_BASE"
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PUSH_BASE"
+          else
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base HEAD --force-replay
+          fi
       # libavif-rs ADR 0059: the safe share of crates/aom and its `unsafe`
       # regions per module, measured and compared with the committed
       # baseline and UNSAFE.md. On a pull request the committed baseline must

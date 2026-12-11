@@ -704,13 +704,13 @@ def main():
 def plan(report):
     """The new content of every file the dispatch changes, by path."""
     pending = {}
-    functions = NAMES
     if LINUX:
-        functions = []
-        for spec in NAMES:
-            base, ext = re.fullmatch(r'(\w+?)_(sse2|sse3|ssse3|sse4_1|avx2)', spec).groups()
-            if base not in functions:
-                functions.append(base)
+        functions = sorted({
+            re.fullmatch(r'(\w+?)_(sse2|sse3|ssse3|sse4_1|avx2)', spec).group(1)
+            for spec in NAMES
+        })
+    else:
+        functions = sorted(dict.fromkeys(NAMES))
     record = aom_manifest.load()
     for profile in ['one-source']:
         ref = aom_manifest.reference(PLATFORM)
