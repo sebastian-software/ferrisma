@@ -43,7 +43,7 @@ fn codec(decoder: AvifDecoder) -> Codec {
     }
 }
 
-fn bridge_error(error: ReadError) -> Error {
+pub(super) fn bridge_error(error: ReadError) -> Error {
     match error {
         ReadError::Allocation => Error::AllocationFailed,
         ReadError::ThreadSpawn => Error::ThreadSpawnFailed,
