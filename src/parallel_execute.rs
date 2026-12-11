@@ -1470,6 +1470,7 @@ mod tests {
             &self,
             row: DecodedRow<'_>,
             linear: &mut [f32],
+            _kernels: &ferrisma_kernels::Kernels,
         ) -> Result<bool, Error> {
             let n = self.seen.fetch_add(1, Ordering::Relaxed);
             if self.panic_all || n == self.trigger_on_row {
