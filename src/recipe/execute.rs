@@ -26,15 +26,15 @@ use crate::graph::Graph;
 #[cfg(feature = "jpeg-xl-write")]
 use crate::jxl_sink::JxlSink;
 use crate::memory::{ManagedBuffer, MemoryBudget};
-use crate::orientation::OrientedSource;
 use crate::output_depth::{EIGHT, OutputBuffer, OutputRow};
 use crate::pipeline::{
-    AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, Discarded, DiscardedSet, EncodeRequest,
-    EncoderBackend, ExplicitSrgb, HdrPolicy, HdrToneMappingReport, ImageFormat, InputProfilePolicy,
-    KernelLevel, KernelLevelReason, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
-    ProcessingErrorKind, ProcessingReport, RefusalReason, ResizeOptions, Sink as PipelineSink,
-    SourceAccess, StageTimings, Threads, TransformOptions, WorkingPrecision,
-    attribute_stage_timings, contain_panic, decoder_backend, open_source, public_rect,
+    AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, DiscardedSet, EncodeRequest,
+    EncoderBackend, HdrToneMappingReport, ImageFormat, KernelLevel, KernelLevelReason,
+    OutputFormat, OutputGeometry, OutputSettings, PreparedSource, ProcessingError,
+    ProcessingErrorKind, ProcessingReport, ResizeOptions, Sink as PipelineSink, SourceAccess,
+    SourceStackOptions, StageTimings, Threads, TransformOptions, WorkingPrecision,
+    attribute_stage_timings, contain_panic, decoder_backend, finalize_target_discarded,
+    open_source, prepare_source_stack, public_rect,
 };
 #[cfg(any(
     feature = "avif-write",
@@ -211,139 +211,28 @@ fn run_recipe_inner(
         jpeg_progressive: raw_source.is_progressive_jpeg(),
     });
 
-    let mut source = control.wrap_source(raw_source);
-    if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) && source.info().alpha != crate::color::AlphaMode::Straight
-    {
-        return Err(Error::UnsupportedAlphaMode.into());
-    }
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
-    source.set_decode_threads(decode_threads);
-
-    let mut base_discarded = source.discarded();
-    let hdr_metadata = source.hdr_metadata();
-    let hidden_color = Arc::new(AtomicBool::new(false));
-    let source: Box<dyn DecodeSource + '_> = if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) {
-        Box::new(crate::discarded::HiddenColorProbe::new(
-            source,
-            hidden_color.clone(),
-        ))
-    } else {
-        source
-    };
-    let source: Box<dyn DecodeSource + '_> = if orientation.is_identity() {
-        source
-    } else {
-        Box::new(OrientedSource::new(source)?.with_threads(decode_threads))
-    };
-
-    let upright_size = source.info().size;
-    let input_pixels = u64::from(upright_size.width) * u64::from(upright_size.height);
-    if input_pixels > recipe.limits.max_input_pixels() {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InputLimitExceeded,
-            format!(
-                "image has {input_pixels} pixels; configured limit is {}",
-                recipe.limits.max_input_pixels()
-            ),
-        ));
-    }
-
-    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
-    let mut color_signal = ColorSignal::Cicp;
-    let mut hdr_tone_mapping = None;
-    let mut hdr_preserve_pair: Option<(crate::hdr::HdrPrimaries, crate::hdr::HdrTransfer)> = None;
-    let mut hdr_input_transfer: Option<crate::hdr::HdrTransfer> = None;
-    let hdr_classified = if source.info().rendered_icc.is_none()
-        && let Some(cicp) = source.info().rendered_cicp
-    {
-        crate::hdr::classify_hdr_cicp(cicp)
-    } else {
-        None
-    };
-    let source: Box<dyn DecodeSource + '_> = match (recipe.hdr_policy, hdr_classified) {
-        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
-            let (wrapped, hdr_report) =
-                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
-            hdr_tone_mapping = Some(hdr_report);
-            hdr_input_transfer = Some(transfer);
-            base_discarded.insert(Discarded::HdrDynamicRange);
-            Box::new(wrapped)
-        }
-        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
-            let wrapped = crate::hdr::HdrLinearSource::new(source, transfer)?;
-            hdr_preserve_pair = Some((primaries, transfer));
-            hdr_input_transfer = Some(transfer);
-            Box::new(wrapped)
-        }
-        _ => source,
-    };
-    let typed = source.info().rendered_icc.is_none()
-        && source
-            .info()
-            .rendered_cicp
-            .is_some_and(crate::color_contract::is_typed_working_family);
-    let source: Box<dyn DecodeSource + '_> =
-        if recipe.profile_policy == InputProfilePolicy::UseRenderedIcc && !typed {
+    let PreparedSource {
+        source: mut actual,
+        color_signal,
+        base_discarded,
+        hidden_color,
+        hdr_tone_mapping,
+        hdr,
+    } = prepare_source_stack(
+        raw_source,
+        SourceStackOptions {
+            decode_threads,
+            max_input_pixels: recipe.limits.max_input_pixels(),
+            pixel_count_override: None,
+            profile_policy: recipe.profile_policy,
+            hdr_policy: recipe.hdr_policy,
+            control,
             #[cfg(feature = "icc")]
-            {
-                color_signal = if source.info().rendered_cicp.is_some() {
-                    ColorSignal::RenderedIccWithAgreeingCicp
-                } else {
-                    ColorSignal::RenderedIcc
-                };
-                Box::new(crate::cms::IccSrgbSource::new_deferred(source, None)?)
-            }
-            #[cfg(not(feature = "icc"))]
-            {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::FeatureDisabled,
-                    "enable the icc Cargo feature",
-                ));
-            }
-        } else {
-            source
-        };
-
-    let actual: Box<dyn DecodeSource + '_> = if source.info().rendered_icc.is_none()
-        && source.info().rendered_cicp.is_none()
-        && recipe.profile_policy == InputProfilePolicy::AssumeSrgbIfMissing
-    {
-        let mut info = source.info().clone();
-        info.rendered_cicp = Some([1, 13, 0, 1]);
-        color_signal = ColorSignal::AssumedSrgb;
-        Box::new(ExplicitSrgb {
-            decoder: source,
-            info,
-        })
-    } else {
-        source
-    };
-
-    let color = actual.info().semantics().color;
-    if !matches!(color, ColorEncoding::Cicp(cicp) if crate::color_contract::is_typed_working_family(cicp))
-    {
-        let reason = match color {
-            ColorEncoding::Unspecified => Some(RefusalReason::ColorSignalMissing),
-            ColorEncoding::Icc(_) | ColorEncoding::IccAndCicp { .. } => {
-                Some(RefusalReason::RenderedIccRequiresOptIn)
-            }
-            ColorEncoding::Cicp([_, 16 | 18, ..]) => Some(RefusalReason::HdrTransfer),
-            ColorEncoding::Cicp(_) => Some(RefusalReason::UnsupportedColorEncoding),
-        };
-        return Err(ProcessingError::refused(
-            ProcessingErrorKind::UnsupportedColor,
-            reason,
-            "unsupported or ambiguous rendered color profile; a color-management transform is required",
-        ));
-    }
-
-    let mut actual = crate::gray::GrayToRgb::wrap(actual);
+            icc_cache: None,
+        },
+    )?;
+    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let size = actual.info().size;
     let input_depth = actual.info().depth;
     let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
@@ -405,23 +294,9 @@ fn run_recipe_inner(
                     target_size,
                     input_depth,
                     recipe.limits.max_output_bytes(),
-                    hdr_preserve_pair.is_some(),
+                    hdr.is_preserving(),
                 )?;
-                let (hdr_output, discard_hdr_metadata) =
-                    if let Some((primaries, transfer)) = hdr_preserve_pair {
-                        let (signal, drops_meta) = crate::hdr::resolve_hdr_preserve_output(
-                            primaries,
-                            transfer,
-                            hdr_metadata,
-                            format,
-                        );
-                        (Some(signal), drops_meta)
-                    } else {
-                        (
-                            None,
-                            crate::hdr::sdr_drops_hdr_metadata(hdr_metadata, hdr_input_transfer),
-                        )
-                    };
+                let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(format);
                 planned.push(PlannedTarget {
                     variant_index,
                     crop: resolved_crop,
@@ -1233,12 +1108,6 @@ fn encode_from_shared(
     decode_duration: Duration,
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
-    let mut discarded = base_discarded;
-    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
-    discarded.insert_if(
-        target.output_depth < input_depth,
-        Discarded::PrecisionReduced,
-    );
     control.check()?;
 
     let encoder_threads = 1_usize;
@@ -1387,7 +1256,13 @@ fn encode_from_shared(
         DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
         DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
     };
-    discarded.insert_if(hidden_color.load(Ordering::Relaxed), Discarded::HiddenColor);
+    let discarded = finalize_target_discarded(
+        base_discarded,
+        target.discard_hdr_metadata,
+        input_depth,
+        target.output_depth,
+        hidden_color,
+    );
 
     let report = ProcessingReport {
         input_access,
@@ -2082,12 +1957,6 @@ fn execute_single_target(
     shared_decode_duration: Option<Duration>,
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
-    let mut discarded = base_discarded;
-    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
-    discarded.insert_if(
-        target.output_depth < input_depth,
-        Discarded::PrecisionReduced,
-    );
 
     let mut graph = Graph::new();
     let input = graph.decoded_source(
@@ -2257,7 +2126,13 @@ fn execute_single_target(
         DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
         DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
     };
-    discarded.insert_if(hidden_color.load(Ordering::Relaxed), Discarded::HiddenColor);
+    let discarded = finalize_target_discarded(
+        base_discarded,
+        target.discard_hdr_metadata,
+        input_depth,
+        target.output_depth,
+        hidden_color,
+    );
 
     let report = ProcessingReport {
         input_access,
