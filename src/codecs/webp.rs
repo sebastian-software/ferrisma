@@ -27,7 +27,7 @@ pub(crate) struct WebpSource<'a> {
     multithreaded: bool,
 }
 
-fn decode_error(error: decode::DecodeError) -> Error {
+pub(super) fn decode_error(error: decode::DecodeError) -> Error {
     match error {
         // libwebp uses `VP8_STATUS_OUT_OF_MEMORY` for both allocation
         // failures and worker thread creation failures (ADR-0042 D3).

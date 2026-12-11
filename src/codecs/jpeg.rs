@@ -59,7 +59,7 @@ fn expected_output(layout: ChannelLayout) -> (PixelFormat, u32) {
         (PixelFormat::Rgb, 3)
     }
 }
-fn map_jpeg_error(error: jpeg::decode::Error) -> Error {
+pub(super) fn map_jpeg_error(error: jpeg::decode::Error) -> Error {
     match error {
         jpeg::decode::Error::ThreadSpawn => Error::ThreadSpawnFailed,
         jpeg::decode::Error::Library(message)

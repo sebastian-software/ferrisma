@@ -151,7 +151,7 @@ fn h273(encoding: EncodedColor) -> Option<[u8; 4]> {
     Some([primaries, transfer, 0, 1])
 }
 
-fn map_error(error: ferrisma_jxl_decoder::Error) -> Error {
+pub(super) fn map_error(error: ferrisma_jxl_decoder::Error) -> Error {
     match error {
         ferrisma_jxl_decoder::Error::Unsupported | ferrisma_jxl_decoder::Error::ProfileTooLarge => {
             Error::UnsupportedCodecLayout
