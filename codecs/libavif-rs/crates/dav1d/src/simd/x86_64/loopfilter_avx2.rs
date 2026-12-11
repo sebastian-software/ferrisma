@@ -78,6 +78,14 @@
 //! - `FILTER n, h` leaves `dstq` 32 rows and `lq` 8 rows further; here
 //!   `filter` returns the two advanced pointers to the entry point's
 //!   loop.
+//! - Level loads read only byte `+0` of each `[u8; 4]` entry at stride 4
+//!   (instead of the assembly's 32-byte `movu` or 8-byte `movq`/`movhps`
+//!   wide loads across all four channels and shuffling out the rest). In
+//!   4:2:0 multi-threaded decoding, `dav1d_create_lf_mask_{intra,inter}`
+//!   writes chroma levels (`[2]` and `[3]`) concurrently with luma
+//!   loopfiltering reading `[0]` or `[1]` of the same `lf.level` row;
+//!   byte-granular reads match the scalar C path and prevent cross-channel
+//!   data races while producing bit-identical `L`/`E`/`I`/`H` vectors.
 //!
 //! Safety (argued once for the family): the translated caller
 //! `lf_apply_tmpl` passes what the original passes to the assembly: `dst`
@@ -85,17 +93,19 @@
 //! are aligned by 32", src/loopfilter.h), `mask` to the `vmask`/`hmask`
 //! array of the edge (4 words for luma, 3 for chroma, the last one 0),
 //! `l` to the filter levels of the edge's blocks with `l_stride` blocks
-//! per row (in an array that is allocated with 3 bytes to spare), `lut`
-//! to the frame's `Av1FilterLUT`, and `w` is the number of 4-pixel units
-//! along the edge, at most 32. Per group of eight units (`ceil(w / 8)`
+//! per row (pointing at the active channel byte of each `[u8; 4]` entry),
+//! `lut` to the frame's `Av1FilterLUT`, and `w` is the number of 4-pixel
+//! units along the edge, at most 32. Per group of eight units (`ceil(w / 8)`
 //! groups, at least one) and only when the group's byte of one of the
 //! masks is not 0, the kernels read and write what the assembly reads
-//! and writes, which each entry point lists: always the whole group (32
-//! pixels along the edge, 8 levels), also when `w` ends inside it or a
-//! unit's mask bits are clear; such a unit's pixels are written back as
-//! read. All caller memory is reached through raw pointers with
-//! unaligned accesses; addresses are formed with wrapping arithmetic, so
-//! a pointer the assembly advances past the last access (the `dst` and
+//! and writes, except that `l` is read one byte at a time at byte offset
+//! `+0` of each `[u8; 4]` entry (never touching neighbor channel bytes
+//! `+1..+3`), which each entry point lists: always the whole group (32
+//! pixels along the edge, 8 level bytes per side), also when `w` ends
+//! inside it or a unit's mask bits are clear; such a unit's pixels are
+//! written back as read. All caller memory is reached through raw pointers
+//! with unaligned accesses; addresses are formed with wrapping arithmetic,
+//! so a pointer the assembly advances past the last access (the `dst` and
 //! `l` of the `h` filters, `mask`) is never claimed to be in bounds. The
 //! only memory of the kernels' own is locals and the constants.
 #![allow(clippy::all, non_snake_case, non_upper_case_globals, unused_assignments)]
@@ -272,15 +282,6 @@ unsafe fn movu_xm_st(p: *mut u8, m: __m256i) {
 unsafe fn vextracti128_st(p: *mut u8, m: __m256i) {
     _mm_storeu_si128(p.cast(), _mm256_extracti128_si256::<1>(m))
 }
-/// `shufps m, a, b, IMM` on integer registers.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn shufps<const IMM: i32>(a: __m256i, b: __m256i) -> __m256i {
-    _mm256_castps_si256(_mm256_shuffle_ps::<IMM>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b)))
-}
-/// x86inc's `q3131` and `q2020` (base-4 digits, highest first).
-const Q3131: i32 = 0b11_01_11_01;
-const Q2020: i32 = 0b10_00_10_00;
 /// `vpbroadcastd m, [p]`
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -835,24 +836,55 @@ unsafe fn filter<const WD: usize, const DIR_H: bool>(
     }
 
     // load L/E/I/H
+    // Read only byte +0 of each [u8; 4] entry (stride 4) so luma loopfiltering
+    // never touches adjacent chroma level bytes written concurrently in 4:2:0
+    // multi-threaded decoding.
     if !DIR_H {
-        m1 = _mm256_loadu_si256(l.cast()); // movu m1, [lq]
-        m0 = _mm256_loadu_si256(at(l, l_stride).cast()); // movu m0, [lq+l_strideq]
+        let p0 = at(l, l_stride);
+        m1 = _mm256_setr_epi32(
+            *l as i32,
+            *at(l, 4) as i32,
+            *at(l, 8) as i32,
+            *at(l, 12) as i32,
+            *at(l, 16) as i32,
+            *at(l, 20) as i32,
+            *at(l, 24) as i32,
+            *at(l, 28) as i32,
+        );
+        m0 = _mm256_setr_epi32(
+            *p0 as i32,
+            *at(p0, 4) as i32,
+            *at(p0, 8) as i32,
+            *at(p0, 12) as i32,
+            *at(p0, 16) as i32,
+            *at(p0, 20) as i32,
+            *at(p0, 24) as i32,
+            *at(p0, 28) as i32,
+        );
     } else {
-        let mut xm1 = movq_ld(l); // movq xm1, [lq]
-        let mut xm2 = movq_ld(at(l, l_stride * 2)); // movq xm2, [lq+l_strideq*2]
-        xm1 = movhps_ld(xm1, at(l, l_stride)); // movhps xm1, [lq+l_strideq]
-        xm2 = movhps_ld(xm2, at(l, l_stride3)); // movhps xm2, [lq+l_stride3q]
+        let r0 = l;
+        let r1 = at(l, l_stride);
+        let r2 = at(l, l_stride * 2);
+        let r3 = at(l, l_stride3);
         l = at(l, l_stride * 4); // lea lq, [lq+l_strideq*4]
-        let mut xm10 = movq_ld(l); // movq xm10, [lq]
-        let mut xm0 = movq_ld(at(l, l_stride * 2)); // movq xm0, [lq+l_strideq*2]
-        xm10 = movhps_ld(xm10, at(l, l_stride)); // movhps xm10, [lq+l_strideq]
-        xm0 = movhps_ld(xm0, at(l, l_stride3)); // movhps xm0, [lq+l_stride3q]
+        let r4 = l;
+        let r5 = at(l, l_stride);
+        let r6 = at(l, l_stride * 2);
+        let r7 = at(l, l_stride3);
         l = at(l, l_stride * 4); // lea lq, [lq+l_strideq*4]
-        m1 = _mm256_inserti128_si256::<1>(_mm256_zextsi128_si256(xm1), xm10); // vinserti128 m1, xm10, 1
-        m2 = _mm256_inserti128_si256::<1>(_mm256_zextsi128_si256(xm2), xm0); // vinserti128 m2, xm0, 1
-        m0 = shufps::<Q3131>(m1, m2); // shufps m0, m1, m2, q3131
-        m1 = shufps::<Q2020>(m1, m2); // shufps m1, m2, q2020
+        m1 = _mm256_setr_epi32(
+            *r0 as i32, *r1 as i32, *r2 as i32, *r3 as i32, *r4 as i32, *r5 as i32, *r6 as i32, *r7 as i32,
+        );
+        m0 = _mm256_setr_epi32(
+            *at(r0, 4) as i32,
+            *at(r1, 4) as i32,
+            *at(r2, 4) as i32,
+            *at(r3, 4) as i32,
+            *at(r4, 4) as i32,
+            *at(r5, 4) as i32,
+            *at(r6, 4) as i32,
+            *at(r7, 4) as i32,
+        );
     }
     m2 = _mm256_setzero_si256(); // pxor m2, m2
     m10 = _mm256_cmpeq_epi8(m2, m0); // pcmpeqb m10, m2, m0
@@ -1787,9 +1819,10 @@ unsafe fn h4(
 /// # Safety
 /// As for the family (module documentation), and the CPU supports AVX2.
 /// Per group `g` of eight units whose mask bytes are not all 0 (`x` =
-/// `32 * g`): reads the 32 bytes `l[8 * g - l_stride ..][..32]` and
-/// `l[8 * g ..][..32]` (the levels of the eight blocks above the edge and
-/// below it), `lut.sharp` (16 bytes) and 4 bytes at each of
+/// `32 * g`): reads byte `+0` of `l[8 * g - l_stride + i]` and
+/// `l[8 * g + i]` for `i` in `0..8` (the active-channel levels of the
+/// eight blocks above the edge and below it, never touching bytes
+/// `+1..+3`), `lut.sharp` (16 bytes) and 4 bytes at each of
 /// `(u8*)mask + g`, `+ 4 + g` (wd8, wd16) and `+ 8 + g` (wd16); reads the
 /// pixels `dst[x .. x + 32]` of the rows -2 … +1 (wd4), -4 … +3 (wd8) or
 /// -7 … +6 (wd16) and writes the rows -2 … +1 (wd4), -3 … +2 (wd8) or
@@ -1842,9 +1875,11 @@ pub unsafe extern "C" fn dav1d_lpf_v_sb_y_8bpc_avx2(
 /// # Safety
 /// As for the family (module documentation), and the CPU supports AVX2.
 /// Per group `g` of eight units whose mask bytes are not all 0 (rows
-/// `y` = `32 * g .. 32 * g + 32`): reads 8 bytes at `l[(8 * g + i) *
-/// l_stride - 1]` for `i` in `0..8` (the levels of the block left of the
-/// edge and right of it in each of the eight block rows), `lut.sharp` and
+/// `y` = `32 * g .. 32 * g + 32`): reads byte `+0` of
+/// `l[(8 * g + i) * l_stride - 1]` and `l[(8 * g + i) * l_stride]` for
+/// `i` in `0..8` (the active-channel levels of the block left of the edge
+/// and right of it in each of the eight block rows, never touching bytes
+/// `+1..+3`), `lut.sharp` and
 /// the mask bytes as `lpf_v_sb_y`; in each of the 32 rows reads the 4
 /// (wd4), 8 (wd8) or 16 (wd16) pixels that start at `dst[y * stride - 2]`,
 /// `- 4` or `- 8`, and writes the same pixels (wd4, wd8, wd16: all of
