@@ -296,7 +296,7 @@ function Report() {
           {
             term: "Refused, with a reason",
             description:
-              "Animation, HDR and unsupported alpha stop with an error that names the cause, instead of a picture that is quietly wrong.",
+              "Animation, HDR (by default) and unsupported alpha stop with an error that names the cause, instead of a picture that is quietly wrong.",
           },
           {
             term: "Left out, and named",
@@ -358,7 +358,7 @@ function Status() {
             <h3>Works today</h3>
             <ul>
               <li>The Rust facade and feature-gated CLI are available in the <a href="https://crates.io/crates/ferrisma/0.1.0">0.1.0 preview on crates.io</a> for Rust 1.99 or later.</li>
-              <li>Still images in SDR: JPEG, WebP, JPEG XL and AVIF in; AVIF, WebP and JPEG XL out, WebP and JPEG XL lossy or lossless.</li>
+              <li>Still images in SDR, plus opt-in BT.2100 PQ/HLG HDR (preserve or tone-map): JPEG, WebP, JPEG XL and AVIF in; AVIF, WebP and JPEG XL out, WebP and JPEG XL lossy or lossless.</li>
               <li>Verified on macOS ARM64 and GNU Linux x86-64.</li>
             </ul>
           </div>
@@ -367,7 +367,7 @@ function Status() {
             <ul>
               <li>A Node.js binding. The npm package at 0.0.0 reserves the name.</li>
               <li>A stable API. The compatibility guarantees begin with 1.0.</li>
-              <li>Animation, HDR and JPEG output.</li>
+              <li>Animation and JPEG output.</li>
               <li>Windows and other targets.</li>
             </ul>
           </div>

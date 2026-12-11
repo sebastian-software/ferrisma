@@ -19,7 +19,7 @@ its integration into the engine, and release acceptance are separate questions.
 
 ## What works through the engine
 
-The optional Rust facade and CLI run this supported SDR path:
+The optional Rust facade and CLI run this supported SDR path by default (with opt-in BT.2100 PQ/HLG HDR handling and opt-in AVIF-to-AVIF native planar YUV):
 
 ```mermaid
 flowchart TD
@@ -46,7 +46,12 @@ Current behavior and boundaries:
 - **Color and geometry:** SDR sRGB/Display P3 reference math, Area and Lanczos3
   resizing, and opt-in RGB ICC conversion through `moxcms`. Input color must be
   explicit. The rendered-ICC path accepts opaque RGB and RGBA with straight
-  alpha, which bypasses the transform (#222); HDR, contradictory metadata,
+  alpha, which bypasses the transform (#222). BT.2100 PQ and HLG inputs fail
+  closed by default (`HdrPolicy::Refuse`), with opt-in HDR-to-HDR pass-through
+  (`HdrPolicy::Preserve` for 10/12-bit AVIF and 10–16-bit JPEG XL) and
+  HDR-to-SDR tone mapping (`HdrPolicy::ToneMapToSdr` with ITU-R BT.2408
+  reference white and display/scene HLG modes; [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md)).
+  Unsupported HDR primaries, embedded HDR ICC profiles, contradictory metadata,
   premultiplied or unspecified alpha under ICC, and other unsupported alpha
   cases fail closed. The JPEG input adapter emits RGB8 and rejects CMYK/YCCK files;
   supported JPEG, WebP, JPEG XL, and AVIF orientation is applied before crop;
@@ -90,9 +95,19 @@ Current behavior and boundaries:
   identical for every count; 12 and 24 MP decode 2–3.5× faster on ten
   threads for a few percent more memory, [record](benchmarks/v1.0-avif-dav1d-threads-2026-11-23.md));
   the libaom reference keeps one decode thread.
-- **Planar experiments:** borrowed YUV420P10 supports even-origin crop-only
-  views. It is not a general high-bit-depth pipeline, and has no planar resize
-  or HDR tone-mapping policy.
+- **Native planar YUV and HDR (opt-in):** the standalone borrowed YUV420P10
+  experiment ([ADR-0011](adr/0011-borrowed-planar-surface-contract.md)) stays
+  even-origin crop-only, while [ADR-0046](adr/0046-chroma-aware-native-avif-yuv-pipeline.md)
+  adds an opt-in AVIF-to-AVIF native planar YUV path
+  (`NativeYuvPolicy::GammaDomainStrict` / `GammaDomainOrFallback`, CLI
+  `--native-yuv=strict|fallback`) supporting aligned crop passthrough
+  (`ExecutionPath::NativeYuvCropPassthrough`) and chroma-siting-aligned
+  gamma-domain planar resize (`ExecutionPath::NativeYuvPlanarResize`) across
+  8/10/12-bit 4:2:0, 4:2:2, and 4:4:4 SDR AVIFs. Opt-in BT.2100 PQ and HLG
+  pass-through (`HdrPolicy::Preserve`) and SDR tone mapping
+  (`HdrPolicy::ToneMapToSdr`) are implemented under
+  [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), keeping
+  `HdrPolicy::Refuse` as the fail-closed default.
 
 See [architecture](architecture.md), [release gates](release-gates.md),
 and [the color contract](design/color-management-contract.md) for the tested

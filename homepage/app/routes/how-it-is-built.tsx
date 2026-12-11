@@ -137,11 +137,12 @@ function Report() {
       standfirst="A converter that drops what it cannot handle hands you a different picture without saying so. Ferrisma refuses, or it tells you."
     >
       <p>
-        Every part of an input has one of three fates. Animation, HDR transfer functions and
-        unsupported alpha are refused, with an error that names the reason. EXIF, XMP, a gain map,
-        or an embedded profile once its colors are converted may be left out of a correct
-        picture, and the report lists each class that applied. Everything else is carried into
-        the output.
+        Every part of an input has one of three fates. Animation, unsupported alpha, and—by
+        default—HDR transfer functions are refused, with an error that names the reason (HDR
+        preserve and SDR tone mapping are explicit opt-ins). EXIF, XMP, a gain map, tone-mapped
+        HDR dynamic range, or an embedded profile once its colors are converted may be left out of
+        a correct picture, and the report lists each class that applied. Everything else is
+        carried into the output.
       </p>
       <MonoWide>
         <RefuseOrReportDrawing />

@@ -143,8 +143,9 @@ the render-pipeline changes (one machine; no x86-64 numbers).
 
 Use `--assume-srgb` only when you accept that assumption for the input. For a
 supported rendered RGB ICC profile, `--use-rendered-icc` selects the explicit
-ICC path. Untagged color is not automatically sRGB; unsupported HDR and
-ambiguous color are rejected. Orientation is applied before crop coordinates;
+ICC path. Untagged color is not automatically sRGB; HDR is refused by default
+unless you opt in with `--hdr=preserve` or `--hdr=tonemap`, and ambiguous or
+contradictory color is rejected. Orientation is applied before crop coordinates;
 JPEG and lossless WebP codec internals, as well as AVIF input, may require
 full-frame work. The AVIF and WebP encoders materialize output frames. See the
 [color contract](design/color-management-contract.md)
@@ -160,6 +161,63 @@ to even-sized sequential JPEGs with at least a 2× downscale remaining in
 each direction. This changes the rendered samples. The `decoder_work:` line
 shows `decode_scaling_requested` and `decode_scaling_achieved`. See the
 [measured quality trade-off](adr/0023-decode-side-work-and-scaling-policy.md#2026-12-04-jpeg-half-scale-policy).
+
+## Opt-in HDR handling (PQ and HLG)
+
+By default (`--hdr=refuse`, `HdrPolicy::Refuse`), Ferrisma refuses BT.2100 PQ
+(transfer 16) and HLG (transfer 18) inputs with `UnsupportedColor`
+(`hdr-transfer`) so HDR dynamic range is never silently discarded
+([ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md)). Supported
+typed HDR inputs (full-range AVIF `nclx` or JPEG XL enum color with BT.2020,
+Display P3, or sRGB D65 primaries) can opt into either end-to-end HDR
+preservation or SDR tone mapping:
+
+| Flag | Values | Default | Notes |
+| --- | --- | --- | --- |
+| `--hdr=` | `refuse`, `preserve`, `tonemap` | `refuse` | `preserve` resamples in optical linear light and writes 10/12-bit HDR AVIF (`nclx` + `clli`) or 10–16-bit HDR JPEG XL (enum CICP + `intensity_target`), refusing WebP and 8/9-bit outputs with `hdr-transfer`; `tonemap` converts into SDR linear-light sRGB and adds `hdr-dynamic-range` to `discarded=` |
+| `--hdr-operator=` | `bt2408`, `reinhard`, `hable` | `bt2408` | Requires `--hdr=tonemap`; `bt2408` selects the ITU-R BT.2390 / BT.2408 Hermite EETF spline |
+| `--hdr-hlg-mode=` | `display`, `scene` | `display` | Requires `--hdr=tonemap`; `display` applies the ITU-R BT.2100 display OOTF, `scene` skips the display OOTF and anchors 75% HLG at reference white (ignored for PQ) |
+| `--hdr-reference-white=` | finite `10.0..=10000.0` (cd/m²) | `203` | Requires `--hdr=tonemap`; ITU-R BT.2408 diffuse reference white |
+| `--hdr-peak-nits=` | finite `reference_white..=10000.0` (cd/m²) | unset (`1000` nominal) | Requires `--hdr=tonemap`; when unset, resolves to `1000` cd/m² (raised to `--hdr-reference-white` if higher) for PQ and display-referred HLG, or `reference_white / hlg_inverse_oetf(0.75)` clamped to `reference_white..=10000` for scene-referred HLG |
+
+Passing any `--hdr-operator=`, `--hdr-hlg-mode=`, `--hdr-reference-white=`, or
+`--hdr-peak-nits=` flag without `--hdr=tonemap` fails as a usage error (exit
+status 2). The `report:` line records `hdr_policy=`, `hdr_tone_mapping=`,
+`hdr_output=`, and any dropped HDR dynamic range or metadata (`hdr-dynamic-range`,
+`hdr-metadata`) in `discarded=`.
+
+```sh
+# Tone-map an HDR AVIF or JPEG XL into SDR WebP or AVIF
+cargo run --release --features cli -- \
+  hdr.avif sdr.webp 1600 900 --hdr=tonemap --hdr-operator=bt2408 --hdr-reference-white=203
+
+# Preserve PQ or HLG end-to-end into 10-bit AVIF or 10–16-bit JPEG XL
+cargo run --release --features cli -- \
+  hdr.avif preserved.avif 1600 900 --hdr=preserve --avif-depth=10
+```
+
+## Opt-in native AVIF YUV pipeline
+
+By default (`--native-yuv=disabled`, `NativeYuvPolicy::Disabled`), AVIF-to-AVIF
+transcodes run through the linear-light RGB pipeline (`execution_path=linear-rgb`).
+When gamma-domain processing is acceptable, you can opt into the native planar
+YUV path ([ADR-0046](adr/0046-chroma-aware-native-avif-yuv-pipeline.md)) to avoid
+the decoded RGB frame and encoder RGB conversion strip:
+
+| Flag | Values | Default | Notes |
+| --- | --- | --- | --- |
+| `--native-yuv=` | `disabled`, `strict`, `fallback` | `disabled` | `strict` requires eligible 8/10/12-bit 4:2:0, 4:2:2, or 4:4:4 SDR AVIF-to-AVIF with matching depth and `--avif-chroma=`, identity orientation, no ICC transform, opaque or straight alpha, a supported YCbCr matrix, and non-reserved chroma siting (refuses unmet preconditions with `native-yuv-precondition`, odd-origin subsampled crop-only requests with `chroma-phase-requires-resampling`, and non-AVIF input/output with exit status 2); `fallback` uses native YUV when eligible and otherwise routes explicitly to `linear-rgb` |
+
+Aligned crop-only requests forward planes directly (`execution_path=native-yuv-crop`),
+and resize requests run chroma-siting-aligned gamma-domain planar resampling
+(`execution_path=native-yuv-resize`). The `report:` line records
+`execution_path=`, `native_yuv_policy=`, and `avoided_rgb_bytes=`.
+
+```sh
+# Crop or resize a 10-bit 4:2:0 SDR AVIF in native planar YUV
+cargo run --release --features cli -- \
+  photo.avif scaled.avif 1600 900 --avif-chroma=420 --native-yuv=strict
+```
 
 For codec source setup and the contributor checks, see [codec development](codecs.md)
 and [validation](validation.md).

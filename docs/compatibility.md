@@ -21,10 +21,10 @@ reshape the recipe rollout before 1.0.
 | Area | Stable | Experimental (may change in a minor release) |
 | --- | --- | --- |
 | Entry points | `inspect`, `Engine::new`, `Engine::threads`, `Engine::run` (target Stable for 1.0, ADR-0045); `transcode` and `Engine::transcode_batch` stay public in 0.x | `transcode_with`, `Engine::transcode_batch_with`, the `EncoderBackend`/`RowEncoder` extension traits, `cli::run` and `cli::main` (`#[doc(hidden)]`) |
-| Options | `Recipe`, `Variant`, `Crop`, `Focus`, `Layout`, `Quality`, `Source`, `RecipeLimits` (ADR-0045, target Stable for 1.0); `TransformOptions` (0.x facade), `OutputGeometry`, `ResizeOptions`, `ResizeFilter`, `InputProfilePolicy`, `ImageFormat`, `OutputFormat`, `Threads`, `InspectionLimits`, `BatchItem` | `AvifDecoder` and its transform setting, `CancellationToken` and deadline settings, `CoverAnchor` (subsumed by `Focus` for 1.0), batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, native encoder overrides (`AvifOptions`, `WebpOptions`, `WebpLossy`, `WebpLossless`, `JpegXlOptions`, `JpegXlLossy`, `JpegXlLossless`, `ChromaSubsampling`, `BitDepth`) |
-| Results | `Output`, `RecipeOutput`, `TargetOutput`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `Cicp`, `ProcessingError::kind()`, `RefusalReason` and `ProcessingError::refusal_reason()`, `ColorSignal`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) | `StageTimings` values, `DecoderWork`, `WorkCount`, `CodecMemoryEstimate` and `decoder_internal_memory`/`encoder_internal_memory` (ADR-0004, issue #48), `input_depth`/`output_depth`, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason`, batch ICC cache peak |
+| Options | `Recipe`, `Variant`, `Crop`, `Focus`, `Layout`, `Quality`, `Source`, `RecipeLimits` (ADR-0045, target Stable for 1.0); `TransformOptions` (0.x facade), `OutputGeometry`, `ResizeOptions`, `ResizeFilter`, `InputProfilePolicy`, `ImageFormat`, `OutputFormat`, `Threads`, `InspectionLimits`, `BatchItem` | `AvifDecoder` and its transform setting, `HdrPolicy` (`HdrToneMapOptions`, `ToneMapOperator`, `HlgReferenceMode`; ADR-0047), `NativeYuvPolicy` (ADR-0046), `CancellationToken` and deadline settings, `CoverAnchor` (subsumed by `Focus` for 1.0), batch ICC cache controls, `kernel_level_ceiling`, `WorkingPrecision::F64Reference`, native encoder overrides (`AvifOptions`, `WebpOptions`, `WebpLossy`, `WebpLossless`, `JpegXlOptions`, `JpegXlLossy`, `JpegXlLossless`, `ChromaSubsampling`, `BitDepth`) |
+| Results | `Output`, `RecipeOutput`, `TargetOutput`, `ProcessingReport` field names covered by ADR-0040, `ImageMetadata`, `Cicp`, `ProcessingError::kind()`, `RefusalReason` and `ProcessingError::refusal_reason()`, `ColorSignal`, `ProcessingReport::discarded` with `Discarded` and `DiscardedSet` (ADR-0042 D2) | `StageTimings` values, `DecoderWork`, `WorkCount`, `CodecMemoryEstimate` and `decoder_internal_memory`/`encoder_internal_memory` (ADR-0004, issue #48), `ExecutionPath`, `native_yuv_policy`/`execution_path`/`avoided_rgb_materialization_bytes` (ADR-0046), `HdrTransfer`, `HdrPrimaries`, `HdrContentLightLevel`, `HdrToneMappingReport`, `HdrOutputReport`, `hdr_policy`/`hdr_tone_mapping`/`hdr_output` (ADR-0047), `input_depth`/`output_depth`, `decoder_backend` and `encoder_backend` strings, `KernelLevel`/`KernelLevelReason`, batch ICC cache peak |
 | Cargo features | `jpeg-read`, `webp-read`, `webp-write`, `jpeg-xl-read`, `avif-read`, `avif-write`, `icc`, `cli` (native macOS ARM64 and GNU Linux x86-64 for AVIF/`cli`, Rust 1.99) | `jpeg-xl-write` |
-| CLI | Positional arguments (migrating to recipe CLI for 1.0), color policy, crop, thread, limit flags, `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill`, `--help`/`-h`, `--version`/`-V`, exit codes (`0`/`1`/`2`), `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names, atomic destination replacement (#255) | `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` (moving to `--config` under ADR-0045), `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; `decoder_work:` |
+| CLI | Positional arguments (migrating to recipe CLI for 1.0), color policy, crop, thread, limit flags, `--filter=area\|lanczos3`, `--fit=inside\|cover\|fill`, `--help`/`-h`, `--version`/`-V`, exit codes (`0`/`1`/`2`), `failure: kind=… reason=…`, `report:` keys and CLI-owned enum value names, atomic destination replacement (#255) | `--hdr=`, `--hdr-operator=`, `--hdr-reference-white=`, `--hdr-peak-nits=`, `--hdr-hlg-mode=`, `--native-yuv=`, `--avif-decoder=`, `--avif-quality=`, `--avif-alpha-quality=`, `--avif-speed=`, `--avif-depth=`, `--avif-chroma=`, `--webp-quality=`, `--webp-method=`, `--webp-lossless`, `--webp-level=` (moving to `--config` under ADR-0045), `--reference`, `--kernel-level`; `.jxl` output with `--jxl-distance=`, `--jxl-lossless` and `--jxl-depth=`; `decoder_work:` |
 
 `jpeg-xl-read` promises the *capability* (JPEG XL input), not a particular
 backend: ADR-0025 may switch the backend behind it in a minor release when its
@@ -156,7 +156,7 @@ refused it first.
 | `RenderedIccRequiresOptIn` | `UnsupportedColor` | ICC-described output under `Strict`/`AssumeSrgbIfMissing` (ICC-tagged JPEG, WebP, JPEG XL and AVIF; until 2026-11-15 every JPEG XL input, whose enum encoding is now a typed signal, #222) | `UseRenderedIcc` (`icc` feature) |
 | `RenderedIccMissing` | `UnsupportedColor` | `UseRenderedIcc`, but no ICC: untagged input, or a typed signal (AVIF `nclx`, JPEG XL enum) outside sRGB, Display P3 and linear sRGB; those three pass this policy since 2026-11-15 | another policy |
 | `CicpBesideIcc` | `UnsupportedColor` | under `UseRenderedIcc`, a `cicp` tag inside the profile (or a decoder's CICP beside it) is HDR, uncheckable or disagrees; AVIF `nclx` beside a profile no longer is (MIAF, since 2026-11-15) | resolve the conflict upstream |
-| `HdrTransfer` | `UnsupportedColor` | PQ or HLG (JPEG XL, AVIF), under every policy | tone-map to SDR elsewhere |
+| `HdrTransfer` | `UnsupportedColor` | PQ (transfer 16) or HLG (transfer 18) in JPEG XL or AVIF under the default `HdrPolicy::Refuse` (every `InputProfilePolicy`); typed PQ/HLG with primaries outside BT.2020, Display P3, or sRGB D65; or, under `HdrPolicy::Preserve`, an SDR-only output (WebP, explicit 8/9-bit depth, or an SDR-only external backend) ([ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md)) | opt in to `HdrPolicy::ToneMapToSdr` (`--hdr=tonemap`) for SDR output, or `HdrPolicy::Preserve` (`--hdr=preserve`) for 10/12-bit AVIF or 10–16-bit JPEG XL output |
 | `UnsupportedColorEncoding` | `UnsupportedColor` | SDR CICP (AVIF `nclx`, and since 2026-11-15 a JPEG XL enum encoding) outside sRGB, Display P3, linear sRGB without ICC (for example BT.2020 SDR, DCI-P3). (Until 2026-11-15 also a JPEG XL colour encoding jxl-oxide could not render; the workspace reader, like libjxl, rejects that file as `MalformedInput`.) | convert elsewhere |
 | `ContradictoryColorSignals` | `UnsupportedColor` | AVIF container `nclx`/ICC contradicting the AV1 sequence header | repair the file |
 | `UnsupportedLayout` | `UnsupportedInput` | CMYK/YCCK JPEG, constant-luminance BT.2020, CMYK/float/extra-channel JPEG XL (grayscale JPEG XL and monochrome AVIF are accepted since 2026-11-15) | convert to RGB(A) first |
@@ -164,6 +164,8 @@ refused it first.
 | `GeometricTransform` | `UnsupportedInput` | AVIF `clap`, `imir` before `irot`, EXIF orientation outside 1 to 8 | remove the transform first |
 | `IccColorSpaceMismatch` | `UnsupportedColor` | under `UseRenderedIcc`, an RGB profile beside gray samples or a gray profile beside RGB samples (since 2026-11-15) | repair the profile |
 | `UnsupportedEssentialProperty` | `UnsupportedInput` | an AVIF item the reader uses (primary, grid cells, alpha) cites a property marked essential that the engine does not understand (alpha and cells since 2026-11-15, ADR-0042 D1) (since 2026-11-15; before, `MalformedInput` without a reason) | remove or convert that property first |
+| `ChromaPhaseRequiresResampling` | `UnsupportedInput` | under `NativeYuvPolicy::GammaDomainStrict` (`--native-yuv=strict`), a crop-only request on subsampled AVIF YUV (`4:2:0` or `4:2:2`) has an odd crop origin on a subsampled axis, which cannot preserve chroma phase without resampling ([ADR-0011](adr/0011-borrowed-planar-surface-contract.md), [ADR-0046](adr/0046-chroma-aware-native-avif-yuv-pipeline.md)) | align the crop origin to the subsampling grid, resize, or use `NativeYuvPolicy::GammaDomainOrFallback` (`--native-yuv=fallback`) or `Disabled` |
+| `NativeYuvPrecondition` | `UnsupportedInput` | under `NativeYuvPolicy::GammaDomainStrict` (`--native-yuv=strict`), an otherwise valid AVIF-to-AVIF request violates a native planar YUV precondition (non-identity `irot`/`imir` orientation, embedded ICC transform, HDR input, premultiplied alpha, bit-depth or chroma-subsampling mismatch, monochrome `4:0:0`, identity RGB matrix, or reserved chroma siting; [ADR-0046](adr/0046-chroma-aware-native-avif-yuv-pipeline.md)) | satisfy the preconditions or use `NativeYuvPolicy::GammaDomainOrFallback` (`--native-yuv=fallback`) or `Disabled` |
 
 New reasons may be added in a minor release (match with a wildcard arm); a
 documented reason keeps its meaning.
@@ -313,7 +315,10 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   both names (`--assume-srgb` with `--use-rendered-icc`, `--jxl-lossless`
   with `--jxl-distance=`, `--webp-lossless` or `--webp-level=` with
   lossy-only settings); neither takes precedence (owner decision of
-  2026-11-15). Until then the last value of a repeated flag won silently.
+  2026-11-15). HDR tone-mapping sub-flags (`--hdr-operator=`,
+  `--hdr-reference-white=`, `--hdr-peak-nits=`, `--hdr-hlg-mode=`) require
+  `--hdr=tonemap` and exit with status 2 otherwise. Until 2026-11-15 the last
+  value of a repeated flag won silently.
 - `--version` or `-V`, anywhere after the program name, prints four lines
   (package version, target, compiled engine features, build identity) and
   exits 0 without reading input (since 2026-11-13, #237; Stable since
@@ -321,19 +326,27 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
 - The `report:` line on standard output has stable keys with integer
   values, except the names (precision, kernel level, backends,
   `color_signal`, `decoder_internal_bytes`/`encoder_internal_bytes` which are
-  integers or `opaque`, `decoder_internal_basis`/`encoder_internal_basis`, and
-  `discarded`); new keys may be added before `discarded=`. Since 2026-11-16 every
-  name taken from an enum is the command's own lower-case, hyphenated
-  value, so renaming a Rust variant cannot change it: `precision=` `f32` or
-  `f64-reference`; `kernel_level=` `scalar`, `neon`, `avx2`,
-  `avx512`, or `none` when the 1:1 sRGB identity pass-through bypassed the
-  resample kernels (the level names match `--kernel-level=`; `sve2`, which no
-  run reported, is no longer a value since 2026-11-16); `color_signal=` `cicp`,
-  `assumed-srgb`, `rendered-icc`, `rendered-icc-with-agreeing-cicp`;
+  integers or `opaque`, `decoder_internal_basis`/`encoder_internal_basis`,
+  `execution_path`, `native_yuv_policy`, `hdr_policy`, `hdr_tone_mapping`,
+  `hdr_output`, and `discarded`); new keys may be added before `discarded=`.
+  Since 2026-11-16 every name taken from an enum is the command's own
+  lower-case, hyphenated value, so renaming a Rust variant cannot change it:
+  `precision=` `f32` or `f64-reference`; `kernel_level=` `scalar`, `neon`,
+  `avx2`, `avx512`, or `none` when the 1:1 sRGB identity pass-through bypassed
+  the resample kernels (the level names match `--kernel-level=`; `sve2`, which
+  no run reported, is no longer a value since 2026-11-16); `color_signal=`
+  `cicp`, `assumed-srgb`, `rendered-icc`, `rendered-icc-with-agreeing-cicp`;
+  `execution_path=` `linear-rgb`, `native-yuv-crop`, or `native-yuv-resize`;
+  `native_yuv_policy=` `disabled`, `gamma-domain-strict`, or
+  `gamma-domain-or-fallback` (with integer `avoided_rgb_bytes=`);
+  `hdr_policy=` `refuse`, `preserve`, or `tonemap`; `hdr_tone_mapping=` `none`
+  or `<transfer>:<primaries>:<operator>:white=<nits>:peak=<nits>` (with `:scene`
+  for scene-referred HLG); `hdr_output=` `none` or `<transfer>:<primaries>`
+  (with optional `:clli=<max_cll>/<max_fall>` and `:target=<nits>`);
   `discarded=` a comma-separated list of `gain-map`, `exif`, `xmp`,
   `other-metadata`, `icc-profile`, `unknown-container-data`,
   `jpeg-reconstruction-data`, `preview`, `hidden-color`, `unpremultiplied`,
-  `precision-reduced`, or `none`. Before, `precision=`, `color_signal=` and
+  `precision-reduced`, `hdr-dynamic-range`, `hdr-metadata`, or `none`. Before, `precision=`, `color_signal=` and
   `discarded=` printed the Rust variant names (`F32`, `AssumedSrgb`,
   `IccProfile`) and `kernel_level=` the kernels crate's names. The
   `encoder=` and `decoder=` values are the report's backend strings, the
