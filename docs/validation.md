@@ -7,20 +7,32 @@ release candidate needs.
 
 ## Local checks
 
-From the repository root, the default members are the engine and kernels:
+From the repository root, the default members are the engine and kernels
+(`default = []` enables none of the optional codec or ICC features):
 
 ```sh
 cargo fmt --all --check
 cargo test --all-targets
+cargo test --doc
 cargo clippy --all-targets -- -D warnings
+
+# Full engine feature set (codec adapters, ICC, and CLI; requires a supported native target).
+cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
+cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
+cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
+
 cargo xtask codecs --codec webp --stage pr
 ```
 
 The codec example needs the pinned references and toolchains described in the
 [setup guide](codecs.md#setup). Select `jpeg`, `webp`, `jxl`, or `avif` for the
 component under change. The PR stage checks retained fixtures and provenance;
-it does not build a live C/C++ oracle. Do not use workspace-wide `--all-features`:
-the interim AVIF reader and the libavif adapter have conflicting symbols.
+it does not build a live C/C++ oracle. Do not run `--all-features` across the
+entire workspace; use scoped package checks for the engine, adapters, and
+[codec components](codecs.md#checks). The workspace AVIF reader and encoder
+share the same port and can link together
+([ADR-0031](adr/0031-workspace-libavif-input-experiment.md)); AVIF input and
+output require a supported native target.
 
 ## Pull requests and deeper evidence
 
