@@ -3,7 +3,7 @@
 
 //! The exported C ABI of `lib/include/jxl/decode.h`: every `JXL_EXPORT`
 //! function that `lib/jxl/decode.cc` defines, under its original unmangled
-//! name, forwarding to the Rust port in [`super::decode`].
+//! name, forwarding to the Rust port in `jxl::jxl::decode`.
 //!
 //! The wrappers translate only representation: raw C pointers become the Rust
 //! references and options of the ported functions, which perform all of the
@@ -28,22 +28,22 @@
 //!
 //! The runner functions of `thread_parallel_runner.h` and
 //! `resizable_parallel_runner.h`, which the original exports from its
-//! separate `jxl_threads` library, are exported by `crate::threads::abi`.
+//! separate `jxl_threads` library, are exported by [`crate::threads`].
 
-use super::base::data_parallel::JxlParallelRunner;
-use super::cms_interface::JxlCmsInterface;
-use super::codestream_header::{
+use jxl::jxl::base::data_parallel::JxlParallelRunner;
+use jxl::jxl::cms_interface::{JxlCmsInterface, JxlColorProfile};
+use jxl::jxl::codestream_header::{
     JxlAnimationHeader, JxlBasicInfo, JxlBlendInfo, JxlExtraChannelInfo, JxlFrameHeader,
     JxlHeaderExtensions, JxlLayerInfo, JxlPreviewHeader,
 };
-use super::color_encoding::JxlColorEncoding;
-use super::dec_cache::{ImageOutDestroyCallback, ImageOutInitCallback, ImageOutRunCallback};
-use super::decode::{
-    self, JxlColorProfileTarget, JxlDecoder, JxlDecoderStatus, JxlImageOutCallback,
+use jxl::jxl::color_encoding::JxlColorEncoding;
+use jxl::jxl::dec_cache::{ImageOutDestroyCallback, ImageOutInitCallback, ImageOutRunCallback};
+use jxl::jxl::decode::{
+    self, JxlBoxType, JxlColorProfileTarget, JxlDecoder, JxlDecoderStatus, JxlImageOutCallback,
     JxlProgressiveDetail, JxlSignature,
 };
-use super::memory_manager::JxlMemoryManager;
-use super::types::{JxlBitDepth, JxlPixelFormat};
+use jxl::jxl::memory_manager::JxlMemoryManager;
+use jxl::jxl::types::{JxlBitDepth, JxlPixelFormat};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
@@ -157,7 +157,7 @@ mod layouts {
         bits_per_sample = 4,
         exponent_bits_per_sample = 8,
     );
-    assert_c_layout!(super::super::decode::JxlBoxType, 4, 1);
+    assert_c_layout!(JxlBoxType, 4, 1);
     // Every public enum is a 32-bit integer carrier.
     assert_c_layout!(JxlDecoderStatus, 4, 4);
     assert_c_layout!(JxlSignature, 4, 4);
@@ -195,7 +195,7 @@ mod layouts {
         );
         assert_c_layout!(JxlMemoryManager, 24, 8, opaque = 0, alloc = 8, free = 16);
         assert_c_layout!(
-            super::super::super::cms_interface::JxlColorProfile,
+            JxlColorProfile,
             128,
             8,
             icc.data = 0,
@@ -272,7 +272,7 @@ mod layouts {
             rendering_intent = if ALIGN64 == 8 { 96 } else { 88 },
         );
         assert_c_layout!(
-            super::super::super::cms_interface::JxlColorProfile,
+            JxlColorProfile,
             if ALIGN64 == 8 { 120 } else { 104 },
             ALIGN64,
             icc.data = 0,

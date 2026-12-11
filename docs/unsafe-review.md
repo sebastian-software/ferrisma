@@ -41,7 +41,7 @@ binary, and an `unsafe` count says nothing about soundness.
 | `libsharpyuv-core` | `#![forbid(unsafe_code)]` | Nothing | Safe conversion core shared by WebP and AVIF (ADR-0033) |
 | `libjpeg-turbo-rs` | `#![deny(unsafe_code)]`; allowed with stated reasons only in `neon.rs`, `x86.rs`, and `jsimd.rs`; translated IDCT/upsampling SIMD files `forbid` it | 34 blocks, 9 unsafe fns: SIMD loads/stores and kernel calls | Safe `decode` API used by the engine; codec ADRs 0007 and 0008 |
 | `libwebp-rs` | `#![deny(unsafe_code)]`; allowed only on SIMD items in `dsp/mod.rs` and `sharpyuv/mod.rs` | 592 blocks, 157 unsafe fns (SSE2/SSE4.1/AVX2/NEON intrinsics), one `extern "C"` type block in `src/abi`: the 2026-11-12 count, which included the C ABI module. Since 2026-12-03 (#85) the C ABI is the separate crate `ferrisma-libwebp-abi`, unpublished and outside this closure; a lexical count on that date finds 275 `unsafe` blocks and no `unsafe fn` or `extern "C"` block in the library (SIMD loads, stores and target-feature calls), and 374 blocks, 154 unsafe fns and the `malloc`/`free` block in the C ABI crate | Engine uses the safe `api::decode`/`api::encode` modules; the C ABI is a crate the engine does not depend on; codec ADRs 0004 and 0008 |
-| `libjxl-rs` | No crate-level unsafe lint | 1,087 blocks, 413 unsafe fns, 13 unsafe impls, 61 `no_mangle` decoder C-ABI exports, no inline assembly since 2026-11-16 (ADR-0044) | Reached through `ferrisma-jxl-decoder` (`jpeg-xl-own-read`) and, for JPEG XL output (`jpeg-xl-write`, in `cli` since 2026-11-12), through the safe lossless entry point and `ferrisma-jxl-encoder`; the encoder sources reached by the lossy path (`encode`, `encode_internal`, the VarDCT `enc_*` units) have not been reviewed here |
+| `libjxl-rs` | No crate-level unsafe lint | 1,087 blocks, 413 unsafe fns, 13 unsafe impls, 61 `no_mangle` decoder C-ABI exports, no inline assembly since 2026-11-16 (ADR-0044): the 2026-11-12 count, which included the C ABI modules. Since 2026-12-11 (#496) all 114 `#[unsafe(no_mangle)]` C ABI symbols (52 `decode.h`, 49 `encode.h`, 4 `stats.h`, and 9 parallel runner exports) live in the separate unpublished crate `ferrisma-libjxl-abi` (`codecs/libjxl-rs/abi`), outside the engine's dependency closure; `ferrisma-libjxl` exports 0 C ABI symbols and builds only as an `rlib` | Reached through `ferrisma-jxl-decoder` (`jpeg-xl-read`) and, for JPEG XL output (`jpeg-xl-write`, in `cli` since 2026-11-12), through the safe lossless entry point and `ferrisma-jxl-encoder`; the C ABI is a crate the engine does not depend on; the encoder sources reached by the lossy path (`encode`, `encode_internal`, the VarDCT `enc_*` units) have not been reviewed here |
 | `libavif-rs`, `libavif-aom`, `libavif-dav1d`, `libavif-sharpyuv` | Mechanically translated C (c2rust); no unsafe lint | Tens of thousands of unsafe fns (`aom` 54,817; `libavif-rs` 15,700; `dav1d` 11,062 on 2026-11-20, 977 of them in its SIMD kernels and their dispatch), hundreds of `extern "C"` blocks, about 17,300 `no_mangle` exports, no inline assembly since 2026-11-16 (XGETBV through `_xgetbv`, dav1d's empty barrier deleted; ADR-0044), nightly features `extern_types`, `core_intrinsics`, `c_variadic` | Reached only through `ferrisma-avif-read` and `ferrisma-avif-write`; byte-verified against pinned C references (codec ADRs 0012, 0024); AOM maps C `longjmp` to typed Rust unwinding through `extern "C-unwind"` (codec ADR 0036) |
 
 The engine crate itself contains no `unsafe`. Every unsafe operation the
@@ -86,11 +86,14 @@ if registering the runner fails.
    the exception, the published documentation must state the required
    consumer profile (see [publishing](publishing.md)).
 2. **Global C symbol namespace.** The AVIF packages export about 17,300
-   unmangled C symbols (`aom_*`, `dav1d_*`, `avif*`, `SharpYuv*`); libjxl-rs
-   exports 61 decoder symbols. A binary that also links the original C
-   libraries, or another crate exporting the same names, fails to link or
-   binds unpredictably. ADR-0031 removed the `rav1d` collision inside
-   Ferrisma; downstream combinations remain the consumer's risk.
+   unmangled C symbols (`aom_*`, `dav1d_*`, `avif*`, `SharpYuv*`). On
+   2026-11-12 `libjxl-rs` also exported 61 decoder symbols (later 114 with the
+   encoder); since 2026-12-11 (#496) those symbols live in the unpublished
+   `ferrisma-libjxl-abi` crate, so `ferrisma-libjxl` exports 0 unmangled C
+   symbols. A binary that also links the original AVIF C libraries, or another
+   crate exporting the same names, fails to link or binds unpredictably.
+   ADR-0031 removed the `rav1d` collision inside Ferrisma; downstream
+   combinations remain the consumer's risk.
 3. **Nightly-only code.** The AVIF packages use unstable features. Stable
    consumers must not enable `avif-read`, `avif-own-write`, or `cli`.
 4. **Libjxl-rs has no crate-level unsafe lint**, unlike the JPEG and WebP

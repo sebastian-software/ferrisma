@@ -40,7 +40,7 @@
 //! All runtime admission gates are removed (encoder step 14, issue #105),
 //! and every `JXL_EXPORT` function of `lib/include/jxl/encode.h` (49 functions)
 //! and `lib/include/jxl/stats.h` (4 functions) is exported under its original
-//! C ABI name by [`super::encode_abi`].
+//! C ABI name by the separate unpublished `abi/` crate (`ferrisma-libjxl-abi`).
 //! The fast-lossless branch of AddImageFrameInternal is translated in
 //! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
@@ -364,7 +364,8 @@ impl JxlEncoderFrameSettings {
 ///
 /// # Safety
 /// `settings` must be non-null and point to a live `JxlEncoderFrameSettings`.
-pub(super) unsafe fn frame_settings_encoder(
+#[cfg(feature = "abi-internals")]
+pub(crate) unsafe fn frame_settings_encoder(
     settings: *const JxlEncoderFrameSettings,
 ) -> *const JxlEncoder {
     // SAFETY: Caller guarantees `settings` points to a live settings object.

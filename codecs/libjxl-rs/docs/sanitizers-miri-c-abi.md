@@ -91,18 +91,18 @@ Measured on `aarch64-apple-darwin` with `rustc 1.100.0-nightly (5a2be9f5f 2026-0
 
 ### C ABI Surface Audited
 
-- **Exported symbols (114 total, always compiled in `rlib`, `staticlib`, and `cdylib`):**
-  - 52 `decode.h` functions in [`codecs/libjxl-rs/src/jxl/decode_abi.rs`](../src/jxl/decode_abi.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn Jxl...`)
-  - 49 `encode.h` + 4 `stats.h` functions in [`codecs/libjxl-rs/src/jxl/encode_abi.rs`](../src/jxl/encode_abi.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn JxlEncoder...`)
-  - 9 runner functions (`thread_parallel_runner.h` + `resizable_parallel_runner.h`) in [`codecs/libjxl-rs/src/threads/abi.rs`](../src/threads/abi.rs)
+- **Exported symbols (114 total, compiled in `ferrisma-libjxl-abi` `rlib`, `staticlib`, and `cdylib`; 0 in published `ferrisma-libjxl` since #496):**
+  - 52 `decode.h` functions in [`codecs/libjxl-rs/abi/src/decode.rs`](../abi/src/decode.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn Jxl...`)
+  - 49 `encode.h` + 4 `stats.h` functions in [`codecs/libjxl-rs/abi/src/encode.rs`](../abi/src/encode.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn JxlEncoder...`)
+  - 9 runner functions (`thread_parallel_runner.h` + `resizable_parallel_runner.h`) in [`codecs/libjxl-rs/abi/src/threads.rs`](../abi/src/threads.rs)
 - **Calling conventions & visibility:**
   - All 114 symbols use `extern "C"`, matching upstream `decode.h`, `encode.h`, `stats.h`, and runner headers (`JXL_EXPORT` uses the platform default C calling convention on x86 cdecl, Win64, SysV AMD64, and AAPCS64; no `__stdcall`).
-  - On Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`), `cdylib` exports `#[unsafe(no_mangle)] pub extern "C" fn` symbols in the DLL export table + import library; C callers linking the Rust `staticlib` (`jxl.lib` / `libjxl.a`) against upstream headers must define `JXL_STATIC_DEFINE` so `JXL_EXPORT` does not expand to `__declspec(dllimport)`.
+  - On Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`), `cdylib` exports `#[unsafe(no_mangle)] pub extern "C" fn` symbols in the DLL export table + import library; C callers linking the Rust C ABI `staticlib` (`jxl_abi.lib` / `libjxl_abi.a`) against upstream headers must define `JXL_STATIC_DEFINE` so `JXL_EXPORT` does not expand to `__declspec(dllimport)`.
 - **Integer widths & C types:**
   - `size_t` maps to `usize` across all parameters, returns, and `#[repr(C)]` struct fields (`JxlPixelFormat::align`, `IccProfileSpan::size`, `JxlColorProfile::num_channels`, `JxlEncoderOutputProcessor` / `JxlChunkedFrameInputSource` callbacks). Correct on all flat-address-space 32-bit ILP32 and 64-bit LP64/LLP64 targets.
   - `c_int` is used for `JXL_BOOL` (`i32` in structs, `c_int` in function parameters) and `events_wanted`. All target ABIs in scope have 32-bit `int`.
   - `c_char` is used only in `JxlDecoderGetExtraChannelName`, `JxlDecoderGetFrameName`, `JxlDecoderGetBoxType`, `JxlEncoderSetExtraChannelName`, `JxlEncoderSetFrameName`, `JxlEncoderAddBox`, and `JxlEncoderSetDebugImageCallback` labels, where pointers are immediately `.cast()` to `*const u8` / `*mut u8` / `*mut JxlBoxType`; behavior is invariant across signed `c_char` (x86/x86-64/macOS) and unsigned `c_char` (Linux ARM/AArch64/RISC-V).
-  - `c_long` / `c_ulong` does **not** appear anywhere in the decoder or encoder C ABI (`decode_abi.rs`, `encode_abi.rs`, `threads/abi.rs`, or public `#[repr(C)]` structs). Internal uses (`src/jxl/quantizer.rs:280` matching `std::lround`, `src/jxl/modular/encoding/enc_ma.rs:341` matching `0LU`) explicitly account for 32-bit `long` on Windows LLP64 and 32-bit targets.
+  - `c_long` / `c_ulong` does **not** appear anywhere in the decoder or encoder C ABI (`abi/src/decode.rs`, `abi/src/encode.rs`, `abi/src/threads.rs`, or public `#[repr(C)]` structs). Internal uses (`src/jxl/quantizer.rs:280` matching `std::lround`, `src/jxl/modular/encoding/enc_ma.rs:341` matching `0LU`) explicitly account for 32-bit `long` on Windows LLP64 and 32-bit targets.
   - Public enums use `#[repr(transparent)] pub struct ...(pub u32)` (or `#[repr(u32)]` / `#[repr(i32)]` with `assert_c_layout!` verifying size 4, align 4), matching standard 4-byte C `enum` representations (GCC/Clang/MSVC without `-fshort-enums`).
   - `memory_manager.rs` uses `DEFAULT_ALIGNMENT = align_of::<u128>()` (16 bytes on both 32-bit and 64-bit targets in Rust 1.94+), satisfying `malloc` alignment requirements everywhere.
 

@@ -19,6 +19,7 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | WebP | `ferrisma-libwebp` | `codecs/libwebp-rs` |
 | WebP C ABI for the port's upstream test harnesses (never published, never an engine dependency) | `ferrisma-libwebp-abi` | `codecs/libwebp-rs/abi` |
 | JPEG XL | `ferrisma-libjxl` | `codecs/libjxl-rs` |
+| JPEG XL C ABI for the port's upstream test harnesses (never published, never an engine dependency) | `ferrisma-libjxl-abi` | `codecs/libjxl-rs/abi` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
 | Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
 | AVIF, AOM, dav1d, SharpYUV | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv` | `codecs/libavif-rs` |
@@ -71,7 +72,7 @@ stable Clippy. See [contributing](../CONTRIBUTING.md) for the full command.
 ## Checks
 
 Root default members are the engine and kernels. This keeps the ordinary
-contributor loop bounded and preserves a stable-compatible codec-free engine. All 18 members participate
+contributor loop bounded and preserves a stable-compatible codec-free engine. All 19 members participate
 in `cargo check --workspace --all-targets` on the AVIF port's supported native
 hosts (macOS ARM64 and GNU Linux x86-64).
 
@@ -140,9 +141,10 @@ live under the root `.github/workflows/` with codec prefixes.
 Package versions, licenses, and publication gates remain independent. Internal
 production dependencies use `path` and a compatible `version` where needed for
 eventual crates.io publication. Every imported package remains `publish = false`.
-The WebP port's C ABI crate (`ferrisma-libwebp-abi`) is test tooling: it is
-`publish = false` for good, no package depends on it, and it is in no release
-configuration (WebP [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md)).
+The WebP and JPEG XL ports' C ABI crates (`ferrisma-libwebp-abi` and
+`ferrisma-libjxl-abi`) are test tooling: they are `publish = false` for good,
+no package depends on them, and they are in no release configuration (WebP
+[ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md), issue #496).
 Shared development does not grant publication authority or relicense imported
 source. The root license screen still covers the engine's reachable dependency
 graph; codec notice and provenance checks remain separate.

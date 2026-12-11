@@ -33,7 +33,8 @@
 //! - Caller buffers and callback opaque values are raw pointers whose
 //!   lifetime contracts are stated on the unsafe entry points. Pointers that
 //!   the source dereferences without a check are options, unwrapped where the
-//!   source dereferences them. The C ABI exports are in `decode_abi.rs`.
+//!   source dereferences them. The C ABI exports live in the separate
+//!   unpublished `abi/` crate (`ferrisma-libjxl-abi`).
 //! - The frame decoder retains a pointer to the boxed thread pool, as the
 //!   source's `pool_`; the box is replaced only while no frame decoder
 //!   exists. RunOnPool tasks run through the caller's runner: the AC group

@@ -529,13 +529,14 @@ fn codecs(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    // The WebP port has a second package: the C ABI crate for its upstream
-    // test harnesses (port ADR 0004). Each package is tested by itself, so
-    // the library is tested as it ships, without the feature that crate enables.
+    // The WebP and JPEG XL ports each have a second package: the C ABI crate
+    // for their upstream test harnesses (WebP ADR 0004, issue #496). Each
+    // package is tested by itself, so the library is tested as it ships,
+    // without the `abi-internals` feature that the C ABI crate enables.
     let packages: &[&str] = match codec.as_str() {
         "jpeg" => &["ferrisma-libjpeg-turbo"],
         "webp" => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
-        _ => &["ferrisma-libjxl"],
+        _ => &["ferrisma-libjxl", "ferrisma-libjxl-abi"],
     };
     let package = packages[0];
     if !tests_only {
@@ -680,6 +681,7 @@ mod tests {
         for path in [
             "crates/ferrisma-jxl-decoder/src/lib.rs",
             "codecs/libjxl-rs/src/lib.rs",
+            "codecs/libjxl-rs/abi/src/lib.rs",
         ] {
             let mut selection = Selection::default();
             selection.classify(path);

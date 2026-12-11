@@ -162,3 +162,10 @@ mandatory container; no codestream framing algorithm is supplied by the fixture.
   in-process encoder histories against upstream `libjxl.a`, and recorded the
   complete encoder test inventory in
   `tests/parity/encode_test_inventory.rs` (encoder step 14).
+- 2026-12-11: Moved all 114 unmangled C ABI exports (`decode_abi.rs`,
+  `encode_abi.rs`, and `threads/abi.rs`) out of the published `ferrisma-libjxl`
+  library into the separate unpublished `abi/` crate (`ferrisma-libjxl-abi`,
+  library `jxl_abi`), mirroring WebP ADR 0004 (owner decision 2026-11-08,
+  issue #496). `ferrisma-libjxl` now builds only as an `rlib` with zero
+  unmangled C symbols, and `tools/oracle/CMakeLists.txt` links `jxl_abi_rust`
+  against `libjxl_abi.a`.

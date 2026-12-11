@@ -175,6 +175,13 @@ name = "ferrisma-libjxl"
 version = "0.2.0"
 
 [[package]]
+name = "ferrisma-libjxl-abi"
+version = "0.2.0"
+dependencies = [
+ "ferrisma-libjxl",
+]
+
+[[package]]
 name = "ferrisma-libwebp"
 version = "0.2.0"
 dependencies = [

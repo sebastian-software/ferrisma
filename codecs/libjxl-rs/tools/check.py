@@ -117,17 +117,23 @@ def release_only_tests():
                   if "cfg(not(debug_assertions))" in path.read_text())
 
 
+# The library and the C ABI crate in abi/ (owner decision 2026-11-08, issue #496).
+# Formatting, Clippy, MSRV and release builds cover both packages together.
+PACKAGES = ["ferrisma-libjxl", "ferrisma-libjxl-abi"]
+SELECT = [argument for package in PACKAGES for argument in ("-p", package)]
+
+
 def check_static(msrv):
     check_docs()
     # The tiers, partitions and hosted plan of the test stage (ADR-0027).
     run("python3", "tools/check_test.py")
-    run("cargo", "fmt", "-p", "ferrisma-libjxl", "--", "--check")
-    run("cargo", f"+{lint_toolchain()}", "clippy", "--locked", "--offline", "--all-targets", "--all-features", "--", "-D", "warnings")
+    run("cargo", "fmt", *SELECT, "--", "--check")
+    run("cargo", f"+{lint_toolchain()}", "clippy", "--locked", "--offline", *SELECT, "--all-targets", "--all-features", "--", "-D", "warnings")
     if msrv:
-        run("cargo", f"+{rust_version()}", "check", "--locked", "--offline", "--all-targets", "--all-features")
-    run("cargo", "build", "--locked", "--offline", "--release", "--all-targets", "--all-features")
+        run("cargo", f"+{rust_version()}", "check", "--locked", "--offline", *SELECT, "--all-targets", "--all-features")
+    run("cargo", "build", "--locked", "--offline", "--release", *SELECT, "--all-targets", "--all-features")
     for name in release_only_tests():
-        run("cargo", "test", "--locked", "--offline", "--release", "--all-features", "--test", name)
+        run("cargo", "test", "--locked", "--offline", "--release", "-p", "ferrisma-libjxl", "--all-features", "--test", name)
     # codegen check
     check_attribute_context()
     # end codegen check

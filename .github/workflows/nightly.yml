@@ -110,7 +110,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo +stable clippy -p ferrisma-libwebp --locked --offline --all-targets --all-features -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo +stable clippy -p ferrisma-libjxl --locked --offline --all-targets --all-features -- -D warnings
+      - run: cargo +stable clippy -p ferrisma-libjxl -p ferrisma-libjxl-abi --locked --offline --all-targets --all-features -- -D warnings
         if: ${{ !cancelled() }}
       - if: ${{ failure() }}
         run: |

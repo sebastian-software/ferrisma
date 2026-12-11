@@ -362,8 +362,10 @@ jobs:
             cargo +"$toolchain" build --locked --offline -p ferrisma-libjxl --profile checked --examples
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked --lib "${tests[@]}"
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked --doc
+            cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl-abi --profile checked
           else
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked
+            cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl-abi --profile checked
           fi
   release-gate:
     name: Release validation gate

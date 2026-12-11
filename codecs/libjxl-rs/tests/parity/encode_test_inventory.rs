@@ -9,7 +9,7 @@
 //! Every `epub-run` differential history below runs through the in-process
 //! Rust port AND through both exported C ABI executables (`jxl_abi_original`
 //! linked against upstream `libjxl.a` and `jxl_abi_rust` linked against Rust
-//! `libjxl.a`), requiring 100% byte-exact equality. All image inputs come
+//! `libjxl_abi.a`), requiring 100% byte-exact equality. All image inputs come
 //! strictly from tracked fixtures under `tests/data/` or deterministic
 //! generators in code (never `upstream/libjxl/testdata/`).
 //!
