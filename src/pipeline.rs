@@ -1483,6 +1483,10 @@ pub enum ProcessingErrorKind {
     Cancelled,
     /// The encoder failed.
     EncodeFailed,
+    /// Reading an input file or writing an output file or sink failed with an
+    /// I/O error. The underlying [`std::io::Error`] is available through
+    /// [`std::error::Error::source`].
+    Io,
     /// An internal invariant failed; this indicates a Ferrisma bug.
     Internal,
 }
@@ -1587,11 +1591,16 @@ pub enum RefusalReason {
 }
 
 /// Public error that never exposes backend-specific types.
+///
+/// When [`Self::kind`] is [`ProcessingErrorKind::Io`], the underlying
+/// [`std::io::Error`] is preserved and accessible through
+/// [`std::error::Error::source`].
 #[derive(Debug)]
 pub struct ProcessingError {
     kind: ProcessingErrorKind,
     reason: Option<RefusalReason>,
     message: String,
+    source: Option<std::io::Error>,
 }
 impl ProcessingError {
     pub(crate) fn new(kind: ProcessingErrorKind, message: impl Into<String>) -> Self {
@@ -1599,6 +1608,16 @@ impl ProcessingError {
             kind,
             reason: None,
             message: message.into(),
+            source: None,
+        }
+    }
+
+    pub(crate) fn io(message: impl Into<String>, source: std::io::Error) -> Self {
+        Self {
+            kind: ProcessingErrorKind::Io,
+            reason: None,
+            message: message.into(),
+            source: Some(source),
         }
     }
 
@@ -1633,7 +1652,13 @@ impl fmt::Display for ProcessingError {
         formatter.write_str(&self.message)
     }
 }
-impl std::error::Error for ProcessingError {}
+impl std::error::Error for ProcessingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_ref()
+            .map(|error| error as &(dyn std::error::Error + 'static))
+    }
+}
 impl From<EncodeError> for ProcessingError {
     fn from(value: EncodeError) -> Self {
         let kind = match value.kind() {
@@ -3399,10 +3424,12 @@ impl Engine {
     ///
     /// # Errors
     /// Returns a [`ProcessingError`] for invalid recipe options, exceeded
-    /// limits, unsupported or malformed input, unsupported color profiles,
-    /// resource exhaustion, cancellation, or encoder failures. Panics inside
-    /// the engine or codecs are caught and returned as
-    /// [`ProcessingErrorKind::Internal`].
+    /// limits, input file I/O errors ([`ProcessingErrorKind::Io`], with the
+    /// underlying [`std::io::Error`] attached as
+    /// [`std::error::Error::source`]), unsupported or malformed input,
+    /// unsupported color profiles, resource exhaustion, cancellation, or
+    /// encoder failures. Panics inside the engine or codecs are caught and
+    /// returned as [`ProcessingErrorKind::Internal`].
     pub fn run(
         &self,
         source: crate::recipe::Source<'_>,
@@ -3423,8 +3450,9 @@ impl Engine {
     /// # Errors
     /// As [`Engine::run`], plus [`ProcessingErrorKind::InvalidOptions`] when
     /// `sinks.len()` does not match the recipe target count, or
-    /// [`ProcessingErrorKind::EncodeFailed`] when writing to a file or writer
-    /// sink fails.
+    /// [`ProcessingErrorKind::Io`] when creating, writing, or flushing a file
+    /// or writer sink fails (with the underlying [`std::io::Error`] attached as
+    /// [`std::error::Error::source`]).
     pub fn run_into(
         &self,
         source: crate::recipe::Source<'_>,

@@ -590,6 +590,67 @@ fn recipe_refuses_noop_settings_before_decoding() {
     }
 }
 
+/// Recipe file/sink I/O failures must be reported under `ProcessingErrorKind::Io`
+/// with the underlying `std::io::Error` preserved via `Error::source()` rather
+/// than misclassified as `InvalidOptions`, `MalformedInput`, or `EncodeFailed`
+/// (ADR-0042 D3, issue #494).
+#[test]
+fn recipe_io_failures_report_io_kind_with_source() {
+    use ferrisma::recipe::{Crop, Format, Recipe, Sink, Source};
+    use std::error::Error as _;
+    use std::io;
+
+    struct AlwaysFailWrite;
+    impl io::Write for AlwaysFailWrite {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "sink broken"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([Format::WebP])
+        .with_profile_policy(ASSUME);
+
+    let missing = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("silent-drops-missing-{}.jpg", std::process::id()));
+    let open_err = engine.run(Source::path(&missing), &recipe).unwrap_err();
+    assert_eq!(open_err.kind(), ProcessingErrorKind::Io, "{open_err}");
+    assert_eq!(open_err.refusal_reason(), None);
+    assert_eq!(
+        open_err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .map(io::Error::kind),
+        Some(io::ErrorKind::NotFound)
+    );
+
+    let sample = read("tests/fixtures/sample.jpg");
+    let mut writer = AlwaysFailWrite;
+    let mut sinks = [Sink::Writer(&mut writer)];
+    let write_err = engine
+        .run_into(
+            Source::bytes(&sample, ImageFormat::Jpeg),
+            &recipe,
+            &mut sinks,
+        )
+        .unwrap_err();
+    assert_eq!(write_err.kind(), ProcessingErrorKind::Io, "{write_err}");
+    assert_eq!(write_err.refusal_reason(), None);
+    assert_eq!(
+        write_err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .map(io::Error::kind),
+        Some(io::ErrorKind::BrokenPipe)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AVIF.
 

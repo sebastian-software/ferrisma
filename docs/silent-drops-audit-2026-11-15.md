@@ -231,6 +231,7 @@ conversions into a typed error:
 | `src/pipeline.rs` `batch` (`unwrap_or_else` → `Internal`), `crates/ferrisma-avif-write` band `join` | a worker that died is an error, never a missing image | C |
 | `src/codecs/jxl_oxide.rs` `rendered_cicp` (`_ => return None`) | no CICP is claimed without an exact H.273 equivalent; the ICC describes the samples. The file was removed on 2026-11-15 | D |
 | `src/codecs/avif_meta.rs` `read_property` (`_ => {}`) | unknown properties and `colr` types ignored: V6, V7 | A |
+| `src/recipe/execute.rs` `load_source` and `run_recipe_inner` (issue #494) | file open, read, and sink write/flush I/O errors were previously mapped to `InvalidOptions`, `MalformedInput`, and `EncodeFailed` without `Error::source()`; **fixed** (since 2026-12-11): reported as `ProcessingErrorKind::Io` with the underlying `std::io::Error` preserved via `Error::source()` (`silent_drops::recipe_io_failures_report_io_kind_with_source`, `tests/recipe.rs`) | C |
 
 ## Update: removal of the alternative backends (2026-11-15)
 

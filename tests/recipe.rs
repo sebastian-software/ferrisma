@@ -216,6 +216,77 @@ fn noop_recipe_settings_are_refused_before_decoding() {
     );
 }
 
+#[test]
+fn recipe_source_path_io_failures_report_io_kind_and_preserve_source() {
+    use std::error::Error as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RemoveDirOnDrop(std::path::PathBuf);
+    impl Drop for RemoveDirOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let unique = format!(
+        "recipe-io-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let temp_root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(unique);
+    std::fs::create_dir_all(&temp_root).unwrap();
+    let _cleanup = RemoveDirOnDrop(temp_root.clone());
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([OutputFormat::WebP])
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    // 1. Missing input file -> ProcessingErrorKind::Io with NotFound source.
+    let missing = temp_root.join("nonexistent.jpg");
+    let err = engine.run(Source::path(&missing), &recipe).unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+    assert_eq!(err.refusal_reason(), None);
+    let io_err = err
+        .source()
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .expect("missing input file error must preserve io::Error source");
+    assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
+
+    // 2. Directory passed as Source::path (inferred format) and Source::path_with_format.
+    let jpg_dir = temp_root.join("folder.jpg");
+    std::fs::create_dir(&jpg_dir).unwrap();
+    for source in [
+        Source::path(&jpg_dir),
+        Source::path_with_format(&temp_root, ImageFormat::Jpeg),
+    ] {
+        let err = engine.run(source, &recipe).unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("directory input error must preserve io::Error source");
+        #[cfg(unix)]
+        assert_eq!(io_err.kind(), std::io::ErrorKind::IsADirectory);
+        #[cfg(not(unix))]
+        let _ = io_err;
+    }
+
+    // Non-I/O errors keep their original kind and have no io::Error source.
+    let invalid = engine
+        .run(
+            Source::bytes(b"not a valid image", ImageFormat::Jpeg),
+            &Recipe::new(),
+        )
+        .unwrap_err();
+    assert_eq!(invalid.kind(), ProcessingErrorKind::InvalidOptions);
+    assert!(invalid.source().is_none());
+}
+
 #[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
 mod webp_execution {
     use super::*;
@@ -428,6 +499,196 @@ mod webp_execution {
         assert_eq!(output.targets[0].bytes, file_bytes);
         assert_eq!(output.targets[0].bytes, writer_buf);
         std::fs::remove_file(&temp_file).unwrap();
+    }
+
+    #[test]
+    fn unwritable_file_sink_reports_io_kind_and_preserves_source() {
+        use std::error::Error as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let ro = self.0.join("readonly");
+                    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+                }
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let unique = format!(
+            "recipe-sink-io-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let temp_root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(unique);
+        std::fs::create_dir_all(&temp_root).unwrap();
+        let _cleanup = CleanupDir(temp_root.clone());
+
+        let engine = Engine::new(Threads::ONE).unwrap();
+        let recipe = Recipe::new()
+            .variant(Crop::full())
+            .widths([32])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+        // 1. Missing parent directory.
+        let missing_parent = temp_root.join("does-not-exist").join("out.webp");
+        let mut sinks = [Sink::file(&missing_parent)];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe,
+                &mut sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("missing parent sink error must preserve io::Error source");
+        assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
+
+        // 2. Destination path is an existing directory.
+        let existing_dir = temp_root.join("existing-dir");
+        std::fs::create_dir(&existing_dir).unwrap();
+        let mut dir_sinks = [Sink::file(&existing_dir)];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe,
+                &mut dir_sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("directory destination error must preserve io::Error source");
+        assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        // 3. Read-only parent directory (skipped if running as a privileged user).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let ro_dir = temp_root.join("readonly");
+            std::fs::create_dir(&ro_dir).unwrap();
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let probe = ro_dir.join("probe");
+            if std::fs::File::create(&probe).is_err() {
+                let target = ro_dir.join("out.webp");
+                let mut ro_sinks = [Sink::file(&target)];
+                let err = engine
+                    .run_into(
+                        Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                        &recipe,
+                        &mut ro_sinks,
+                    )
+                    .unwrap_err();
+                assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+                assert_eq!(err.refusal_reason(), None);
+                let io_err = err
+                    .source()
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .expect("read-only directory sink error must preserve io::Error source");
+                assert_eq!(io_err.kind(), std::io::ErrorKind::PermissionDenied);
+            }
+        }
+    }
+
+    #[test]
+    fn failing_writer_sink_reports_io_kind_and_preserves_source() {
+        use std::error::Error as _;
+        use std::io;
+
+        struct FailOnWrite;
+        impl io::Write for FailOnWrite {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "simulated write failure",
+                ))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct FailOnFlush(Vec<u8>);
+        impl io::Write for FailOnFlush {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "simulated flush failure",
+                ))
+            }
+        }
+
+        let engine = Engine::new(Threads::ONE).unwrap();
+        let recipe = Recipe::new()
+            .variant(Crop::full())
+            .widths([32])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+        // Failing write().
+        let mut fail_write = FailOnWrite;
+        let mut write_sinks = [Sink::Writer(&mut fail_write)];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe,
+                &mut write_sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("failing writer write() must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(io_err.to_string().contains("simulated write failure"));
+
+        // Failing flush().
+        let mut fail_flush = FailOnFlush(Vec::new());
+        let mut flush_sinks = [Sink::Writer(&mut fail_flush)];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe,
+                &mut flush_sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("failing writer flush() must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::WriteZero);
+        assert!(io_err.to_string().contains("simulated flush failure"));
+
+        // Malformed bytes still report MalformedInput with no io::Error source.
+        let malformed = engine
+            .run(
+                Source::bytes(b"not a valid jpeg", ImageFormat::Jpeg),
+                &recipe,
+            )
+            .unwrap_err();
+        assert_eq!(malformed.kind(), ProcessingErrorKind::MalformedInput);
+        assert!(malformed.source().is_none());
     }
 
     #[test]
