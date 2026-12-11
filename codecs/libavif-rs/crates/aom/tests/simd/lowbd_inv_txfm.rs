@@ -41,11 +41,15 @@ macro_rules! extern_txfm_pairs {
     ($(($fwd:ident, $inv:ident)),* $(,)?) => {
         extern "C-unwind" {
             $(
+                #[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($fwd)))]
                 fn $fwd(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+                #[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($inv)))]
                 fn $inv(input: *const i32, output: *mut u16, stride: i32, tx_type: u8, bd: i32);
             )*
+            #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_inv_txfm_add_c")]
             fn av1_highbd_inv_txfm_add_c(dqcoeff: *const i32, dst: *mut u8, stride: i32,
                                          txfm_param: *const TxfmParam);
+            #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_inv_txfm_add_c")]
             fn av1_inv_txfm_add_c(dqcoeff: *const i32, dst: *mut u8, stride: i32,
                                   txfm_param: *const TxfmParam);
         }

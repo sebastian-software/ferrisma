@@ -17,6 +17,7 @@
 // Mechanically translated from upstream/aom/aom/src/aom_encoder.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_destroy")]
     fn aom_codec_destroy(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t;
 }
 #[repr(C)]
@@ -574,7 +575,8 @@ unsafe extern "C-unwind" fn get_alg_priv(
 ) -> *mut aom_codec_alg_priv_t {
     return (*ctx).priv_0 as *mut aom_codec_alg_priv_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_enc_init_ver")]
 pub unsafe extern "C-unwind" fn aom_codec_enc_init_ver(
     mut ctx: *mut aom_codec_ctx_t,
     mut iface: *const aom_codec_iface_t,
@@ -630,7 +632,8 @@ pub unsafe extern "C-unwind" fn aom_codec_enc_init_ver(
         res as core::ffi::c_uint
     }) as aom_codec_err_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_enc_config_default")]
 pub unsafe extern "C-unwind" fn aom_codec_enc_config_default(
     mut iface: *const aom_codec_iface_t,
     mut cfg: *mut aom_codec_enc_cfg_t,
@@ -666,7 +669,8 @@ pub unsafe extern "C-unwind" fn aom_codec_enc_config_default(
     }
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_encode")]
 pub unsafe extern "C-unwind" fn aom_codec_encode(
     mut ctx: *mut aom_codec_ctx_t,
     mut img: *const aom_image_t,
@@ -713,7 +717,8 @@ pub unsafe extern "C-unwind" fn aom_codec_encode(
         res as core::ffi::c_uint
     }) as aom_codec_err_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_cx_data")]
 pub unsafe extern "C-unwind" fn aom_codec_get_cx_data(
     mut ctx: *mut aom_codec_ctx_t,
     mut iter: *mut aom_codec_iter_t,
@@ -771,7 +776,8 @@ pub unsafe extern "C-unwind" fn aom_codec_get_cx_data(
     }
     return pkt;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_set_cx_data_buf")]
 pub unsafe extern "C-unwind" fn aom_codec_set_cx_data_buf(
     mut ctx: *mut aom_codec_ctx_t,
     mut buf: *const aom_fixed_buf_t,
@@ -793,7 +799,8 @@ pub unsafe extern "C-unwind" fn aom_codec_set_cx_data_buf(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_preview_frame")]
 pub unsafe extern "C-unwind" fn aom_codec_get_preview_frame(
     mut ctx: *mut aom_codec_ctx_t,
 ) -> *const aom_image_t {
@@ -812,7 +819,8 @@ pub unsafe extern "C-unwind" fn aom_codec_get_preview_frame(
     }
     return img;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_global_headers")]
 pub unsafe extern "C-unwind" fn aom_codec_get_global_headers(
     mut ctx: *mut aom_codec_ctx_t,
 ) -> *mut aom_fixed_buf_t {
@@ -831,7 +839,8 @@ pub unsafe extern "C-unwind" fn aom_codec_get_global_headers(
     }
     return buf;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_enc_config_set")]
 pub unsafe extern "C-unwind" fn aom_codec_enc_config_set(
     mut ctx: *mut aom_codec_ctx_t,
     mut cfg: *const aom_codec_enc_cfg_t,
@@ -854,7 +863,8 @@ pub unsafe extern "C-unwind" fn aom_codec_enc_config_set(
         res as core::ffi::c_uint
     }) as aom_codec_err_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_pkt_list_add")]
 pub unsafe extern "C-unwind" fn aom_codec_pkt_list_add(
     mut list: *mut aom_codec_pkt_list,
     mut pkt: *const aom_codec_cx_pkt,
@@ -867,7 +877,8 @@ pub unsafe extern "C-unwind" fn aom_codec_pkt_list_add(
     }
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_pkt_list_get")]
 pub unsafe extern "C-unwind" fn aom_codec_pkt_list_get(
     mut list: *mut aom_codec_pkt_list,
     mut iter: *mut aom_codec_iter_t,

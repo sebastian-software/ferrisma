@@ -101,7 +101,8 @@ pub unsafe fn av1_round_shift_rect_array_32_sse4_1(input: *const __m128i, output
 // ---- av1/common/x86/av1_txfm_sse4.c ----
 
 // This function assumes `arr` is 16-byte aligned.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_round_shift_array_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_round_shift_array_sse4_1(arr: *mut i32, size: i32, bit: i32) {
     let vec: *mut __m128i = arr as *mut __m128i;

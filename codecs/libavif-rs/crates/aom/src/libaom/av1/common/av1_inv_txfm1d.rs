@@ -12,8 +12,11 @@
 // Mechanically translated from upstream/aom/av1/common/av1_inv_txfm1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cospi_arr_data")]
     static av1_cospi_arr_data: [[int32_t; 64]; 4];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_sinpi_arr_data")]
     static av1_sinpi_arr_data: [[int32_t; 5]; 4];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_range_check_buf")]
     fn av1_range_check_buf(
         stage: int32_t,
         input: *const int32_t,
@@ -97,7 +100,8 @@ unsafe extern "C-unwind" fn clamp_value(mut value: int32_t, mut bit: int8_t) -> 
         << bit as core::ffi::c_int - 1 as core::ffi::c_int);
     return clamp64(value as int64_t, min_value, max_value) as int32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct4")]
 pub unsafe extern "C-unwind" fn av1_idct4(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -192,7 +196,8 @@ pub unsafe extern "C-unwind" fn av1_idct4(
         *stage_range.offset(stage as isize),
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct8")]
 pub unsafe extern "C-unwind" fn av1_idct8(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -417,7 +422,8 @@ pub unsafe extern "C-unwind" fn av1_idct8(
         *stage_range.offset(stage as isize),
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct16")]
 pub unsafe extern "C-unwind" fn av1_idct16(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -970,7 +976,8 @@ pub unsafe extern "C-unwind" fn av1_idct16(
         *stage_range.offset(stage as isize),
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct32")]
 pub unsafe extern "C-unwind" fn av1_idct32(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -2323,7 +2330,8 @@ pub unsafe extern "C-unwind" fn av1_idct32(
         *stage_range.offset(stage as isize),
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst4")]
 pub unsafe extern "C-unwind" fn av1_iadst4(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -2471,7 +2479,8 @@ pub unsafe extern "C-unwind" fn av1_iadst4(
     *output.offset(2 as core::ffi::c_int as isize) = round_shift(x2, bit);
     *output.offset(3 as core::ffi::c_int as isize) = round_shift(x3, bit);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst8")]
 pub unsafe extern "C-unwind" fn av1_iadst8(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -2765,7 +2774,8 @@ pub unsafe extern "C-unwind" fn av1_iadst8(
     *bf1.offset(7 as core::ffi::c_int as isize) = -*bf0
         .offset(1 as core::ffi::c_int as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst16")]
 pub unsafe extern "C-unwind" fn av1_iadst16(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -3459,7 +3469,8 @@ pub unsafe extern "C-unwind" fn av1_iadst16(
     *bf1.offset(15 as core::ffi::c_int as isize) = -*bf0
         .offset(1 as core::ffi::c_int as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity4_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity4_c(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -3492,7 +3503,8 @@ pub unsafe extern "C-unwind" fn av1_iidentity4_c(
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity8_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity8_c(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -3506,7 +3518,8 @@ pub unsafe extern "C-unwind" fn av1_iidentity8_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity16_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity16_c(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -3539,7 +3552,8 @@ pub unsafe extern "C-unwind" fn av1_iidentity16_c(
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity32_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity32_c(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -3553,7 +3567,8 @@ pub unsafe extern "C-unwind" fn av1_iidentity32_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct64")]
 pub unsafe extern "C-unwind" fn av1_idct64(
     mut input: *const int32_t,
     mut output: *mut int32_t,
@@ -6805,7 +6820,8 @@ pub unsafe extern "C-unwind" fn av1_idct64(
 
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_round_shift")]
 pub unsafe extern "C-unwind" fn port_aom_inline_round_shift(
     value: int64_t,
     bit: core::ffi::c_int,

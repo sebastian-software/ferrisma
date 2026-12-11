@@ -30,12 +30,16 @@ use crate::simd::av1__encoder__arm__txfm_neon::ud_adjust_input_and_stride;
 use crate::simd::types::tran_low_t;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x32_c")]
     fn av1_fwd_txfm2d_16x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x16_c")]
     fn av1_fwd_txfm2d_32x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x32_c")]
     fn av1_fwd_txfm2d_32x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
     fn av1_lowbd_fwd_txfm_c(src_diff: *const i16, coeff: *mut tran_low_t, diff_stride: i32,
                             txfm_param: *mut TxfmParam);
 }
@@ -2857,7 +2861,8 @@ static lowbd_fwd_txfm_func_ls: [FwdTxfm2dFunc; TX_SIZES_ALL] = [
     Some(lowbd_fwd_txfm2d_64x16_neon), // 64x16 transform
 ];
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lowbd_fwd_txfm_neon")]
 pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_neon(src_diff: *const i16, coeff: *mut tran_low_t,
                                                        diff_stride: i32, txfm_param: *mut TxfmParam) {
     let fwd_txfm2d_func: FwdTxfm2dFunc = lowbd_fwd_txfm_func_ls[(*txfm_param).tx_size as usize];

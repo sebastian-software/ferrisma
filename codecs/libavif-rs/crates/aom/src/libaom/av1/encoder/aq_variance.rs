@@ -12,26 +12,33 @@
 // Mechanically translated from upstream/aom/av1/encoder/aq_variance.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_clearall_segfeatures")]
     fn av1_clearall_segfeatures(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enable_segfeature")]
     fn av1_enable_segfeature(
         seg: *mut segmentation,
         segment_id_0: core::ffi::c_int,
         feature_id: SEG_LVL_FEATURES,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_segdata")]
     fn av1_set_segdata(
         seg: *mut segmentation,
         segment_id_0: core::ffi::c_int,
         feature_id: SEG_LVL_FEATURES,
         seg_data: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_qdelta_by_rate")]
     fn av1_compute_qdelta_by_rate(
         cpi: *const AV1_COMP,
         frame_type: FRAME_TYPE,
         qindex: core::ffi::c_int,
         rate_target_ratio: core::ffi::c_double,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enable_segmentation")]
     fn av1_enable_segmentation(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_disable_segmentation")]
     fn av1_disable_segmentation(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_haar_ac_sad_mxn_uint8_input")]
     fn av1_haar_ac_sad_mxn_uint8_input(
         input: *const uint8_t,
         stride: core::ffi::c_int,
@@ -5507,7 +5514,8 @@ static mut segment_id: [core::ffi::c_int; 6] = [
     3 as core::ffi::c_int,
     4 as core::ffi::c_int,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_vaq_frame_setup")]
 pub unsafe extern "C-unwind" fn av1_vaq_frame_setup(mut cpi: *mut AV1_COMP) {
     let mut cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let refresh_frame: *const RefreshFrameInfo = &raw mut (*cpi).refresh_frame;
@@ -5574,7 +5582,8 @@ pub unsafe extern "C-unwind" fn av1_vaq_frame_setup(mut cpi: *mut AV1_COMP) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_log_block_avg")]
 pub unsafe extern "C-unwind" fn av1_log_block_avg(
     mut cpi: *const AV1_COMP,
     mut x: *const MACROBLOCK,
@@ -5654,7 +5663,8 @@ unsafe extern "C-unwind" fn log_block_wavelet_energy(
     let mut haar_sad: core::ffi::c_uint = haar_ac_energy(x, bs);
     return log1p(haar_sad as core::ffi::c_double);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_wavelet_energy_level")]
 pub unsafe extern "C-unwind" fn av1_block_wavelet_energy_level(
     mut cpi: *const AV1_COMP,
     mut x: *const MACROBLOCK,
@@ -5670,7 +5680,8 @@ pub unsafe extern "C-unwind" fn av1_block_wavelet_energy_level(
     energy = log_block_wavelet_energy(x, bs) - energy_midpoint;
     return clamp(round(energy) as core::ffi::c_int, ENERGY_MIN, ENERGY_MAX);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_q_from_energy_level_deltaq_mode")]
 pub unsafe extern "C-unwind" fn av1_compute_q_from_energy_level_deltaq_mode(
     cpi: *const AV1_COMP,
     mut block_var_level: core::ffi::c_int,
@@ -5721,7 +5732,8 @@ unsafe extern "C-unwind" fn comp_unsigned_int(
     let mut arg2: core::ffi::c_uint = *(b as *const core::ffi::c_uint);
     return (arg1 > arg2) as core::ffi::c_int - (arg1 < arg2) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_variance_boost_block_variance")]
 pub unsafe extern "C-unwind" fn av1_get_variance_boost_block_variance(
     mut cpi: *const AV1_COMP,
     mut x: *const MACROBLOCK,
@@ -5862,7 +5874,8 @@ pub const SUBBLOCKS_IN_SB_DIM: core::ffi::c_int = SUPERBLOCK_SIZE / SUBBLOCK_SIZ
 pub const SUBBLOCKS_IN_SB: core::ffi::c_int = SUBBLOCKS_IN_SB_DIM * SUBBLOCKS_IN_SB_DIM;
 pub const SUBBLOCKS_IN_OCTILE: core::ffi::c_int = SUBBLOCKS_IN_SB
     / 8 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_log_block_var")]
 pub unsafe extern "C-unwind" fn av1_log_block_var(
     mut cpi: *const AV1_COMP,
     mut x: *const MACROBLOCK,

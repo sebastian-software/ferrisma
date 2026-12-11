@@ -98,195 +98,385 @@ fn run_all(funcs: &[IntraPredFunc]) {
 // The SSE2 vector references only a subset of these C predictors.
 #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_4x4_c")]
     fn aom_highbd_dc_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_4x8_c")]
     fn aom_highbd_dc_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_4x16_c")]
     fn aom_highbd_dc_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_8x4_c")]
     fn aom_highbd_dc_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_8x8_c")]
     fn aom_highbd_dc_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_8x16_c")]
     fn aom_highbd_dc_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_8x32_c")]
     fn aom_highbd_dc_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_16x4_c")]
     fn aom_highbd_dc_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_16x8_c")]
     fn aom_highbd_dc_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_16x16_c")]
     fn aom_highbd_dc_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_16x32_c")]
     fn aom_highbd_dc_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_16x64_c")]
     fn aom_highbd_dc_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_32x8_c")]
     fn aom_highbd_dc_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_32x16_c")]
     fn aom_highbd_dc_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_32x32_c")]
     fn aom_highbd_dc_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_32x64_c")]
     fn aom_highbd_dc_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_64x16_c")]
     fn aom_highbd_dc_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_64x32_c")]
     fn aom_highbd_dc_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_64x64_c")]
     fn aom_highbd_dc_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_4x4_c")]
     fn aom_highbd_dc_top_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_4x8_c")]
     fn aom_highbd_dc_top_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_4x16_c")]
     fn aom_highbd_dc_top_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_8x4_c")]
     fn aom_highbd_dc_top_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_8x8_c")]
     fn aom_highbd_dc_top_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_8x16_c")]
     fn aom_highbd_dc_top_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_8x32_c")]
     fn aom_highbd_dc_top_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_16x4_c")]
     fn aom_highbd_dc_top_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_16x8_c")]
     fn aom_highbd_dc_top_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_16x16_c")]
     fn aom_highbd_dc_top_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_16x32_c")]
     fn aom_highbd_dc_top_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_16x64_c")]
     fn aom_highbd_dc_top_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_32x8_c")]
     fn aom_highbd_dc_top_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_32x16_c")]
     fn aom_highbd_dc_top_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_32x32_c")]
     fn aom_highbd_dc_top_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_32x64_c")]
     fn aom_highbd_dc_top_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_64x16_c")]
     fn aom_highbd_dc_top_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_64x32_c")]
     fn aom_highbd_dc_top_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_64x64_c")]
     fn aom_highbd_dc_top_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_4x4_c")]
     fn aom_highbd_dc_left_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_4x8_c")]
     fn aom_highbd_dc_left_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_4x16_c")]
     fn aom_highbd_dc_left_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_8x4_c")]
     fn aom_highbd_dc_left_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_8x8_c")]
     fn aom_highbd_dc_left_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_8x16_c")]
     fn aom_highbd_dc_left_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_8x32_c")]
     fn aom_highbd_dc_left_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_16x4_c")]
     fn aom_highbd_dc_left_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_16x8_c")]
     fn aom_highbd_dc_left_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_16x16_c")]
     fn aom_highbd_dc_left_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_16x32_c")]
     fn aom_highbd_dc_left_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_16x64_c")]
     fn aom_highbd_dc_left_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_32x8_c")]
     fn aom_highbd_dc_left_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_32x16_c")]
     fn aom_highbd_dc_left_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_32x32_c")]
     fn aom_highbd_dc_left_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_32x64_c")]
     fn aom_highbd_dc_left_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_64x16_c")]
     fn aom_highbd_dc_left_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_64x32_c")]
     fn aom_highbd_dc_left_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_64x64_c")]
     fn aom_highbd_dc_left_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_4x4_c")]
     fn aom_highbd_dc_128_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_4x8_c")]
     fn aom_highbd_dc_128_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_4x16_c")]
     fn aom_highbd_dc_128_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_8x4_c")]
     fn aom_highbd_dc_128_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_8x8_c")]
     fn aom_highbd_dc_128_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_8x16_c")]
     fn aom_highbd_dc_128_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_8x32_c")]
     fn aom_highbd_dc_128_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_16x4_c")]
     fn aom_highbd_dc_128_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_16x8_c")]
     fn aom_highbd_dc_128_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_16x16_c")]
     fn aom_highbd_dc_128_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_16x32_c")]
     fn aom_highbd_dc_128_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_16x64_c")]
     fn aom_highbd_dc_128_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_32x8_c")]
     fn aom_highbd_dc_128_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_32x16_c")]
     fn aom_highbd_dc_128_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_32x32_c")]
     fn aom_highbd_dc_128_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_32x64_c")]
     fn aom_highbd_dc_128_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_64x16_c")]
     fn aom_highbd_dc_128_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_64x32_c")]
     fn aom_highbd_dc_128_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_64x64_c")]
     fn aom_highbd_dc_128_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_4x4_c")]
     fn aom_highbd_v_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_4x8_c")]
     fn aom_highbd_v_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_4x16_c")]
     fn aom_highbd_v_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_8x4_c")]
     fn aom_highbd_v_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_8x8_c")]
     fn aom_highbd_v_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_8x16_c")]
     fn aom_highbd_v_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_8x32_c")]
     fn aom_highbd_v_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_16x4_c")]
     fn aom_highbd_v_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_16x8_c")]
     fn aom_highbd_v_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_16x16_c")]
     fn aom_highbd_v_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_16x32_c")]
     fn aom_highbd_v_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_16x64_c")]
     fn aom_highbd_v_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_32x8_c")]
     fn aom_highbd_v_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_32x16_c")]
     fn aom_highbd_v_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_32x32_c")]
     fn aom_highbd_v_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_32x64_c")]
     fn aom_highbd_v_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_64x16_c")]
     fn aom_highbd_v_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_64x32_c")]
     fn aom_highbd_v_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_64x64_c")]
     fn aom_highbd_v_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_4x4_c")]
     fn aom_highbd_h_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_4x8_c")]
     fn aom_highbd_h_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_4x16_c")]
     fn aom_highbd_h_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_8x4_c")]
     fn aom_highbd_h_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_8x8_c")]
     fn aom_highbd_h_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_8x16_c")]
     fn aom_highbd_h_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_8x32_c")]
     fn aom_highbd_h_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_16x4_c")]
     fn aom_highbd_h_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_16x8_c")]
     fn aom_highbd_h_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_16x16_c")]
     fn aom_highbd_h_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_16x32_c")]
     fn aom_highbd_h_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_16x64_c")]
     fn aom_highbd_h_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_32x8_c")]
     fn aom_highbd_h_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_32x16_c")]
     fn aom_highbd_h_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_32x32_c")]
     fn aom_highbd_h_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_32x64_c")]
     fn aom_highbd_h_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_64x16_c")]
     fn aom_highbd_h_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_64x32_c")]
     fn aom_highbd_h_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_64x64_c")]
     fn aom_highbd_h_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_4x4_c")]
     fn aom_highbd_paeth_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_4x8_c")]
     fn aom_highbd_paeth_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_4x16_c")]
     fn aom_highbd_paeth_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_8x4_c")]
     fn aom_highbd_paeth_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_8x8_c")]
     fn aom_highbd_paeth_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_8x16_c")]
     fn aom_highbd_paeth_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_8x32_c")]
     fn aom_highbd_paeth_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_16x4_c")]
     fn aom_highbd_paeth_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_16x8_c")]
     fn aom_highbd_paeth_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_16x16_c")]
     fn aom_highbd_paeth_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_16x32_c")]
     fn aom_highbd_paeth_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_16x64_c")]
     fn aom_highbd_paeth_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_32x8_c")]
     fn aom_highbd_paeth_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_32x16_c")]
     fn aom_highbd_paeth_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_32x32_c")]
     fn aom_highbd_paeth_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_32x64_c")]
     fn aom_highbd_paeth_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_64x16_c")]
     fn aom_highbd_paeth_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_64x32_c")]
     fn aom_highbd_paeth_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_64x64_c")]
     fn aom_highbd_paeth_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_4x4_c")]
     fn aom_highbd_smooth_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_4x8_c")]
     fn aom_highbd_smooth_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_4x16_c")]
     fn aom_highbd_smooth_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_8x4_c")]
     fn aom_highbd_smooth_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_8x8_c")]
     fn aom_highbd_smooth_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_8x16_c")]
     fn aom_highbd_smooth_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_8x32_c")]
     fn aom_highbd_smooth_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_16x4_c")]
     fn aom_highbd_smooth_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_16x8_c")]
     fn aom_highbd_smooth_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_16x16_c")]
     fn aom_highbd_smooth_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_16x32_c")]
     fn aom_highbd_smooth_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_16x64_c")]
     fn aom_highbd_smooth_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_32x8_c")]
     fn aom_highbd_smooth_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_32x16_c")]
     fn aom_highbd_smooth_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_32x32_c")]
     fn aom_highbd_smooth_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_32x64_c")]
     fn aom_highbd_smooth_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_64x16_c")]
     fn aom_highbd_smooth_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_64x32_c")]
     fn aom_highbd_smooth_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_64x64_c")]
     fn aom_highbd_smooth_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_4x4_c")]
     fn aom_highbd_smooth_v_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_4x8_c")]
     fn aom_highbd_smooth_v_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_4x16_c")]
     fn aom_highbd_smooth_v_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_8x4_c")]
     fn aom_highbd_smooth_v_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_8x8_c")]
     fn aom_highbd_smooth_v_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_8x16_c")]
     fn aom_highbd_smooth_v_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_8x32_c")]
     fn aom_highbd_smooth_v_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_16x4_c")]
     fn aom_highbd_smooth_v_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_16x8_c")]
     fn aom_highbd_smooth_v_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_16x16_c")]
     fn aom_highbd_smooth_v_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_16x32_c")]
     fn aom_highbd_smooth_v_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_16x64_c")]
     fn aom_highbd_smooth_v_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_32x8_c")]
     fn aom_highbd_smooth_v_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_32x16_c")]
     fn aom_highbd_smooth_v_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_32x32_c")]
     fn aom_highbd_smooth_v_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_32x64_c")]
     fn aom_highbd_smooth_v_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_64x16_c")]
     fn aom_highbd_smooth_v_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_64x32_c")]
     fn aom_highbd_smooth_v_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_64x64_c")]
     fn aom_highbd_smooth_v_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_4x4_c")]
     fn aom_highbd_smooth_h_predictor_4x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_4x8_c")]
     fn aom_highbd_smooth_h_predictor_4x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_4x16_c")]
     fn aom_highbd_smooth_h_predictor_4x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_8x4_c")]
     fn aom_highbd_smooth_h_predictor_8x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_8x8_c")]
     fn aom_highbd_smooth_h_predictor_8x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_8x16_c")]
     fn aom_highbd_smooth_h_predictor_8x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_8x32_c")]
     fn aom_highbd_smooth_h_predictor_8x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_16x4_c")]
     fn aom_highbd_smooth_h_predictor_16x4_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_16x8_c")]
     fn aom_highbd_smooth_h_predictor_16x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_16x16_c")]
     fn aom_highbd_smooth_h_predictor_16x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_16x32_c")]
     fn aom_highbd_smooth_h_predictor_16x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_16x64_c")]
     fn aom_highbd_smooth_h_predictor_16x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_32x8_c")]
     fn aom_highbd_smooth_h_predictor_32x8_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_32x16_c")]
     fn aom_highbd_smooth_h_predictor_32x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_32x32_c")]
     fn aom_highbd_smooth_h_predictor_32x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_32x64_c")]
     fn aom_highbd_smooth_h_predictor_32x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_64x16_c")]
     fn aom_highbd_smooth_h_predictor_64x16_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_64x32_c")]
     fn aom_highbd_smooth_h_predictor_64x32_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_64x64_c")]
     fn aom_highbd_smooth_h_predictor_64x64_c(dst: *mut u16, stride: isize, above: *const u16, left: *const u16, bd: i32);
 }
 

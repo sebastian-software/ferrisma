@@ -39,7 +39,8 @@ pub const A: core::ffi::c_float = ((1 as core::ffi::c_int) << 23 as core::ffi::c
     as core::ffi::c_float / 0.69314718056f32;
 pub const B: core::ffi::c_int = 127 as core::ffi::c_int;
 pub const C: core::ffi::c_int = 60801 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_output_prec_reduce")]
 pub unsafe extern "C-unwind" fn av1_nn_output_prec_reduce(
     output: *mut core::ffi::c_float,
     mut num_output: core::ffi::c_int,
@@ -56,7 +57,8 @@ pub unsafe extern "C-unwind" fn av1_nn_output_prec_reduce(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict_c")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_c(
     mut input_nodes: *const core::ffi::c_float,
     nn_config: *const NN_CONFIG,
@@ -148,7 +150,8 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_c(
         av1_nn_output_prec_reduce(output, (*nn_config).num_outputs);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_softmax")]
 pub unsafe extern "C-unwind" fn av1_nn_softmax(
     mut input: *const core::ffi::c_float,
     mut output: *mut core::ffi::c_float,
@@ -185,7 +188,8 @@ pub unsafe extern "C-unwind" fn av1_nn_softmax(
         i_1 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_fast_softmax_16_c")]
 pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_c(
     mut input: *const core::ffi::c_float,
     mut output: *mut core::ffi::c_float,

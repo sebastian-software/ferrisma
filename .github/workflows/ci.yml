@@ -221,6 +221,7 @@ jobs:
           CLANG_INCLUDE="$(ls -d /usr/lib/llvm-*/lib/clang/*/include | sort -V | tail -1)" \
             X86_C2R_RUSTFMT_TOOLCHAIN=1.98.1 "$RUNNER_TEMP/x86-c2r/bin/python" tools/x86_c2r/assemble.py --check
           python3 -I tools/enable_dav1d_dispatch.py --check
+          python3 -I tools/prefix_c_abi_symbols.py --check
           python3 tools/generate_licenses.py --check
           python3 -m unittest discover -s tests/ports -p '*_test.py'
       # libavif-rs ADR 0059 (issue #501): replay the declared writing tools from

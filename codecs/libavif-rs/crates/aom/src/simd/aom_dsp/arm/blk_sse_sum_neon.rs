@@ -126,7 +126,8 @@ unsafe fn get_blk_sse_sum_large_neon(mut data: *const i16, stride: i32, bw: i32,
     *x2_sum = horizontal_add_s64x2(sse);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_blk_sse_sum_neon")]
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_neon(data: *const i16, stride: i32, bw: i32,
                                                          bh: i32, x_sum: *mut i32,
                                                          x2_sum: *mut i64) {

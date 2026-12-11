@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/aom_dsp/binary_codes_reader.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_bool_q15")]
     fn od_ec_decode_bool_q15(
         dec: *mut od_ec_dec,
         f: core::ffi::c_uint,
@@ -161,7 +162,8 @@ unsafe extern "C-unwind" fn read_primitive_subexpfin_(
         mk += a;
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_read_primitive_refsubexpfin_")]
 pub unsafe extern "C-unwind" fn aom_read_primitive_refsubexpfin_(
     mut r: *mut aom_reader,
     mut n: uint16_t,
@@ -173,7 +175,8 @@ pub unsafe extern "C-unwind" fn aom_read_primitive_refsubexpfin_(
 
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_read_")]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_read_(
     r: *mut aom_reader,
     prob: core::ffi::c_int,

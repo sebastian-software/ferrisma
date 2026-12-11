@@ -224,6 +224,8 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
             jobs=2,
         )
         self.assertEqual(staticlib_cmd[:2], ["cargo", "rustc"])
+        self.assertIn("--features", staticlib_cmd)
+        self.assertIn("c-abi", staticlib_cmd)
         self.assertIn("--crate-type", staticlib_cmd)
         self.assertIn("staticlib", staticlib_cmd)
         self.assertIn("-Zbuild-std", staticlib_cmd)

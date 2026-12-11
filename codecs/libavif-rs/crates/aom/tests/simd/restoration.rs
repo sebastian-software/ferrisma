@@ -69,22 +69,27 @@ type SelfguidedFunc = unsafe extern "C-unwind" fn(
 ) -> i32;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_wiener_convolve_add_src_c")]
     fn av1_wiener_convolve_add_src_c(src: *const u8, src_stride: isize, dst: *mut u8,
                                      dst_stride: isize, filter_x: *const i16, x_step_q4: i32,
                                      filter_y: *const i16, y_step_q4: i32, w: i32, h: i32,
                                      conv_params: *const WienerConvolveParams);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_wiener_convolve_add_src_c")]
     fn av1_highbd_wiener_convolve_add_src_c(src: *const u8, src_stride: isize, dst: *mut u8,
                                             dst_stride: isize, filter_x: *const i16,
                                             x_step_q4: i32, filter_y: *const i16,
                                             y_step_q4: i32, w: i32, h: i32,
                                             conv_params: *const WienerConvolveParams, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_selfguided_restoration_c")]
     fn av1_apply_selfguided_restoration_c(dat8: *const u8, width: i32, height: i32, stride: i32,
                                           eps: i32, xqd: *const i32, dst8: *mut u8,
                                           dst_stride: i32, tmpbuf: *mut i32, bit_depth: i32,
                                           highbd: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_selfguided_restoration_c")]
     fn av1_selfguided_restoration_c(dgd8: *const u8, width: i32, height: i32, dgd_stride: i32,
                                     flt0: *mut i32, flt1: *mut i32, flt_stride: i32,
                                     sgr_params_idx: i32, bit_depth: i32, highbd: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_precal")]
     fn av1_loop_restoration_precal();
 }
 

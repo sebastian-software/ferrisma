@@ -105,7 +105,8 @@ unsafe fn sse8_sse4_1(a: *const u8, b: *const u8, sum: *mut __m128i) {
     *sum = _mm_add_epi32(*sum, _mm_madd_epi16(v_d_w, v_d_w));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn aom_sse_sse4_1(
     mut a: *const u8,
@@ -324,7 +325,8 @@ unsafe fn highbd_sse_w8_sse4_1(sum: *mut __m128i, a: *const u16, b: *const u16) 
     *sum = _mm_add_epi32(*sum, _mm_madd_epi16(v_d_w, v_d_w));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_sse4_1(
     a8: *const u8,

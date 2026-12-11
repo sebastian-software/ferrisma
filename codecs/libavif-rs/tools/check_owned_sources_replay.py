@@ -32,6 +32,7 @@ This gate closes that gap by replaying from `--base`:
      3. tools/aom_codec_features.py
      4. tools/enable_aom_dispatch.py (macOS Neon, then --linux x86)
      5. tools/enable_dav1d_dispatch.py --apply
+     6. tools/prefix_c_abi_symbols.py
    (Printed x86 SIMD kernels in `crates/aom/src/simd/**` are regenerated from
    scratch from `upstream/aom` by `tools/x86_c2r/assemble.py --check`, which
    runs in CI's workspace job and can also be enabled here via
@@ -62,6 +63,7 @@ DECLARED_TOOL_ORDER = (
     'aom_codec_features',
     'enable_aom_dispatch',
     'enable_dav1d_dispatch',
+    'prefix_c_abi_symbols',
 )
 
 CONFIG_TRIGGERS = frozenset({
@@ -631,7 +633,12 @@ def verify_replay(
             run_tool(work_port, ['tools/enable_dav1d_dispatch.py', '--apply'], 'enable_dav1d_dispatch')
             ran_tools.append('enable_dav1d_dispatch')
 
-        # Optional 6. x86_c2r (regenerates printed crates/aom/src/simd/** from upstream/aom)
+        # 6. prefix_c_abi_symbols
+        if (work_port / 'tools/prefix_c_abi_symbols.py').is_file():
+            run_tool(work_port, ['tools/prefix_c_abi_symbols.py'], 'prefix_c_abi_symbols')
+            ran_tools.append('prefix_c_abi_symbols')
+
+        # Optional 7. x86_c2r (regenerates printed crates/aom/src/simd/** from upstream/aom)
         if with_x86_c2r:
             target_dir = (
                 head.port_root

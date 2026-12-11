@@ -12,20 +12,25 @@
 // Mechanically translated from upstream/aom/av1/av1_dx_iface.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_decode")]
     fn aom_uleb_decode(
         buffer: *const uint8_t,
         available: size_t,
         value: *mut uint64_t,
         length: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_free")]
     fn aom_img_free(img: *mut aom_image_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_remove_metadata")]
     fn aom_img_remove_metadata(img: *mut aom_image_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_alloc_with_cb")]
     fn aom_img_alloc_with_cb(
         img: *mut aom_image_t,
         fmt: aom_img_fmt_t,
@@ -35,47 +40,66 @@ extern "C-unwind" {
         alloc_cb: aom_alloc_img_data_cb_fn_t,
         cb_priv: *mut core::ffi::c_void,
     ) -> *mut aom_image_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_bit")]
     fn aom_rb_read_bit(rb: *mut aom_read_bit_buffer) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_literal")]
     fn aom_rb_read_literal(
         rb: *mut aom_read_bit_buffer,
         bits: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_uvlc")]
     fn aom_rb_read_uvlc(rb: *mut aom_read_bit_buffer) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_unsigned_literal")]
     fn aom_rb_read_unsigned_literal(
         rb: *mut aom_read_bit_buffer,
         bits: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_worker_interface")]
     fn aom_get_worker_interface() -> *const AVxWorkerInterface;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_remove_common")]
     fn av1_remove_common(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_ref_frame_buffers")]
     fn av1_free_ref_frame_buffers(pool: *mut BufferPool);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_cdef_buffers")]
     fn av1_free_cdef_buffers(
         cm: *mut AV1Common,
         cdef_worker: *mut *mut AV1CdefWorker,
         cdef_sync: *mut AV1CdefSyncData,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_restoration_buffers")]
     fn av1_free_restoration_buffers(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_uniform_tile_size")]
     fn av1_get_uniform_tile_size(
         cm: *const AV1Common,
         w: *mut core::ffi::c_int,
         h: *mut core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_internal_frame_buffers")]
     fn av1_alloc_internal_frame_buffers(
         list: *mut InternalFrameBufferList,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_internal_frame_buffers")]
     fn av1_free_internal_frame_buffers(list: *mut InternalFrameBufferList);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_frame_buffer")]
     fn av1_get_frame_buffer(
         cb_priv: *mut core::ffi::c_void,
         min_size: size_t,
         fb: *mut aom_codec_frame_buffer_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_release_frame_buffer")]
     fn av1_release_frame_buffer(
         cb_priv: *mut core::ffi::c_void,
         fb: *mut aom_codec_frame_buffer_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_read_obu_header_and_size")]
     fn aom_read_obu_header_and_size(
         data: *const uint8_t,
         bytes_available: size_t,
@@ -84,46 +108,58 @@ extern "C-unwind" {
         payload_size: *mut size_t,
         bytes_read: *mut size_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_cdef_sync")]
     fn av1_free_cdef_sync(cdef_sync: *mut AV1CdefSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_receive_compressed_data")]
     fn av1_receive_compressed_data(
         pbi: *mut AV1Decoder,
         size: size_t,
         psource: *mut *const uint8_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_raw_frame")]
     fn av1_get_raw_frame(
         pbi: *mut AV1Decoder,
         index: size_t,
         sd: *mut *mut YV12_BUFFER_CONFIG,
         grain_params: *mut *mut aom_film_grain_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_frame_to_show")]
     fn av1_get_frame_to_show(
         pbi: *mut AV1Decoder,
         frame: *mut YV12_BUFFER_CONFIG,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_reference_dec")]
     fn av1_copy_reference_dec(
         pbi: *mut AV1Decoder,
         idx: core::ffi::c_int,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_reference_dec")]
     fn av1_set_reference_dec(
         cm: *mut AV1_COMMON,
         idx: core::ffi::c_int,
         use_external_ref: core::ffi::c_int,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_new_frame_dec")]
     fn av1_copy_new_frame_dec(
         cm: *mut AV1_COMMON,
         new_frame: *mut YV12_BUFFER_CONFIG,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_decoder_create")]
     fn av1_decoder_create(pool: *mut BufferPool) -> *mut AV1Decoder;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_decoder_remove")]
     fn av1_decoder_remove(pbi: *mut AV1Decoder);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_profile")]
     fn av1_read_profile(rb: *mut aom_read_bit_buffer) -> BITSTREAM_PROFILE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_add_film_grain")]
     fn av1_add_film_grain(
         grain_params: *const aom_film_grain_t,
         src: *const aom_image_t,
         dst: *mut aom_image_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_num_layers_from_operating_point_idc")]
     fn aom_get_num_layers_from_operating_point_idc(
         operating_point_idc: core::ffi::c_int,
         number_spatial_layers: *mut core::ffi::c_uint,
@@ -5711,7 +5747,8 @@ static mut decoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 46] = unsafe {
         },
     ]
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx_algo")]
 pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = unsafe {
     {
         let mut init = aom_codec_iface {
@@ -5791,7 +5828,8 @@ pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = unsafe {
         init
     }
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_inspect_algo")]
 pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = unsafe {
     {
         let mut init = aom_codec_iface {
@@ -5871,7 +5909,8 @@ pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = unsafe {
         init
     }
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx")]
 pub unsafe extern "C-unwind" fn aom_codec_av1_dx() -> *const aom_codec_iface_t {
     return &raw const aom_codec_av1_dx_algo;
 }

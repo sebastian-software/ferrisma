@@ -20,7 +20,9 @@
 // Mechanically translated from upstream/aom/aom_util/aom_thread.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 #[cfg(target_arch = "aarch64")]
@@ -448,7 +450,8 @@ static mut g_worker_interface: AVxWorkerInterface = unsafe {
         init
     }
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_set_worker_interface")]
 pub unsafe extern "C-unwind" fn aom_set_worker_interface(
     winterface: *const AVxWorkerInterface,
 ) -> core::ffi::c_int {
@@ -462,7 +465,8 @@ pub unsafe extern "C-unwind" fn aom_set_worker_interface(
     g_worker_interface = *winterface;
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_worker_interface")]
 pub unsafe extern "C-unwind" fn aom_get_worker_interface() -> *const AVxWorkerInterface {
     return &raw mut g_worker_interface;
 }

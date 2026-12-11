@@ -8132,7 +8132,8 @@ unsafe fn av1_highbd_inv_txfm2d_add_universe_avx2(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_inv_txfm_add_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_avx2(
     mut input: *const tran_low_t,

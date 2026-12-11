@@ -677,7 +677,11 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_2x2_avx2(
 // Here,
 // filter_wd = filter_width and filter_ht = filter_height,
 // skip_wd = skip_width and skip_ht = skip_height.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_avx2(
     input: *mut *const f32,

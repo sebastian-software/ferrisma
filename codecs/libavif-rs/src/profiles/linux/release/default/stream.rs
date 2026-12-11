@@ -4,16 +4,27 @@
 // Mechanically translated from upstream/libavif/src/stream.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataRealloc")]
     fn avifRWDataRealloc(raw: *mut avifRWData, newSize: size_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataFree")]
     fn avifRWDataFree(raw: *mut avifRWData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTONS")]
     fn avifHTONS(s: uint16_t) -> uint16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOHS")]
     fn avifNTOHS(s: uint16_t) -> uint16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCTOHS")]
     fn avifCTOHS(s: uint16_t) -> uint16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTONL")]
     fn avifHTONL(l: uint32_t) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOHL")]
     fn avifNTOHL(l: uint32_t) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCTOHL")]
     fn avifCTOHL(l: uint32_t) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTON64")]
     fn avifHTON64(l: uint64_t) -> uint64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOH64")]
     fn avifNTOH64(l: uint64_t) -> uint64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
     fn avifDiagnosticsPrintf(
         diag: *mut avifDiagnostics,
         format: *const core::ffi::c_char,
@@ -128,13 +139,15 @@ pub struct avifRWStream {
 pub const SIZE_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamCurrent")]
 pub unsafe extern "C" fn avifROStreamCurrent(
     mut stream: *mut avifROStream,
 ) -> *const uint8_t {
     return ((*(*stream).raw).data).offset((*stream).offset as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamStart")]
 pub unsafe extern "C" fn avifROStreamStart(
     mut stream: *mut avifROStream,
     mut raw: *mut avifROData,
@@ -147,7 +160,8 @@ pub unsafe extern "C" fn avifROStreamStart(
     (*stream).diag = diag;
     (*stream).diagContext = diagContext;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamHasBytesLeft")]
 pub unsafe extern "C" fn avifROStreamHasBytesLeft(
     mut stream: *const avifROStream,
     mut byteCount: size_t,
@@ -155,17 +169,20 @@ pub unsafe extern "C" fn avifROStreamHasBytesLeft(
     return (byteCount <= ((*(*stream).raw).size).wrapping_sub((*stream).offset))
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamRemainingBytes")]
 pub unsafe extern "C" fn avifROStreamRemainingBytes(
     mut stream: *const avifROStream,
 ) -> size_t {
     return ((*(*stream).raw).size).wrapping_sub((*stream).offset);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamOffset")]
 pub unsafe extern "C" fn avifROStreamOffset(mut stream: *const avifROStream) -> size_t {
     return (*stream).offset;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSetOffset")]
 pub unsafe extern "C" fn avifROStreamSetOffset(
     mut stream: *mut avifROStream,
     mut offset: size_t,
@@ -175,7 +192,8 @@ pub unsafe extern "C" fn avifROStreamSetOffset(
         (*stream).offset = (*(*stream).raw).size;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkip")]
 pub unsafe extern "C" fn avifROStreamSkip(
     mut stream: *mut avifROStream,
     mut byteCount: size_t,
@@ -193,7 +211,8 @@ pub unsafe extern "C" fn avifROStreamSkip(
     (*stream).offset = ((*stream).offset).wrapping_add(byteCount);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamRead")]
 pub unsafe extern "C" fn avifROStreamRead(
     mut stream: *mut avifROStream,
     mut data: *mut uint8_t,
@@ -218,7 +237,8 @@ pub unsafe extern "C" fn avifROStreamRead(
     (*stream).offset = ((*stream).offset).wrapping_add(size);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadUX8")]
 pub unsafe extern "C" fn avifROStreamReadUX8(
     mut stream: *mut avifROStream,
     mut v: *mut uint64_t,
@@ -262,7 +282,8 @@ pub unsafe extern "C" fn avifROStreamReadUX8(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU16")]
 pub unsafe extern "C" fn avifROStreamReadU16(
     mut stream: *mut avifROStream,
     mut v: *mut uint16_t,
@@ -278,7 +299,8 @@ pub unsafe extern "C" fn avifROStreamReadU16(
     *v = avifNTOHS(*v);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU16Endianness")]
 pub unsafe extern "C" fn avifROStreamReadU16Endianness(
     mut stream: *mut avifROStream,
     mut v: *mut uint16_t,
@@ -299,7 +321,8 @@ pub unsafe extern "C" fn avifROStreamReadU16Endianness(
     }) as uint16_t;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU32")]
 pub unsafe extern "C" fn avifROStreamReadU32(
     mut stream: *mut avifROStream,
     mut v: *mut uint32_t,
@@ -315,7 +338,8 @@ pub unsafe extern "C" fn avifROStreamReadU32(
     *v = avifNTOHL(*v);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU32Endianness")]
 pub unsafe extern "C" fn avifROStreamReadU32Endianness(
     mut stream: *mut avifROStream,
     mut v: *mut uint32_t,
@@ -332,7 +356,8 @@ pub unsafe extern "C" fn avifROStreamReadU32Endianness(
     *v = if littleEndian != 0 { avifCTOHL(*v) } else { avifNTOHL(*v) };
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU64")]
 pub unsafe extern "C" fn avifROStreamReadU64(
     mut stream: *mut avifROStream,
     mut v: *mut uint64_t,
@@ -348,7 +373,8 @@ pub unsafe extern "C" fn avifROStreamReadU64(
     *v = avifNTOH64(*v);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkipBits")]
 pub unsafe extern "C" fn avifROStreamSkipBits(
     mut stream: *mut avifROStream,
     mut bitCount: size_t,
@@ -376,7 +402,8 @@ pub unsafe extern "C" fn avifROStreamSkipBits(
     (*stream).numUsedBitsInPartialByte = bitCount.wrapping_rem(8 as size_t);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU8")]
 pub unsafe extern "C" fn avifROStreamReadBitsU8(
     mut stream: *mut avifROStream,
     mut v: *mut uint8_t,
@@ -394,7 +421,8 @@ pub unsafe extern "C" fn avifROStreamReadBitsU8(
     *v = vU32 as uint8_t;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU16")]
 pub unsafe extern "C" fn avifROStreamReadBitsU16(
     mut stream: *mut avifROStream,
     mut v: *mut uint16_t,
@@ -412,7 +440,8 @@ pub unsafe extern "C" fn avifROStreamReadBitsU16(
     *v = vU32 as uint16_t;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU32")]
 pub unsafe extern "C" fn avifROStreamReadBitsU32(
     mut stream: *mut avifROStream,
     mut v: *mut uint32_t,
@@ -454,7 +483,8 @@ pub unsafe extern "C" fn avifROStreamReadBitsU32(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadString")]
 pub unsafe extern "C" fn avifROStreamReadString(
     mut stream: *mut avifROStream,
     mut output: *mut core::ffi::c_char,
@@ -498,7 +528,8 @@ pub unsafe extern "C" fn avifROStreamReadString(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBoxHeaderPartial")]
 pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
     mut stream: *mut avifROStream,
     mut header: *mut avifBoxHeader,
@@ -565,7 +596,8 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
     (*header).size = size.wrapping_sub(bytesRead as uint64_t) as size_t;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBoxHeader")]
 pub unsafe extern "C" fn avifROStreamReadBoxHeader(
     mut stream: *mut avifROStream,
     mut header: *mut avifBoxHeader,
@@ -584,7 +616,8 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeader(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadVersionAndFlags")]
 pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
     mut stream: *mut avifROStream,
     mut version: *mut uint8_t,
@@ -607,7 +640,8 @@ pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadAndEnforceVersion")]
 pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
     mut stream: *mut avifROStream,
     mut enforcedVersion: uint8_t,
@@ -655,7 +689,8 @@ unsafe extern "C" fn makeRoom(
     newSize = newSize.wrapping_add(padding);
     return avifRWDataRealloc((*stream).raw, newSize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamStart")]
 pub unsafe extern "C" fn avifRWStreamStart(
     mut stream: *mut avifRWStream,
     mut raw: *mut avifRWData,
@@ -664,11 +699,13 @@ pub unsafe extern "C" fn avifRWStreamStart(
     (*stream).offset = 0 as size_t;
     (*stream).numUsedBitsInPartialByte = 0 as size_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamOffset")]
 pub unsafe extern "C" fn avifRWStreamOffset(mut stream: *const avifRWStream) -> size_t {
     return (*stream).offset;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
 pub unsafe extern "C" fn avifRWStreamSetOffset(
     mut stream: *mut avifRWStream,
     mut offset: size_t,
@@ -678,7 +715,8 @@ pub unsafe extern "C" fn avifRWStreamSetOffset(
         (*stream).offset = (*(*stream).raw).size;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishWrite")]
 pub unsafe extern "C" fn avifRWStreamFinishWrite(mut stream: *mut avifRWStream) {
     if (*(*stream).raw).size != (*stream).offset {
         if (*stream).offset != 0 {
@@ -688,7 +726,8 @@ pub unsafe extern "C" fn avifRWStreamFinishWrite(mut stream: *mut avifRWStream) 
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWrite")]
 pub unsafe extern "C" fn avifRWStreamWrite(
     mut stream: *mut avifRWStream,
     mut data: *const core::ffi::c_void,
@@ -711,7 +750,8 @@ pub unsafe extern "C" fn avifRWStreamWrite(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteChars")]
 pub unsafe extern "C" fn avifRWStreamWriteChars(
     mut stream: *mut avifRWStream,
     mut chars: *const core::ffi::c_char,
@@ -719,7 +759,8 @@ pub unsafe extern "C" fn avifRWStreamWriteChars(
 ) -> avifResult {
     return avifRWStreamWrite(stream, chars as *const core::ffi::c_void, size);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteFullBox")]
 pub unsafe extern "C" fn avifRWStreamWriteFullBox(
     mut stream: *mut avifRWStream,
     mut type_0: *const core::ffi::c_char,
@@ -781,7 +822,8 @@ pub unsafe extern "C" fn avifRWStreamWriteFullBox(
     (*stream).offset = ((*stream).offset).wrapping_add(headerSize);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBox")]
 pub unsafe extern "C" fn avifRWStreamWriteBox(
     mut stream: *mut avifRWStream,
     mut type_0: *const core::ffi::c_char,
@@ -797,7 +839,8 @@ pub unsafe extern "C" fn avifRWStreamWriteBox(
         marker,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishBox")]
 pub unsafe extern "C" fn avifRWStreamFinishBox(
     mut stream: *mut avifRWStream,
     mut marker: avifBoxMarker,
@@ -819,7 +862,8 @@ pub unsafe extern "C" fn avifRWStreamFinishBox(
     );
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU8")]
 pub unsafe extern "C" fn avifRWStreamWriteU8(
     mut stream: *mut avifRWStream,
     mut v: uint8_t,
@@ -834,7 +878,8 @@ pub unsafe extern "C" fn avifRWStreamWriteU8(
     (*stream).offset = ((*stream).offset).wrapping_add(1 as size_t);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU16")]
 pub unsafe extern "C" fn avifRWStreamWriteU16(
     mut stream: *mut avifRWStream,
     mut v: uint16_t,
@@ -856,7 +901,8 @@ pub unsafe extern "C" fn avifRWStreamWriteU16(
     (*stream).offset = ((*stream).offset).wrapping_add(size);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU32")]
 pub unsafe extern "C" fn avifRWStreamWriteU32(
     mut stream: *mut avifRWStream,
     mut v: uint32_t,
@@ -878,7 +924,8 @@ pub unsafe extern "C" fn avifRWStreamWriteU32(
     (*stream).offset = ((*stream).offset).wrapping_add(size);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU64")]
 pub unsafe extern "C" fn avifRWStreamWriteU64(
     mut stream: *mut avifRWStream,
     mut v: uint64_t,
@@ -900,7 +947,8 @@ pub unsafe extern "C" fn avifRWStreamWriteU64(
     (*stream).offset = ((*stream).offset).wrapping_add(size);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteZeros")]
 pub unsafe extern "C" fn avifRWStreamWriteZeros(
     mut stream: *mut avifRWStream,
     mut byteCount: size_t,
@@ -920,7 +968,8 @@ pub unsafe extern "C" fn avifRWStreamWriteZeros(
     (*stream).offset = ((*stream).offset).wrapping_add(byteCount);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBits")]
 pub unsafe extern "C" fn avifRWStreamWriteBits(
     mut stream: *mut avifRWStream,
     mut v: uint32_t,

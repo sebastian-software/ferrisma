@@ -12,31 +12,41 @@
 // Mechanically translated from upstream/aom/av1/common/cfl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_420_hbd")]
     static mut cfl_get_luma_subsampling_420_hbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_420_lbd")]
     static mut cfl_get_luma_subsampling_420_lbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_422_hbd")]
     static mut cfl_get_luma_subsampling_422_hbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_422_lbd")]
     static mut cfl_get_luma_subsampling_422_lbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_444_hbd")]
     static mut cfl_get_luma_subsampling_444_hbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_444_lbd")]
     static mut cfl_get_luma_subsampling_444_lbd: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_predict_hbd_fn")]
     static mut cfl_get_predict_hbd_fn: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_predict_hbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_predict_lbd_fn")]
     static mut cfl_get_predict_lbd_fn: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_predict_lbd_fn,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_subtract_average_fn")]
     static mut cfl_get_subtract_average_fn: Option<
         unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subtract_average_fn,
     >;
@@ -1326,7 +1336,8 @@ unsafe extern "C-unwind" fn clear_cfl_dc_pred_cache_flags(mut cfl: *mut CFL_CTX)
     (*cfl).dc_pred_is_cached[CFL_PRED_U as core::ffi::c_int as usize] = false_0 != 0;
     (*cfl).dc_pred_is_cached[CFL_PRED_V as core::ffi::c_int as usize] = false_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_init")]
 pub unsafe extern "C-unwind" fn cfl_init(
     mut cfl: *mut CFL_CTX,
     mut seq_params: *const SequenceHeader,
@@ -1373,7 +1384,8 @@ pub unsafe extern "C-unwind" fn cfl_init(
     (*cfl).store_y = 0 as core::ffi::c_int;
     clear_cfl_dc_pred_cache_flags(cfl);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_store_dc_pred")]
 pub unsafe extern "C-unwind" fn cfl_store_dc_pred(
     xd: *mut MACROBLOCKD,
     mut input: *const uint8_t,
@@ -1463,7 +1475,8 @@ unsafe extern "C-unwind" fn cfl_load_dc_pred_hbd(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_load_dc_pred")]
 pub unsafe extern "C-unwind" fn cfl_load_dc_pred(
     xd: *mut MACROBLOCKD,
     mut dst: *mut uint8_t,
@@ -1657,7 +1670,8 @@ unsafe extern "C-unwind" fn subtract_average_c(
         j_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1671,7 +1685,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_c(
         10 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_8x4_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1685,7 +1700,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_8x4_c(
         5 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_8x16_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1699,7 +1715,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_8x16_c(
         7 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x8_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1713,7 +1730,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_16x8_c(
         7 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x32_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1727,7 +1745,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_16x32_c(
         9 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x16_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1741,7 +1760,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x16_c(
         9 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_4x16_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1755,7 +1775,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_4x16_c(
         6 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x4_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1769,7 +1790,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_16x4_c(
         6 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_8x32_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1783,7 +1805,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_8x32_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_32x8_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1797,7 +1820,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_subtract_average_fn_c")]
 pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subtract_average_fn {
@@ -1869,7 +1893,8 @@ pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_c(
     return sub_avg[(tx_size as core::ffi::c_int % TX_SIZES_ALL as core::ffi::c_int)
         as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_4x4_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1883,7 +1908,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_8x8_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1897,7 +1923,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_8x8_c(
         6 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_16x16_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1911,7 +1938,8 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_16x16_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subtract_average_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subtract_average_4x8_c(
     mut src: *const uint16_t,
     mut dst: *mut int16_t,
@@ -1982,7 +2010,8 @@ unsafe extern "C-unwind" fn cfl_predict_lbd_c(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -1998,7 +2027,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2014,7 +2044,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2030,7 +2061,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2046,7 +2078,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2062,7 +2095,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2078,7 +2112,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2094,7 +2129,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2110,7 +2146,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2126,7 +2163,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_predict_lbd_fn_c")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_predict_lbd_fn {
@@ -2268,7 +2306,8 @@ pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_c(
     return pred[(tx_size as core::ffi::c_int % TX_SIZES_ALL as core::ffi::c_int)
         as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2284,7 +2323,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2300,7 +2340,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2316,7 +2357,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2332,7 +2374,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_lbd_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint8_t,
@@ -2374,7 +2417,8 @@ unsafe extern "C-unwind" fn cfl_predict_hbd_c(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_predict_hbd_fn_c")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_predict_hbd_fn {
@@ -2530,7 +2574,8 @@ pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_c(
     return pred[(tx_size as core::ffi::c_int % TX_SIZES_ALL as core::ffi::c_int)
         as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2548,7 +2593,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2566,7 +2612,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2584,7 +2631,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2602,7 +2650,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2620,7 +2669,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2638,7 +2688,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2656,7 +2707,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x8_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2674,7 +2726,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2692,7 +2745,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2710,7 +2764,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x4_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2728,7 +2783,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2746,7 +2802,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x16_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2764,7 +2821,8 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_predict_hbd_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x32_c(
     mut pred_buf_q3: *const int16_t,
     mut dst: *mut uint16_t,
@@ -2806,7 +2864,8 @@ unsafe extern "C-unwind" fn cfl_compute_parameters(xd: *mut MACROBLOCKD, mut tx_
         )(((*cfl).recon_buf_q3).as_mut_ptr(), ((*cfl).ac_buf_q3).as_mut_ptr());
     (*cfl).are_parameters_computed = 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cfl_predict_block")]
 pub unsafe extern "C-unwind" fn av1_cfl_predict_block(
     xd: *mut MACROBLOCKD,
     mut dst: *mut uint8_t,
@@ -3065,7 +3124,8 @@ unsafe extern "C-unwind" fn cfl_luma_subsampling_444_hbd_c(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3079,7 +3139,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3093,7 +3154,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3107,7 +3169,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3121,7 +3184,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3135,7 +3199,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3149,7 +3214,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3163,7 +3229,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3177,7 +3244,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3191,7 +3259,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -3205,7 +3274,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_444_lbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_lbd_fn {
@@ -3332,7 +3402,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_c(
     };
     return subfn_444[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3346,7 +3417,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3360,7 +3432,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3374,7 +3447,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3388,7 +3462,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3402,7 +3477,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3416,7 +3492,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3430,7 +3507,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3444,7 +3522,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3458,7 +3537,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3472,7 +3552,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3486,7 +3567,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3500,7 +3582,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3514,7 +3597,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_444_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3528,7 +3612,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_420_hbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_hbd_fn {
@@ -3655,7 +3740,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_c(
     };
     return subfn_420[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3669,7 +3755,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3683,7 +3770,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3697,7 +3785,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3711,7 +3800,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3725,7 +3815,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3739,7 +3830,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3753,7 +3845,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3767,7 +3860,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3781,7 +3875,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3795,7 +3890,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3809,7 +3905,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3823,7 +3920,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_444_hbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_hbd_fn {
@@ -3950,7 +4048,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_c(
     };
     return subfn_444[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_422_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -3964,7 +4063,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_422_lbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_lbd_fn {
@@ -4091,7 +4191,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_c(
     };
     return subfn_422[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4105,7 +4206,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4119,7 +4221,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4133,7 +4236,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4147,7 +4251,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4161,7 +4266,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4175,7 +4281,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4189,7 +4296,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4203,7 +4311,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4217,7 +4326,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4231,7 +4341,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4245,7 +4356,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4259,7 +4371,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4273,7 +4386,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4287,7 +4401,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_422_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4301,7 +4416,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_422_hbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_hbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_hbd_fn {
@@ -4428,7 +4544,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_hbd_c(
     };
     return subfn_422[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4442,7 +4559,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4456,7 +4574,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4470,7 +4589,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4484,7 +4604,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4498,7 +4619,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4512,7 +4634,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4526,7 +4649,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4540,7 +4664,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4554,7 +4679,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4568,7 +4694,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4582,7 +4709,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x16_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4596,7 +4724,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x4_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4610,7 +4739,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x32_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4624,7 +4754,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4638,7 +4769,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_lbd_420_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_c(
     mut cfl_type: *const uint8_t,
     mut input_stride: core::ffi::c_int,
@@ -4652,7 +4784,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_luma_subsampling_420_lbd_c")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_lbd_c(
     mut tx_size: TX_SIZE,
 ) -> cfl_subsample_lbd_fn {
@@ -4779,7 +4912,8 @@ pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_lbd_c(
     };
     return subfn_420[tx_size as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_4x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4793,7 +4927,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4807,7 +4942,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_8x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4821,7 +4957,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_16x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4835,7 +4972,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_32x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4849,7 +4987,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_4x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4863,7 +5002,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_8x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4877,7 +5017,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x4_c(
         4 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_8x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4891,7 +5032,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_16x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4905,7 +5047,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_16x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4919,7 +5062,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4933,7 +5077,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_32x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4947,7 +5092,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_444_32x8_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4961,7 +5107,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_c(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_4x16_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x16_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4975,7 +5122,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x16_c(
         16 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_8x32_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x32_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -4989,7 +5137,8 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x32_c(
         32 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_subsample_hbd_420_16x4_c")]
 pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x4_c(
     mut cfl_type: *const uint16_t,
     mut input_stride: core::ffi::c_int,
@@ -5161,7 +5310,8 @@ unsafe extern "C-unwind" fn sub8x8_adjust_offset(
         *col_out += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_store_tx")]
 pub unsafe extern "C-unwind" fn cfl_store_tx(
     xd: *mut MACROBLOCKD,
     mut row: core::ffi::c_int,
@@ -5246,7 +5396,8 @@ unsafe extern "C-unwind" fn max_intra_block_height(
         & !(((1 as core::ffi::c_int) << tx_size_high_log2[tx_size as usize])
             - 1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_store_block")]
 pub unsafe extern "C-unwind" fn cfl_store_block(
     xd: *mut MACROBLOCKD,
     mut bsize: BLOCK_SIZE,
@@ -5298,7 +5449,8 @@ extern "C" {
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_get_tx_size")]
 pub unsafe extern "C-unwind" fn port_aom_inline_get_tx_size(
     width: core::ffi::c_int,
     height: core::ffi::c_int,

@@ -4,31 +4,42 @@
 // Mechanically translated from upstream/libavif/src/codec_aom.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifResultToString")]
     fn avifResultToString(result: avifResult) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGetPixelFormatInfo")]
     fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPixelFormatInfo);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageFreePlanes")]
     fn avifImageFreePlanes(image: *mut avifImage, planes: avifPlanesFlags);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneWidth")]
     fn avifImagePlaneWidth(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneHeight")]
     fn avifImagePlaneHeight(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
     fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFractionSimplify")]
     fn avifFractionSimplify(f: *mut avifFraction);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecEncodeOutputAddSample")]
     fn avifCodecEncodeOutputAddSample(
         encodeOutput: *mut avifCodecEncodeOutput,
         data: *const uint8_t,
         len: size_t,
         sync: avifBool,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
     fn avifDiagnosticsPrintf(
         diag: *mut avifDiagnostics,
         format: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_alloc")]
     fn aom_img_alloc(
         img: *mut aom_image_t,
         fmt: aom_img_fmt_t,
@@ -36,23 +47,33 @@ extern "C" {
         d_h: core::ffi::c_uint,
         align: core::ffi::c_uint,
     ) -> *mut aom_image_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_free")]
     fn aom_img_free(img: *mut aom_image_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_version")]
     fn aom_codec_version() -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_version_str")]
     fn aom_codec_version_str() -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_err_to_string")]
     fn aom_codec_err_to_string(err: aom_codec_err_t) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_error")]
     fn aom_codec_error(ctx: *const aom_codec_ctx_t) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_error_detail")]
     fn aom_codec_error_detail(ctx: *const aom_codec_ctx_t) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_destroy")]
     fn aom_codec_destroy(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_control")]
     fn aom_codec_control(
         ctx: *mut aom_codec_ctx_t,
         ctrl_id: core::ffi::c_int,
         ...
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_set_option")]
     fn aom_codec_set_option(
         ctx: *mut aom_codec_ctx_t,
         name: *const core::ffi::c_char,
         value: *const core::ffi::c_char,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_enc_init_ver")]
     fn aom_codec_enc_init_ver(
         ctx: *mut aom_codec_ctx_t,
         iface: *const aom_codec_iface_t,
@@ -60,15 +81,18 @@ extern "C" {
         flags: aom_codec_flags_t,
         ver: core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_enc_config_default")]
     fn aom_codec_enc_config_default(
         iface: *const aom_codec_iface_t,
         cfg: *mut aom_codec_enc_cfg_t,
         usage: core::ffi::c_uint,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_enc_config_set")]
     fn aom_codec_enc_config_set(
         ctx: *mut aom_codec_ctx_t,
         cfg: *const aom_codec_enc_cfg_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_encode")]
     fn aom_codec_encode(
         ctx: *mut aom_codec_ctx_t,
         img: *const aom_image_t,
@@ -76,11 +100,14 @@ extern "C" {
         duration: core::ffi::c_ulong,
         flags: aom_enc_frame_flags_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_get_cx_data")]
     fn aom_codec_get_cx_data(
         ctx: *mut aom_codec_ctx_t,
         iter: *mut aom_codec_iter_t,
     ) -> *const aom_codec_cx_pkt_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_av1_cx")]
     fn aom_codec_av1_cx() -> *const aom_codec_iface_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_dec_init_ver")]
     fn aom_codec_dec_init_ver(
         ctx: *mut aom_codec_ctx_t,
         iface: *const aom_codec_iface_t,
@@ -88,16 +115,19 @@ extern "C" {
         flags: aom_codec_flags_t,
         ver: core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_decode")]
     fn aom_codec_decode(
         ctx: *mut aom_codec_ctx_t,
         data: *const uint8_t,
         data_sz: size_t,
         user_priv: *mut core::ffi::c_void,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_get_frame")]
     fn aom_codec_get_frame(
         ctx: *mut aom_codec_ctx_t,
         iter: *mut aom_codec_iter_t,
     ) -> *mut aom_image_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_av1_dx")]
     fn aom_codec_av1_dx() -> *const aom_codec_iface_t;
     fn __assert_fail(
         __assertion: *const core::ffi::c_char,
@@ -3067,11 +3097,13 @@ unsafe extern "C" fn aomCodecEncodeFinish(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionAOM")]
 pub unsafe extern "C" fn avifCodecVersionAOM() -> *const core::ffi::c_char {
     return aom_codec_version_str();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateAOM")]
 pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
     let mut codec: *mut avifCodec = avifCalloc(
         1 as size_t,

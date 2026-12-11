@@ -24,11 +24,16 @@ use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u8;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_2d_i16_c")]
     fn aom_sum_squares_2d_i16_c(src: *const i16, stride: i32, width: i32, height: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_sse_2d_i16_c")]
     fn aom_sum_sse_2d_i16_c(src: *const i16, stride: i32, width: i32, height: i32,
                             sum: *mut i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_i16_c")]
     fn aom_sum_squares_i16_c(src: *const i16, n: u32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u8_c")]
     fn aom_var_2d_u8_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u16_c")]
     fn aom_var_2d_u16_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
 }
 
@@ -103,7 +108,8 @@ unsafe fn aom_sum_squares_2d_i16_nxn_neon(mut src: *const i16, mut stride: i32, 
     return horizontal_add_u64x2(sum_squares);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sum_squares_2d_i16_neon")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_neon(mut src: *const i16, mut stride: i32, mut width: i32, mut height: i32) -> u64 {
     // 4 elements per row only requires half an SIMD register, so this
     // must be a special case, but also note that over 75% of all calls
@@ -200,7 +206,8 @@ unsafe fn aom_sum_sse_2d_i16_nxn_neon(mut src: *const i16, mut stride: i32, mut 
     return horizontal_add_u64x2(sse);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sum_sse_2d_i16_neon")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_neon(mut src: *const i16, mut stride: i32, mut width: i32, mut height: i32, mut sum: *mut i32) -> u64 {
     let mut sse: u64 = core::mem::zeroed();
     if width == 4 && height == 4 {
@@ -257,7 +264,8 @@ unsafe fn aom_sum_squares_i16_8xn_neon(mut src: *const i16, mut n: u32) -> u64 {
     return horizontal_add_u64x2(vaddq_u64(sum_u64[0], sum_u64[1]));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sum_squares_i16_neon")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_i16_neon(mut src: *const i16, mut n: u32) -> u64 {
     // This function seems to be called only for values of N >= 64. See
     // av1/encoder/compound_type.c.
@@ -419,7 +427,8 @@ unsafe fn aom_var_2d_u8_16xh_neon(mut src: *mut u8, mut src_stride: i32, mut wid
     return sse.wrapping_sub(sum.wrapping_mul(sum) / (width * height) as u64);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u8_neon")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u8_neon(mut src: *mut u8, mut src_stride: i32, mut width: i32, mut height: i32) -> u64 {
     if width >= 16 {
         return aom_var_2d_u8_16xh_neon(src, src_stride, width, height);
@@ -508,7 +517,8 @@ unsafe fn aom_var_2d_u16_8xh_neon(mut src: *mut u8, mut src_stride: i32, mut wid
     return sse.wrapping_sub(sum.wrapping_mul(sum) / (width * height) as u64);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u16_neon")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u16_neon(mut src: *mut u8, mut src_stride: i32, mut width: i32, mut height: i32) -> u64 {
     if width >= 8 {
         return aom_var_2d_u16_8xh_neon(src, src_stride, width, height);

@@ -477,6 +477,15 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertTrue(summary["linkage"]["verified"])
         self.assertEqual(summary["compliance_warden"]["library_cpp_units"], 23)
 
+    def test_cargo_command_builds_staticlib_with_c_abi(self):
+        cmd = subject.build_cargo_command("release", ["extended-pixi"], Path("/tmp/target"))
+        self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
+        self.assertIn("--lib", cmd)
+        self.assertIn("--crate-type", cmd)
+        self.assertIn("staticlib", cmd)
+        self.assertIn("--release", cmd)
+        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi,extended-pixi")
+
 
 if __name__ == "__main__":
     unittest.main()

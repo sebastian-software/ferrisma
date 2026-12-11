@@ -12,12 +12,14 @@
 // Mechanically translated from upstream/aom/av1/encoder/level.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_compression_ratio")]
     fn av1_get_compression_ratio(
         cm: *const AV1_COMMON,
         encoded_frame_size: size_t,
@@ -6034,7 +6036,8 @@ unsafe extern "C-unwind" fn get_max_bitrate(
     };
     return bitrate_basis * bitrate_profile_factor;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_max_bitrate_for_level")]
 pub unsafe extern "C-unwind" fn av1_get_max_bitrate_for_level(
     mut level_index: AV1_LEVEL,
     mut tier: core::ffi::c_int,
@@ -6062,7 +6065,8 @@ pub unsafe extern "C-unwind" fn av1_get_max_bitrate_for_level(
         profile,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_max_tiles_for_level")]
 pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
     mut level_index: AV1_LEVEL,
     max_tiles: *mut core::ffi::c_int,
@@ -6413,7 +6417,8 @@ unsafe extern "C-unwind" fn decoder_model_init(
     (*decoder_model).initial_presentation_delay = INVALID_TIME;
     (*decoder_model).decode_rate = av1_level_defs[level as usize].max_decode_rate;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decoder_model_try_smooth_buf")]
 pub unsafe extern "C-unwind" fn av1_decoder_model_try_smooth_buf(
     cpi: *const AV1_COMP,
     mut coded_bits: size_t,
@@ -6790,7 +6795,8 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_level_info")]
 pub unsafe extern "C-unwind" fn av1_init_level_info(mut cpi: *mut AV1_COMP) {
     let mut op_index: core::ffi::c_int = 0 as core::ffi::c_int;
     while op_index < MAX_NUM_OPERATING_POINTS {
@@ -6867,7 +6873,8 @@ unsafe extern "C-unwind" fn get_min_cr(
         0.8f64
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_min_cr_for_level")]
 pub unsafe extern "C-unwind" fn av1_get_min_cr_for_level(
     mut level_index: AV1_LEVEL,
     mut tier: core::ffi::c_int,
@@ -7263,7 +7270,8 @@ unsafe extern "C-unwind" fn scan_past_frames(
         }) as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_level_info")]
 pub unsafe extern "C-unwind" fn av1_update_level_info(
     mut cpi: *mut AV1_COMP,
     mut size: size_t,
@@ -7499,7 +7507,8 @@ pub unsafe extern "C-unwind" fn av1_update_level_info(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_seq_level_idx")]
 pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
     mut seq_params: *const SequenceHeader,
     mut level_params: *const AV1LevelParams,
@@ -7556,7 +7565,8 @@ pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_target_seq_level_idx")]
 pub unsafe extern "C-unwind" fn av1_get_target_seq_level_idx(
     mut seq_params: *const SequenceHeader,
     mut level_params: *const AV1LevelParams,

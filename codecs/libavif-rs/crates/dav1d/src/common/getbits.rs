@@ -68,7 +68,8 @@ unsafe extern "C" fn inv_recenter(
             )
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_get_bits")]
 pub unsafe extern "C" fn dav1d_init_get_bits(
     c: *mut GetBits,
     data: *const uint8_t,
@@ -93,7 +94,8 @@ pub unsafe extern "C" fn dav1d_init_get_bits(
     (*c).bits_left = 0 as core::ffi::c_int;
     (*c).error = 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bit")]
 pub unsafe extern "C" fn dav1d_get_bit(c: *mut GetBits) -> core::ffi::c_uint {
     if (*c).bits_left == 0 {
         if (*c).ptr >= (*c).ptr_end {
@@ -147,7 +149,8 @@ unsafe extern "C" fn refill(c: *mut GetBits, n: core::ffi::c_int) {
     }
     (*c).state |= (state as uint64_t) << 64 as core::ffi::c_int - (*c).bits_left;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bits")]
 pub unsafe extern "C" fn dav1d_get_bits(
     c: *mut GetBits,
     n: core::ffi::c_int,
@@ -174,7 +177,8 @@ pub unsafe extern "C" fn dav1d_get_bits(
     (*c).state = state << n;
     return (state >> 64 as core::ffi::c_int - n) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_sbits")]
 pub unsafe extern "C" fn dav1d_get_sbits(
     c: *mut GetBits,
     n: core::ffi::c_int,
@@ -201,7 +205,8 @@ pub unsafe extern "C" fn dav1d_get_sbits(
     (*c).state = state << n;
     return (state as int64_t >> 64 as core::ffi::c_int - n) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_uleb128")]
 pub unsafe extern "C" fn dav1d_get_uleb128(c: *mut GetBits) -> core::ffi::c_uint {
     let mut val: uint64_t = 0 as uint64_t;
     let mut i: core::ffi::c_uint = 0 as core::ffi::c_uint;
@@ -222,7 +227,8 @@ pub unsafe extern "C" fn dav1d_get_uleb128(c: *mut GetBits) -> core::ffi::c_uint
     }
     return val as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_uniform")]
 pub unsafe extern "C" fn dav1d_get_uniform(
     c: *mut GetBits,
     max: core::ffi::c_uint,
@@ -261,7 +267,8 @@ pub unsafe extern "C" fn dav1d_get_uniform(
         (v << 1 as core::ffi::c_int).wrapping_sub(m).wrapping_add(dav1d_get_bit(c))
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_vlc")]
 pub unsafe extern "C" fn dav1d_get_vlc(c: *mut GetBits) -> core::ffi::c_uint {
     if dav1d_get_bit(c) != 0 {
         return 0 as core::ffi::c_uint;
@@ -322,7 +329,8 @@ unsafe extern "C" fn get_bits_subexp_u(
         n.wrapping_sub(inv_recenter(n.wrapping_sub(ref_0), v))
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bits_subexp")]
 pub unsafe extern "C" fn dav1d_get_bits_subexp(
     c: *mut GetBits,
     ref_0: core::ffi::c_int,

@@ -33,6 +33,7 @@ extern "C" {
         __src: *const core::ffi::c_void,
         __n: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_sgr_x_by_x")]
     static dav1d_sgr_x_by_x: [uint8_t; 256];
 }
 pub type int16_t = i16;
@@ -2844,7 +2845,8 @@ unsafe extern "C" fn sgr_mix_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_loop_restoration_dsp_init_16bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_loop_restoration_dsp_init_16bpc(
     c: *mut Dav1dLoopRestorationDSPContext,

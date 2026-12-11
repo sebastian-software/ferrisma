@@ -20,9 +20,13 @@ type UpHB = unsafe extern "C-unwind" fn(*mut u16, i32, i32);
 type FeHB = unsafe extern "C-unwind" fn(*mut u16, i32, i32);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_upsample_intra_edge_c")]
     fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_edge_c")]
     fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_upsample_intra_edge_c")]
     fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_filter_intra_edge_c")]
     fn av1_highbd_filter_intra_edge_c(p: *mut u16, sz: i32, strength: i32);
 }
 

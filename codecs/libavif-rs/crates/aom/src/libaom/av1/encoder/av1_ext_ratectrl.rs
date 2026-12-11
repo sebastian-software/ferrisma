@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/av1/encoder/av1_ext_ratectrl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -404,7 +406,8 @@ pub struct AOM_EXT_RATECTRL {
     pub sb_params_list: *mut aom_sb_params,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_init")]
 pub unsafe extern "C-unwind" fn av1_extrc_init(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
 ) -> aom_codec_err_t {
@@ -418,7 +421,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_init(
     );
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_create")]
 pub unsafe extern "C-unwind" fn av1_extrc_create(
     mut funcs: aom_rc_funcs_t,
     mut ratectrl_config: aom_rc_config_t,
@@ -492,7 +496,8 @@ unsafe extern "C-unwind" fn gen_rc_firstpass_stats(
     (*rc_frame_stats).log_intra_error = (*stats).log_intra_error;
     (*rc_frame_stats).log_coded_error = (*stats).log_coded_error;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_send_firstpass_stats")]
 pub unsafe extern "C-unwind" fn av1_extrc_send_firstpass_stats(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut first_pass_info: *const FIRSTPASS_INFO,
@@ -564,7 +569,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_firstpass_stats(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_send_tpl_stats")]
 pub unsafe extern "C-unwind" fn av1_extrc_send_tpl_stats(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut extrc_tpl_gop_stats: *const AomTplGopStats,
@@ -611,7 +617,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_tpl_stats(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_get_gop_decision")]
 pub unsafe extern "C-unwind" fn av1_extrc_get_gop_decision(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut gop_decision: *mut aom_rc_gop_decision_t,
@@ -657,7 +664,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_gop_decision(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_get_encodeframe_decision")]
 pub unsafe extern "C-unwind" fn av1_extrc_get_encodeframe_decision(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut gop_index: core::ffi::c_int,
@@ -721,7 +729,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_encodeframe_decision(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_update_encodeframe_result")]
 pub unsafe extern "C-unwind" fn av1_extrc_update_encodeframe_result(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut bit_count: int64_t,
@@ -760,7 +769,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_update_encodeframe_result(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_get_key_frame_decision")]
 pub unsafe extern "C-unwind" fn av1_extrc_get_key_frame_decision(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
     mut key_frame_decision: *mut aom_rc_key_frame_decision_t,
@@ -795,7 +805,8 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_key_frame_decision(
         AOM_CODEC_ERROR as core::ffi::c_int
     }) as aom_codec_err_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_delete")]
 pub unsafe extern "C-unwind" fn av1_extrc_delete(
     mut ext_ratectrl: *mut AOM_EXT_RATECTRL,
 ) -> aom_codec_err_t {

@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/lookahead.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_alloc_frame_buffer")]
     fn aom_alloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -24,6 +25,7 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_realloc_frame_buffer")]
     fn aom_realloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -39,12 +41,16 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free_frame_buffer")]
     fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_remove_metadata_from_frame_buffer")]
     fn aom_remove_metadata_from_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_copy_metadata_to_frame_buffer")]
     fn aom_copy_metadata_to_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         arr: *const aom_metadata_array_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_and_extend_frame")]
     fn av1_copy_and_extend_frame(
         src: *const YV12_BUFFER_CONFIG,
         dst: *mut YV12_BUFFER_CONFIG,
@@ -366,7 +372,8 @@ unsafe extern "C-unwind" fn pop(
     *idx = index;
     return buf;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_destroy")]
 pub unsafe extern "C-unwind" fn av1_lookahead_destroy(mut ctx: *mut lookahead_ctx) {
     if !ctx.is_null() {
         if !((*ctx).buf).is_null() {
@@ -381,7 +388,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_destroy(mut ctx: *mut lookahead_ct
         free(ctx as *mut core::ffi::c_void);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_init")]
 pub unsafe extern "C-unwind" fn av1_lookahead_init(
     mut width: core::ffi::c_int,
     mut height: core::ffi::c_int,
@@ -471,7 +479,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_init(
     }
     return ctx;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_full")]
 pub unsafe extern "C-unwind" fn av1_lookahead_full(
     mut ctx: *const lookahead_ctx,
 ) -> core::ffi::c_int {
@@ -479,7 +488,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_full(
         >= (*ctx).read_ctxs[ENCODE_STAGE as core::ffi::c_int as usize].pop_sz)
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_push")]
 pub unsafe extern "C-unwind" fn av1_lookahead_push(
     mut ctx: *mut lookahead_ctx,
     mut src: *const YV12_BUFFER_CONFIG,
@@ -696,7 +706,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_push(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_pop")]
 pub unsafe extern "C-unwind" fn av1_lookahead_pop(
     mut ctx: *mut lookahead_ctx,
     mut drain: core::ffi::c_int,
@@ -729,7 +740,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_pop(
     }
     return buf;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_peek")]
 pub unsafe extern "C-unwind" fn av1_lookahead_peek(
     mut ctx: *mut lookahead_ctx,
     mut index: core::ffi::c_int,
@@ -776,7 +788,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_peek(
     }
     return buf;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_depth")]
 pub unsafe extern "C-unwind" fn av1_lookahead_depth(
     mut ctx: *mut lookahead_ctx,
     mut stage: COMPRESSOR_STAGE,
@@ -814,7 +827,8 @@ pub unsafe extern "C-unwind" fn av1_lookahead_depth(
     } else {};
     return (*read_ctx).sz;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lookahead_pop_sz")]
 pub unsafe extern "C-unwind" fn av1_lookahead_pop_sz(
     mut ctx: *mut lookahead_ctx,
     mut stage: COMPRESSOR_STAGE,

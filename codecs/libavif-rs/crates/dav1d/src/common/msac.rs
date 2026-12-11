@@ -112,7 +112,8 @@ unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
         as core::ffi::c_int;
     (*s).buf_pos = buf_pos;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_subexp")]
 pub unsafe extern "C" fn dav1d_msac_decode_subexp(
     s: *mut MsacContext,
     ref_0: core::ffi::c_int,
@@ -175,7 +176,8 @@ unsafe extern "C" fn ctx_norm(s: *mut MsacContext, dif: ec_win, rng: core::ffi::
         ctx_refill(s);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_bool_equi_c")]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(
     s: *mut MsacContext,
 ) -> core::ffi::c_uint {
@@ -210,7 +212,8 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(
     ctx_norm(s, dif, v);
     return (ret == 0) as core::ffi::c_int as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_bool_c")]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_c(
     s: *mut MsacContext,
     f: core::ffi::c_uint,
@@ -246,7 +249,8 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_c(
     ctx_norm(s, dif, v);
     return (ret == 0) as core::ffi::c_int as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_symbol_adapt_c")]
 pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     s: *mut MsacContext,
     cdf: *mut uint16_t,
@@ -350,7 +354,8 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     }
     return val;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_bool_adapt_c")]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(
     s: *mut MsacContext,
     cdf: *mut uint16_t,
@@ -382,7 +387,8 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(
     }
     return bit;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_decode_hi_tok_c")]
 pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(
     s: *mut MsacContext,
     cdf: *mut uint16_t,
@@ -407,7 +413,8 @@ pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(
     }
     return tok;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_init")]
 pub unsafe extern "C" fn dav1d_msac_init(
     s: *mut MsacContext,
     data: *const uint8_t,

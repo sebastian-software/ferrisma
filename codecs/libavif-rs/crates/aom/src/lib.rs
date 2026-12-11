@@ -8,7 +8,7 @@
 //! contracts.
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(dead_code, unused_assignments, unused_mut)]
+#![allow(dead_code, unused_assignments, unused_mut, clashing_extern_declarations)]
 
 #[cfg(panic = "abort")]
 compile_error!("libaom's mapped nonlocal error handling requires panic=unwind");

@@ -12,21 +12,25 @@
 // Mechanically translated from upstream/aom/av1/encoder/picklpf.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_u_c")]
     fn aom_yv12_copy_u_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_v_c")]
     fn aom_yv12_copy_v_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_y_c")]
     fn aom_yv12_copy_y_c(
         src_ybc: *const yv12_buffer_config,
         dst_ybc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_realloc_frame_buffer")]
     fn aom_realloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -42,23 +46,27 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_sse_plane")]
     fn aom_get_sse_plane(
         a: *const YV12_BUFFER_CONFIG,
         b: *const YV12_BUFFER_CONFIG,
         plane: core::ffi::c_int,
         highbd: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ac_quant_QTX")]
     fn av1_ac_quant_QTX(
         qindex: core::ffi::c_int,
         delta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> int16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_filter_frame_mt")]
     fn av1_loop_filter_frame_mt(
         frame: *mut YV12_BUFFER_CONFIG,
         cm: *mut AV1Common,
@@ -71,6 +79,7 @@ extern "C-unwind" {
         lf_sync: *mut AV1LfSync,
         lpf_opt_level: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cyclic_refresh_disable_lf_cdef")]
     fn av1_cyclic_refresh_disable_lf_cdef(cpi: *mut AV1_COMP) -> core::ffi::c_int;
 }
 #[repr(C)]
@@ -5791,7 +5800,8 @@ unsafe extern "C-unwind" fn search_filter_level(
     *best_filter_sse = ss_err[filt_best as usize];
     return filt_best;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pick_filter_level")]
 pub unsafe extern "C-unwind" fn av1_pick_filter_level(
     mut sd: *const YV12_BUFFER_CONFIG,
     mut cpi: *mut AV1_COMP,

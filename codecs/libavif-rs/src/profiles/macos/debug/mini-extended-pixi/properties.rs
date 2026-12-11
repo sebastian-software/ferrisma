@@ -534,7 +534,8 @@ static mut ISO_UUID_SUFFIX: [uint8_t; 12] = [
     0x9b as core::ffi::c_int as uint8_t,
     0x71 as core::ffi::c_int as uint8_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIsKnownPropertyType")]
 pub unsafe extern "C" fn avifIsKnownPropertyType(
     mut boxtype: *const uint8_t,
 ) -> avifBool {
@@ -552,7 +553,8 @@ pub unsafe extern "C" fn avifIsKnownPropertyType(
     }
     return AVIF_FALSE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIsValidUUID")]
 pub unsafe extern "C" fn avifIsValidUUID(mut uuid: *const uint8_t) -> avifBool {
     let mut i: size_t = 0 as size_t;
     while i < numKnownProperties {

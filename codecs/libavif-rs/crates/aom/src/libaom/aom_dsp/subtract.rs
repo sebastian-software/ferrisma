@@ -16,7 +16,8 @@ pub type int16_t = i16;
 pub type uint8_t = u8;
 pub type uint16_t = u16;
 pub type uintptr_t = usize;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_subtract_block_c")]
 pub unsafe extern "C-unwind" fn aom_subtract_block_c(
     mut rows: core::ffi::c_int,
     mut cols: core::ffi::c_int,
@@ -43,7 +44,8 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_c(
         r += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_subtract_block_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_subtract_block_c(
     mut rows: core::ffi::c_int,
     mut cols: core::ffi::c_int,

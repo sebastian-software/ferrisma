@@ -3420,7 +3420,8 @@ static mut scan_32x32: crate::platform::Aligned32<[uint16_t; 1024]> = crate::pla
     991 as core::ffi::c_int as uint16_t,
     1023 as core::ffi::c_int as uint16_t,
 ]);
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_scans")]
 pub static mut dav1d_scans: [*const uint16_t; 19] = unsafe {
     [
         core::ptr::addr_of!(scan_4x4.0).cast::<uint16_t>(),
@@ -3568,13 +3569,15 @@ unsafe extern "C" fn init_internal() {
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_last_nonzero_col_from_eob_tables")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_last_nonzero_col_from_eob_tables() {
     static mut initted: pthread_once_t = libc::PTHREAD_ONCE_INIT;
     pthread_once(&raw mut initted, Some(init_internal as unsafe extern "C" fn() -> ()));
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_last_nonzero_col_from_eob")]
 pub static mut dav1d_last_nonzero_col_from_eob: [*const uint8_t; 19] = unsafe {
     [
         core::ptr::addr_of!(last_nonzero_col_from_eob_4x4).cast::<uint8_t>() as *const uint8_t,

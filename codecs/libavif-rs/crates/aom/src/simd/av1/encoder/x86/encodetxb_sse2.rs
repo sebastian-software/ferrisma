@@ -658,7 +658,11 @@ unsafe fn get_16n_coeff_contexts_hor(
 }
 
 // Note: levels[] must be in the range [0, 127], inclusive.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_get_nz_map_contexts_sse2"
+)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_sse2(
     levels: *const u8,

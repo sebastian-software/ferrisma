@@ -188,7 +188,8 @@ unsafe extern "C-unwind" fn get_filter_offset(
     return (f as intptr_t as *const InterpKernel).offset_from(base) as core::ffi::c_long
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_convolve8_horiz_c")]
 pub unsafe extern "C-unwind" fn aom_convolve8_horiz_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -207,7 +208,8 @@ pub unsafe extern "C-unwind" fn aom_convolve8_horiz_c(
         as core::ffi::c_int;
     convolve_horiz(src, src_stride, dst, dst_stride, filters_x, x0_q4, x_step_q4, w, h);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_convolve8_vert_c")]
 pub unsafe extern "C-unwind" fn aom_convolve8_vert_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -226,7 +228,8 @@ pub unsafe extern "C-unwind" fn aom_convolve8_vert_c(
         as core::ffi::c_int;
     convolve_vert(src, src_stride, dst, dst_stride, filters_y, y0_q4, y_step_q4, w, h);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_scaled_2d_c")]
 pub unsafe extern "C-unwind" fn aom_scaled_2d_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -339,7 +342,8 @@ pub unsafe extern "C-unwind" fn aom_scaled_2d_c(
         h,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_convolve_copy_c")]
 pub unsafe extern "C-unwind" fn aom_convolve_copy_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -489,7 +493,8 @@ unsafe extern "C-unwind" fn highbd_convolve_vert(
         x += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_convolve8_horiz_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_convolve8_horiz_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -520,7 +525,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_convolve8_horiz_c(
         bd,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_convolve8_vert_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_convolve8_vert_c(
     mut src: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -551,7 +557,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_convolve8_vert_c(
         bd,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_convolve_copy_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_convolve_copy_c(
     mut src: *const uint16_t,
     mut src_stride: ptrdiff_t,

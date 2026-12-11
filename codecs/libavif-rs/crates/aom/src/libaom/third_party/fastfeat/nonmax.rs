@@ -39,7 +39,8 @@ pub struct xy {
     pub x: core::ffi::c_int,
     pub y: core::ffi::c_int,
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_nonmax_suppression")]
 pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
     mut corners: *const xy,
     mut scores: *const core::ffi::c_int,

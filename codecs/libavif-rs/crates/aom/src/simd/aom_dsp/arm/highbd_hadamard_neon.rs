@@ -94,7 +94,8 @@ unsafe fn hadamard_highbd_col4_second_pass(a0: int16x4_t, a1: int16x4_t, a2: int
     vst1q_s32(coeff.offset(28), d7);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_neon(src_diff: *const i16,
                                                              src_stride: isize,
                                                              coeff: *mut tran_low_t) {
@@ -150,7 +151,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_neon(src_diff: *const i1
     hadamard_highbd_col4_second_pass(b0, b1, b2, b3, b4, b5, b6, b7, coeff.offset(32));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_16x16_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_neon(src_diff: *const i16,
                                                                src_stride: isize,
                                                                coeff: *mut tran_low_t) {
@@ -188,7 +190,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_neon(src_diff: *const 
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_neon(src_diff: *const i16,
                                                                src_stride: isize,
                                                                coeff: *mut tran_low_t) {

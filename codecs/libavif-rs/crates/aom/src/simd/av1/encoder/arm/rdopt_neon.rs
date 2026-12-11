@@ -78,7 +78,8 @@ unsafe fn horver_correlation_4x4(
     *x2_sum_32 = vmlal_s16(*x2_sum_32, pixelsb_2_sli, pixelsb_2_sli);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_horver_correlation_full_neon")]
 pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     diff: *const i16,
     stride: i32,

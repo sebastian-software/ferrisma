@@ -33,6 +33,7 @@
 // Mechanically translated from upstream/aom/third_party/fastfeat/fast.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fast9_detect")]
     fn aom_fast9_detect(
         im: *const byte,
         xsize: core::ffi::c_int,
@@ -41,6 +42,7 @@ extern "C-unwind" {
         b: core::ffi::c_int,
         ret_num_corners: *mut core::ffi::c_int,
     ) -> *mut xy;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fast9_score")]
     fn aom_fast9_score(
         i: *const byte,
         stride: core::ffi::c_int,
@@ -48,6 +50,7 @@ extern "C-unwind" {
         num_corners: core::ffi::c_int,
         b: core::ffi::c_int,
     ) -> *mut core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_nonmax_suppression")]
     fn aom_nonmax_suppression(
         corners: *const xy,
         scores: *const core::ffi::c_int,
@@ -64,7 +67,8 @@ pub struct xy {
 }
 pub type byte = core::ffi::c_uchar;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fast9_detect_nonmax")]
 pub unsafe extern "C-unwind" fn aom_fast9_detect_nonmax(
     mut im: *const byte,
     mut xsize: core::ffi::c_int,

@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/speed_features.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_best_sub_pixel_tree")]
     fn av1_find_best_sub_pixel_tree(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -23,6 +24,7 @@ extern "C-unwind" {
         _: *mut core::ffi::c_uint,
         _: *mut int_mv,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_best_sub_pixel_tree_pruned")]
     fn av1_find_best_sub_pixel_tree_pruned(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -34,6 +36,7 @@ extern "C-unwind" {
         _: *mut core::ffi::c_uint,
         _: *mut int_mv,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_best_sub_pixel_tree_pruned_more")]
     fn av1_find_best_sub_pixel_tree_pruned_more(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -45,6 +48,7 @@ extern "C-unwind" {
         _: *mut core::ffi::c_uint,
         _: *mut int_mv,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_return_max_sub_pixel_mv")]
     fn av1_return_max_sub_pixel_mv(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -56,6 +60,7 @@ extern "C-unwind" {
         _: *mut core::ffi::c_uint,
         _: *mut int_mv,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_return_min_sub_pixel_mv")]
     fn av1_return_min_sub_pixel_mv(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -9298,7 +9303,8 @@ unsafe extern "C-unwind" fn set_subpel_search_method(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_speed_features_framesize_dependent")]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_dependent(
     mut cpi: *mut AV1_COMP,
     mut speed: core::ffi::c_int,
@@ -9343,7 +9349,8 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_dependent(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_speed_features_framesize_independent")]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
     mut cpi: *mut AV1_COMP,
     mut speed: core::ffi::c_int,
@@ -9622,7 +9629,8 @@ unsafe extern "C-unwind" fn set_good_speed_features_lc_dec_qindex_dependent(
             >> 1 as core::ffi::c_int;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_speed_features_qindex_dependent")]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_qindex_dependent(
     mut cpi: *mut AV1_COMP,
     mut speed: core::ffi::c_int,

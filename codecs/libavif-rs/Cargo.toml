@@ -16,7 +16,7 @@ publish = ["crates-io"]
 
 [lib]
 name = "avif"
-crate-type = ["staticlib", "rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [dependencies]
 libc = "0.2.191"
@@ -26,6 +26,13 @@ ferrisma-libaom = { path = "crates/aom", version = "0.2.0", default-features = f
 
 [features]
 default = ["codec-aom-encode", "codec-aom-decode"]
+# Export unprefixed C ABI symbols for C harnesses, oracles, and fuzzers.
+# Off by default so downstream Rust consumers do not collide with system C libraries.
+c-abi = [
+    "ferrisma-libaom/c-abi",
+    "ferrisma-dav1d/c-abi",
+    "ferrisma-libavif-sharpyuv/c-abi",
+]
 codec-aom-encode = ["ferrisma-libaom/encode"]
 codec-aom-decode = ["ferrisma-libaom/decode"]
 mini = []

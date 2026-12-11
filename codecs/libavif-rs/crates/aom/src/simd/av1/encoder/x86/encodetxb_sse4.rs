@@ -45,7 +45,11 @@ const TX_PAD_BOTTOM: i32 = 4;
 
 // SSE2
 // SSE4.1
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_txb_init_levels_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_txb_init_levels_sse4_1(
     coeff: *const i32,

@@ -53,7 +53,8 @@ unsafe extern "C-unwind" fn negative_to_zero(mut value: core::ffi::c_int) -> cor
                 .wrapping_sub(1 as usize))) as core::ffi::c_uint;
 }
 pub const FILTER_BITS: core::ffi::c_int = 7 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lowbd_blend_a64_d16_mask_c")]
 pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
     mut dst: *mut uint8_t,
     mut dst_stride: uint32_t,
@@ -391,7 +392,8 @@ pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_blend_a64_d16_mask_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
     mut dst_8: *mut uint8_t,
     mut dst_stride: uint32_t,
@@ -677,7 +679,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_mask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
     mut dst: *mut uint8_t,
     mut dst_stride: uint32_t,
@@ -983,7 +986,8 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_blend_a64_mask_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_mask_c(
     mut dst_8: *mut uint8_t,
     mut dst_stride: uint32_t,

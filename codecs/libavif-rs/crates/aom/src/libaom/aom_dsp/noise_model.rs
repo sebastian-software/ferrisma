@@ -12,31 +12,41 @@
 // Mechanically translated from upstream/aom/aom_dsp/noise_model.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_tx_malloc")]
     fn aom_noise_tx_malloc(block_size: core::ffi::c_int) -> *mut aom_noise_tx_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_tx_free")]
     fn aom_noise_tx_free(aom_noise_tx: *mut aom_noise_tx_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_tx_forward")]
     fn aom_noise_tx_forward(
         aom_noise_tx: *mut aom_noise_tx_t,
         data: *const core::ffi::c_float,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_tx_filter")]
     fn aom_noise_tx_filter(
         aom_noise_tx: *mut aom_noise_tx_t,
         psd: *const core::ffi::c_float,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_tx_inverse")]
     fn aom_noise_tx_inverse(
         aom_noise_tx: *mut aom_noise_tx_t,
         data: *mut core::ffi::c_float,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_noise_psd_get_default_value")]
     fn aom_noise_psd_get_default_value(
         block_size: core::ffi::c_int,
         factor: core::ffi::c_float,
     ) -> core::ffi::c_float;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_normalized_cross_correlation")]
     fn aom_normalized_cross_correlation(
         a: *const core::ffi::c_double,
         b: *const core::ffi::c_double,
         n: core::ffi::c_int,
     ) -> core::ffi::c_double;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 #[repr(C)]
@@ -948,7 +958,8 @@ unsafe extern "C-unwind" fn set_chroma_coefficient_fallback_soln(
             / *((*eqns).A).offset((last * (*eqns).n + last) as isize);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_lut_init")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_init(
     mut lut: *mut aom_noise_strength_lut_t,
     mut num_points: core::ffi::c_int,
@@ -976,7 +987,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_lut_init(
     );
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_lut_free")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_free(
     mut lut: *mut aom_noise_strength_lut_t,
 ) {
@@ -990,7 +1002,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_lut_free(
         ::core::mem::size_of::<aom_noise_strength_lut_t>() as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_lut_eval")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_eval(
     mut lut: *const aom_noise_strength_lut_t,
     mut x: core::ffi::c_double,
@@ -1065,7 +1078,8 @@ unsafe extern "C-unwind" fn noise_strength_solver_get_value(
     return (1.0f64 - a) * *((*solver).eqns.x).offset(bin_i0 as isize)
         + a * *((*solver).eqns.x).offset(bin_i1 as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_add_measurement")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_add_measurement(
     mut solver: *mut aom_noise_strength_solver_t,
     mut block_mean: core::ffi::c_double,
@@ -1095,7 +1109,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_add_measurement(
     (*solver).total += noise_std;
     (*solver).num_equations += 1;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_solve")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_solve(
     mut solver: *mut aom_noise_strength_solver_t,
 ) -> core::ffi::c_int {
@@ -1158,7 +1173,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_solve(
     aom_free(A as *mut core::ffi::c_void);
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_init")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_init(
     mut solver: *mut aom_noise_strength_solver_t,
     mut num_bins: core::ffi::c_int,
@@ -1180,7 +1196,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_init(
     (*solver).num_equations = 0 as core::ffi::c_int;
     return equation_system_init(&raw mut (*solver).eqns, num_bins);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_free")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_free(
     mut solver: *mut aom_noise_strength_solver_t,
 ) {
@@ -1189,7 +1206,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_free(
     }
     equation_system_free(&raw mut (*solver).eqns);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_get_center")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_get_center(
     mut solver: *const aom_noise_strength_solver_t,
     mut i: core::ffi::c_int,
@@ -1313,7 +1331,8 @@ unsafe extern "C-unwind" fn update_piecewise_linear_residual(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_strength_solver_fit_piecewise")]
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_fit_piecewise(
     mut solver: *const aom_noise_strength_solver_t,
     mut max_output_points: core::ffi::c_int,
@@ -1408,7 +1427,8 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_fit_piecewise(
     aom_free(residual as *mut core::ffi::c_void);
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_flat_block_finder_init")]
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_init(
     mut block_finder: *mut aom_flat_block_finder_t,
     mut block_size: core::ffi::c_int,
@@ -1523,7 +1543,8 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_init(
     equation_system_free(&raw mut eqns);
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_flat_block_finder_free")]
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_free(
     mut block_finder: *mut aom_flat_block_finder_t,
 ) {
@@ -1538,7 +1559,8 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_free(
         ::core::mem::size_of::<aom_flat_block_finder_t>() as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_flat_block_finder_extract_block")]
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_extract_block(
     mut block_finder: *const aom_flat_block_finder_t,
     data: *const uint8_t,
@@ -1648,7 +1670,8 @@ unsafe extern "C-unwind" fn compare_scores(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_flat_block_finder_run")]
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_run(
     mut block_finder: *const aom_flat_block_finder_t,
     data: *const uint8_t,
@@ -1845,7 +1868,8 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_run(
     aom_free(scores as *mut core::ffi::c_void);
     return num_flat;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_model_init")]
 pub unsafe extern "C-unwind" fn aom_noise_model_init(
     mut model: *mut aom_noise_model_t,
     params: aom_noise_model_params_t,
@@ -1985,7 +2009,8 @@ pub unsafe extern "C-unwind" fn aom_noise_model_init(
     } else {};
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_model_free")]
 pub unsafe extern "C-unwind" fn aom_noise_model_free(mut model: *mut aom_noise_model_t) {
     let mut c: core::ffi::c_int = 0 as core::ffi::c_int;
     if model.is_null() {
@@ -2578,7 +2603,8 @@ unsafe extern "C-unwind" fn ar_equation_system_solve(
     };
     return ret;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_model_update")]
 pub unsafe extern "C-unwind" fn aom_noise_model_update(
     noise_model: *mut aom_noise_model_t,
     mut data: *const *const uint8_t,
@@ -2836,7 +2862,8 @@ pub unsafe extern "C-unwind" fn aom_noise_model_update(
         AOM_NOISE_STATUS_OK as core::ffi::c_int
     }) as aom_noise_status_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_model_save_latest")]
 pub unsafe extern "C-unwind" fn aom_noise_model_save_latest(
     mut noise_model: *mut aom_noise_model_t,
 ) {
@@ -2867,7 +2894,8 @@ pub unsafe extern "C-unwind" fn aom_noise_model_save_latest(
         c += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_noise_model_get_grain_parameters")]
 pub unsafe extern "C-unwind" fn aom_noise_model_get_grain_parameters(
     noise_model: *mut aom_noise_model_t,
     mut film_grain: *mut aom_film_grain_t,
@@ -3354,7 +3382,8 @@ unsafe extern "C-unwind" fn dither_and_quantize_highbd(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wiener_denoise_2d")]
 pub unsafe extern "C-unwind" fn aom_wiener_denoise_2d(
     mut data: *const *const uint8_t,
     mut denoised: *mut *mut uint8_t,
@@ -3621,7 +3650,8 @@ pub unsafe extern "C-unwind" fn aom_wiener_denoise_2d(
     }
     return init_success;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_denoise_and_model_alloc")]
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_alloc(
     mut bit_depth: core::ffi::c_int,
     mut block_size: core::ffi::c_int,
@@ -3675,7 +3705,8 @@ pub unsafe extern "C-unwind" fn aom_denoise_and_model_alloc(
     }
     return ctx;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_denoise_and_model_free")]
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_free(
     mut ctx: *mut aom_denoise_and_model_t,
 ) {
@@ -3805,7 +3836,8 @@ unsafe extern "C-unwind" fn denoise_and_model_realloc_if_necessary(
     }
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_denoise_and_model_run")]
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_run(
     mut ctx: *mut aom_denoise_and_model_t,
     mut sd: *const YV12_BUFFER_CONFIG,

@@ -192,7 +192,8 @@ unsafe fn nn_activate4(x: *mut __m128) {
 // Calculate prediction based on the given input features and neural net config.
 // Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
 // layer.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict_sse3")]
 #[target_feature(enable = "sse3")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
     mut input_nodes: *const f32,
@@ -362,7 +363,11 @@ unsafe fn reduce_sum(mut reg: __m128) -> __m128 {
     return reg;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_nn_fast_softmax_16_sse3"
+)]
 #[target_feature(enable = "sse3")]
 pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_sse3(input: *const f32, output: *mut f32) {
     // Clips at -10 to avoid underflowing

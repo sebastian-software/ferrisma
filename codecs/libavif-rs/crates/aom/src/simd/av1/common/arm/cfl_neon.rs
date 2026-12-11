@@ -325,7 +325,8 @@ unsafe fn cfl_luma_subsampling_444_hbd_neon(
 // (av1/common/cfl.h), instantiated by CFL_GET_SUBSAMPLE_FUNCTION(neon).
 macro_rules! cfl_subsample {
     ($name:ident, $inner:ident, $ty:ty, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             cfl_type: *const $ty,
             input_stride: i32,
@@ -356,7 +357,8 @@ macro_rules! cfl_subsample_functions {
         cfl_subsample!($n8x32, $inner, $ty, 8, 32);
         cfl_subsample!($n32x8, $inner, $ty, 32, 8);
 
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($getter)))]
         pub unsafe extern "C-unwind" fn $getter(tx_size: TX_SIZE) -> $fn_ty {
             static subfn: [$fn_ty; TX_SIZES_ALL] = [
                 Some($n4x4),   // 4x4
@@ -583,7 +585,8 @@ unsafe fn subtract_average_neon(
 // CFL_SUB_AVG_X / CFL_SUB_AVG_FN (av1/common/cfl.h)
 macro_rules! cfl_sub_avg_x {
     ($name:ident, $w:literal, $h:literal, $round_offset:literal, $num_pel_log2:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src: *const u16, dst: *mut i16) {
             subtract_average_neon(src, dst, $w, $h, $round_offset, $num_pel_log2);
         }
@@ -605,7 +608,8 @@ cfl_sub_avg_x!(cfl_subtract_average_32x8_neon, 32, 8, 128, 8);
 cfl_sub_avg_x!(cfl_subtract_average_32x16_neon, 32, 16, 256, 9);
 cfl_sub_avg_x!(cfl_subtract_average_32x32_neon, 32, 32, 512, 10);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_subtract_average_fn_neon")]
 pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_neon(
     tx_size: TX_SIZE,
 ) -> cfl_subtract_average_fn {
@@ -794,7 +798,8 @@ unsafe fn cfl_predict_lbd_neon(
 // CFL_PREDICT_lbd / CFL_PREDICT_FN(neon, lbd) (av1/common/cfl.h)
 macro_rules! cfl_predict_lbd {
     ($name:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             pred_buf_q3: *const i16,
             dst: *mut u8,
@@ -821,7 +826,8 @@ cfl_predict_lbd!(cfl_predict_lbd_32x8_neon, 32, 8);
 cfl_predict_lbd!(cfl_predict_lbd_32x16_neon, 32, 16);
 cfl_predict_lbd!(cfl_predict_lbd_32x32_neon, 32, 32);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_predict_lbd_fn_neon")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_neon(tx_size: TX_SIZE) -> cfl_predict_lbd_fn {
     static pred: [cfl_predict_lbd_fn; TX_SIZES_ALL] = [
         Some(cfl_predict_lbd_4x4_neon),   // 4x4
@@ -933,7 +939,8 @@ unsafe fn cfl_predict_hbd_neon(
 // CFL_PREDICT_hbd / CFL_PREDICT_FN(neon, hbd) (av1/common/cfl.h)
 macro_rules! cfl_predict_hbd {
     ($name:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             pred_buf_q3: *const i16,
             dst: *mut u16,
@@ -961,7 +968,8 @@ cfl_predict_hbd!(cfl_predict_hbd_32x8_neon, 32, 8);
 cfl_predict_hbd!(cfl_predict_hbd_32x16_neon, 32, 16);
 cfl_predict_hbd!(cfl_predict_hbd_32x32_neon, 32, 32);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_get_predict_hbd_fn_neon")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_neon(tx_size: TX_SIZE) -> cfl_predict_hbd_fn {
     static pred: [cfl_predict_hbd_fn; TX_SIZES_ALL] = [
         Some(cfl_predict_hbd_4x4_neon),   // 4x4

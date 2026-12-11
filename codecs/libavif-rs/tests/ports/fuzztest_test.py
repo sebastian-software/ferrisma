@@ -440,6 +440,15 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertTrue(summary["linkage"]["verified"])
         self.assertIsNone(summary["fuzztest"]["fuzz_for"])
 
+    def test_cargo_command_builds_staticlib_with_c_abi(self):
+        cmd = subject.build_cargo_command("release", ["mini"], Path("/tmp/target"))
+        self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
+        self.assertIn("--lib", cmd)
+        self.assertIn("--crate-type", cmd)
+        self.assertIn("staticlib", cmd)
+        self.assertIn("--release", cmd)
+        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi,mini")
+
 
 if __name__ == "__main__":
     unittest.main()

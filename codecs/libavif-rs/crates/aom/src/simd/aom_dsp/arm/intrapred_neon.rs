@@ -48,7 +48,8 @@ unsafe fn dc_store_4xh(dst: *mut u8, stride: isize, h: i32, dc: uint8x8_t) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -62,7 +63,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_4x4_neon(
     dc_store_4xh(dst, stride, 4, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -74,7 +76,8 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x4_neon(
     dc_store_4xh(dst, stride, 4, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -86,7 +89,8 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x4_neon(
     dc_store_4xh(dst, stride, 4, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -129,7 +133,8 @@ unsafe fn dc_store_8xh(dst: *mut u8, stride: isize, h: i32, dc: uint8x8_t) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -144,7 +149,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_8x8_neon(
     dc_store_8xh(dst, stride, 8, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -156,7 +162,8 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x8_neon(
     dc_store_8xh(dst, stride, 8, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -168,7 +175,8 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x8_neon(
     dc_store_8xh(dst, stride, 8, vdup_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -203,7 +211,8 @@ unsafe fn dc_store_16xh(dst: *mut u8, stride: isize, h: i32, dc: uint8x16_t) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -218,7 +227,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_16x16_neon(
     dc_store_16xh(dst, stride, 16, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -230,7 +240,8 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x16_neon(
     dc_store_16xh(dst, stride, 16, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -242,7 +253,8 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x16_neon(
     dc_store_16xh(dst, stride, 16, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -279,7 +291,8 @@ unsafe fn dc_store_32xh(dst: *mut u8, stride: isize, h: i32, dc: uint8x16_t) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -294,7 +307,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_neon(
     dc_store_32xh(dst, stride, 32, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -306,7 +320,8 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_neon(
     dc_store_32xh(dst, stride, 32, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -318,7 +333,8 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_neon(
     dc_store_32xh(dst, stride, 32, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -361,7 +377,8 @@ unsafe fn dc_store_64xh(dst: *mut u8, stride: isize, h: i32, dc: uint8x16_t) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -376,7 +393,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_neon(
     dc_store_64xh(dst, stride, 64, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -388,7 +406,8 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_neon(
     dc_store_64xh(dst, stride, 64, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -400,7 +419,8 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_neon(
     dc_store_64xh(dst, stride, 64, vdupq_lane_u8::<0>(dc0));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -437,7 +457,8 @@ fn calculate_dc_from_sum(bw: i32, bh: i32, sum: u32, shift1: i32, multiplier: i3
     expected_dc
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -451,7 +472,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_4x8_neon(
     dc_store_4xh(dst, stride, 8, vdup_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -465,7 +487,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_8x4_neon(
     dc_store_8xh(dst, stride, 4, vdup_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -480,7 +503,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_4x16_neon(
     dc_store_4xh(dst, stride, 16, vdup_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x4_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x4_neon(
     dst: *mut u8,
     stride: isize,
@@ -495,7 +519,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_16x4_neon(
     dc_store_16xh(dst, stride, 4, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -510,7 +535,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_8x16_neon(
     dc_store_8xh(dst, stride, 16, vdup_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -525,7 +551,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_16x8_neon(
     dc_store_16xh(dst, stride, 8, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -540,7 +567,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_8x32_neon(
     dc_store_8xh(dst, stride, 32, vdup_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x8_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x8_neon(
     dst: *mut u8,
     stride: isize,
@@ -555,7 +583,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x8_neon(
     dc_store_32xh(dst, stride, 8, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -570,7 +599,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_16x32_neon(
     dc_store_16xh(dst, stride, 32, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -585,7 +615,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_neon(
     dc_store_32xh(dst, stride, 16, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -600,7 +631,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_16x64_neon(
     dc_store_16xh(dst, stride, 64, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x16_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_neon(
     dst: *mut u8,
     stride: isize,
@@ -615,7 +647,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_neon(
     dc_store_64xh(dst, stride, 16, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x64_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_neon(
     dst: *mut u8,
     stride: isize,
@@ -630,7 +663,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_neon(
     dc_store_32xh(dst, stride, 64, vdupq_n_u8(dc as u8));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x32_neon")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_neon(
     dst: *mut u8,
     stride: isize,
@@ -648,7 +682,8 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_neon(
 // #define DC_PREDICTOR_128(w, h, q)
 macro_rules! dc_predictor_128 {
     ($name:ident, $store:ident, $h:literal, $dup:ident) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u8,
             stride: isize,
@@ -678,7 +713,8 @@ dc_predictor_128!(aom_dc_128_predictor_64x32_neon, dc_store_64xh, 32, vdupq_n_u8
 // #define DC_PREDICTOR_LEFT(w, h, shift, q)
 macro_rules! dc_predictor_left {
     ($name:ident, $load:ident, $store:ident, $h:literal, $shift:literal, $dup:ident) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u8,
             stride: isize,
@@ -710,7 +746,8 @@ dc_predictor_left!(aom_dc_left_predictor_64x16_neon, dc_load_sum_16, dc_store_64
 // #define DC_PREDICTOR_TOP(w, h, shift, q)
 macro_rules! dc_predictor_top {
     ($name:ident, $load:ident, $store:ident, $h:literal, $shift:literal, $dup:ident) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u8,
             stride: isize,
@@ -745,7 +782,8 @@ dc_predictor_top!(aom_dc_top_predictor_64x32_neon, dc_load_sum_64, dc_store_64xh
 // uint8_t *above, const uint8_t *left)` predictor with the given body.
 macro_rules! intra_pred_fn {
     ($name:ident, |$dst:ident, $stride:ident, $above:ident, $left:ident| $body:block) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             mut $dst: *mut u8,
             $stride: isize,
@@ -1288,7 +1326,8 @@ unsafe fn smooth_8xh_neon(
 // counterparts: forward to the per-width helper with the block height.
 macro_rules! smooth_nxm {
     ($name:ident, $helper:ident, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u8,
             y_stride: isize,
@@ -1868,7 +1907,8 @@ unsafe fn paeth_4or8_x_h_neon(
 // #define PAETH_NXM(W, H) and PAETH_NXM_WIDE(W, H)
 macro_rules! paeth_nxm {
     ($name:ident, $helper:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u8,
             stride: isize,
@@ -2363,7 +2403,8 @@ unsafe fn dr_prediction_z1_64xH_neon(H: i32, mut dst: *mut u8, stride: isize, ab
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z1_neon")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_neon(
     dst: *mut u8,
     stride: isize,
@@ -2814,7 +2855,8 @@ unsafe fn dr_prediction_z2_WxH_neon(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z2_neon")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_neon(
     dst: *mut u8,
     stride: isize,
@@ -3299,7 +3341,8 @@ static dr_prediction_z3_arr: [[dr_prediction_z3_fn; 7]; 7] = [
     ],
 ];
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z3_neon")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_neon(
     dst: *mut u8,
     stride: isize,

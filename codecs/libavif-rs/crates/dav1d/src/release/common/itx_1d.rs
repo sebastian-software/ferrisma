@@ -1666,7 +1666,8 @@ unsafe extern "C" fn inv_identity32_1d_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_fns")]
 pub static mut dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = unsafe {
     [
         [
@@ -1821,7 +1822,8 @@ pub static mut dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = unsafe {
         ],
     ]
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_types")]
 pub static mut dav1d_tx1d_types: [[uint8_t; 2]; 16] = [
     [DCT as core::ffi::c_int as uint8_t, DCT as core::ffi::c_int as uint8_t],
     [ADST as core::ffi::c_int as uint8_t, DCT as core::ffi::c_int as uint8_t],
@@ -1840,7 +1842,8 @@ pub static mut dav1d_tx1d_types: [[uint8_t; 2]; 16] = [
     [FLIPADST as core::ffi::c_int as uint8_t, IDENTITY as core::ffi::c_int as uint8_t],
     [IDENTITY as core::ffi::c_int as uint8_t, FLIPADST as core::ffi::c_int as uint8_t],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_inv_wht4_1d_c")]
 pub unsafe extern "C" fn dav1d_inv_wht4_1d_c(c: *mut int32_t, stride: ptrdiff_t) {
     if !(stride > 0 as ptrdiff_t) {
         unreachable!();

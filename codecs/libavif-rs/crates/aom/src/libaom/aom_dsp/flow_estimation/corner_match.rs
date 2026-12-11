@@ -12,21 +12,27 @@
 // Mechanically translated from upstream/aom/aom_dsp/flow_estimation/corner_match.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_pyramid")]
     fn aom_compute_pyramid(
         frame: *const YV12_BUFFER_CONFIG,
         bit_depth: core::ffi::c_int,
         n_levels: core::ffi::c_int,
         pyr: *mut ImagePyramid,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_corner_list")]
     fn av1_compute_corner_list(
         frame: *const YV12_BUFFER_CONFIG,
         bit_depth: core::ffi::c_int,
         downsample_level: core::ffi::c_int,
         corners: *mut CornerList,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_flow_at_point_c")]
     fn aom_compute_flow_at_point_c(
         src: *const uint8_t,
         ref_0: *const uint8_t,
@@ -38,6 +44,7 @@ extern "C-unwind" {
         u: *mut core::ffi::c_double,
         v: *mut core::ffi::c_double,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ransac")]
     fn ransac(
         matched_points: *const Correspondence,
         npoints: core::ffi::c_int,
@@ -319,7 +326,8 @@ pub const DISFLOW_PATCH_SIZE: core::ffi::c_int = (1 as core::ffi::c_int)
 pub const DISFLOW_PATCH_CENTER: core::ffi::c_int = DISFLOW_PATCH_SIZE
     / 2 as core::ffi::c_int - 1 as core::ffi::c_int;
 pub const THRESHOLD_NCC: core::ffi::c_double = 0.75f64;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_mean_stddev_c")]
 pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
     mut frame: *const core::ffi::c_uchar,
     mut stride: core::ffi::c_int,
@@ -364,7 +372,8 @@ pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
     *one_over_stddev = 1.0f64 / sqrt(variance);
     return true_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_correlation_c")]
 pub unsafe extern "C-unwind" fn aom_compute_correlation_c(
     mut frame1: *const core::ffi::c_uchar,
     mut stride1: core::ffi::c_int,
@@ -613,7 +622,8 @@ unsafe extern "C-unwind" fn determine_correspondence(
     aom_free(ref_point_info as *mut core::ffi::c_void);
     return num_correspondences;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_global_motion_feature_match")]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_feature_match(
     mut type_0: TransformationType,
     mut src: *mut YV12_BUFFER_CONFIG,

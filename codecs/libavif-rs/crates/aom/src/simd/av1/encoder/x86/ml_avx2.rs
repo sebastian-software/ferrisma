@@ -229,7 +229,8 @@ unsafe fn nn_propagate_input_multiple_of_8(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_avx2(
     mut input_nodes: *const f32,

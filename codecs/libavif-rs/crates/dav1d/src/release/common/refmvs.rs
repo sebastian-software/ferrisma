@@ -35,6 +35,7 @@ extern "C" {
         __size: size_t,
     ) -> core::ffi::c_int;
     fn abs(_: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_block_dimensions")]
     static dav1d_block_dimensions: [[uint8_t; 4]; 22];
 }
 pub type __darwin_size_t = usize;
@@ -1316,7 +1317,8 @@ unsafe extern "C" fn add_single_extended_candidate(
         n += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_find")]
 pub unsafe extern "C" fn dav1d_refmvs_find(
     rt: *const refmvs_tile,
     mut mvstack: *mut refmvs_candidate,
@@ -2079,7 +2081,8 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
     *ctx = refmv_ctx << 4 as core::ffi::c_int | globalmv_ctx << 3 as core::ffi::c_int
         | newmv_ctx;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_tile_sbrow_init")]
 pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
     rt: *mut refmvs_tile,
     rf: *const refmvs_frame,
@@ -2397,7 +2400,8 @@ unsafe extern "C" fn save_tmvs_c(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_init_frame")]
 pub unsafe extern "C" fn dav1d_refmvs_init_frame(
     rf: *mut refmvs_frame,
     seq_hdr: *const Dav1dSequenceHeader,
@@ -2604,7 +2608,8 @@ unsafe extern "C" fn splat_mv_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_dsp_init")]
 #[cold]
 pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut Dav1dRefmvsDSPContext) {
     (*c).load_tmvs = Some(

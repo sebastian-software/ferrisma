@@ -11,8 +11,11 @@ extern "C" {
     fn free(pointer: *mut core::ffi::c_void);
     fn pthread_mutex_lock(lock: *mut libc::pthread_mutex_t) -> core::ffi::c_int;
     fn pthread_mutex_unlock(lock: *mut libc::pthread_mutex_t) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvInitDsp")]
     fn SharpYuvInitDsp();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvInitGammaTables")]
     fn SharpYuvInitGammaTables();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvGetCPUInfo")]
     static mut SharpYuvGetCPUInfo: VP8CPUInfo;
 }
 
@@ -85,11 +88,13 @@ pub const INT_MAX: core::ffi::c_int = __INT_MAX__;
 pub const __INT_MAX__: core::ffi::c_int = 2_147_483_647;
 pub const _PTHREAD_MUTEX_SIG_init: core::ffi::c_int = 0x32aaaba7 as core::ffi::c_int;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGetVersion")]
 pub unsafe extern "C" fn SharpYuvGetVersion() -> core::ffi::c_int {
     return SHARPYUV_VERSION;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvInit")]
 pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
     static mut sharpyuv_last_cpuinfo_used: VP8CPUInfo = unsafe {
         ::core::mem::transmute::<
@@ -121,7 +126,8 @@ pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
     );
     pthread_mutex_unlock(core::ptr::addr_of_mut!(sharpyuv_lock));
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvConvert")]
 pub unsafe extern "C" fn SharpYuvConvert(
     mut r_ptr: *const core::ffi::c_void,
     mut g_ptr: *const core::ffi::c_void,
@@ -165,7 +171,8 @@ pub unsafe extern "C" fn SharpYuvConvert(
         &mut options,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvOptionsInitInternal")]
 pub unsafe extern "C" fn SharpYuvOptionsInitInternal(
     mut yuv_matrix: *const SharpYuvConversionMatrix,
     mut options: *mut SharpYuvOptions,
@@ -264,7 +271,8 @@ impl Drop for RawScratch {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvConvertWithOptions")]
 #[expect(clippy::too_many_arguments, reason = "preserved SharpYUV C ABI")]
 pub unsafe extern "C" fn SharpYuvConvertWithOptions(
     r_ptr: *const core::ffi::c_void,

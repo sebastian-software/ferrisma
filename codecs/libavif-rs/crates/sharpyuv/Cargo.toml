@@ -12,7 +12,12 @@ publish = ["crates-io"]
 
 [lib]
 name = "sharpyuv"
-crate-type = ["rlib", "staticlib", "cdylib"]
+crate-type = ["rlib"]
+
+[features]
+# Export unprefixed C ABI symbols for C harnesses, oracles, and fuzzers.
+# Off by default so downstream Rust consumers do not collide with system C libraries.
+c-abi = []
 
 [dependencies]
 libc = "0.2.191"

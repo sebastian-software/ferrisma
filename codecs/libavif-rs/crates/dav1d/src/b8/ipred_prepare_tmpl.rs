@@ -140,7 +140,8 @@ static mut av1_mode_to_angle_map: [uint8_t; 8] = [
 static mut av1_intra_prediction_edges: [C2RustUnnamed; 14] = [C2RustUnnamed {
     needs_left_needs_top_needs_topleft_needs_topright_needs_bottomleft: [0; 1],
 }; 14];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_prepare_intra_edges_8bpc")]
 pub unsafe extern "C" fn dav1d_prepare_intra_edges_8bpc(
     x: core::ffi::c_int,
     have_left: core::ffi::c_int,

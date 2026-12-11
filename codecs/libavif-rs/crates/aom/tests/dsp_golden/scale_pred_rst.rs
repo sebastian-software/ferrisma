@@ -60,8 +60,10 @@ const DIFFWTD_38: u8 = 0;
 const DIFFWTD_38_INV: u8 = 1;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_avg_8x8_quad_c")]
     fn aom_avg_8x8_quad_c(s: *const u8, p: i32, x16_idx: i32, y16_idx: i32, avg: *mut i32);
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_alloc_frame_buffer")]
     fn aom_alloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: i32,
@@ -74,7 +76,9 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: i32,
     ) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free_frame_buffer")]
     fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_and_extend_frame_c")]
     fn av1_resize_and_extend_frame_c(
         src: *const YV12_BUFFER_CONFIG,
         dst: *mut YV12_BUFFER_CONFIG,
@@ -83,8 +87,11 @@ extern "C-unwind" {
         num_planes: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_wedge_masks")]
     fn av1_init_wedge_masks();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_contiguous_soft_mask")]
     fn av1_get_contiguous_soft_mask(wedge_index: i8, wedge_sign: i8, sb_type: u8) -> *const u8;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_comp_mask_pred_c")]
     fn aom_comp_mask_pred_c(
         comp_pred: *mut u8,
         pred: *const u8,
@@ -96,6 +103,7 @@ extern "C-unwind" {
         mask_stride: i32,
         invert_mask: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_upsampled_pred_c")]
     fn aom_upsampled_pred_c(
         xd: *mut c_void,
         cm: *const c_void,
@@ -111,6 +119,7 @@ extern "C-unwind" {
         ref_stride: i32,
         subpel_search: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_comp_avg_pred_c")]
     fn aom_comp_avg_pred_c(
         comp_pred: *mut u8,
         pred: *const u8,
@@ -119,6 +128,7 @@ extern "C-unwind" {
         ref_0: *const u8,
         ref_stride: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_comp_mask_pred_c")]
     fn aom_highbd_comp_mask_pred_c(
         comp_pred8: *mut u8,
         pred8: *const u8,
@@ -130,6 +140,7 @@ extern "C-unwind" {
         mask_stride: i32,
         invert_mask: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_upsampled_pred_c")]
     fn aom_highbd_upsampled_pred_c(
         xd: *mut c_void,
         cm: *const c_void,
@@ -146,6 +157,7 @@ extern "C-unwind" {
         bd: i32,
         subpel_search: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_comp_avg_pred_c")]
     fn aom_highbd_comp_avg_pred_c(
         comp_pred8: *mut u8,
         pred8: *const u8,
@@ -155,6 +167,7 @@ extern "C-unwind" {
         ref_stride: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_vert_dir_c")]
     fn av1_resize_vert_dir_c(
         intbuf: *mut u8,
         output: *mut u8,
@@ -164,6 +177,7 @@ extern "C-unwind" {
         width2: i32,
         start_col: i32,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_horz_dir_c")]
     fn av1_resize_horz_dir_c(
         input: *const u8,
         in_stride: i32,
@@ -173,6 +187,7 @@ extern "C-unwind" {
         width2: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_pixel_proj_error_c")]
     fn av1_lowbd_pixel_proj_error_c(
         src8: *const u8,
         width: i32,
@@ -187,6 +202,7 @@ extern "C-unwind" {
         xq: *mut i32,
         params: *const sgr_params_type,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_pixel_proj_error_c")]
     fn av1_highbd_pixel_proj_error_c(
         src8: *const u8,
         width: i32,
@@ -201,6 +217,7 @@ extern "C-unwind" {
         xq: *mut i32,
         params: *const sgr_params_type,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_proj_params_c")]
     fn av1_calc_proj_params_c(
         src8: *const u8,
         width: i32,
@@ -216,6 +233,7 @@ extern "C-unwind" {
         c: *mut i64,
         params: *const sgr_params_type,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_proj_params_high_bd_c")]
     fn av1_calc_proj_params_high_bd_c(
         src8: *const u8,
         width: i32,
@@ -232,6 +250,7 @@ extern "C-unwind" {
         params: *const sgr_params_type,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_build_compound_diffwtd_mask_c")]
     fn av1_build_compound_diffwtd_mask_c(
         mask: *mut u8,
         mask_type: u8,
@@ -242,6 +261,7 @@ extern "C-unwind" {
         h: i32,
         w: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_build_compound_diffwtd_mask_highbd_c")]
     fn av1_build_compound_diffwtd_mask_highbd_c(
         mask: *mut u8,
         mask_type: u8,
@@ -253,6 +273,7 @@ extern "C-unwind" {
         w: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_build_compound_diffwtd_mask_d16_c")]
     fn av1_build_compound_diffwtd_mask_d16_c(
         mask: *mut u8,
         mask_type: u8,

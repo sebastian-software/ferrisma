@@ -13,7 +13,7 @@
       "source_sha256": "17178aef49f93aebb010cecad255579ed4aa58d886ee6c9bbb96d2b7d90eb41c",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/alpha.rs",
       "raw_sha256": "d8922768f60c2bde8ac6236c4ab84b1a2b7290df29fc5c87eaecc3006b039aaf",
-      "rust_sha256": "d613c42b3c89de407039f6aebd7e9440463bec77d1288667d2ed392324a7bd89",
+      "rust_sha256": "6c55703114bf09144c080e88842d1ebc2a4d8c5cd1c5fcc14b287efb6a1c9bcb",
       "corrections": {}
     },
     {
@@ -21,7 +21,7 @@
       "source_sha256": "13dffe5ffe26db236502ea7cbe2d7252a7cfde18e3ba7a2229c0945fd728b457",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/avif.rs",
       "raw_sha256": "b33659af823c518d3b2782804ae992bf67651ab664175d18c67fa2576d51b947",
-      "rust_sha256": "2da4356b8231040697354c0abea337e93caf5c15102e82ec5eb9e50aed2c3e0c",
+      "rust_sha256": "673f0c2964cbc90cc17d11e299e997098891bb5818a1d3181b50016b864b2a96",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1,
@@ -33,7 +33,7 @@
       "source_sha256": "7f0d673a7957d35950162defa7f97f5dc0876a003532107ca99b095084d4a08c",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/colr.rs",
       "raw_sha256": "121dff9d5d391406dd93319de9df58d17f01554e7c24265c25e5a3f3e84bbe1b",
-      "rust_sha256": "5a7837f5f8c3d06925fbc9405eba67b20a64146a0c7704291df704fcfed95c0e",
+      "rust_sha256": "e9650df7018cc0dd0071158ccc195b0c85a1e413689a3e81f8ca73d5ba77cc3e",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 3
@@ -44,7 +44,7 @@
       "source_sha256": "a0782fe19c4acdaf677e364e52ea6db27fd41638e0de557aab3a55bb9f280e57",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/colrconvert.rs",
       "raw_sha256": "1ec6aa563dbb8323ad446b47d18b811672242b4a809629ff82e2c0ba7da40886",
-      "rust_sha256": "ff7c5978f05c65d73ec7431f335a1738d64df8d2dcef198986b4cf446b727268",
+      "rust_sha256": "236d59138634b3a7920adc88ff6ec6d3018b1582af5e9cd9a8055f1bdd725b5f",
       "corrections": {
         "static-raw-address": 3
       }
@@ -54,7 +54,7 @@
       "source_sha256": "03b4bb027668435c30e8eb737ee12ce661d148586d238a42f766b3ce890e7604",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/diag.rs",
       "raw_sha256": "5f0c25e8b2b60f3ff69930c03b957a1f9a061fe2806b8646ca4a883003d433fc",
-      "rust_sha256": "185f160d02c7ac93d4302d3ad00706a27b737c87a4da74ffa4722c3b87ae069a",
+      "rust_sha256": "17da99babb804bea72a8e2336a8756c10be85005d2eb42f7d0999be6e1bee50c",
       "corrections": {
         "variadic-abi": 1,
         "current-rust-variadic-list": 2
@@ -65,7 +65,7 @@
       "source_sha256": "05ad7782f2acbeac78a97f3d7f3aef4078c61629edef4df6f85130feeac8cbfa",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/exif.rs",
       "raw_sha256": "051fb7990bf4f5bcffc4fe4d8d1190089df8b8093c936d57f162536e2d36699e",
-      "rust_sha256": "279c5610a8bdd1be7c5492b585edf219f37713d075a8579d5e5ab4303e602e20",
+      "rust_sha256": "32dd20e5914e4dccd1d9e971d57de30ffe8f1b7e6fc1d82c89b18786eef5f315",
       "corrections": {}
     },
     {
@@ -73,7 +73,7 @@
       "source_sha256": "8ffa5e626df0ea80fc99ab54d54c9a68b338b2f6e28e4a8fee97781e3711209e",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/gainmap.rs",
       "raw_sha256": "b12d5812396d2ff83c213c6752b0c5ec2c7cfe0c654a9c992bb70d3b989857c7",
-      "rust_sha256": "ca53e0e7e07244b81ecc46b33a90af19fd2a078c9e9a2d6a4fde778b97a787e8",
+      "rust_sha256": "86f9e732cd6bd01433867eecdbd17fda5b4b349b0cc3e5c1af6e0d7c9ea409df",
       "corrections": {
         "canonical-cfg-labels": 8
       }
@@ -83,7 +83,7 @@
       "source_sha256": "b0e08b3c6e683fce6dd13afff60a860909b19fc9ace9ebe659e2eee9b2ee78df",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/io.rs",
       "raw_sha256": "20fdc436080b460965b9b337c83745e8694f34b7d9921a91f16b351c6be36b1e",
-      "rust_sha256": "648f67891e9a7ee75aa579d39c28fb656ad15daa8e93ac5d6551467a6933089b",
+      "rust_sha256": "91db12a525c2fbb39203079420603a01ac9dcfb76d25e29576894e6f8f5a9eee",
       "corrections": {}
     },
     {
@@ -91,7 +91,7 @@
       "source_sha256": "416b32415219b3753a30d3d8e68904587e396f996d1f4459ea31af86faab073a",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/mem.rs",
       "raw_sha256": "adf21d112ff013ecc7e88d51a7dd7bb1e516210a06e384b9507469eafda418b9",
-      "rust_sha256": "eeed9d135a340646bc4a0750f6b33d33a74530c2ae91ee47cb26509f2dc401a5",
+      "rust_sha256": "2d43b8bd7c2cb82cb7e5ae6e192998b0f68a7b4bf15f21dad982c7ceba7d2cd2",
       "corrections": {}
     },
     {
@@ -99,7 +99,7 @@
       "source_sha256": "cea86df7eb48d591cf85acbe94d4409950a514941a5d35fccc1ca549f2c1e03f",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/obu.rs",
       "raw_sha256": "81231b28049e1381946e16f12bec37469825f5f5b3d694a901a2af7bc5c852a6",
-      "rust_sha256": "18a42df60c48b53c2f817c2e83d0db5e0d04f643b4de6ffd4aa03b8fce71b3ba",
+      "rust_sha256": "a04f1f07303578ed8f92b215fe6615e46df5120bc9966b14e0c3353e454a7eaf",
       "corrections": {}
     },
     {
@@ -107,7 +107,7 @@
       "source_sha256": "35cda729a6d430bfd2a656684ea38e5c8903834fe45af81c20f1db3394265f8b",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/properties.rs",
       "raw_sha256": "4a973c0fa5a3a7b4c2b7709df9a4823e9c840cf98692252eebc21ed43b2391e4",
-      "rust_sha256": "4878c9818cd04252094b64bf45668c4266f6c22e15742d12e13fd6aec2937d7d",
+      "rust_sha256": "f6ec06753301361a3aa7b082c0217c5afdb363e730d648b752c1ea08df3001aa",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1
@@ -118,7 +118,7 @@
       "source_sha256": "0bfd2b38a5f1e653abe5f91c9a287788618307763b9c63fa9f8e263dd666316c",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/rawdata.rs",
       "raw_sha256": "bd7393f4a3379c634e33a21a645b7806e1dc2a4a43514f00ee8996f020bf5319",
-      "rust_sha256": "e6e88e282b5497e0ae4f791fa9609b7cd74e6211811466386ab4c46c315f42bb",
+      "rust_sha256": "8cde4c5847a8cc03af81163b6a308ac9ab98c4cc162c0fc9d9df495d7b4d0da2",
       "corrections": {}
     },
     {
@@ -126,7 +126,7 @@
       "source_sha256": "ac3f6e6589287046fef789ca4584b13e6d9c6b3a3bb378d322b3d1cc2571d007",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/read.rs",
       "raw_sha256": "4ba9824418a6a0df149d6f683bd3b30cc5126c977168236b5d5845f0b4cbf359",
-      "rust_sha256": "d87cc1a8ad951005470134b0947c236692896deb1441640b87c36be8502f3a35",
+      "rust_sha256": "1945abeccf7edbd938c2b4a74e20bb422d0a6ad69922a14653c3283168e47ef7",
       "corrections": {
         "canonical-cfg-labels": 4,
         "static-raw-address": 1
@@ -137,7 +137,7 @@
       "source_sha256": "e5e6a62a0a53f4e5eeb8866c6b40e7d9cfb71d52dcb649626d8de2a12779f581",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/reformat.rs",
       "raw_sha256": "d54c55486b796cd2d957fea5360ec2c6f46bc823d910cbcf93e588b83ee8afd6",
-      "rust_sha256": "2b1e6ed9b6ce5569afdcc08c7a164dbb1cf95994a2452cd74d4c0f74325a7d77",
+      "rust_sha256": "e887649dd96d5f6acb901ff74d6601a8dbae23ddbafc5f6dfde267c7d709da68",
       "corrections": {}
     },
     {
@@ -145,7 +145,7 @@
       "source_sha256": "00b49fb1a03f3164d31ba656d4285d37f04ef6082ad99bfebaeb463377028d06",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/reformat_libsharpyuv.rs",
       "raw_sha256": "0d8ac7adf60c8cb9b5571321a7b1ba475faa80da2dfb5587359ec310eb184fa0",
-      "rust_sha256": "eb7eb04522c17ffaaa2bf4a8d896bdc598a5a4b99347a5b82ee926777a59a6e3",
+      "rust_sha256": "bef07f29c3f5b50c263060c95354177156f6faf083bef992980a5f93d5f09d3c",
       "corrections": {}
     },
     {
@@ -153,7 +153,7 @@
       "source_sha256": "b7fe62ad4356eb68b2fefc7af5276a85d98ca2b84d2a833b69fae531e3c7b187",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/reformat_libyuv.rs",
       "raw_sha256": "6f3393c9e68c75b22cd74f9b7c3c594f91a370cf6312432fe99f73a2e749e07d",
-      "rust_sha256": "97f31055a7fc0e5212d59bd84ef9e039f20dda50d25c6e7e832e8235e02cb1b0",
+      "rust_sha256": "e6a30f2fcc62cb128f0a53476059932a8f0cafbdbcc5279b1cac048ffea56a68",
       "corrections": {}
     },
     {
@@ -161,7 +161,7 @@
       "source_sha256": "bd54548be80cfa963f2e5240f858c0a1f421ad4558de36c35b01ba94c6f8e599",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/sampletransform.rs",
       "raw_sha256": "294bdef839f8611f41fdd630ecc9ede3c0002c36d3c8d986f73d0899ad15adc4",
-      "rust_sha256": "4edb1a2ec38831106085976225e58ed8bd66c0266db410afdd682eb051c86863",
+      "rust_sha256": "de09e6424982fa7acf4f74a1d8af6e83f6422366e863a1141c8a93264e3c7304",
       "corrections": {}
     },
     {
@@ -169,7 +169,7 @@
       "source_sha256": "6e968d8edaa3815ed2ecc329a5d65f3ae56820a4a39adfd371486d7b9aecb47b",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/scale.rs",
       "raw_sha256": "534e32e789b70af76a4becbc6904c1ea4fdce815bb8a7abe6d8b8b5e7853f87c",
-      "rust_sha256": "e6e4d954775a4115203e0b32a0905ce31344f43347c9f54fac36967cd06092c2",
+      "rust_sha256": "39114c3d9acf65b3e950fd6b9c9375f5359b6c73d2b9fb0e4da65de838209801",
       "corrections": {
         "canonical-cfg-labels": 3
       }
@@ -179,7 +179,7 @@
       "source_sha256": "23bc43bc6b5fcd7fc8dd8f50ea6418cdd028a3d6f088ea785ee90ba735947505",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/stream.rs",
       "raw_sha256": "ea6f77cda5babe0c4fd92d5af2ecb1f992802f6abeef640d60ce96be7c953767",
-      "rust_sha256": "950d71dbd781bb9229383fde64d555417b7bbac5b5e9029eb21f66068350c93f",
+      "rust_sha256": "18354903da657e92fca18d6aa107a0dbd2d334ea8f6dc9756da2aafdd05945f0",
       "corrections": {}
     },
     {
@@ -187,7 +187,7 @@
       "source_sha256": "e7b542c1365b5ecdac49dfeed6ba40e17a4f0e7edf532dd653d367dde82d1970",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/utils.rs",
       "raw_sha256": "a26963f2540dd5e85642af2af49c8f648de9de80077bfd245c3cd6ec9afa6782",
-      "rust_sha256": "ee51f83ac70364b262ef75bcab884e7f2838b66d5e9c23ea4bb5615813f228d9",
+      "rust_sha256": "65151d63e22665ded9fd7e64a26767351931ae964258c2d07100331ba51ae4b5",
       "corrections": {}
     },
     {
@@ -195,7 +195,7 @@
       "source_sha256": "98ca08fc448785dcb2ba62f0f33caa6d0a0dcda0af0b71e09c3c9ced3e68146b",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/write.rs",
       "raw_sha256": "db7092ea8224083be13b4aaccbe671a6211a5f6de985ba8963aea092839cc411",
-      "rust_sha256": "5b62eedafe47a1392de9885582f584776e0eb3353722c5573c76704534232d7c",
+      "rust_sha256": "de0087f5fa60674f00fd70f62cfc10e22965f4ea3e58527373e5cb01ab81efd4",
       "corrections": {
         "canonical-cfg-labels": 4,
         "static-raw-address": 13
@@ -206,7 +206,7 @@
       "source_sha256": "2bee3b437a7ca303c3e6a04512a35c3832507f4fc37d35d8ee587e9fe9aeff84",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/codec_dav1d.rs",
       "raw_sha256": "eecdf9b0497b64aa5292fd5b0df3728cc55975dd44079254454591abcfa21d7b",
-      "rust_sha256": "1be06d703c22f76c227a7a16c1a904e529d53a36b2e3ed8bfd22c31fcc2c7d02",
+      "rust_sha256": "f78aad31edd3474624ed3fc5dceffe14fa7a9da4cbe091441c0b269b3a1197b0",
       "corrections": {
         "current-rust-variadic-list": 1
       }
@@ -216,7 +216,7 @@
       "source_sha256": "1cdd17b24d5d175cd610e6c2e93317bb3254ba73dda679b4fe7716904df41e0b",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/codec_libgav1.rs",
       "raw_sha256": "3167bad61ec5bd937437676b9b0e89589a8e0338ae59b8f109ec51d45264ce1c",
-      "rust_sha256": "aeaafe7096a001e4c15cb808f079b12158edd418aea460349675de326c76aa64",
+      "rust_sha256": "203e2dd1d6353b2381e9cabf26f47f292fb38b8fe8bb30ea7c00cf0f3786bf28",
       "corrections": {}
     },
     {
@@ -224,7 +224,7 @@
       "source_sha256": "2b932404aac34300ca2bc71cad10ad8eec2bd2b13f6e8ff506d27b6c89267fde",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/codec_rav1e.rs",
       "raw_sha256": "cb05db82b63c5ae6b407e427cd7c94a9c487a7d8966721c9252a2f6af5905984",
-      "rust_sha256": "d29f2c6fae5fb458563f2b926b64b47b5f87d7389cb743f90343e2680e213313",
+      "rust_sha256": "0c3e09fa08c2e3e7fb9af7e88b3ce855f6ade9b031b60e0cf86cdb178a44697e",
       "corrections": {
         "canonical-cfg-labels": 9
       }
@@ -234,7 +234,7 @@
       "source_sha256": "6ee4fc1058372950652b0f161eab8b179a1b76576af22cfbd17b7458bd05c120",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/codec_svt.rs",
       "raw_sha256": "773e8aa06577cb1b9f364cf7accc0927c5b4bf368db1889878c839c5a07c8c4a",
-      "rust_sha256": "87c220c87fc20dd5c84f52afe70958e8cfa3bf8344998cd4f17a88896be82658",
+      "rust_sha256": "5088ae1837e36269257928cad842eaa57fc828aa7cdc4c570657839d7490148f",
       "corrections": {
         "canonical-cfg-labels": 4
       }
@@ -244,7 +244,7 @@
       "source_sha256": "2257d152d6f7218f1057890f77a7e56dd2b34cf44403367eca7b4d53186b73f4",
       "rust": "src/profiles/linux/release/mini-extended-pixi-libgav1-rav1e-svt-libyuv/codec_aom.rs",
       "raw_sha256": "10d8c87df0eac7d0fa7ecac4e13351390cf6001415c449a97daeb2afa86b6a62",
-      "rust_sha256": "0ad7dc242d78ab6de31291e4a2142c8f62afd9ceecbfd2688f98034cb36951db",
+      "rust_sha256": "85371ce0cb460a5e4419a9184ba83b6379b9a5720b947f48e77acb99cdcc4b3f",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 2

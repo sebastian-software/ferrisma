@@ -44,8 +44,11 @@ extern "C" {
         __line: core::ffi::c_uint,
         __function: *const core::ffi::c_char,
     ) -> !;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_memset_pow2")]
     static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_block_dimensions")]
     static dav1d_block_dimensions: [[uint8_t; 4]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_txfm_dimensions")]
     static dav1d_txfm_dimensions: [TxfmInfo; 19];
 }
 pub type size_t = usize;
@@ -1156,7 +1159,8 @@ unsafe extern "C" fn mask_edges_chroma(
     dav1d_memset_likely_pow2(a as *mut core::ffi::c_void, thl4c, cw4);
     dav1d_memset_likely_pow2(l as *mut core::ffi::c_void, twl4c, ch4);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_create_lf_mask_intra")]
 pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
     lflvl: *mut Av1Filter,
     level_cache: *mut [uint8_t; 4],
@@ -1306,7 +1310,8 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
         ss_ver,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_create_lf_mask_inter")]
 pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
     lflvl: *mut Av1Filter,
     level_cache: *mut [uint8_t; 4],
@@ -1460,7 +1465,8 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
         ss_ver,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_calc_eih")]
 pub unsafe extern "C" fn dav1d_calc_eih(
     lim_lut: *mut Av1FilterLUT,
     filter_sharpness: core::ffi::c_int,
@@ -1555,7 +1561,8 @@ unsafe extern "C" fn calc_lf_value_chroma(
         calc_lf_value(lflvl_values, base_lvl, lf_delta, seg_delta, mr_delta);
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_calc_lf_values")]
 pub unsafe extern "C" fn dav1d_calc_lf_values(
     lflvl_values: *mut [[[uint8_t; 2]; 8]; 4],
     hdr: *const Dav1dFrameHeader,

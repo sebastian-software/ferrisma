@@ -64,7 +64,11 @@ use core::arch::x86_64::*;
 // precision. Finally, after rounding the above result by round_0, we multiply
 // the centre pixel by 2^(FILTER_BITS - round_0) and add it to get the
 // horizontal filter output.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_wiener_convolve_add_src_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_avx2(
     src: *const u8,

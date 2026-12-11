@@ -12,61 +12,78 @@
 // Mechanically translated from upstream/aom/av1/av1_cx_iface.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_size_in_bytes")]
     fn aom_uleb_size_in_bytes(value: uint64_t) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_plane_width")]
     fn aom_img_plane_width(
         img: *const aom_image_t,
         plane: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_plane_height")]
     fn aom_img_plane_height(
         img: *const aom_image_t,
         plane: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_arg_match_helper")]
     fn arg_match_helper(
         arg_: *mut arg,
         def: *const arg_def,
         argv: *mut *mut core::ffi::c_char,
         err_msg: *mut core::ffi::c_char,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_arg_parse_uint_helper")]
     fn arg_parse_uint_helper(
         arg: *const arg,
         err_msg: *mut core::ffi::c_char,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_arg_parse_int_helper")]
     fn arg_parse_int_helper(
         arg: *const arg,
         err_msg: *mut core::ffi::c_char,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_arg_parse_enum_helper")]
     fn arg_parse_enum_helper(
         arg: *const arg,
         err_msg: *mut core::ffi::c_char,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_arg_parse_list_helper")]
     fn arg_parse_list_helper(
         arg: *const arg,
         list: *mut core::ffi::c_int,
         n: core::ffi::c_int,
         err_msg: *mut core::ffi::c_char,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_pkt_list_add")]
     fn aom_codec_pkt_list_add(
         _: *mut aom_codec_pkt_list,
         _: *const aom_codec_cx_pkt,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_pkt_list_get")]
     fn aom_codec_pkt_list_get(
         list: *mut aom_codec_pkt_list,
         iter: *mut aom_codec_iter_t,
     ) -> *const aom_codec_cx_pkt_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error_copy")]
     fn aom_internal_error_copy(
         info: *mut aom_internal_error_info,
         src: *const aom_internal_error_info,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_ref_frame_buffers")]
     fn av1_free_ref_frame_buffers(pool: *mut BufferPool);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lookahead_init")]
     fn av1_lookahead_init(
         width: core::ffi::c_int,
         height: core::ffi::c_int,
@@ -80,16 +97,23 @@ extern "C-unwind" {
         is_all_intra: bool,
         alloc_pyramid: bool,
     ) -> *mut lookahead_ctx;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_twopass_zero_stats")]
     fn av1_twopass_zero_stats(section: *mut FIRSTPASS_STATS);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_extrc_create")]
     fn av1_extrc_create(
         funcs: aom_rc_funcs_t,
         ratectrl_config: aom_rc_config_t,
         ext_ratectrl: *mut AOM_EXT_RATECTRL,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_extrc_delete")]
     fn av1_extrc_delete(ext_ratectrl: *mut AOM_EXT_RATECTRL) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantizer_to_qindex")]
     fn av1_quantizer_to_qindex(quantizer: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_qindex_to_quantizer")]
     fn av1_qindex_to_quantizer(qindex: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_shared_coeff_buffer")]
     fn av1_free_shared_coeff_buffer(shared_bufs: *mut PC_TREE_SHARED_BUFFERS);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_pc_tree_recursive")]
     fn av1_free_pc_tree_recursive(
         tree: *mut PC_TREE,
         num_planes: core::ffi::c_int,
@@ -97,32 +121,44 @@ extern "C-unwind" {
         keep_none: core::ffi::c_int,
         partition_search_type: PARTITION_SEARCH_TYPE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_pmc")]
     fn av1_free_pmc(ctx: *mut PICK_MODE_CONTEXT, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_sms_tree")]
     fn av1_free_sms_tree(td: *mut ThreadData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ext_part_create")]
     fn av1_ext_part_create(
         funcs: aom_ext_part_funcs_t,
         config: aom_ext_part_config_t,
         ext_part_controller: *mut ExtPartController,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_seq_level_idx")]
     fn av1_get_seq_level_idx(
         seq_params: *const SequenceHeader,
         level_params: *const AV1LevelParams,
         seq_level_idx: *mut core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_target_seq_level_idx")]
     fn av1_get_target_seq_level_idx(
         seq_params: *const SequenceHeader,
         level_params: *const AV1LevelParams,
         target_seq_level_idx: *mut core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_layer_context")]
     fn av1_init_layer_context(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_layer_context")]
     fn av1_alloc_layer_context(cpi: *mut AV1_COMP, num_layers: core::ffi::c_int) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_layer_context_change_config")]
     fn av1_update_layer_context_change_config(
         cpi: *mut AV1_COMP,
         target_bandwidth: int64_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_svc_cyclic_refresh")]
     fn av1_free_svc_cyclic_refresh(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_svc_fixed_mode")]
     fn av1_set_svc_fixed_mode(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_svc_check_reset_layer_rc_flag")]
     fn av1_svc_check_reset_layer_rc_flag(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_write_obu_header")]
     fn av1_write_obu_header(
         level_params: *mut AV1LevelParams,
         frame_header_count: *mut core::ffi::c_int,
@@ -132,12 +168,15 @@ extern "C-unwind" {
         obu_extension: core::ffi::c_int,
         dst: *mut uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_write_uleb_obu_size")]
     fn av1_write_uleb_obu_size(
         obu_payload_size: size_t,
         dest: *mut uint8_t,
         dest_size: size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_initialize_enc")]
     fn av1_initialize_enc(usage: core::ffi::c_uint, end_usage: aom_rc_mode);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_create_compressor")]
     fn av1_create_compressor(
         ppi: *mut AV1_PRIMARY,
         oxcf: *const AV1EncoderConfig,
@@ -145,35 +184,45 @@ extern "C-unwind" {
         stage: COMPRESSOR_STAGE,
         lap_lag_in_frames: core::ffi::c_int,
     ) -> *mut AV1_COMP;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_create_primary_compressor")]
     fn av1_create_primary_compressor(
         pkt_list_head: *mut aom_codec_pkt_list,
         num_lap_buffers: core::ffi::c_int,
         oxcf: *const AV1EncoderConfig,
     ) -> *mut AV1_PRIMARY;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_remove_compressor")]
     fn av1_remove_compressor(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_remove_primary_compressor")]
     fn av1_remove_primary_compressor(ppi: *mut AV1_PRIMARY);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_change_config_seq")]
     fn av1_change_config_seq(
         ppi: *mut AV1_PRIMARY,
         oxcf: *const AV1EncoderConfig,
         sb_size_changed: *mut bool,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_change_config")]
     fn av1_change_config(
         cpi: *mut AV1_COMP,
         oxcf: *const AV1EncoderConfig,
         sb_size_changed: bool,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_check_initial_width")]
     fn av1_check_initial_width(
         cpi: *mut AV1_COMP,
         use_highbitdepth: core::ffi::c_int,
         subsampling_x: core::ffi::c_int,
         subsampling_y: core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_post_encode_updates")]
     fn av1_post_encode_updates(cpi: *mut AV1_COMP, cpi_data: *const AV1_COMP_DATA);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_sc_decisions")]
     fn av1_init_sc_decisions(ppi: *mut AV1_PRIMARY);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_parallel_frame_enc_data")]
     fn av1_get_parallel_frame_enc_data(
         ppi: *mut AV1_PRIMARY,
         first_cpi_data: *mut AV1_COMP_DATA,
     ) -> *mut AV1_COMP;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_receive_raw_frame")]
     fn av1_receive_raw_frame(
         cpi: *mut AV1_COMP,
         frame_flags: aom_enc_frame_flags_t,
@@ -181,37 +230,45 @@ extern "C-unwind" {
         time_stamp: int64_t,
         end_time_stamp: int64_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_compressed_data")]
     fn av1_get_compressed_data(
         cpi: *mut AV1_COMP,
         cpi_data: *mut AV1_COMP_DATA,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_preview_raw_frame")]
     fn av1_get_preview_raw_frame(
         cpi: *mut AV1_COMP,
         dest: *mut YV12_BUFFER_CONFIG,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_last_show_frame")]
     fn av1_get_last_show_frame(
         cpi: *mut AV1_COMP,
         frame: *mut YV12_BUFFER_CONFIG,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_new_frame_enc")]
     fn av1_copy_new_frame_enc(
         cm: *mut AV1_COMMON,
         new_frame: *mut YV12_BUFFER_CONFIG,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_use_as_reference")]
     fn av1_use_as_reference(
         ext_ref_frame_flags: *mut core::ffi::c_int,
         ref_frame_flags: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_reference_enc")]
     fn av1_copy_reference_enc(
         cpi: *mut AV1_COMP,
         idx: core::ffi::c_int,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_reference_enc")]
     fn av1_set_reference_enc(
         cpi: *mut AV1_COMP,
         idx: core::ffi::c_int,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_roi_map")]
     fn av1_set_roi_map(
         cpi: *mut AV1_COMP,
         map: *mut core::ffi::c_uchar,
@@ -222,67 +279,93 @@ extern "C-unwind" {
         skip: *mut core::ffi::c_int,
         ref_frame: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_active_map")]
     fn av1_set_active_map(
         cpi: *mut AV1_COMP,
         map: *mut core::ffi::c_uchar,
         rows: core::ffi::c_int,
         cols: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_active_map")]
     fn av1_get_active_map(
         cpi: *mut AV1_COMP,
         map: *mut core::ffi::c_uchar,
         rows: core::ffi::c_int,
         cols: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_internal_size")]
     fn av1_set_internal_size(
         oxcf: *mut AV1EncoderConfig,
         resize_pending_params: *mut ResizePendingParams,
         horiz_mode: AOM_SCALING_MODE,
         vert_mode: AOM_SCALING_MODE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_quantizer")]
     fn av1_get_quantizer(cpi: *mut AV1_COMP) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convert_sect5obus_to_annexb")]
     fn av1_convert_sect5obus_to_annexb(
         buffer: *mut uint8_t,
         buffer_size: size_t,
         input_size: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dealloc_mb_wiener_var_pred_buf")]
     fn av1_dealloc_mb_wiener_var_pred_buf(td: *mut ThreadData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_svc_seq_params")]
     fn av1_set_svc_seq_params(ppi: *mut AV1_PRIMARY);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_encoding_flags")]
     fn av1_apply_encoding_flags(cpi: *mut AV1_COMP, flags: aom_enc_frame_flags_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_new_framerate")]
     fn av1_new_framerate(cpi: *mut AV1_COMP, framerate: core::ffi::c_double);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_global_headers")]
     fn av1_get_global_headers(ppi: *mut AV1_PRIMARY) -> *mut aom_fixed_buf_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dealloc_src_diff_buf")]
     fn av1_dealloc_src_diff_buf(mb: *mut macroblock, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_select_sb_size")]
     fn av1_select_sb_size(
         oxcf: *const AV1EncoderConfig,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         number_spatial_layers: core::ffi::c_int,
     ) -> BLOCK_SIZE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_save_all_coding_context")]
     fn av1_save_all_coding_context(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fp_compute_num_enc_workers")]
     fn av1_fp_compute_num_enc_workers(cpi: *mut AV1_COMP) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_num_workers_for_mt")]
     fn av1_compute_num_workers_for_mt(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_max_num_workers")]
     fn av1_get_max_num_workers(cpi: *const AV1_COMP) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_create_workers")]
     fn av1_create_workers(ppi: *mut AV1_PRIMARY, num_workers: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_terminate_workers")]
     fn av1_terminate_workers(ppi: *mut AV1_PRIMARY);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_frame_mt")]
     fn av1_init_frame_mt(ppi: *mut AV1_PRIMARY, cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mt_sync")]
     fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pass: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_num_mod_workers_for_alloc")]
     fn av1_get_num_mod_workers_for_alloc(
         p_mt_info: *const PrimaryMultiThreadInfo,
         mod_name: MULTI_THREADED_MODULES,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_tile_thread_data")]
     fn av1_init_tile_thread_data(ppi: *mut AV1_PRIMARY, is_first_pass: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_num_fp_contexts")]
     fn av1_compute_num_fp_contexts(
         ppi: *mut AV1_PRIMARY,
         oxcf: *mut AV1EncoderConfig,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_check_fpmt_config")]
     fn av1_check_fpmt_config(
         ppi: *mut AV1_PRIMARY,
         oxcf: *const AV1EncoderConfig,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compress_parallel_frames")]
     fn av1_compress_parallel_frames(
         ppi: *mut AV1_PRIMARY,
         first_cpi_data: *mut AV1_COMP_DATA,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_g_av1_codec_arg_defs")]
     static g_av1_codec_arg_defs: av1_codec_arg_definitions_t;
 }
 #[repr(C)]
@@ -9541,7 +9624,8 @@ unsafe extern "C-unwind" fn set_encoder_config(
     (*oxcf).kf_max_pyr_height = (*extra_cfg).kf_max_pyr_height;
     (*oxcf).sb_qp_sweep = (*extra_cfg).sb_qp_sweep;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_encoder_config")]
 pub unsafe extern "C-unwind" fn av1_get_encoder_config(
     mut cfg: *const aom_codec_enc_cfg_t,
 ) -> AV1EncoderConfig {
@@ -11508,7 +11592,8 @@ unsafe extern "C-unwind" fn create_stats_buffer(
     av1_twopass_zero_stats((*stats_buf_context).total_stats);
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_create_context_and_bufferpool")]
 pub unsafe extern "C-unwind" fn av1_create_context_and_bufferpool(
     mut ppi: *mut AV1_PRIMARY,
     mut p_cpi: *mut *mut AV1_COMP,
@@ -11815,7 +11900,8 @@ unsafe extern "C-unwind" fn encoder_init(mut ctx: *mut aom_codec_ctx_t) -> aom_c
     }
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_destroy_context_and_bufferpool")]
 pub unsafe extern "C-unwind" fn av1_destroy_context_and_bufferpool(
     mut cpi: *mut AV1_COMP,
     mut p_buffer_pool: *mut *mut BufferPool,
@@ -17797,7 +17883,8 @@ static mut encoder_usage_cfg: [aom_codec_enc_cfg_t; 3] = [
         init
     },
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_cx_algo")]
 pub static mut aom_codec_av1_cx_algo: aom_codec_iface_t = aom_codec_iface {
     name: 0 as *const core::ffi::c_char,
     abi_version: 0,
@@ -17823,7 +17910,8 @@ pub static mut aom_codec_av1_cx_algo: aom_codec_iface_t = aom_codec_iface {
     },
     set_option: None,
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_cx")]
 pub unsafe extern "C-unwind" fn aom_codec_av1_cx() -> *const aom_codec_iface_t {
     return &raw const aom_codec_av1_cx_algo;
 }

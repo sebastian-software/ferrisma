@@ -238,7 +238,11 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_sse2(src: *const u16,
     subtract_average_sse2(src, dst, 32, 32, 512, 10);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_cfl_get_subtract_average_fn_sse2"
+)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_sse2(
     tx_size: u8,

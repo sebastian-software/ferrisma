@@ -32,7 +32,8 @@ unsafe fn transpose4x4(in_: *const int16x8_t, out: *mut int16x4_t) {
     *out.add(3) = c1.1;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwht4x4_neon")]
 pub unsafe extern "C-unwind" fn av1_fwht4x4_neon(input: *const i16, output: *mut tran_low_t,
                                                  stride: i32) {
     // Load the 4x4 source in transposed form.

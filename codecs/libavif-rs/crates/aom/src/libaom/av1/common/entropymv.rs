@@ -1495,7 +1495,8 @@ static mut default_nmv_context: nmv_context = {
     };
     init
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mv_probs")]
 pub unsafe extern "C-unwind" fn av1_init_mv_probs(mut cm: *mut AV1_COMMON) {
     (*(*cm).fc).nmvc = default_nmv_context;
     (*(*cm).fc).ndvc = default_nmv_context;

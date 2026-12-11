@@ -79,38 +79,57 @@ pub fn is_tx_size_type_valid(tx_size: usize, tx_type: usize) -> bool {
 }
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x4_c")]
     fn av1_fwd_txfm2d_4x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x8_c")]
     fn av1_fwd_txfm2d_8x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x16_c")]
     fn av1_fwd_txfm2d_16x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x32_c")]
     fn av1_fwd_txfm2d_32x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x64_c")]
     fn av1_fwd_txfm2d_64x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x8_c")]
     fn av1_fwd_txfm2d_4x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x4_c")]
     fn av1_fwd_txfm2d_8x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x16_c")]
     fn av1_fwd_txfm2d_8x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x8_c")]
     fn av1_fwd_txfm2d_16x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x32_c")]
     fn av1_fwd_txfm2d_16x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x16_c")]
     fn av1_fwd_txfm2d_32x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x64_c")]
     fn av1_fwd_txfm2d_32x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x32_c")]
     fn av1_fwd_txfm2d_64x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x16_c")]
     fn av1_fwd_txfm2d_4x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x4_c")]
     fn av1_fwd_txfm2d_16x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x32_c")]
     fn av1_fwd_txfm2d_8x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x8_c")]
     fn av1_fwd_txfm2d_32x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x64_c")]
     fn av1_fwd_txfm2d_16x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x16_c")]
     fn av1_fwd_txfm2d_64x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
 }

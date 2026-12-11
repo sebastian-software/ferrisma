@@ -14,6 +14,7 @@ type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, u8, i32)>;
 extern "C-unwind" {
     // av1/encoder/hybrid_fwd_txfm.c, declared with this crate's TxfmParam as the Neon
     // translation does.
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
     fn av1_lowbd_fwd_txfm_c(src_diff: *const i16, coeff: *mut i32, diff_stride: i32,
                             txfm_param: *mut TxfmParam);
 }

@@ -675,7 +675,11 @@ unsafe fn final_filter_fast(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_selfguided_restoration_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
     dgd8: *const u8,
@@ -818,7 +822,11 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
     return 0;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_apply_selfguided_restoration_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
     dat8: *const u8,

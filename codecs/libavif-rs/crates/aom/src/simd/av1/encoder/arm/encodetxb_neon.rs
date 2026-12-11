@@ -78,7 +78,8 @@ fn get_txb_high(tx_size: TX_SIZE) -> i32 {
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txb_init_levels_neon")]
 pub unsafe extern "C-unwind" fn av1_txb_init_levels_neon(coeff: *const tran_low_t, width: i32,
                                                          height: i32, levels: *mut u8) {
     let stride: i32 = height + TX_PAD_HOR;
@@ -564,7 +565,8 @@ unsafe fn get_16n_coeff_contexts_hor(mut levels: *const u8, mut width: i32, mut 
 }
 
 // Note: levels[] must be in the range [0, 127], inclusive.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_nz_map_contexts_neon")]
 pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_neon(mut levels: *const u8, mut scan: *const i16, mut eob: i32, mut tx_size: TX_SIZE, mut tx_class: TX_CLASS, mut coeff_contexts: *mut i8) {
     let mut last_idx: i32 = eob - 1;
     if last_idx == 0 {

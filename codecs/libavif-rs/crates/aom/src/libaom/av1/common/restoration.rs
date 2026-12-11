@@ -13,6 +13,7 @@
 // Mechanically translated from upstream/aom/av1/common/restoration.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_coloc_copy_u_c")]
     fn aom_yv12_partial_coloc_copy_u_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
@@ -21,6 +22,7 @@ extern "C-unwind" {
         vstart: core::ffi::c_int,
         vend: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_coloc_copy_v_c")]
     fn aom_yv12_partial_coloc_copy_v_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
@@ -29,6 +31,7 @@ extern "C-unwind" {
         vstart: core::ffi::c_int,
         vend: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_coloc_copy_y_c")]
     fn aom_yv12_partial_coloc_copy_y_c(
         src_ybc: *const yv12_buffer_config,
         dst_ybc: *mut yv12_buffer_config,
@@ -37,14 +40,18 @@ extern "C-unwind" {
         vstart: core::ffi::c_int,
         vend: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_realloc_frame_buffer")]
     fn aom_realloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -60,6 +67,7 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_selfguided_restoration")]
     static mut av1_apply_selfguided_restoration: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -75,6 +83,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> core::ffi::c_int,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_wiener_convolve_add_src")]
     static mut av1_highbd_wiener_convolve_add_src: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -91,6 +100,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_wiener_convolve_add_src")]
     static mut av1_wiener_convolve_add_src: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -106,6 +116,7 @@ extern "C-unwind" {
             *const WienerConvolveParams,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_upscale_normative_rows")]
     fn av1_upscale_normative_rows(
         cm: *const AV1_COMMON,
         src: *const uint8_t,
@@ -1530,7 +1541,8 @@ unsafe extern "C-unwind" fn av1_num_planes(mut cm: *const AV1_COMMON) -> core::f
 unsafe extern "C-unwind" fn av1_superres_scaled(mut cm: *const AV1_COMMON) -> core::ffi::c_int {
     return ((*cm).width != (*cm).superres_upscaled_width) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_sgr_params")]
 pub static mut av1_sgr_params: [sgr_params_type; 16] = [
     {
         let mut init = sgr_params_type {
@@ -1645,7 +1657,8 @@ pub static mut av1_sgr_params: [sgr_params_type; 16] = [
         init
     },
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_upsampled_plane_size")]
 pub unsafe extern "C-unwind" fn av1_get_upsampled_plane_size(
     mut cm: *const AV1_COMMON,
     mut is_uv: core::ffi::c_int,
@@ -1661,7 +1674,8 @@ pub unsafe extern "C-unwind" fn av1_get_upsampled_plane_size(
     *plane_h = (*cm).height + ((1 as core::ffi::c_int) << ss_y >> 1 as core::ffi::c_int)
         >> ss_y;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lr_count_units")]
 pub unsafe extern "C-unwind" fn av1_lr_count_units(
     mut unit_size: core::ffi::c_int,
     mut plane_size: core::ffi::c_int,
@@ -1674,7 +1688,8 @@ pub unsafe extern "C-unwind" fn av1_lr_count_units(
         1 as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_restoration_struct")]
 pub unsafe extern "C-unwind" fn av1_alloc_restoration_struct(
     mut cm: *mut AV1_COMMON,
     mut rsi: *mut RestorationInfo,
@@ -1732,14 +1747,16 @@ pub unsafe extern "C-unwind" fn av1_alloc_restoration_struct(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_restoration_struct")]
 pub unsafe extern "C-unwind" fn av1_free_restoration_struct(
     mut rst_info: *mut RestorationInfo,
 ) {
     aom_free((*rst_info).unit_info as *mut core::ffi::c_void);
     (*rst_info).unit_info = 0 as *mut RestorationUnitInfo;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_precal")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_precal() {}
 unsafe extern "C-unwind" fn extend_frame_lowbd(
     mut data: *mut uint8_t,
@@ -1859,7 +1876,8 @@ unsafe extern "C-unwind" fn copy_rest_unit_highbd(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extend_frame")]
 pub unsafe extern "C-unwind" fn av1_extend_frame(
     mut data: *mut uint8_t,
     mut width: core::ffi::c_int,
@@ -2604,7 +2622,8 @@ unsafe extern "C-unwind" fn boxsum(
         } else {};
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decode_xq")]
 pub unsafe extern "C-unwind" fn av1_decode_xq(
     mut xqd: *const core::ffi::c_int,
     mut xq: *mut core::ffi::c_int,
@@ -2626,7 +2645,8 @@ pub unsafe extern "C-unwind" fn av1_decode_xq(
             - *xqd.offset(1 as core::ffi::c_int as isize);
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_x_by_xplus1")]
 pub static mut av1_x_by_xplus1: [int32_t; 256] = [
     1 as core::ffi::c_int,
     128 as core::ffi::c_int,
@@ -2885,7 +2905,8 @@ pub static mut av1_x_by_xplus1: [int32_t; 256] = [
     255 as core::ffi::c_int,
     256 as core::ffi::c_int,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_one_by_x")]
 pub static mut av1_one_by_x: [int32_t; 25] = [
     4096 as core::ffi::c_int,
     2048 as core::ffi::c_int,
@@ -3240,7 +3261,8 @@ unsafe extern "C-unwind" fn selfguided_restoration_internal(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_selfguided_restoration_c")]
 pub unsafe extern "C-unwind" fn av1_selfguided_restoration_c(
     mut dgd8: *const uint8_t,
     mut width: core::ffi::c_int,
@@ -3333,7 +3355,8 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_c(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_apply_selfguided_restoration_c")]
 pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_c(
     mut dat8: *const uint8_t,
     mut width: core::ffi::c_int,
@@ -3661,7 +3684,8 @@ static mut stripe_filters: [stripe_filter_fun; 4] = unsafe {
         ),
     ]
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_filter_unit")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_unit(
     mut limits: *const RestorationTileLimits,
     mut rui: *const RestorationUnitInfo,
@@ -3823,7 +3847,8 @@ unsafe extern "C-unwind" fn filter_frame_on_unit(
         error_info,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_filter_frame_init")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame_init(
     mut lr_ctxt: *mut AV1LrStruct,
     mut frame: *mut YV12_BUFFER_CONFIG,
@@ -4168,7 +4193,8 @@ unsafe extern "C-unwind" fn foreach_rest_unit_in_planes(
         plane += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_filter_frame")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame(
     mut frame: *mut YV12_BUFFER_CONFIG,
     mut cm: *mut AV1_COMMON,
@@ -4202,7 +4228,8 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame(
     foreach_rest_unit_in_planes(loop_rest_ctxt, cm, num_planes);
     loop_restoration_copy_planes(loop_rest_ctxt, cm, num_planes);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_foreach_rest_unit_in_row")]
 pub unsafe extern "C-unwind" fn av1_foreach_rest_unit_in_row(
     mut limits: *mut RestorationTileLimits,
     mut plane_w: core::ffi::c_int,
@@ -4284,14 +4311,16 @@ pub unsafe extern "C-unwind" fn av1_foreach_rest_unit_in_row(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lr_sync_read_dummy")]
 pub unsafe extern "C-unwind" fn av1_lr_sync_read_dummy(
     lr_sync: *mut core::ffi::c_void,
     mut r: core::ffi::c_int,
     mut c: core::ffi::c_int,
     mut plane: core::ffi::c_int,
 ) {}
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lr_sync_write_dummy")]
 pub unsafe extern "C-unwind" fn av1_lr_sync_write_dummy(
     lr_sync: *mut core::ffi::c_void,
     mut r: core::ffi::c_int,
@@ -4299,7 +4328,8 @@ pub unsafe extern "C-unwind" fn av1_lr_sync_write_dummy(
     sb_cols: core::ffi::c_int,
     mut plane: core::ffi::c_int,
 ) {}
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_corners_in_sb")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_corners_in_sb(
     mut cm: *const AV1Common,
     mut plane: core::ffi::c_int,
@@ -4706,7 +4736,8 @@ unsafe extern "C-unwind" fn save_boundary_lines(
         stripe_idx += 1;
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_restoration_save_boundary_lines")]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_save_boundary_lines(
     mut frame: *const YV12_BUFFER_CONFIG,
     mut cm: *mut AV1_COMMON,

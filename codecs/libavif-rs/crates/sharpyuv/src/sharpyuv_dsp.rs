@@ -15,6 +15,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     fn abs(_: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvGetCPUInfo")]
     static mut SharpYuvGetCPUInfo: VP8CPUInfo;
 }
 pub type int16_t = i16;
@@ -128,7 +129,8 @@ unsafe extern "C" fn SharpYuvFilterRow_C(
         B = B.offset(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvUpdateY")]
 pub static mut SharpYuvUpdateY: Option<
     unsafe extern "C" fn(
         *const uint16_t,
@@ -138,7 +140,8 @@ pub static mut SharpYuvUpdateY: Option<
         core::ffi::c_int,
     ) -> uint64_t,
 > = None;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvUpdateRGB")]
 pub static mut SharpYuvUpdateRGB: Option<
     unsafe extern "C" fn(
         *const int16_t,
@@ -147,7 +150,8 @@ pub static mut SharpYuvUpdateRGB: Option<
         core::ffi::c_int,
     ) -> (),
 > = None;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvFilterRow")]
 pub static mut SharpYuvFilterRow: Option<
     unsafe extern "C" fn(
         *const int16_t,
@@ -158,7 +162,8 @@ pub static mut SharpYuvFilterRow: Option<
         core::ffi::c_int,
     ) -> (),
 > = None;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvInitDsp")]
 pub unsafe extern "C" fn SharpYuvInitDsp() {
     SharpYuvUpdateY = Some(
         SharpYuvUpdateY_C

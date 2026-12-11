@@ -6,7 +6,7 @@
   "complete_included_template_and_indirect_role_review": true,
   "execution_coverage_claimed_by_this_review": false,
   "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
-  "translation_manifest_sha256": "cc4740154131bcbe832dc48be83b57e109cd38eb5513e8f548ddf95cd858ba4a",
+  "translation_manifest_sha256": "9beae9bc2cc6f5c8b7e9957ef674017b02546b24204a123196129b21ea4cd5e4",
   "dsp_golden_sha256": "41665e4af6f34b9ea4587ad74e43b1454443ef3e50cd656a73d7aa04c83fcdc9",
   "inline_and_template_roles": {
     "original_test_cc_inputs": 149,
@@ -81,7 +81,7 @@
     "generated_rust_macro_manifests": [
       {
         "manifest": "translations/aom-macros-macos-debug.json",
-        "manifest_sha256": "33f01007a710a9c006552e23d2a780519c43724a8787cff90f958c2790d38c88",
+        "manifest_sha256": "3f0df9a4295fe0438fa066872011e0288ce6c3688e49be47aa05185278fe4525",
         "target": "aarch64-apple-darwin",
         "profile": "debug",
         "subjects": [
@@ -90,7 +90,7 @@
       },
       {
         "manifest": "translations/aom-macros-macos-release.json",
-        "manifest_sha256": "19d3a6ded644e3794a462d2bfe763e46c4ff2d2713da8f22ee1ce288b4d39aba",
+        "manifest_sha256": "9f90247af24562ea8cdbe49972fd9915e3f0230f805505ce15f0aaaada7e53cb",
         "target": "aarch64-apple-darwin",
         "profile": "release",
         "subjects": [
@@ -99,7 +99,7 @@
       },
       {
         "manifest": "translations/aom-macros-linux-debug.json",
-        "manifest_sha256": "32c1fbbe57d1f02b2d2b97193864e1a5636f7d4178e2151076d6f61d22acefcb",
+        "manifest_sha256": "d52286dacc7f1e0e13af54e5c9106c00c386b606eb59c92ae866b4ff349a368e",
         "target": "x86_64-unknown-linux-gnu",
         "profile": "debug",
         "subjects": [
@@ -108,7 +108,7 @@
       },
       {
         "manifest": "translations/aom-macros-linux-release.json",
-        "manifest_sha256": "b5fa38fc073f234781b5682982a90fd527a922773b2da8e4f20a2e03840346cc",
+        "manifest_sha256": "9d86caa4049f76d33b109e09efc0b7c85179cf07d39a8c7c1ed7731ce5a83ce6",
         "target": "x86_64-unknown-linux-gnu",
         "profile": "release",
         "subjects": [
