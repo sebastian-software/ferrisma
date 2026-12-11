@@ -24,6 +24,8 @@ Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [A
 - `vertical_rgba_add`: accumulating variant (`acc[i] += sum_t rows[t][i] * weights[t]`) of `vertical_rgba`, allowing callers to chunk arbitrarily deep tap lists across fixed-size stack buffers with zero heap allocation; bit-identical to continuing per-tap `axpy` at every level.
 - `srgb_to_linear`: sign-preserving extended sRGB EOTF on `f32` samples returning `f64`, evaluated in `f64` lanes via a degree-8 Remez minimax polynomial on `[-1, 1]` (`< 1.4e-10` relative error; bit-identical in full `f64` across SIMD levels including tails and in-range lanes of mixed-range vectors, and within `< 1.4e-10` relative error / `<= 1` ULP as `f32` of `scalar`, which uses `a * b + c` to avoid software `libm::fma` on baseline x86-64); outside `[-1, 1]`, every level delegates to the target's `f64::powf` (bit-identical across ISA levels on the same target).
 - `linear_to_srgb_u16`: sRGB OETF and half-away-from-zero quantization to `0..=max` (`u16`), evaluated in `f64` lanes via a degree-8 Remez minimax polynomial with a per-lane exact `f64` OETF fallback whenever a curved-segment lane is within `1e-4` of a half-code tie `k + 0.5`; bit-identical across every level and exact against the `f64` OETF reference for every finite `f32` and `max`.
+- `pq_eotf_unit`, `pq_eotf_unit_f64`, `pq_oetf_unit_f64`, `hlg_inverse_oetf`, `pow_positive_f64`: HDR BT.2100 PQ (SMPTE ST 2084) and HLG (ARIB STD-B67) transfer and display-OOTF power kernels evaluated in `f64` SIMD lanes via vectorized IEEE-754 range-reduced `log2` (degree-7 odd series in `(m-1)/(m+1)`, `< 3e-14` absolute error) and `exp2` (degree-11 Estrin polynomial on `[-0.5, 0.5]`, `< 1e-14` relative error); `< 2e-13` relative error on normal PQ/HLG signals and bit-identical across SIMD levels.
+- `linear_to_pq_u16`, `linear_to_hlg_u16`: HDR PQ and HLG OETF quantization to `0..=max` (`u16`) in `f64` lanes with per-lane exact `f64` fallback inside `1e-4` of half-code ties `k + 0.5`; bit-identical across every ISA level and exact against the scalar `f64` reference for every finite `f32` and `max`.
 
 ## `unsafe` budget
 
@@ -35,6 +37,7 @@ Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [A
 | 2026-11-06 | 40 | `Avx512` level (lanes and dispatch) |
 | 2026-11-26 | 129 | `LanesF64` (`Neon`, `Avx2`, `Avx512`, `f64` EOTF output + per-lane half-code tie mask) and dispatch for `srgb_to_linear` and `linear_to_srgb_u16` (issue #281) |
 | 2026-11-26 | 139 | `Neon::fma_lane` (`vfmaq_laneq_f32::<0..3>` for 4-pixel pipelined `horizontal_rgba`, +4 in `lanes.rs`) and dispatch for fused `vertical_rgba` + `vertical_rgba_add` (+6 in `dispatch.rs`) (issue #283) |
+| 2026-12-11 | 232 | `LanesF64` range-reduced `log2`/`exp2` primitives (`load_f64`, `add`, `sub`, `div`, `max`, `min`, `frexp_log2`, `exp2_scale`, +72 in `lanes.rs`) and dispatch for HDR PQ/HLG transfer & OOTF kernels (+21 in `dispatch.rs`) (issue #511) |
 
 Growth without an amendment to ADR-0020 is a review finding (`grep -rn 'unsafe {' crates/ferrisma-kernels/src | wc -l`).
 

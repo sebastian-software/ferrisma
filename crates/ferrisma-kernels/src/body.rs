@@ -1018,6 +1018,858 @@ pub(crate) fn linear_to_srgb_u16<L: LanesF64>(linear: &[f32], max: u16, out: &mu
     }
 }
 
+// ---------------------------------------------------------------------------
+// High-precision `LanesF64` HDR transfer kernels (PQ ST 2084, HLG BT.2100,
+// and positive-base power for HLG OOTF; issue #511).
+// ---------------------------------------------------------------------------
+
+/// `3.0 * 2^51` (`0x4338_0000_0000_0000`): adding this to `x in [-1022, 1023]`
+/// rounds `x` to the nearest-even integer `k` in the low bits while keeping
+/// `k` recoverable as `t - EXP2_MAGIC` and `2^k` via `LanesF64::exp2_scale`.
+const EXP2_MAGIC: f64 = 6_755_399_441_055_744.0;
+
+/// Degree-15 Chebyshev polynomial coefficients for `log2(m) / (m - 1)` on
+/// `m in [2/3, 4/3)` (`|u| = |m - 1| <= 1/3`). Evaluates `log2(m) = u * P_15(u)`
+/// with zero floating-point divisions and `< 5e-14` absolute error across
+/// `[2^-150, 2^15]`.
+const LOG2_C0: f64 = 1.442_695_040_888_873;
+const LOG2_C1: f64 = -7.213_475_204_443_849e-1;
+const LOG2_C2: f64 = 4.808_983_470_677_102e-1;
+const LOG2_C3: f64 = -3.606_737_603_196_718_5e-1;
+const LOG2_C4: f64 = 2.885_389_884_660_602e-1;
+const LOG2_C5: f64 = -2.404_491_550_709_567_7e-1;
+const LOG2_C6: f64 = 2.061_006_995_940_699_6e-1;
+const LOG2_C7: f64 = -1.803_382_032_344_500_5e-1;
+const LOG2_C8: f64 = 1.602_503_020_269_381_3e-1;
+const LOG2_C9: f64 = -1.442_231_600_561_703e-1;
+const LOG2_C10: f64 = 1.320_780_370_053_071_8e-1;
+const LOG2_C11: f64 = -1.210_973_694_389_210_2e-1;
+const LOG2_C12: f64 = 1.015_065_893_598_432_5e-1;
+const LOG2_C13: f64 = -9.409_698_239_856_823e-2;
+const LOG2_C14: f64 = 1.447_398_332_546_754_3e-1;
+const LOG2_C15: f64 = -1.360_823_485_348_987_6e-1;
+
+/// Degree-11 polynomial coefficients `ln(2)^k / k!` for `2^r` on `r in [-0.5, 0.5]`.
+/// Max relative error across `[-1021, 1021]` is `< 1e-14`.
+const EXP2_C0: f64 = 1.0;
+const EXP2_C1: f64 = std::f64::consts::LN_2;
+const EXP2_C2: f64 = 2.402_265_069_591_007e-1;
+const EXP2_C3: f64 = 5.550_410_866_482_158e-2;
+const EXP2_C4: f64 = 9.618_129_107_628_477e-3;
+const EXP2_C5: f64 = 1.333_355_814_642_844e-3;
+const EXP2_C6: f64 = 1.540_353_039_338_161e-4;
+const EXP2_C7: f64 = 1.525_273_380_405_984e-5;
+const EXP2_C8: f64 = 1.321_548_679_014_431e-6;
+const EXP2_C9: f64 = 1.017_808_600_923_97e-7;
+const EXP2_C10: f64 = 7.054_911_620_801_121e-9;
+const EXP2_C11: f64 = 4.445_538_271_870_81e-10;
+
+/// Degree-7 Chebyshev polynomial for `2^x` on `x in [-0.26, 0.0]` (`< 2e-15`
+/// relative error). Used for `e^(1/m2)` in `pq_eotf_unit`: for `e < 7e-7`,
+/// `e^(1/m2) < PQ_C1` so PQ EOTF is identically `0.0`, keeping the entire
+/// non-zero exponent inside `[-0.26, 0.0]` without integer exponent scaling.
+const EXP2_SMALL_C0: f64 = 9.999_999_999_999_992e-1;
+const EXP2_SMALL_C1: f64 = 6.931_471_805_595_221e-1;
+const EXP2_SMALL_C2: f64 = 2.402_265_069_247_534_8e-1;
+const EXP2_SMALL_C3: f64 = 5.550_410_762_750_567e-2;
+const EXP2_SMALL_C4: f64 = 9.618_113_767_430_34e-3;
+const EXP2_SMALL_C5: f64 = 1.333_232_088_577_095e-3;
+const EXP2_SMALL_C6: f64 = 1.534_782_254_584_013e-4;
+const EXP2_SMALL_C7: f64 = 1.393_022_231_502_104_6e-5;
+
+/// Lower clamp on PQ encoded `e` before `log2`: `7.0e-7^(1/m2) = 0.83548 < PQ_C1`,
+/// so every `e <= 7.0e-7` produces `p - PQ_C1 <= 0` and exact `0.0` while
+/// keeping `PQ_INV_M2 * log2(safe_e)` inside `[-0.26, 0.0]`.
+const PQ_EOTF_MIN_E: f64 = 7.0e-7;
+
+/// Degree-8 Chebyshev polynomial for `log2(r) / (r - 1)` on `r in [PQ_C1, 1.0]`
+/// (`< 4e-14` absolute error, exact `0.0` at `r = 1.0`). Eliminates `frexp_log2`
+/// on the second log in `pq_oetf_unit`.
+const LOG2_PQ_RATIO_C0: f64 = 1.442_695_040_889_159_5;
+const LOG2_PQ_RATIO_C1: f64 = -7.213_475_202_516_182e-1;
+const LOG2_PQ_RATIO_C2: f64 = 4.808_983_780_762_952e-1;
+const LOG2_PQ_RATIO_C3: f64 = -3.606_718_342_793_858e-1;
+const LOG2_PQ_RATIO_C4: f64 = 2.885_984_319_626_342e-1;
+const LOG2_PQ_RATIO_C5: f64 = -2.394_271_404_399_441e-1;
+const LOG2_PQ_RATIO_C6: f64 = 2.162_905_612_164_089_4e-1;
+const LOG2_PQ_RATIO_C7: f64 = -1.226_186_825_203_947e-1;
+const LOG2_PQ_RATIO_C8: f64 = 3.253_911_550_120_291e-1;
+
+/// Degree-14 Chebyshev polynomial for `(exp((x - HLG_C) / HLG_A) + HLG_B) / 12`
+/// on `x in [0.5, 1.0]` in `t = x - 0.75` (`< 2.4e-14` relative error).
+const HLG_INV_HI_C0: f64 = 2.649_625_604_210_074_7e-1;
+const HLG_INV_HI_C1: f64 = 1.348_970_607_685_739_5;
+const HLG_INV_HI_C2: f64 = 3.771_597_922_700_568_3;
+const HLG_INV_HI_C3: f64 = 7.030_027_592_574_394_5;
+const HLG_INV_HI_C4: f64 = 9.827_655_737_621_303;
+const HLG_INV_HI_C5: f64 = 1.099_088_913_827_190_5e1;
+const HLG_INV_HI_C6: f64 = 1.024_317_217_841_405e1;
+const HLG_INV_HI_C7: f64 = 8.182_561_667_198_51;
+const HLG_INV_HI_C8: f64 = 5.719_423_272_111_452;
+const HLG_INV_HI_C9: f64 = 3.553_583_211_575_945;
+const HLG_INV_HI_C10: f64 = 1.987_085_573_126_872_4;
+const HLG_INV_HI_C11: f64 = 1.009_459_392_229_716;
+const HLG_INV_HI_C12: f64 = 4.705_416_679_382_324e-1;
+const HLG_INV_HI_C13: f64 = 2.096_021_016_438_802e-1;
+const HLG_INV_HI_C14: f64 = 8.304_341_634_114_583e-2;
+
+/// Exact `f32` bit pattern for `0.5_f32` (HLG inverse-OETF quadratic threshold).
+const HALF_F32_BITS: u32 = 0.5_f32.to_bits();
+
+// Exact SMPTE ST 2084 (PQ) constants.
+const PQ_M1: f64 = 2610.0 / 16384.0;
+const PQ_M2: f64 = (2523.0 / 4096.0) * 128.0;
+const PQ_C1: f64 = 3424.0 / 4096.0;
+const PQ_C2: f64 = (2413.0 / 4096.0) * 32.0;
+const PQ_C3: f64 = (2392.0 / 4096.0) * 32.0;
+const PQ_INV_M1: f64 = 1.0 / PQ_M1;
+const PQ_INV_M2: f64 = 1.0 / PQ_M2;
+
+// Exact ITU-R BT.2100 / ARIB STD-B67 (HLG) constants.
+const HLG_A: f64 = 0.178_832_77;
+const HLG_B: f64 = 1.0 - 4.0 * HLG_A;
+const HLG_C: f64 = 0.559_910_729_529_562;
+const HLG_A_LN2: f64 = HLG_A * std::f64::consts::LN_2;
+
+/// Division-free vectorized `log2(x)` for positive normal `f64` lanes
+/// (`< 5e-14` absolute error).
+#[inline(always)]
+fn fast_log2<L: LanesF64>(x: L::V) -> L::V {
+    let (exp, mant) = L::frexp_log2(x);
+    let u = L::sub(mant, L::splat(1.0));
+    let u2 = L::mul(u, u);
+    let u4 = L::mul(u2, u2);
+    let u8 = L::mul(u4, u4);
+    let p01 = L::mul_add(L::splat(LOG2_C0), L::splat(LOG2_C1), u);
+    let p23 = L::mul_add(L::splat(LOG2_C2), L::splat(LOG2_C3), u);
+    let p45 = L::mul_add(L::splat(LOG2_C4), L::splat(LOG2_C5), u);
+    let p67 = L::mul_add(L::splat(LOG2_C6), L::splat(LOG2_C7), u);
+    let p89 = L::mul_add(L::splat(LOG2_C8), L::splat(LOG2_C9), u);
+    let p1011 = L::mul_add(L::splat(LOG2_C10), L::splat(LOG2_C11), u);
+    let p1213 = L::mul_add(L::splat(LOG2_C12), L::splat(LOG2_C13), u);
+    let p1415 = L::mul_add(L::splat(LOG2_C14), L::splat(LOG2_C15), u);
+    let p03 = L::mul_add(p01, p23, u2);
+    let p47 = L::mul_add(p45, p67, u2);
+    let p811 = L::mul_add(p89, p1011, u2);
+    let p1215 = L::mul_add(p1213, p1415, u2);
+    let p07 = L::mul_add(p03, p47, u4);
+    let p815 = L::mul_add(p811, p1215, u4);
+    let poly = L::mul_add(p07, p815, u8);
+    L::mul_add(exp, u, poly)
+}
+
+/// Scalar counterpart of [`fast_log2`] using `L::scalar_mul_add` so tails
+/// match the vector arithmetic of `L` bit for bit.
+#[inline(always)]
+fn fast_log2_scalar<L: LanesF64>(x: f64) -> f64 {
+    let (exp, mant) = Scalar::frexp_log2(x);
+    let u = mant - 1.0;
+    let u2 = u * u;
+    let u4 = u2 * u2;
+    let u8 = u4 * u4;
+    let p01 = L::scalar_mul_add(LOG2_C0, LOG2_C1, u);
+    let p23 = L::scalar_mul_add(LOG2_C2, LOG2_C3, u);
+    let p45 = L::scalar_mul_add(LOG2_C4, LOG2_C5, u);
+    let p67 = L::scalar_mul_add(LOG2_C6, LOG2_C7, u);
+    let p89 = L::scalar_mul_add(LOG2_C8, LOG2_C9, u);
+    let p1011 = L::scalar_mul_add(LOG2_C10, LOG2_C11, u);
+    let p1213 = L::scalar_mul_add(LOG2_C12, LOG2_C13, u);
+    let p1415 = L::scalar_mul_add(LOG2_C14, LOG2_C15, u);
+    let p03 = L::scalar_mul_add(p01, p23, u2);
+    let p47 = L::scalar_mul_add(p45, p67, u2);
+    let p811 = L::scalar_mul_add(p89, p1011, u2);
+    let p1215 = L::scalar_mul_add(p1213, p1415, u2);
+    let p07 = L::scalar_mul_add(p03, p47, u4);
+    let p815 = L::scalar_mul_add(p811, p1215, u4);
+    let poly = L::scalar_mul_add(p07, p815, u8);
+    L::scalar_mul_add(exp, u, poly)
+}
+
+/// Vectorized `2^x` on `[-0.26, 0.0]` (`< 2e-15` relative error).
+#[inline(always)]
+fn exp2_small<L: LanesF64>(x: L::V) -> L::V {
+    let x2 = L::mul(x, x);
+    let x4 = L::mul(x2, x2);
+    let p01 = L::mul_add(L::splat(EXP2_SMALL_C0), L::splat(EXP2_SMALL_C1), x);
+    let p23 = L::mul_add(L::splat(EXP2_SMALL_C2), L::splat(EXP2_SMALL_C3), x);
+    let p45 = L::mul_add(L::splat(EXP2_SMALL_C4), L::splat(EXP2_SMALL_C5), x);
+    let p67 = L::mul_add(L::splat(EXP2_SMALL_C6), L::splat(EXP2_SMALL_C7), x);
+    let p03 = L::mul_add(p01, p23, x2);
+    let p47 = L::mul_add(p45, p67, x2);
+    L::mul_add(p03, p47, x4)
+}
+
+/// Scalar counterpart of [`exp2_small`] using `L::scalar_mul_add`.
+#[inline(always)]
+fn exp2_small_scalar<L: LanesF64>(x: f64) -> f64 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let p01 = L::scalar_mul_add(EXP2_SMALL_C0, EXP2_SMALL_C1, x);
+    let p23 = L::scalar_mul_add(EXP2_SMALL_C2, EXP2_SMALL_C3, x);
+    let p45 = L::scalar_mul_add(EXP2_SMALL_C4, EXP2_SMALL_C5, x);
+    let p67 = L::scalar_mul_add(EXP2_SMALL_C6, EXP2_SMALL_C7, x);
+    let p03 = L::scalar_mul_add(p01, p23, x2);
+    let p47 = L::scalar_mul_add(p45, p67, x2);
+    L::scalar_mul_add(p03, p47, x4)
+}
+
+/// Vectorized `log2(r)` on `[PQ_C1, 1.0]` (`< 4e-14` absolute error).
+#[inline(always)]
+fn log2_pq_ratio<L: LanesF64>(r: L::V) -> L::V {
+    let t = L::sub(r, L::splat(1.0));
+    let t2 = L::mul(t, t);
+    let t4 = L::mul(t2, t2);
+    let t8 = L::mul(t4, t4);
+    let p01 = L::mul_add(L::splat(LOG2_PQ_RATIO_C0), L::splat(LOG2_PQ_RATIO_C1), t);
+    let p23 = L::mul_add(L::splat(LOG2_PQ_RATIO_C2), L::splat(LOG2_PQ_RATIO_C3), t);
+    let p45 = L::mul_add(L::splat(LOG2_PQ_RATIO_C4), L::splat(LOG2_PQ_RATIO_C5), t);
+    let p67 = L::mul_add(L::splat(LOG2_PQ_RATIO_C6), L::splat(LOG2_PQ_RATIO_C7), t);
+    let p03 = L::mul_add(p01, p23, t2);
+    let p47 = L::mul_add(p45, p67, t2);
+    let p07 = L::mul_add(p03, p47, t4);
+    let poly = L::mul_add(p07, L::splat(LOG2_PQ_RATIO_C8), t8);
+    L::mul(t, poly)
+}
+
+/// Scalar counterpart of [`log2_pq_ratio`] using `L::scalar_mul_add`.
+#[inline(always)]
+fn log2_pq_ratio_scalar<L: LanesF64>(r: f64) -> f64 {
+    let t = r - 1.0;
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let t8 = t4 * t4;
+    let p01 = L::scalar_mul_add(LOG2_PQ_RATIO_C0, LOG2_PQ_RATIO_C1, t);
+    let p23 = L::scalar_mul_add(LOG2_PQ_RATIO_C2, LOG2_PQ_RATIO_C3, t);
+    let p45 = L::scalar_mul_add(LOG2_PQ_RATIO_C4, LOG2_PQ_RATIO_C5, t);
+    let p67 = L::scalar_mul_add(LOG2_PQ_RATIO_C6, LOG2_PQ_RATIO_C7, t);
+    let p03 = L::scalar_mul_add(p01, p23, t2);
+    let p47 = L::scalar_mul_add(p45, p67, t2);
+    let p07 = L::scalar_mul_add(p03, p47, t4);
+    let poly = L::scalar_mul_add(p07, LOG2_PQ_RATIO_C8, t8);
+    t * poly
+}
+
+/// Vectorized `2^x` for `x` clamped to `[-1022.0, 1023.0]` (`< 1e-14` relative error).
+#[inline(always)]
+fn fast_exp2<L: LanesF64>(x: L::V) -> L::V {
+    let xc = L::min(L::max(x, L::splat(-1022.0)), L::splat(1023.0));
+    let magic = L::splat(EXP2_MAGIC);
+    let t = L::add(xc, magic);
+    let k = L::sub(t, magic);
+    let r = L::sub(xc, k);
+    let scale = L::exp2_scale(t);
+    let r2 = L::mul(r, r);
+    let r4 = L::mul(r2, r2);
+    let r8 = L::mul(r4, r4);
+    let p01 = L::mul_add(L::splat(EXP2_C0), L::splat(EXP2_C1), r);
+    let p23 = L::mul_add(L::splat(EXP2_C2), L::splat(EXP2_C3), r);
+    let p45 = L::mul_add(L::splat(EXP2_C4), L::splat(EXP2_C5), r);
+    let p67 = L::mul_add(L::splat(EXP2_C6), L::splat(EXP2_C7), r);
+    let p89 = L::mul_add(L::splat(EXP2_C8), L::splat(EXP2_C9), r);
+    let p1011 = L::mul_add(L::splat(EXP2_C10), L::splat(EXP2_C11), r);
+    let p03 = L::mul_add(p01, p23, r2);
+    let p47 = L::mul_add(p45, p67, r2);
+    let p811 = L::mul_add(p89, p1011, r2);
+    let p07 = L::mul_add(p03, p47, r4);
+    let poly = L::mul_add(p07, p811, r8);
+    L::mul(poly, scale)
+}
+
+/// Scalar counterpart of [`fast_exp2`] using `L::scalar_mul_add`.
+#[inline(always)]
+fn fast_exp2_scalar<L: LanesF64>(x: f64) -> f64 {
+    let xc = x.clamp(-1022.0, 1023.0);
+    let t = xc + EXP2_MAGIC;
+    let k = t - EXP2_MAGIC;
+    let r = xc - k;
+    let scale = Scalar::exp2_scale(t);
+    let r2 = r * r;
+    let r4 = r2 * r2;
+    let r8 = r4 * r4;
+    let p01 = L::scalar_mul_add(EXP2_C0, EXP2_C1, r);
+    let p23 = L::scalar_mul_add(EXP2_C2, EXP2_C3, r);
+    let p45 = L::scalar_mul_add(EXP2_C4, EXP2_C5, r);
+    let p67 = L::scalar_mul_add(EXP2_C6, EXP2_C7, r);
+    let p89 = L::scalar_mul_add(EXP2_C8, EXP2_C9, r);
+    let p1011 = L::scalar_mul_add(EXP2_C10, EXP2_C11, r);
+    let p03 = L::scalar_mul_add(p01, p23, r2);
+    let p47 = L::scalar_mul_add(p45, p67, r2);
+    let p811 = L::scalar_mul_add(p89, p1011, r2);
+    let p07 = L::scalar_mul_add(p03, p47, r4);
+    let poly = L::scalar_mul_add(p07, p811, r8);
+    poly * scale
+}
+
+#[inline(always)]
+fn pq_eotf_unit_vec<L: LanesF64>(x: L::V) -> L::V {
+    let clamped = L::clamp01(x);
+    let safe_e = L::max(clamped, L::splat(PQ_EOTF_MIN_E));
+    let p = exp2_small::<L>(L::mul(L::splat(PQ_INV_M2), fast_log2::<L>(safe_e)));
+    let zero = L::splat(0.0);
+    let min_pos = L::splat(f64::MIN_POSITIVE);
+    let num = L::max(L::sub(p, L::splat(PQ_C1)), zero);
+    let den = L::max(L::mul_add(L::splat(PQ_C2), L::splat(-PQ_C3), p), min_pos);
+    let ratio = L::div(num, den);
+    let safe_ratio = L::max(ratio, min_pos);
+    let log_y = L::mul(L::splat(PQ_INV_M1), fast_log2::<L>(safe_ratio));
+    let y = fast_exp2::<L>(log_y);
+    let y = L::select_le(log_y, L::splat(-1022.0), zero, y);
+    L::select_le(num, zero, zero, y)
+}
+
+#[inline(always)]
+fn pq_eotf_unit_scalar<L: LanesF64>(x: f64) -> f64 {
+    let clamped = Scalar::clamp01(x);
+    if clamped <= PQ_EOTF_MIN_E {
+        return 0.0;
+    }
+    let p = exp2_small_scalar::<L>(PQ_INV_M2 * fast_log2_scalar::<L>(clamped));
+    let num = (p - PQ_C1).max(0.0);
+    if num <= 0.0 {
+        return 0.0;
+    }
+    let den = L::scalar_mul_add(PQ_C2, -PQ_C3, p).max(f64::MIN_POSITIVE);
+    let ratio = num / den;
+    let log_y = PQ_INV_M1 * fast_log2_scalar::<L>(ratio.max(f64::MIN_POSITIVE));
+    if log_y <= -1022.0 {
+        0.0
+    } else {
+        fast_exp2_scalar::<L>(log_y)
+    }
+}
+
+#[inline(always)]
+fn pq_oetf_unit_vec<L: LanesF64>(x: L::V) -> L::V {
+    let clamped = L::clamp01(x);
+    let min_pos = L::splat(f64::MIN_POSITIVE);
+    let safe_y = L::max(clamped, min_pos);
+    let ym1 = fast_exp2::<L>(L::mul(L::splat(PQ_M1), fast_log2::<L>(safe_y)));
+    let num = L::mul_add(L::splat(PQ_C1), L::splat(PQ_C2), ym1);
+    let den = L::mul_add(L::splat(1.0), L::splat(PQ_C3), ym1);
+    let ratio = L::div(num, den);
+    let encoded = fast_exp2::<L>(L::mul(L::splat(PQ_M2), log2_pq_ratio::<L>(ratio)));
+    let zero = L::splat(0.0);
+    L::select_le(clamped, zero, zero, encoded)
+}
+
+#[inline(always)]
+fn pq_oetf_unit_scalar<L: LanesF64>(x: f64) -> f64 {
+    let clamped = Scalar::clamp01(x);
+    if clamped == 0.0 {
+        return 0.0;
+    }
+    let safe_y = clamped.max(f64::MIN_POSITIVE);
+    let ym1 = fast_exp2_scalar::<L>(PQ_M1 * fast_log2_scalar::<L>(safe_y));
+    let num = L::scalar_mul_add(PQ_C1, PQ_C2, ym1);
+    let den = L::scalar_mul_add(1.0, PQ_C3, ym1);
+    let ratio = num / den;
+    fast_exp2_scalar::<L>(PQ_M2 * log2_pq_ratio_scalar::<L>(ratio))
+}
+
+#[inline(always)]
+fn hlg_inverse_oetf_vec<L: LanesF64>(x: L::V) -> L::V {
+    let clamped = L::clamp01(x);
+    let lo = L::mul(L::mul(clamped, clamped), L::splat(1.0 / 3.0));
+    let t = L::sub(clamped, L::splat(0.75));
+    let t2 = L::mul(t, t);
+    let t4 = L::mul(t2, t2);
+    let t8 = L::mul(t4, t4);
+    let p01 = L::mul_add(L::splat(HLG_INV_HI_C0), L::splat(HLG_INV_HI_C1), t);
+    let p23 = L::mul_add(L::splat(HLG_INV_HI_C2), L::splat(HLG_INV_HI_C3), t);
+    let p45 = L::mul_add(L::splat(HLG_INV_HI_C4), L::splat(HLG_INV_HI_C5), t);
+    let p67 = L::mul_add(L::splat(HLG_INV_HI_C6), L::splat(HLG_INV_HI_C7), t);
+    let p89 = L::mul_add(L::splat(HLG_INV_HI_C8), L::splat(HLG_INV_HI_C9), t);
+    let p1011 = L::mul_add(L::splat(HLG_INV_HI_C10), L::splat(HLG_INV_HI_C11), t);
+    let p1213 = L::mul_add(L::splat(HLG_INV_HI_C12), L::splat(HLG_INV_HI_C13), t);
+    let p03 = L::mul_add(p01, p23, t2);
+    let p47 = L::mul_add(p45, p67, t2);
+    let p811 = L::mul_add(p89, p1011, t2);
+    let p1214 = L::mul_add(p1213, L::splat(HLG_INV_HI_C14), t2);
+    let p07 = L::mul_add(p03, p47, t4);
+    let p814 = L::mul_add(p811, p1214, t4);
+    let hi = L::mul_add(p07, p814, t8);
+    L::select_le(clamped, L::splat(0.5), lo, hi)
+}
+
+#[inline(always)]
+fn hlg_inverse_oetf_scalar<L: LanesF64>(x: f64) -> f64 {
+    let clamped = Scalar::clamp01(x);
+    if clamped <= 0.5 {
+        (clamped * clamped) * (1.0 / 3.0)
+    } else {
+        let t = clamped - 0.75;
+        let t2 = t * t;
+        let t4 = t2 * t2;
+        let t8 = t4 * t4;
+        let p01 = L::scalar_mul_add(HLG_INV_HI_C0, HLG_INV_HI_C1, t);
+        let p23 = L::scalar_mul_add(HLG_INV_HI_C2, HLG_INV_HI_C3, t);
+        let p45 = L::scalar_mul_add(HLG_INV_HI_C4, HLG_INV_HI_C5, t);
+        let p67 = L::scalar_mul_add(HLG_INV_HI_C6, HLG_INV_HI_C7, t);
+        let p89 = L::scalar_mul_add(HLG_INV_HI_C8, HLG_INV_HI_C9, t);
+        let p1011 = L::scalar_mul_add(HLG_INV_HI_C10, HLG_INV_HI_C11, t);
+        let p1213 = L::scalar_mul_add(HLG_INV_HI_C12, HLG_INV_HI_C13, t);
+        let p03 = L::scalar_mul_add(p01, p23, t2);
+        let p47 = L::scalar_mul_add(p45, p67, t2);
+        let p811 = L::scalar_mul_add(p89, p1011, t2);
+        let p1214 = L::scalar_mul_add(p1213, HLG_INV_HI_C14, t2);
+        let p07 = L::scalar_mul_add(p03, p47, t4);
+        let p814 = L::scalar_mul_add(p811, p1214, t4);
+        L::scalar_mul_add(p07, p814, t8)
+    }
+}
+
+#[inline(always)]
+fn hlg_oetf_vec<L: LanesF64>(x: L::V) -> L::V {
+    let clamped = L::clamp01(x);
+    let lo = L::sqrt(L::mul(L::splat(3.0), clamped));
+    let arg = L::max(
+        L::mul_add(L::splat(-HLG_B), L::splat(12.0), clamped),
+        L::splat(f64::MIN_POSITIVE),
+    );
+    let hi = L::clamp01(L::mul_add(
+        L::splat(HLG_C),
+        L::splat(HLG_A_LN2),
+        fast_log2::<L>(arg),
+    ));
+    L::select_le(clamped, L::splat(1.0 / 12.0), lo, hi)
+}
+
+#[inline(always)]
+fn hlg_oetf_scalar<L: LanesF64>(x: f64) -> f64 {
+    let clamped = Scalar::clamp01(x);
+    if clamped <= 1.0 / 12.0 {
+        (3.0 * clamped).sqrt()
+    } else {
+        let arg = L::scalar_mul_add(-HLG_B, 12.0, clamped).max(f64::MIN_POSITIVE);
+        Scalar::clamp01(L::scalar_mul_add(
+            HLG_C,
+            HLG_A_LN2,
+            fast_log2_scalar::<L>(arg),
+        ))
+    }
+}
+
+/// See `Kernels::pq_eotf_unit`.
+#[inline(always)]
+pub(crate) fn pq_eotf_unit<L: LanesF64>(src: &[f32], dst: &mut [f64]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let full4 = src.len() / quad * quad;
+    let (src_quad, src_rem) = src.split_at(full4);
+    let (dst_quad, dst_rem) = dst.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let y0 = pq_eotf_unit_vec::<L>(L::load_f32(&s[0..width]));
+        let y1 = pq_eotf_unit_vec::<L>(L::load_f32(&s[width..width * 2]));
+        let y2 = pq_eotf_unit_vec::<L>(L::load_f32(&s[width * 2..width * 3]));
+        let y3 = pq_eotf_unit_vec::<L>(L::load_f32(&s[width * 3..quad]));
+        L::store_f64(&mut d[0..width], y0);
+        L::store_f64(&mut d[width..width * 2], y1);
+        L::store_f64(&mut d[width * 2..width * 3], y2);
+        L::store_f64(&mut d[width * 3..quad], y3);
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        L::store_f64(d, pq_eotf_unit_vec::<L>(L::load_f32(s)));
+    }
+    for (out, &sample) in dst_tail.iter_mut().zip(src_tail) {
+        *out = pq_eotf_unit_scalar::<L>(f64::from(sample));
+    }
+}
+
+/// See `Kernels::pq_eotf_unit_f64`.
+#[inline(always)]
+pub(crate) fn pq_eotf_unit_f64<L: LanesF64>(src: &[f64], dst: &mut [f64]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let full4 = src.len() / quad * quad;
+    let (src_quad, src_rem) = src.split_at(full4);
+    let (dst_quad, dst_rem) = dst.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let y0 = pq_eotf_unit_vec::<L>(L::load_f64(&s[0..width]));
+        let y1 = pq_eotf_unit_vec::<L>(L::load_f64(&s[width..width * 2]));
+        let y2 = pq_eotf_unit_vec::<L>(L::load_f64(&s[width * 2..width * 3]));
+        let y3 = pq_eotf_unit_vec::<L>(L::load_f64(&s[width * 3..quad]));
+        L::store_f64(&mut d[0..width], y0);
+        L::store_f64(&mut d[width..width * 2], y1);
+        L::store_f64(&mut d[width * 2..width * 3], y2);
+        L::store_f64(&mut d[width * 3..quad], y3);
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        L::store_f64(d, pq_eotf_unit_vec::<L>(L::load_f64(s)));
+    }
+    for (out, &sample) in dst_tail.iter_mut().zip(src_tail) {
+        *out = pq_eotf_unit_scalar::<L>(sample);
+    }
+}
+
+/// See `Kernels::pq_oetf_unit_f64`.
+#[inline(always)]
+pub(crate) fn pq_oetf_unit_f64<L: LanesF64>(src: &[f64], dst: &mut [f64]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let full4 = src.len() / quad * quad;
+    let (src_quad, src_rem) = src.split_at(full4);
+    let (dst_quad, dst_rem) = dst.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let y0 = pq_oetf_unit_vec::<L>(L::load_f64(&s[0..width]));
+        let y1 = pq_oetf_unit_vec::<L>(L::load_f64(&s[width..width * 2]));
+        let y2 = pq_oetf_unit_vec::<L>(L::load_f64(&s[width * 2..width * 3]));
+        let y3 = pq_oetf_unit_vec::<L>(L::load_f64(&s[width * 3..quad]));
+        L::store_f64(&mut d[0..width], y0);
+        L::store_f64(&mut d[width..width * 2], y1);
+        L::store_f64(&mut d[width * 2..width * 3], y2);
+        L::store_f64(&mut d[width * 3..quad], y3);
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        L::store_f64(d, pq_oetf_unit_vec::<L>(L::load_f64(s)));
+    }
+    for (out, &sample) in dst_tail.iter_mut().zip(src_tail) {
+        *out = pq_oetf_unit_scalar::<L>(sample);
+    }
+}
+
+/// See `Kernels::hlg_inverse_oetf`.
+#[inline(always)]
+pub(crate) fn hlg_inverse_oetf<L: LanesF64>(src: &[f32], dst: &mut [f64]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let full = src.len() / width * width;
+    let (src_body, src_tail) = src.split_at(full);
+    let (dst_body, dst_tail) = dst.split_at_mut(full);
+    if max_abs_bits(src_body) <= HALF_F32_BITS {
+        let third = L::splat(1.0 / 3.0);
+        let full4 = src_body.len() / quad * quad;
+        let (sq, sr) = src_body.split_at(full4);
+        let (dq, dr) = dst_body.split_at_mut(full4);
+        for (s, d) in sq.chunks_exact(quad).zip(dq.chunks_exact_mut(quad)) {
+            let x0 = L::clamp01(L::load_f32(&s[0..width]));
+            let x1 = L::clamp01(L::load_f32(&s[width..width * 2]));
+            let x2 = L::clamp01(L::load_f32(&s[width * 2..width * 3]));
+            let x3 = L::clamp01(L::load_f32(&s[width * 3..quad]));
+            L::store_f64(&mut d[0..width], L::mul(L::mul(x0, x0), third));
+            L::store_f64(&mut d[width..width * 2], L::mul(L::mul(x1, x1), third));
+            L::store_f64(&mut d[width * 2..width * 3], L::mul(L::mul(x2, x2), third));
+            L::store_f64(&mut d[width * 3..quad], L::mul(L::mul(x3, x3), third));
+        }
+        for (s, d) in sr.chunks_exact(width).zip(dr.chunks_exact_mut(width)) {
+            let x = L::clamp01(L::load_f32(s));
+            L::store_f64(d, L::mul(L::mul(x, x), third));
+        }
+    } else {
+        let full4 = src_body.len() / quad * quad;
+        let (sq, sr) = src_body.split_at(full4);
+        let (dq, dr) = dst_body.split_at_mut(full4);
+        for (s, d) in sq.chunks_exact(quad).zip(dq.chunks_exact_mut(quad)) {
+            let y0 = hlg_inverse_oetf_vec::<L>(L::load_f32(&s[0..width]));
+            let y1 = hlg_inverse_oetf_vec::<L>(L::load_f32(&s[width..width * 2]));
+            let y2 = hlg_inverse_oetf_vec::<L>(L::load_f32(&s[width * 2..width * 3]));
+            let y3 = hlg_inverse_oetf_vec::<L>(L::load_f32(&s[width * 3..quad]));
+            L::store_f64(&mut d[0..width], y0);
+            L::store_f64(&mut d[width..width * 2], y1);
+            L::store_f64(&mut d[width * 2..width * 3], y2);
+            L::store_f64(&mut d[width * 3..quad], y3);
+        }
+        for (s, d) in sr.chunks_exact(width).zip(dr.chunks_exact_mut(width)) {
+            L::store_f64(d, hlg_inverse_oetf_vec::<L>(L::load_f32(s)));
+        }
+    }
+    for (out, &sample) in dst_tail.iter_mut().zip(src_tail) {
+        *out = hlg_inverse_oetf_scalar::<L>(f64::from(sample));
+    }
+}
+
+/// See `Kernels::pow_positive_f64`.
+#[inline(always)]
+pub(crate) fn pow_positive_f64<L: LanesF64>(base: &[f64], exp: f64, dst: &mut [f64]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let exp_v = L::splat(exp);
+    let min_pos = L::splat(f64::MIN_POSITIVE);
+    let zero = L::splat(0.0);
+    let underflow = L::splat(-1022.0);
+    let eval = |b: L::V| {
+        let safe_b = L::max(b, min_pos);
+        let t = L::mul(exp_v, fast_log2::<L>(safe_b));
+        let val = fast_exp2::<L>(t);
+        let val = L::select_le(t, underflow, zero, val);
+        L::select_le(b, zero, zero, val)
+    };
+    let full4 = base.len() / quad * quad;
+    let (src_quad, src_rem) = base.split_at(full4);
+    let (dst_quad, dst_rem) = dst.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let y0 = eval(L::load_f64(&s[0..width]));
+        let y1 = eval(L::load_f64(&s[width..width * 2]));
+        let y2 = eval(L::load_f64(&s[width * 2..width * 3]));
+        let y3 = eval(L::load_f64(&s[width * 3..quad]));
+        L::store_f64(&mut d[0..width], y0);
+        L::store_f64(&mut d[width..width * 2], y1);
+        L::store_f64(&mut d[width * 2..width * 3], y2);
+        L::store_f64(&mut d[width * 3..quad], y3);
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        L::store_f64(d, eval(L::load_f64(s)));
+    }
+    for (out, &b) in dst_tail.iter_mut().zip(src_tail) {
+        if b <= 0.0 {
+            *out = 0.0;
+        } else {
+            let t = exp * fast_log2_scalar::<L>(b.max(f64::MIN_POSITIVE));
+            *out = if t <= -1022.0 {
+                0.0
+            } else {
+                fast_exp2_scalar::<L>(t)
+            };
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refine_linear_to_pq_u16_masked(src: &[f32], max: u16, dst: &mut [u16], mut mask: u8) {
+    let scale = f64::from(max);
+    while mask != 0 {
+        let lane = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        #[allow(clippy::manual_clamp)]
+        let y = f64::from(src[lane]).max(0.0).min(1.0);
+        let encoded = if y == 0.0 {
+            0.0
+        } else {
+            let ym1 = y.powf(PQ_M1);
+            ((PQ_C1 + PQ_C2 * ym1) / (1.0 + PQ_C3 * ym1)).powf(PQ_M2)
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            dst[lane] = (encoded * scale).round() as u16;
+        }
+    }
+}
+
+/// See `Kernels::linear_to_pq_u16`.
+#[inline(always)]
+pub(crate) fn linear_to_pq_u16<L: LanesF64>(linear: &[f32], max: u16, out: &mut [u16]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let scale = L::splat(f64::from(max));
+    let scale_scalar = f64::from(max);
+    let limit = L::splat(HALF_CODE_LIMIT);
+    let full4 = linear.len() / quad * quad;
+    let (src_quad, src_rem) = linear.split_at(full4);
+    let (dst_quad, dst_rem) = out.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let e0 = pq_oetf_unit_vec::<L>(L::load_f32(&s[0..width]));
+        let e1 = pq_oetf_unit_vec::<L>(L::load_f32(&s[width..width * 2]));
+        let e2 = pq_oetf_unit_vec::<L>(L::load_f32(&s[width * 2..width * 3]));
+        let e3 = pq_oetf_unit_vec::<L>(L::load_f32(&s[width * 3..quad]));
+        let m0 = L::store_u16_round_checked(&mut d[0..width], L::mul(e0, scale), limit);
+        let m1 = L::store_u16_round_checked(&mut d[width..width * 2], L::mul(e1, scale), limit);
+        let m2 = L::store_u16_round_checked(&mut d[width * 2..width * 3], L::mul(e2, scale), limit);
+        let m3 = L::store_u16_round_checked(&mut d[width * 3..quad], L::mul(e3, scale), limit);
+        if (m0 | m1 | m2 | m3) != 0 {
+            if m0 != 0 {
+                refine_linear_to_pq_u16_masked(&s[0..width], max, &mut d[0..width], m0);
+            }
+            if m1 != 0 {
+                refine_linear_to_pq_u16_masked(
+                    &s[width..width * 2],
+                    max,
+                    &mut d[width..width * 2],
+                    m1,
+                );
+            }
+            if m2 != 0 {
+                refine_linear_to_pq_u16_masked(
+                    &s[width * 2..width * 3],
+                    max,
+                    &mut d[width * 2..width * 3],
+                    m2,
+                );
+            }
+            if m3 != 0 {
+                refine_linear_to_pq_u16_masked(
+                    &s[width * 3..quad],
+                    max,
+                    &mut d[width * 3..quad],
+                    m3,
+                );
+            }
+        }
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        let encoded = pq_oetf_unit_vec::<L>(L::load_f32(s));
+        let mask = L::store_u16_round_checked(d, L::mul(encoded, scale), limit);
+        if mask != 0 {
+            refine_linear_to_pq_u16_masked(s, max, d, mask);
+        }
+    }
+    for (&s, d) in src_tail.iter().zip(dst_tail) {
+        let encoded = pq_oetf_unit_scalar::<L>(f64::from(s));
+        let mask = Scalar::store_u16_round_checked(
+            std::slice::from_mut(d),
+            encoded * scale_scalar,
+            HALF_CODE_LIMIT,
+        );
+        if mask != 0 {
+            refine_linear_to_pq_u16_masked(
+                std::slice::from_ref(&s),
+                max,
+                std::slice::from_mut(d),
+                mask,
+            );
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refine_linear_to_hlg_u16_masked(src: &[f32], max: u16, dst: &mut [u16], mut mask: u8) {
+    let scale = f64::from(max);
+    while mask != 0 {
+        let lane = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        #[allow(clippy::manual_clamp)]
+        let e = f64::from(src[lane]).max(0.0).min(1.0);
+        let encoded = if e <= 1.0 / 12.0 {
+            (3.0 * e).sqrt()
+        } else {
+            (HLG_A * (12.0 * e - HLG_B).ln() + HLG_C).clamp(0.0, 1.0)
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            dst[lane] = (encoded * scale).round() as u16;
+        }
+    }
+}
+
+/// See `Kernels::linear_to_hlg_u16`.
+#[inline(always)]
+pub(crate) fn linear_to_hlg_u16<L: LanesF64>(linear: &[f32], max: u16, out: &mut [u16]) {
+    let width = L::WIDTH;
+    let quad = width * 4;
+    let scale = L::splat(f64::from(max));
+    let scale_scalar = f64::from(max);
+    let limit = L::splat(HALF_CODE_LIMIT);
+    let full4 = linear.len() / quad * quad;
+    let (src_quad, src_rem) = linear.split_at(full4);
+    let (dst_quad, dst_rem) = out.split_at_mut(full4);
+    for (s, d) in src_quad
+        .chunks_exact(quad)
+        .zip(dst_quad.chunks_exact_mut(quad))
+    {
+        let e0 = hlg_oetf_vec::<L>(L::load_f32(&s[0..width]));
+        let e1 = hlg_oetf_vec::<L>(L::load_f32(&s[width..width * 2]));
+        let e2 = hlg_oetf_vec::<L>(L::load_f32(&s[width * 2..width * 3]));
+        let e3 = hlg_oetf_vec::<L>(L::load_f32(&s[width * 3..quad]));
+        let m0 = L::store_u16_round_checked(&mut d[0..width], L::mul(e0, scale), limit);
+        let m1 = L::store_u16_round_checked(&mut d[width..width * 2], L::mul(e1, scale), limit);
+        let m2 = L::store_u16_round_checked(&mut d[width * 2..width * 3], L::mul(e2, scale), limit);
+        let m3 = L::store_u16_round_checked(&mut d[width * 3..quad], L::mul(e3, scale), limit);
+        if (m0 | m1 | m2 | m3) != 0 {
+            if m0 != 0 {
+                refine_linear_to_hlg_u16_masked(&s[0..width], max, &mut d[0..width], m0);
+            }
+            if m1 != 0 {
+                refine_linear_to_hlg_u16_masked(
+                    &s[width..width * 2],
+                    max,
+                    &mut d[width..width * 2],
+                    m1,
+                );
+            }
+            if m2 != 0 {
+                refine_linear_to_hlg_u16_masked(
+                    &s[width * 2..width * 3],
+                    max,
+                    &mut d[width * 2..width * 3],
+                    m2,
+                );
+            }
+            if m3 != 0 {
+                refine_linear_to_hlg_u16_masked(
+                    &s[width * 3..quad],
+                    max,
+                    &mut d[width * 3..quad],
+                    m3,
+                );
+            }
+        }
+    }
+    let full = src_rem.len() / width * width;
+    let (src_body, src_tail) = src_rem.split_at(full);
+    let (dst_body, dst_tail) = dst_rem.split_at_mut(full);
+    for (s, d) in src_body
+        .chunks_exact(width)
+        .zip(dst_body.chunks_exact_mut(width))
+    {
+        let encoded = hlg_oetf_vec::<L>(L::load_f32(s));
+        let mask = L::store_u16_round_checked(d, L::mul(encoded, scale), limit);
+        if mask != 0 {
+            refine_linear_to_hlg_u16_masked(s, max, d, mask);
+        }
+    }
+    for (&s, d) in src_tail.iter().zip(dst_tail) {
+        let encoded = hlg_oetf_scalar::<L>(f64::from(s));
+        let mask = Scalar::store_u16_round_checked(
+            std::slice::from_mut(d),
+            encoded * scale_scalar,
+            HALF_CODE_LIMIT,
+        );
+        if mask != 0 {
+            refine_linear_to_hlg_u16_masked(
+                std::slice::from_ref(&s),
+                max,
+                std::slice::from_mut(d),
+                mask,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
