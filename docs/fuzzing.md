@@ -13,30 +13,56 @@ cargo install cargo-fuzz --version 0.13.2 --locked
 cargo fuzz run transcode -- -max_len=524288 -timeout=10 -rss_limit_mb=1024
 ```
 
-The target accepts one control byte followed by unchanged encoded image bytes.
-Its two low bits choose JPEG (0), JPEG XL (1, the workspace libjxl-rs reader), AVIF (2), or WebP (3);
-bit 2 selects WebP instead of AVIF output. Bits 3–4 select the profile policy:
-zero uses rendered ICC for JPEG XL and an explicit sRGB assumption only when
-metadata is absent for the other formats; 1 is strict; 2 assumes sRGB only when
-metadata is absent; 3 requests the rendered-ICC transform. Bit 5 selects the
-`f64` reference rather than the `f32` executor. The high two bits select a small
-output, 8192×1, 1×8192, or 64×64. Existing JPEG and JPEG XL CI seeds keep their
-one-byte 0 and 1 prefixes and now reach the transform with the policies their
-fixtures require. The chosen policy remains explicit; unsupported color still
-fails rather than being silently reinterpreted.
+The target accepts two framing modes so existing 1-byte seeds remain compatible
+while extended inputs reach multi-threaded paths and every opt-in reader or
+pipeline feature (issue #499):
+
+- **Legacy 1-byte framing** (`bytes[0] != 0xFF`, or short inputs): one control
+  byte `c0` followed by unchanged encoded image bytes. Bits 0–1 choose JPEG (0),
+  JPEG XL (1, the workspace libjxl-rs reader), AVIF (2), or WebP (3); bit 2
+  selects WebP instead of AVIF output; bits 3–4 select the profile policy (0
+  uses rendered ICC for JPEG XL and assumes sRGB only when metadata is absent
+  for the other formats, 1 is strict, 2 assumes sRGB when metadata is absent, 3
+  requests rendered-ICC); bit 5 selects `f64` reference rather than `f32`; bits
+  6–7 select a small output, 8192×1, 1×8192, or 64×64. Legacy `f32` runs use 2
+  transform threads (rather than pinning `Threads::ONE`) and also run
+  `pipeline::inspect` on JPEG and WebP inputs.
+- **Extended 4-byte framing** (`[0xFF, c0, c1, c2]` followed by unchanged
+  encoded image bytes): `c0` keeps the same 8 bits as legacy framing (with bit 5
+  selecting 4:4:4 vs. 4:2:0 output chroma under native YUV); `c1` selects
+  `transform_threads` (`1..=4`, exercising parallel JPEG strips, concurrent JXL
+  region callbacks, parallel row transforms, and orientation gather),
+  `encoder_threads` (`1..=2`), `AvifDecoder::Libaom` on AVIF inputs,
+  `HdrPolicy` (`Refuse`, `ToneMapToSdr` with BT.2408 or Reinhard, `Preserve`),
+  and `NativeYuvPolicy` (`Disabled`, `GammaDomainOrFallback`,
+  `GammaDomainStrict`); `c2` selects `DecodeScaling::JpegHalf`, upright crops
+  (none, even-origin `(0, 0, 4, 4)` and `(2, 2, 16, 16)`, odd-origin
+  `(1, 1, 15, 13)`, plus 1:1 crop-passthrough output), managed-memory budget
+  classes (2, 8, 16, or 32 MiB), and entry mode (`transcode`, `inspect` +
+  `transcode`, or `Engine::run` recipes with `Focus::Metadata`).
+
+Every execution checks its result rather than discarding errors: any
+`ProcessingErrorKind::Internal` (defect or caught panic) fails the target, and
+every `Ok` result checks format, non-zero requested dimensions, non-empty
+encoded bytes within `max_output_bytes`, `decoder_requests >= 1`, and
+`inspect` pixel limits. Existing JPEG and JPEG XL CI seeds keep their one-byte
+0 and 1 prefixes and reach the transform with the policies their fixtures
+require. The chosen policy remains explicit; unsupported color still fails
+rather than being silently reinterpreted.
 
 The driver sets limits of 512 KiB compressed input, 1 million input pixels,
-512 KiB retained output, and 2 MiB engine-managed memory, and requests one
-transform and encoder thread. The extreme aspect-ratio lanes exercise planning
-admission; a resource error is an expected result. These limits do not cap codec
-scratch, thread/runtime overhead, or total RSS. Run fuzzing in a sandbox with
-process-level limits and sanitizer support; preserve and minimize crashes in
-`fuzz/artifacts/` or the upstream codec test corpus.
+512 KiB retained output, and 2 MiB engine-managed memory in legacy mode (or
+2–32 MiB by budget class in extended mode). The extreme aspect-ratio lanes
+exercise planning admission; a resource error is an expected result. These
+limits do not cap codec scratch, thread/runtime overhead, or total RSS. Run
+fuzzing in a sandbox with process-level limits and sanitizer support; preserve
+and minimize crashes in `fuzz/artifacts/` or the upstream codec test corpus.
 
-The shared driver has a deterministic smoke test using real JPEG, JPEG XL,
-AVIF and WebP fixtures, each with both output formats. It checks that every
-framed input reaches the decoder and produces encoded output, and checks strict
-color rejection and input/geometry limits:
+The shared driver has deterministic unit and seed tests using real JPEG, JPEG
+XL, AVIF and WebP fixtures, including Libaom, native YUV crop passthrough and
+planar resize, HDR tone-map and preserve, `JpegHalf`, multi-threaded multi-group
+JXL crops, `pipeline::inspect`, `Engine::run` recipes, and the hostile #485 and
+#488 regressions:
 
 ```sh
 cargo test --manifest-path fuzz/Cargo.toml --lib
@@ -62,44 +88,55 @@ cargo fuzz run --sanitizer address transcode_jxl_out -- \
   -seed=1 -max_len=524289 -timeout=10 -rss_limit_mb=2048
 ```
 
-One control byte, then unchanged image bytes (`run_jxl_out_case` in
-`fuzz/src/lib.rs`):
+One control byte (`bytes[0] != 0xFF`), or three extended control bytes
+(`[0xFF, c0, c1]`, issue #499), then unchanged image bytes (`run_jxl_out_case`
+in `fuzz/src/lib.rs`):
 
-| Bits | Selects |
+| Bits (`c0`) | Selects |
 |---|---|
 | 0–1 | input JPEG (0), JPEG XL (1), AVIF (2), WebP (3) |
-| 2 | lossy d1.0 (0) or lossless effort 2 (1) |
+| 2 | lossy `VarDCT` (0) or lossless effort 2 (1) |
 | 3–4 | profile policy, as in `transcode` |
 | 5–7 | geometry: 0 small (1–16 per axis, from the input length), 1 8192×1, 2 1×8192, 3 64×64, 4 inside 64×64 without enlargement (a small input keeps its size and its alpha edges), 5 inside 320×320 without enlargement (crosses the 256-pixel group), 6 and 7 64×64 at the lossy distance bounds 0.05 and 2.999 (lossless ignores the distance) |
 
-The encoder is serial and rejects `encoder_threads != 1` before decoding, so
-no bit selects a thread count. Limits: 512 KiB compressed input, 1 million
-input pixels, 512 KiB retained output, and **32 MiB** engine-managed memory.
-The lossless sink reserves its measured peak, about 76 bytes per opaque pixel
-and 101 with alpha (#223); 32 MiB admits 320×320 with alpha (about 10 MiB)
-and the resample plan of the 8192×1 and 1×8192 classes (about 18 MB for a
-small input; 16 MiB rejected it), so every class reaches the encoder. A
-request that does not fit is `ResourceExhausted`. Every `Err` from the public
-API is accepted. On success the target checks the JPEG XL signature (`FF 0A`
-or the container box), the output limit, the requested dimensions (exact, or
-within the bound for classes 4 and 5), and decodes the output with
-`ferrisma-jxl-decoder`: same width and height, three or four channels, a
-complete decode. Pixels are not compared.
+In extended framing (`[0xFF, c0, c1]`), `c1` selects `transform_threads`
+(`1..=4`, bits 0–1), `encoder_threads` (`1..=2`, bit 2), `AvifDecoder::Libaom`
+on AVIF input (bit 3), `HdrPolicy` (`Refuse`, `ToneMapToSdr`, `Preserve`, bits
+4–5), `DecodeScaling::JpegHalf` (bit 6), and an upright `(2, 2, 16, 16)` crop
+(bit 7). Legacy 1-byte inputs use 2 transform threads and 1 encoder thread.
+Limits: 512 KiB compressed input, 1 million input pixels, 512 KiB retained
+output, and **32 MiB** engine-managed memory. The lossless sink reserves its
+measured peak, about 76 bytes per opaque pixel and 101 with alpha (#223); 32
+MiB admits 320×320 with alpha (about 10 MiB) and the resample plan of the
+8192×1 and 1×8192 classes (about 18 MB for a small input; 16 MiB rejected it),
+so every class reaches the encoder. A request that does not fit is
+`ResourceExhausted`. Expected public errors are accepted except
+`ProcessingErrorKind::Internal`, which fails the target (`fuzz_jxl_out`). On
+success the target checks the JPEG XL signature (`FF 0A` or the container box),
+the output limit, the requested dimensions (exact, or within the bound for
+classes 4 and 5), and decodes the output with `ferrisma-jxl-decoder`: same
+width and height, three or four channels, a complete decode. Pixels are not
+compared.
 
-`seed_campaign.py` writes 48 seeds for the lane: the four base fixtures at
-64×64 in both profiles, the small class and the distance bounds, alpha
-(`jxl-lossless/rgba-37x19.jxl`, `effects_rgb_alpha8.jxl`, the libavif
-`abc_color_irot_alpha_irot.avif`), 16-, 31- and 12-bit RGB
-(`modular-palette16.jxl`, `modular-rgb31.jxl`, `weld_sato_12B_8B_q0.avif`),
-gray JPEG and gray JPEG XL (8-, 12- and 16-bit with alpha), 257×3 and 3×257
-inputs to 8192×1, 1×8192 and the bounded classes, the two-group
-`rgb-300x260.jxl`, and the two hostile JPEG XL regressions. The
-deterministic replay (`campaign_seeds_report_reachability`) classifies them:
-36 encode, the eight gray JPEG XL seeds are `UnsupportedInput` (the pipeline
-refuses gray JPEG XL under every policy) and the hostile ones are
-`MalformedInput` in both profiles. Two unit tests (`jxl_output_lane_*`) run in every smoke without the
-seed directory: all four inputs in both profiles, every exact geometry class
-from JPEG, and alpha surviving the round trip at 37×19 in both profiles.
+`seed_campaign.py` writes 72 seeds for `transcode_jxl_out` (and 59 for
+`transcode`): the four base fixtures at 64×64 in both profiles, the small class
+and the distance bounds, alpha (`jxl-lossless/rgba-37x19.jxl`,
+`effects_rgb_alpha8.jxl`, `abc_color_irot_alpha_irot.avif`), 16-, 31- and
+12-bit RGB (`modular-palette16.jxl`, `modular-rgb31.jxl`,
+`weld_sato_12B_8B_q0.avif`), gray JPEG and gray JPEG XL (8-, 12- and 16-bit
+with alpha, which now expand to RGB(A) under ADR-0043 and encode), 257×3 and
+3×257 inputs to 8192×1, 1×8192 and the bounded classes, the two-group
+`rgb-300x260.jxl`, all hostile regressions from earlier campaigns plus #485
+(AVIF alpha/frame-size overrides) and #488 (`jxl-oversized-regular-frame`,
+`jxl-oversized-reference-frame`, `jxl-zero-duration-layer-flood`,
+`jxl-skinny-allocator-cap`), and extended multi-threaded / Libaom / HDR /
+`JpegHalf` / crop seeds. The deterministic replay
+(`campaign_seeds_report_reachability`) classifies every seed across `transcode`,
+`transcode_jxl_out`, and `parse_xmp_focus` and asserts no
+`ProcessingErrorKind::Internal`. Two unit tests (`jxl_output_lane_*`) run in
+every smoke without the seed directory: all four inputs in both profiles, every
+exact geometry class from JPEG, and alpha surviving the round trip at 37×19 in
+both profiles.
 
 ### Local ASan run, 2026-11-15
 
@@ -620,18 +657,29 @@ The experimental public facade rejects compressed input exceeding a configurable
 The workspace JPEG port has its own cargo-fuzz target, `decode`, in
 [codecs/libjpeg-turbo-rs/fuzz](../codecs/libjpeg-turbo-rs/fuzz/README.md),
 decided in codec [ADR 0009](../codecs/libjpeg-turbo-rs/docs/adr/0009-coverage-guided-fuzzing.md).
-It takes plain JPEG bytes and runs each input through seven cases of the
+It takes plain JPEG bytes and runs each input through eight cases of the
 port's safe decoding API: output formats, scales from 1/8 to 16/8, the
-islow, ifast and float IDCTs, fast upsampling, a column crop with skipped
-rows, metadata reads, and failing on the first warning. Unlike the engine's
-`transcode` target, it reaches decoder options that Ferrisma's adapter does
-not use. Images above one megapixel are skipped, as in upstream's targets.
+islow (including uncropped `rgb-islow-fancy`), ifast and float IDCTs, fancy and
+fast upsampling, a column crop with skipped rows, metadata reads, and failing
+on the first warning. Rows are read with `Scanlines::for_each_row` over the
+full remaining height so inputs at or above `parallel.rs`'s 262,144-pixel
+threshold activate the multi-threaded DRI, pipelined, and progressive paths
+(issue #499). For every eligible case (and `rgb-islow-fancy` on every input),
+the driver derives `2..=4` threads from the input bytes and asserts matching
+success/failure plus byte-exact pixel and warning parity against `threads == 1`
+([ADR-0041](adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)).
+Unlike the engine's `transcode` target, it reaches decoder options that
+Ferrisma's adapter does not use. Images above one megapixel are skipped, as in
+upstream's targets.
 
 The seeds are upstream's test images, the in-scope `djpeg` inputs that
 upstream's CTest suite writes with the release oracle (progressive,
-arithmetic, unusual sampling, ICC), and the engine's JPEG fixtures; the
-T.83 compliance data is not redistributable and stays out. A unit test of
-the fuzz crate checks that each 8-bit seed finishes at least one case.
+arithmetic, unusual sampling, ICC), the engine's JPEG fixtures, and four
+synthetic 640×512 YUV420 JPEGs (`seed_corpus.py`: row-aligned DRI, odd-interval
+DRI, non-DRI pipelined, and progressive) that reach every multi-threaded path
+in `src/parallel.rs` from iteration 1; the T.83 compliance data is not
+redistributable and stays out. A unit test of the fuzz crate checks that each
+8-bit seed finishes at least one case and passes serial-vs-parallel parity.
 The nightly smoke runs 3,000 attempts of this target in a separate job, and
 the dispatched sustained campaign adds an ASan job on Linux x86-64 and macOS
 ARM64 with the same 30-minute budget, artifacts and coverage replay as the
@@ -660,7 +708,13 @@ API. The `transcode` lanes reach the port only through the engine's adapter
 in random chunks with a flush, the image-out callback, 8-, 16-bit and
 half-float output in every endianness and alignment, kept orientation,
 non-coalesced frames, previews, extra-channel buffers, JPEG reconstruction,
-decompressed boxes, and both decoder dispatch targets. Four flag bytes at the
+decompressed boxes, both decoder dispatch targets, and both the eager parallel
+runner and Ferrisma's lazy parallel runner
+(`jxl_thread_parallel_runner_create_lazy` with
+`jxl_decoder_set_lazy_thread_parallel_runner`, issue #499, selected by flag bit
+19). The root direct `jxl_decode` target (`fuzz/fuzz_targets/jxl_decode.rs`)
+likewise exercises no-runner, eager, and lazy parallel runners with atomic
+callback tracking. Four flag bytes at the
 end of the input choose the setup, as upstream's. The bounds are upstream's:
 frames and previews above 2^21 pixels and more than five times that in all
 are skipped, and the memory manager caps the decoder's and the runner's
@@ -668,16 +722,18 @@ allocations at 1 GiB in use and 5 GiB in total. Every input must free all it
 allocated, so a leak through the memory manager is a finding too.
 
 `seed_corpus.py` copies every JPEG XL file of the port's tests
-(`codecs/libjxl-rs/tests/data`) and of the engine's fixtures, 365 files, each
-with one of four flag setups. The driver's tests (`cargo test --manifest-path
-fuzz/Cargo.toml --lib`) decode known images in every buffer, callback,
-streaming, coalescing and dispatch combination and in every output type; with
-`LIBJXL_FUZZ_SEEDS` they run every seed without a failed check: 262 of 365
-finish and the rest stop at a decoder error, most of them the decoder-geometry
-sampling files and the extra-channel files the port's tests expect to be
-rejected. The stopped seeds have not been compared with upstream's
-`djxl_fuzzer` under the same flags. The nightly smoke runs 3,000 attempts of the
-target in the `jxl-port` job. The sustained campaign has no lane for it yet.
+(`codecs/libjxl-rs/tests/data`) and of the engine's fixtures (373 files,
+including the #488 hostile regressions), each with one of four flag setups
+alternating between eager and lazy parallel runners. The driver's tests
+(`cargo test --manifest-path fuzz/Cargo.toml --lib`) decode known images in
+every buffer, callback, streaming, coalescing, dispatch, and runner combination
+and in every output type; with `LIBJXL_FUZZ_SEEDS` they run every seed without
+a failed check (265 of 373 finish and the rest stop at a decoder error, most of
+them the decoder-geometry sampling files, hostile regressions, and extra-channel
+files the port's tests expect to be rejected). The stopped seeds have not been
+compared with upstream's `djxl_fuzzer` under the same flags. The nightly smoke
+runs 3,000 attempts of the target in the `jxl-port` job. The sustained campaign
+has no lane for it yet.
 
 ### Local ASan run, 2026-12-03
 
@@ -860,6 +916,26 @@ local smoke on the offline seeds without `dav1d-test-data` or `llvm-cov`
 replay; sustained 30-minute hosted runs on Linux x86-64 and macOS ARM64 with
 the full pinned `dav1d-test-data` corpus await the first scheduled or
 dispatched campaign run.
+
+## Local ASan smokes for multi-threaded and opt-in coverage (issue #499, 2026-12-11)
+
+Bounded local AddressSanitizer smokes on macOS ARM64 (`nightly-2026-09-07`,
+cargo-fuzz 0.13.2, `RUSTFLAGS=--cfg libavif_rs_asan` for root targets,
+`-max_len=65536`) verifying the expanded harnesses without crashes,
+`ProcessingErrorKind::Internal` errors, serial-vs-parallel mismatches, leaks, or
+sanitizer findings:
+
+| Target | Seeds | Runs (wall) | Coverage (`INITED` → `DONE`) | Retained corpus | Peak RSS | Findings |
+| --- | ---: | ---: | --- | --- | ---: | --- |
+| `transcode` (root) | 59 | 2,000 (12 s) | `cov: 78528 ft: 151166` → `cov: 86505 ft: 199247` | 431 files, 2,206 KB | 609 MB | none |
+| `transcode_jxl_out` (root) | 72 | 1,000 (14 s) | `cov: 71370 ft: 166330` → `cov: 75405 ft: 192209` | 319 files, 1,101 KB | 497 MB | none |
+| `jxl_decode` (root) | 373 | 1,000 (2 s) | `DONE cov: 23179 ft: 66908` | 379 files, 841 KB | 672 MB | none |
+| `decode` (JPEG port) | 24 | 3,000 (116 s) | `cov: 6924 ft: 14877` → `cov: 7902 ft: 24021` | 723 files, 2,118 KB | 781 MB | none |
+| `djxl` (JXL port) | 373 | 3,000 (7 s) | `cov: 22907 ft: 65622` → `cov: 23937 ft: 76562` | 688 files, 1,584 KB | 782 MB | none |
+
+These are bounded local smokes, not a sustained hosted campaign; source coverage
+was not measured, and the next scheduled or dispatched sustained campaign will
+exercise these expanded paths on Linux x86-64 and macOS ARM64.
 
 ## WebP port targets
 

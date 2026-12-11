@@ -41,7 +41,8 @@ use jxl::jxl::memory_manager::JxlMemoryManager;
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 use jxl::threads::thread_parallel_runner::{
     jxl_thread_parallel_runner, jxl_thread_parallel_runner_create,
-    jxl_thread_parallel_runner_default_num_worker_threads, jxl_thread_parallel_runner_destroy,
+    jxl_thread_parallel_runner_create_lazy, jxl_thread_parallel_runner_default_num_worker_threads,
+    jxl_thread_parallel_runner_destroy,
 };
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::HashMap;
@@ -78,6 +79,10 @@ pub struct FuzzSpec {
     pub keep_orientation: bool,
     pub decode_boxes: bool,
     pub coalescing: bool,
+    /// Use Ferrisma's lazy parallel runner (`jxl_thread_parallel_runner_create_lazy`
+    /// and `jxl_decoder_set_lazy_thread_parallel_runner`, issue #499) instead of the
+    /// eager upstream runner.
+    pub use_lazy_runner: bool,
     /// Varies chunk sizes and the extra channel requested.
     pub random_seed: u32,
 }
@@ -114,6 +119,9 @@ pub fn parse(data: &[u8]) -> Option<(&[u8], FuzzSpec, bool)> {
     let output_endianness = JxlEndianness(get_flag(JxlEndianness::BIG.0));
     let output_align = get_flag(16) as usize;
     let decode_boxes = get_flag(1) != 0;
+    let targets = if Target::detect().is_some() { 2 } else { 1 };
+    let scalar = get_flag(targets - 1) == targets - 1;
+    let use_lazy_runner = get_flag(1) != 0;
     let spec = FuzzSpec {
         output_type,
         output_endianness,
@@ -126,10 +134,9 @@ pub fn parse(data: &[u8]) -> Option<(&[u8], FuzzSpec, bool)> {
         keep_orientation,
         decode_boxes,
         coalescing,
+        use_lazy_runner,
         random_seed,
     };
-    let targets = if Target::detect().is_some() { 2 } else { 1 };
-    let scalar = get_flag(targets - 1) == targets - 1;
     Some((jxl, spec, scalar))
 }
 
@@ -393,13 +400,17 @@ pub fn decode_jpeg_xl(
     let size = data.len();
     let mut total_pixels: usize = 0;
     let mut retry_pixel_tax: usize = 0;
-    // Multi-threaded parallel runner. Limit to max 2 threads since the
-    // fuzzer itself is already multithreaded.
+    // Multi-threaded parallel runner (eager or Ferrisma's lazy runner, issue #499).
+    // Limit to max 2 threads since the fuzzer itself is already multithreaded.
     let num_threads = jxl_thread_parallel_runner_default_num_worker_threads().min(2);
-    // SAFETY: The manager's opaque outlives the runner (`fuzz`).
-    let Some(runner) =
-        NonNull::new(unsafe { jxl_thread_parallel_runner_create(memory_manager, num_threads) })
-    else {
+    let raw_runner = if spec.use_lazy_runner {
+        // SAFETY: The manager's opaque outlives the runner (`fuzz`).
+        unsafe { jxl_thread_parallel_runner_create_lazy(memory_manager, num_threads) }.ok()
+    } else {
+        // SAFETY: The manager's opaque outlives the runner (`fuzz`).
+        Some(unsafe { jxl_thread_parallel_runner_create(memory_manager, num_threads) })
+    };
+    let Some(runner) = raw_runner.and_then(NonNull::new) else {
         return false;
     };
     let runner = Runner(runner);
@@ -428,15 +439,21 @@ pub fn decode_jpeg_xl(
     if api::jxl_decoder_subscribe_events(dec.get(), events as i32) != St::SUCCESS {
         return false;
     }
-    // SAFETY: The runner is live until after the decoder is destroyed.
-    if unsafe {
-        api::jxl_decoder_set_parallel_runner(
-            dec.get(),
-            Some(jxl_thread_parallel_runner),
-            runner.0.as_ptr(),
-        )
-    } != St::SUCCESS
-    {
+    let runner_status = if spec.use_lazy_runner {
+        // SAFETY: The runner was created by `jxl_thread_parallel_runner_create_lazy`
+        // and stays live until after the decoder is destroyed.
+        unsafe { api::jxl_decoder_set_lazy_thread_parallel_runner(dec.get(), runner.0.as_ptr()) }
+    } else {
+        // SAFETY: The runner is live until after the decoder is destroyed.
+        unsafe {
+            api::jxl_decoder_set_parallel_runner(
+                dec.get(),
+                Some(jxl_thread_parallel_runner),
+                runner.0.as_ptr(),
+            )
+        }
+    };
+    if runner_status != St::SUCCESS {
         return false;
     }
     expect_success(api::jxl_decoder_set_keep_orientation(
@@ -912,6 +929,16 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
+    // `fuzz` mutates the process-wide `set_decoder_simd_for_test` override,
+    // which changes plane row padding (`max_vector_size`). Serialize test
+    // invocations so parallel `cargo test` threads never race on that override.
+    static DISPATCH_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fuzz_locked(data: &[u8]) -> bool {
+        let _guard = DISPATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fuzz(data)
+    }
+
     fn data(name: &str) -> Vec<u8> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../tests/data")
@@ -927,8 +954,8 @@ mod tests {
 
     /// Flag words in `parse`'s bit order: alpha, gray, streaming, JPEG to
     /// pixels, callback, keep orientation, coalescing (one bit each), the
-    /// data type (3 bits), endianness (2), alignment (5), boxes (1), and
-    /// the scalar path (1, where SIMD is detected).
+    /// data type (3 bits), endianness (2), alignment (5), boxes (1), the
+    /// scalar path (1, where SIMD is detected), and the lazy runner (1).
     fn flags(bits: &[(u32, u32)]) -> u32 {
         let mut shift = 0;
         let mut word = 0;
@@ -942,8 +969,8 @@ mod tests {
     #[test]
     fn short_inputs_are_skipped() {
         assert!(parse(&[1, 2, 3]).is_none());
-        assert!(!fuzz(&[1, 2, 3]));
-        assert!(!fuzz(&[0, 0, 0, 0]));
+        assert!(!fuzz_locked(&[1, 2, 3]));
+        assert!(!fuzz_locked(&[0, 0, 0, 0]));
     }
 
     #[test]
@@ -971,13 +998,29 @@ mod tests {
         assert_eq!(spec.output_type, JxlDataType::UINT16);
         assert_eq!(spec.output_endianness, JxlEndianness::BIG);
         assert_eq!(spec.output_align, 16);
+        assert!(!spec.use_lazy_runner);
         assert_eq!(spec.random_seed, word ^ 3);
+
+        // Verify the lazy-runner bit is parsed after the SIMD/scalar bit.
+        let scalar_bits = if Target::detect().is_some() { 1 } else { 0 };
+        let lazy_word = flags(&[
+            (0, 7),
+            (0, 3),
+            (0, 2),
+            (0, 5),
+            (0, 1),
+            (0, scalar_bits),
+            (1, 1),
+        ]);
+        let (_, lazy_spec, _) = parse(&with_flags(b"abc", lazy_word)).unwrap();
+        assert!(lazy_spec.use_lazy_runner);
     }
 
     /// A still image, with alpha, through the buffer and the callback, in one
-    /// piece and streamed, on both dispatch targets.
+    /// piece and streamed, on both dispatch targets and both eager/lazy runners.
     #[test]
     fn known_images_finish_in_every_mode() {
+        let scalar_bits = if Target::detect().is_some() { 1 } else { 0 };
         for name in [
             "vardct-rgb8.jxl",
             "effects_rgb_alpha8.jxl",
@@ -988,28 +1031,97 @@ mod tests {
                 for callback in 0..2 {
                     for coalescing in 0..2 {
                         for scalar in 0..2 {
-                            let word = flags(&[
-                                (1, 1),
-                                (0, 1),
-                                (streaming, 1),
-                                (0, 1),
-                                (callback, 1),
-                                (0, 1),
-                                (coalescing, 1),
-                                (2, 3),
-                                (0, 2),
-                                (0, 5),
-                                (1, 1),
-                                (scalar, 1),
-                            ]);
-                            assert!(
-                                fuzz(&with_flags(&file, word)),
-                                "{name} with flags {word:#x}"
-                            );
+                            for lazy_runner in 0..2 {
+                                let word = flags(&[
+                                    (1, 1),
+                                    (0, 1),
+                                    (streaming, 1),
+                                    (0, 1),
+                                    (callback, 1),
+                                    (0, 1),
+                                    (coalescing, 1),
+                                    (2, 3),
+                                    (0, 2),
+                                    (0, 5),
+                                    (1, 1),
+                                    (scalar & scalar_bits, scalar_bits),
+                                    (lazy_runner, 1),
+                                ]);
+                                assert!(
+                                    fuzz_locked(&with_flags(&file, word)),
+                                    "{name} with flags {word:#x} (lazy={lazy_runner})"
+                                );
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn lazy_runner_decodes_multigroup_image_in_buffer_and_callback_modes() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/jxl-lossless/rgb-300x260.jxl");
+        let file =
+            std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let scalar_bits = if Target::detect().is_some() { 1 } else { 0 };
+        for callback in 0..2 {
+            // One-shot decodes finish unconditionally under the lazy runner
+            // (multi-group 300x260 spawns workers on demand and frees all memory).
+            let word = flags(&[
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1),
+                (callback, 1),
+                (0, 1),
+                (1, 1),
+                (0, 3),
+                (0, 2),
+                (0, 5),
+                (0, 1),
+                (0, scalar_bits),
+                (1, 1),
+            ]);
+            let (_, spec, _) = parse(&with_flags(&file, word)).unwrap();
+            assert!(spec.use_lazy_runner);
+            assert!(
+                fuzz_locked(&with_flags(&file, word)),
+                "rgb-300x260.jxl failed under lazy runner (callback={callback})"
+            );
+
+            // Streamed decode with identical random_seed must match eager runner.
+            let _guard = DISPATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut eager_spec = spec;
+            eager_spec.use_streaming = true;
+            eager_spec.use_lazy_runner = false;
+            let mut lazy_spec = eager_spec;
+            lazy_spec.use_lazy_runner = true;
+            let tracker_eager = Box::new(TrackingMemoryManager::new(GIB, 5 * GIB));
+            let tracker_lazy = Box::new(TrackingMemoryManager::new(GIB, 5 * GIB));
+            let mut out_eager = Output::default();
+            let mut out_lazy = Output::default();
+            let eager_done = decode_jpeg_xl(
+                &file,
+                &tracker_eager.get(),
+                MAX_PIXELS,
+                MAX_TOTAL_PIXELS,
+                &eager_spec,
+                &mut out_eager,
+            );
+            let lazy_done = decode_jpeg_xl(
+                &file,
+                &tracker_lazy.get(),
+                MAX_PIXELS,
+                MAX_TOTAL_PIXELS,
+                &lazy_spec,
+                &mut out_lazy,
+            );
+            assert!(tracker_eager.reset());
+            assert!(tracker_lazy.reset());
+            assert_eq!(lazy_done, eager_done);
+            assert_eq!(out_lazy.pixels, out_eager.pixels);
         }
     }
 
@@ -1026,14 +1138,18 @@ mod tests {
         ] {
             for endianness in 0..3 {
                 let word = flags(&[(0, 7), (data_type, 3), (endianness, 2), (7, 5)]);
-                assert_eq!(fuzz(&with_flags(&file, word)), finishes, "type {data_type}");
+                assert_eq!(
+                    fuzz_locked(&with_flags(&file, word)),
+                    finishes,
+                    "type {data_type}"
+                );
             }
         }
     }
 
     #[test]
     fn non_jxl_data_is_an_error() {
-        assert!(!fuzz(&with_flags(b"not a JPEG XL file", 0)));
+        assert!(!fuzz_locked(&with_flags(b"not a JPEG XL file", 0)));
     }
 
     /// Runs every starting seed in `LIBJXL_FUZZ_SEEDS`, written by
@@ -1053,7 +1169,7 @@ mod tests {
         assert!(!paths.is_empty());
         let mut finished = 0;
         for path in &paths {
-            let done = fuzz(&std::fs::read(path).unwrap());
+            let done = fuzz_locked(&std::fs::read(path).unwrap());
             finished += usize::from(done);
             eprintln!(
                 "{}: {}",
