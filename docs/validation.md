@@ -53,9 +53,21 @@ partitions, checked for completeness), and the
 candidate; only what the nightly does not run: JXL's photograph-scale and
 runner gates on Linux plus NEON photograph gates on Linux ARM64 and macOS,
 with the full macOS scalar/sanitized/audit matrices opt-in via `macos_full`,
-AVIF's complete Linux libaom compile run with the independent C oracles, fault
-sweeps and ABI layouts plus extra macOS root feature variants, and the M1 fuzz
-campaign).
+[JXL's Rust sanitizers, Miri, cross-target C ABI matrix, and direct fuzz smoke](../.github/workflows/jxl-sanitizers.yml)
+in `full` mode, AVIF's complete Linux libaom compile run with the independent
+C oracles, fault sweeps and ABI layouts plus extra macOS root feature and ASan
+variants, [AVIF's extended sanitizers including MSan](../.github/workflows/avif-sanitizers.yml)
+in `full` mode, [AVIF's upstream Google FuzzTest suite](../.github/workflows/avif-fuzztest.yml),
+[AVIF's upstream MP4Box golden box-dump suite](../.github/workflows/avif-mp4box-golden.yml),
+[AVIF's ComplianceWarden bitstream-conformance suite](../.github/workflows/avif-compliance-warden.yml),
+and the M1 fuzz campaign).
+The five codec sanitizer, fuzz, golden, and conformance workflows are invoked
+through [`nightly-family.yml`](../.github/workflows/nightly-family.yml) when
+`tier: deep` rather than running on standalone Sunday crons, so both D5 issue
+reporting and the release gate cover them; they also run path-scoped on pull
+requests touching their port sources (with bounded `smoke` mode for sanitizers
+and AVIF's `linux-msan-deep` job reserved for deep and manual dispatch runs)
+and retain `workflow_dispatch` for targeted debugging.
 The nightly and the deep
 tier block a release, not an ordinary PR merge; a scheduled run opens or
 updates one issue per failed job (`Nightly: <job> failed`,

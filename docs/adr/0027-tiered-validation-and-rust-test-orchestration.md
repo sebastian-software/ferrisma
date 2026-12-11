@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-11
 - **Supersedes:** The cadence requirement in [0026](0026-codecs-in-one-repository-and-workspace.md), decision 7; the ordinary PR C++ oracle and every-change local macOS requirements in JXL's imported ADR-0002 and PR #61, as described below
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the binding platforms for the v1.0 quality gate)
 - **Related:** [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -289,3 +289,44 @@ measured, a supported host changes, or fixture and live oracle results diverge.
       and on manual `tier: all` dispatches). `dav1d` NEON, `sharpyuv`, and AOM
       macOS goldens (plus `release` and `checked` Neon kernel tests in the same
       `macos-26` job, issue #130) stay daily.
+- 2026-12-11 — Issue #504: Integrate the five weekly codec sanitizer, fuzz,
+  golden, and bitstream-compliance workflows into tier 3 (`deep.yml` →
+  `nightly.yml` with `tier: deep` → `nightly-family.yml`):
+  - **Tier placement and schedule consolidation:** `.github/workflows/jxl-sanitizers.yml`
+    (JXL Rust ASan/LSan/TSan/UBSan, Miri, cross-target C ABI compilation matrix,
+    and direct `jxl_decode` libFuzzer smoke in `mode: full`),
+    `.github/workflows/avif-sanitizers.yml` (AVIF TSan/LSan/UBSan plus
+    `linux-msan-deep` MSan and VMAF instrumentation plan in `mode: full`),
+    `.github/workflows/avif-fuzztest.yml` (upstream libavif Google FuzzTest
+    suite in `mode: unit`, `profile: release`),
+    `.github/workflows/avif-mp4box-golden.yml` (upstream MP4Box golden box-dump
+    suite in `profile: release`), and
+    `.github/workflows/avif-compliance-warden.yml` (upstream ComplianceWarden
+    bitstream-conformance suite in `profile: release` with upstream GTest
+    enabled) now expose `workflow_call` and are called from
+    `.github/workflows/nightly-family.yml` when `tier == 'deep'` under the `jxl`
+    and `avif` families. Their five standalone Sunday crons (`30 6 * * 0`,
+    `30 5 * * 0`, `0 4 * * 0`, `30 4 * * 0`, `0 5 * * 0`) are removed so
+    `deep.yml` (`17 7 * * 0`) drives them once per week and before every release
+    candidate; `workflow_dispatch` remains available on each workflow for
+    targeted runs.
+  - **D5 reporting and release-gate coverage:** Calling all five workflows
+    through `nightly-family.yml` and requiring each in `nightly-family.yml`'s
+    `gate` ensures that `nightly.yml`'s `report` job
+    (`scripts/ci/report_failed_jobs.py --tier Deep --strip-prefix 'deep / '`)
+    opens or updates one `Deep: <job> failed` issue per failed job on scheduled
+    runs, and that `scripts/release/verify-release-validation.mjs` (which
+    requires `deep / families (jxl) / gate` and `deep / families (avif) / gate`
+    to succeed) blocks releases whenever any of the five fails or is skipped.
+  - **PR path filters:** `jxl-sanitizers.yml` already triggered on
+    `codecs/libjxl-rs/**` and `fuzz/**` in `smoke` mode. The four AVIF
+    workflows previously matched only runner scripts, test harnesses, and CMake
+    overlays, skipping port-source PRs. Their `pull_request.paths` filters now
+    also cover `codecs/libavif-rs/Cargo.toml`, `codecs/libavif-rs/build.rs`,
+    `codecs/libavif-rs/src/**`, `codecs/libavif-rs/crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`,
+    and `crates/libsharpyuv-core/**` (plus `codecs/libavif-rs/tests/safe_api.rs`
+    and `codecs/libavif-rs/tests/aom_feature_configs.rs` for
+    `avif-sanitizers.yml`). On PRs, `jxl-sanitizers.yml` and
+    `avif-sanitizers.yml` stay in bounded `smoke` mode, and
+    `avif-sanitizers.yml`'s `linux-msan-deep` job remains deep/dispatch-only
+    because `-Zbuild-std` MSan exceeds ordinary PR budgets.

@@ -4,9 +4,11 @@ name: Nightly codec family
 # `deep` (tier 3, weekly and before every release candidate). The deep tier
 # runs only what the nightly tier does not; a release needs both green on its
 # commit. A family without deep checks is skipped at the deep tier: today JXL
-# (the photograph-scale gates and the macOS sanitized matrix) and AVIF (the
-# complete Linux libaom compile run: C oracles, fault sweeps, ABI layouts)
-# have them. The other exhaustive AOM workflows stay manual.
+# (photograph-scale/runner gates, NEON deep gates, and full Rust sanitizers,
+# Miri, C ABI target matrix, and fuzz smoke) and AVIF (complete Linux libaom
+# compile run, deep root/ASan variants, extended sanitizers including MSan,
+# upstream FuzzTest, MP4Box goldens, and ComplianceWarden) have them. The
+# other exhaustive AOM workflows stay manual.
 on:
   workflow_call:
     inputs:
@@ -39,6 +41,19 @@ jobs:
     with:
       macos: true
       tier: ${{ inputs.tier }}
+  # Deep tier: JXL Rust sanitizers (ASan, LSan, TSan, UBSan), Miri, cross-target
+  # C ABI compilation matrix, and direct jxl_decode libFuzzer smoke in full mode
+  # (engine ADR-0027, amendment 2026-12-11, issue #504).
+  jxl-sanitizers:
+    permissions:
+      contents: read
+    if: inputs.component == 'jxl' && inputs.tier == 'deep'
+    uses: ./.github/workflows/jxl-sanitizers.yml
+    with:
+      sanitizer: all
+      mode: full
+      run_c_abi_targets: true
+      run_fuzz_smoke: true
   avif:
     permissions:
       contents: read
@@ -69,9 +84,57 @@ jobs:
     uses: ./.github/workflows/avif-root.yml
     with:
       tier: deep
+  # Deep tier: AVIF extended sanitizers (TSan, LSan, UBSan, MSan + VMAF plan in
+  # full mode), upstream Google FuzzTest, upstream MP4Box golden box dumps, and
+  # upstream ComplianceWarden bitstream conformance (engine ADR-0027, amendment
+  # 2026-12-11, issue #504).
+  avif-sanitizers:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-sanitizers.yml
+    with:
+      sanitizer: all
+      crate: all
+      mode: full
+      include_vmaf: true
+  avif-fuzztest:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-fuzztest.yml
+    with:
+      mode: unit
+      profile: release
+  avif-mp4box-golden:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-mp4box-golden.yml
+    with:
+      profile: release
+  avif-compliance-warden:
+    permissions:
+      contents: read
+    if: inputs.component == 'avif' && inputs.tier == 'deep'
+    uses: ./.github/workflows/avif-compliance-warden.yml
+    with:
+      profile: release
+      include_upstream_gtest: true
   gate:
     if: always()
-    needs: [jpeg, webp, jxl, avif, avif-deep, avif-root-deep]
+    needs:
+      - jpeg
+      - webp
+      - jxl
+      - jxl-sanitizers
+      - avif
+      - avif-deep
+      - avif-root-deep
+      - avif-sanitizers
+      - avif-fuzztest
+      - avif-mp4box-golden
+      - avif-compliance-warden
     runs-on: ubuntu-24.04
     env:
       COMPONENT: ${{ inputs.component }}
@@ -79,9 +142,14 @@ jobs:
       JPEG: ${{ needs.jpeg.result }}
       WEBP: ${{ needs.webp.result }}
       JXL: ${{ needs.jxl.result }}
+      JXL_SANITIZERS: ${{ needs.jxl-sanitizers.result }}
       AVIF: ${{ needs.avif.result }}
       AVIF_DEEP: ${{ needs.avif-deep.result }}
       AVIF_ROOT_DEEP: ${{ needs.avif-root-deep.result }}
+      AVIF_SANITIZERS: ${{ needs.avif-sanitizers.result }}
+      AVIF_FUZZTEST: ${{ needs.avif-fuzztest.result }}
+      AVIF_MP4BOX_GOLDEN: ${{ needs.avif-mp4box-golden.result }}
+      AVIF_COMPLIANCE_WARDEN: ${{ needs.avif-compliance-warden.result }}
     steps:
       - run: |
           case "$COMPONENT" in jpeg|webp|jxl|avif) ;; *) exit 1 ;; esac
@@ -95,5 +163,14 @@ jobs:
               [ "$3" = skipped ]
             fi
           }
-          check jpeg nightly "$JPEG" && check webp nightly "$WEBP" && check jxl 'nightly deep' "$JXL" \
-            && check avif nightly "$AVIF" && check avif deep "$AVIF_DEEP" && check avif deep "$AVIF_ROOT_DEEP"
+          check jpeg nightly "$JPEG" \
+            && check webp nightly "$WEBP" \
+            && check jxl 'nightly deep' "$JXL" \
+            && check jxl deep "$JXL_SANITIZERS" \
+            && check avif nightly "$AVIF" \
+            && check avif deep "$AVIF_DEEP" \
+            && check avif deep "$AVIF_ROOT_DEEP" \
+            && check avif deep "$AVIF_SANITIZERS" \
+            && check avif deep "$AVIF_FUZZTEST" \
+            && check avif deep "$AVIF_MP4BOX_GOLDEN" \
+            && check avif deep "$AVIF_COMPLIANCE_WARDEN"

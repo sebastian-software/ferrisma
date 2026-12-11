@@ -41,7 +41,7 @@ Run via `python3 codecs/libjxl-rs/tools/run_sanitizers.py --skip-sanitizers --fu
 
 ## 2. Rust-Side Sanitizers and Miri
 
-All Rust sanitizer and Miri lanes are orchestrated by [`codecs/libjxl-rs/tools/run_sanitizers.py`](../tools/run_sanitizers.py) (unit-tested in [`codecs/libjxl-rs/tools/run_sanitizers_test.py`](../tools/run_sanitizers_test.py)) and executed in CI by [`.github/workflows/jxl-sanitizers.yml`](../../../.github/workflows/jxl-sanitizers.yml).
+All Rust sanitizer and Miri lanes are orchestrated by [`codecs/libjxl-rs/tools/run_sanitizers.py`](../tools/run_sanitizers.py) (unit-tested in [`codecs/libjxl-rs/tools/run_sanitizers_test.py`](../tools/run_sanitizers_test.py)) and executed in CI by [`.github/workflows/jxl-sanitizers.yml`](../../../.github/workflows/jxl-sanitizers.yml) (path-scoped `smoke` on PRs, `full` in the weekly/pre-release deep tier via `deep.yml` → `nightly.yml` → `nightly-family.yml` with D5 issue reporting and release-gate enforcement, and manual `workflow_dispatch`).
 
 ### Runner Commands
 
