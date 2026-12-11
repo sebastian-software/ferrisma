@@ -192,7 +192,9 @@ pub enum ResolvedFocus {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum CropKind {
-    Full,
+    Full {
+        focus: Option<Focus>,
+    },
     Aspect {
         width: u32,
         height: u32,
@@ -203,6 +205,7 @@ pub(crate) enum CropKind {
         y: u32,
         width: u32,
         height: u32,
+        focus: Option<Focus>,
     },
 }
 
@@ -232,7 +235,7 @@ impl Crop {
     #[must_use]
     pub fn full() -> Self {
         Self {
-            kind: CropKind::Full,
+            kind: CropKind::Full { focus: None },
         }
     }
 
@@ -259,19 +262,23 @@ impl Crop {
                 y,
                 width,
                 height,
+                focus: None,
             },
         }
     }
 
     /// Set the [`Focus`] used when placing an aspect crop.
     ///
-    /// Has no effect on [`Crop::full`] or [`Crop::rect`]; if called on a
-    /// non-aspect crop with a non-default focus, [`Recipe::validate`] refuses
-    /// it with [`ProcessingErrorKind::InvalidOptions`] (ADR-0042).
+    /// Applies only to [`Crop::aspect`]; calling `focus` on [`Crop::full`] or
+    /// [`Crop::rect`] has no effect and is refused by [`Recipe::validate`] with
+    /// [`ProcessingErrorKind::InvalidOptions`] (ADR-0042).
     #[must_use]
     pub fn focus(mut self, focus: Focus) -> Self {
-        if let CropKind::Aspect { focus: slot, .. } = &mut self.kind {
-            *slot = focus;
+        match &mut self.kind {
+            CropKind::Aspect { focus: slot, .. } => *slot = focus,
+            CropKind::Full { focus: slot } | CropKind::Rect { focus: slot, .. } => {
+                *slot = Some(focus);
+            }
         }
         self
     }
@@ -281,7 +288,7 @@ impl Crop {
     pub fn aspect_focus(&self) -> Option<Focus> {
         match self.kind {
             CropKind::Aspect { focus, .. } => Some(focus),
-            CropKind::Full | CropKind::Rect { .. } => None,
+            CropKind::Full { .. } | CropKind::Rect { .. } => None,
         }
     }
 }
@@ -304,6 +311,16 @@ pub enum Layout {
         /// Screen pixel densities (e.g. `[1, 2, 3]`).
         densities: Vec<u8>,
     },
+    /// Internal marker recording that [`Layout::densities`] was called on a
+    /// [`Layout::Widths`] layout so [`Recipe::validate`] refuses it instead of
+    /// silently ignoring the densities (ADR-0042).
+    #[doc(hidden)]
+    WidthsWithIgnoredDensities {
+        /// Explicit pixel widths originally supplied.
+        widths: Vec<u32>,
+        /// Screen pixel densities passed to [`Layout::densities`].
+        densities: Vec<u8>,
+    },
 }
 
 impl Layout {
@@ -317,16 +334,29 @@ impl Layout {
         }
     }
 
-    /// Set the pixel densities for a [`Layout::css`] layout.
+    /// Set the pixel densities (`1..=4`) for a [`Layout::css`] layout.
+    ///
+    /// Applies only to [`Layout::css`]; calling `densities` on
+    /// [`Layout::widths`] has no effect and is refused by [`Recipe::validate`]
+    /// with [`ProcessingErrorKind::InvalidOptions`] (ADR-0042).
     #[must_use]
     pub fn densities(mut self, densities: impl IntoIterator<Item = u8>) -> Self {
-        if let Self::Css {
-            densities: slot, ..
-        } = &mut self
-        {
-            *slot = densities.into_iter().collect();
+        let collected: Vec<u8> = densities.into_iter().collect();
+        match &mut self {
+            Self::Css {
+                densities: slot, ..
+            }
+            | Self::WidthsWithIgnoredDensities {
+                densities: slot, ..
+            } => {
+                *slot = collected;
+                self
+            }
+            Self::Widths(widths) => Self::WidthsWithIgnoredDensities {
+                widths: std::mem::take(widths),
+                densities: collected,
+            },
         }
-        self
     }
 
     /// Explicit pixel widths with no density-based quality adjustment.
@@ -357,6 +387,10 @@ impl Layout {
                 }
                 Ok(out)
             }
+            Self::WidthsWithIgnoredDensities { .. } => Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "Layout::densities applies only to Layout::css, not Layout::widths",
+            )),
             Self::Css { width, densities } => {
                 if *width == 0 {
                     return Err(ProcessingError::new(
@@ -372,10 +406,10 @@ impl Layout {
                 }
                 let mut out = Vec::with_capacity(densities.len());
                 for &density in densities {
-                    if density == 0 {
+                    if !(1..=4).contains(&density) {
                         return Err(ProcessingError::new(
                             ProcessingErrorKind::InvalidOptions,
-                            "CSS layout densities must be nonzero",
+                            format!("CSS layout density {density} must be in 1..=4"),
                         ));
                     }
                     let px = width.checked_mul(u32::from(density)).ok_or_else(|| {
@@ -551,7 +585,9 @@ impl Quality {
 /// Experimental per-encoder native option overrides (ADR-0045 decision 7).
 ///
 /// Any populated field overrides what [`Quality`] would otherwise select for
-/// that output format.
+/// that output format. Setting an override for a format that no recipe variant
+/// emits has no effect and is refused by [`Recipe::validate`] with
+/// [`ProcessingErrorKind::InvalidOptions`] (ADR-0042).
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct EncoderOverrides {
@@ -679,8 +715,14 @@ impl Variant {
         self
     }
 
-    /// Override [`Quality`] for a specific output pixel `width`
+    /// Override [`Quality`] for a specific expanded output pixel `width`
     /// (ADR-0045 decision 6).
+    ///
+    /// For [`Layout::css`], `width` is the expanded pixel width
+    /// (`css_width * density`), not the CSS width. An override whose width
+    /// matches no expanded target in this variant is refused by
+    /// [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`]
+    /// (ADR-0042).
     #[must_use]
     pub fn with_quality_for(mut self, width: u32, quality: Quality) -> Self {
         self.quality_overrides.insert(width, quality);
@@ -917,8 +959,14 @@ impl Recipe {
         self
     }
 
-    /// Override [`Quality`] for a specific output pixel `width` on the current
-    /// variant (ADR-0045 decision 6).
+    /// Override [`Quality`] for a specific expanded output pixel `width` on the
+    /// current variant (ADR-0045 decision 6).
+    ///
+    /// For [`Layout::css`], `width` is the expanded pixel width
+    /// (`css_width * density`), not the CSS width. An override whose width
+    /// matches no expanded target in the variant is refused by
+    /// [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`]
+    /// (ADR-0042).
     #[must_use]
     pub fn quality_for(mut self, width: u32, quality: Quality) -> Self {
         self.current_variant_mut()
@@ -1026,6 +1074,9 @@ impl Recipe {
     }
 
     /// Set [`Self::encoder_overrides`].
+    ///
+    /// Overrides for formats that no variant emits are refused by
+    /// [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`].
     #[must_use]
     pub fn with_encoder_overrides(mut self, overrides: EncoderOverrides) -> Self {
         self.encoder_overrides = overrides;
@@ -1033,6 +1084,9 @@ impl Recipe {
     }
 
     /// Convenience helper to override AVIF output with native [`AvifOptions`].
+    ///
+    /// Refused by [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`]
+    /// when no variant emits [`OutputFormat::Avif`].
     #[must_use]
     pub fn with_avif_options(mut self, options: AvifOptions) -> Self {
         self.encoder_overrides.avif = Some(options);
@@ -1040,6 +1094,9 @@ impl Recipe {
     }
 
     /// Convenience helper to override WebP output with native [`WebpOptions`].
+    ///
+    /// Refused by [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`]
+    /// when no variant emits [`OutputFormat::WebP`].
     #[must_use]
     pub fn with_webp_options(mut self, options: WebpOptions) -> Self {
         self.encoder_overrides.webp = Some(options);
@@ -1047,6 +1104,9 @@ impl Recipe {
     }
 
     /// Convenience helper to override JPEG XL output with native [`JpegXlOptions`].
+    ///
+    /// Refused by [`Recipe::validate`] with [`ProcessingErrorKind::InvalidOptions`]
+    /// when no variant emits [`OutputFormat::JpegXl`].
     #[must_use]
     pub fn with_jpeg_xl_options(mut self, options: JpegXlOptions) -> Self {
         self.encoder_overrides.jpeg_xl = Some(options);
@@ -1099,7 +1159,9 @@ impl Recipe {
             .iter()
             .map(|v| {
                 let widths = match &v.layout {
-                    Layout::Widths(w) => w.len(),
+                    Layout::Widths(w) | Layout::WidthsWithIgnoredDensities { widths: w, .. } => {
+                        w.len()
+                    }
                     Layout::Css { densities, .. } => densities.len(),
                 };
                 widths.saturating_mul(v.formats.len())
@@ -1150,6 +1212,9 @@ impl Recipe {
             ));
         }
 
+        let mut emits_avif = false;
+        let mut emits_webp = false;
+        let mut emits_jxl = false;
         let mut total_targets = 0_usize;
         for variant in &self.variants {
             validate_crop(variant.crop)?;
@@ -1159,6 +1224,26 @@ impl Recipe {
                     ProcessingErrorKind::InvalidOptions,
                     "recipe variant must specify at least one output format",
                 ));
+            }
+            for &override_width in variant.quality_overrides.keys() {
+                if !widths
+                    .iter()
+                    .any(|&(target_width, _)| target_width == override_width)
+                {
+                    return Err(ProcessingError::new(
+                        ProcessingErrorKind::InvalidOptions,
+                        format!(
+                            "quality_for width {override_width} does not match any expanded target pixel width in this variant"
+                        ),
+                    ));
+                }
+            }
+            for &format in &variant.formats {
+                match format {
+                    OutputFormat::Avif => emits_avif = true,
+                    OutputFormat::WebP => emits_webp = true,
+                    OutputFormat::JpegXl => emits_jxl = true,
+                }
             }
             let count = widths
                 .len()
@@ -1187,7 +1272,7 @@ impl Recipe {
             ));
         }
 
-        validate_encoder_overrides(&self.encoder_overrides)?;
+        validate_encoder_overrides(&self.encoder_overrides, emits_avif, emits_webp, emits_jxl)?;
         Ok(())
     }
 }
@@ -1281,13 +1366,28 @@ pub struct RecipeOutput {
 
 fn validate_crop(crop: Crop) -> Result<(), ProcessingError> {
     match crop.kind {
-        CropKind::Full => Ok(()),
+        CropKind::Full { focus } => {
+            if focus.is_some() {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::InvalidOptions,
+                    "Crop::focus applies only to Crop::aspect, not Crop::full",
+                ));
+            }
+            Ok(())
+        }
         CropKind::Rect {
             x,
             y,
             width,
             height,
+            focus,
         } => {
+            if focus.is_some() {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::InvalidOptions,
+                    "Crop::focus applies only to Crop::aspect, not Crop::rect",
+                ));
+            }
             Rect::new(x, y, width, height)?;
             Ok(())
         }
@@ -1350,8 +1450,19 @@ fn validate_focus(focus: Focus) -> Result<(), ProcessingError> {
     }
 }
 
-fn validate_encoder_overrides(overrides: &EncoderOverrides) -> Result<(), ProcessingError> {
+fn validate_encoder_overrides(
+    overrides: &EncoderOverrides,
+    emits_avif: bool,
+    emits_webp: bool,
+    emits_jxl: bool,
+) -> Result<(), ProcessingError> {
     if let Some(webp) = &overrides.webp {
+        if !emits_webp {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "WebP encoder override is set, but no recipe variant emits OutputFormat::WebP",
+            ));
+        }
         match webp {
             WebpOptions::Lossy(lossy) => {
                 if !lossy.quality().is_finite() || !(1.0..=100.0).contains(&lossy.quality()) {
@@ -1378,6 +1489,12 @@ fn validate_encoder_overrides(overrides: &EncoderOverrides) -> Result<(), Proces
         }
     }
     if let Some(jxl) = &overrides.jpeg_xl {
+        if !emits_jxl {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "JPEG XL encoder override is set, but no recipe variant emits OutputFormat::JpegXl",
+            ));
+        }
         match jxl {
             JpegXlOptions::Lossless(lossless) => {
                 if lossless.effort() != 2 {
@@ -1401,13 +1518,19 @@ fn validate_encoder_overrides(overrides: &EncoderOverrides) -> Result<(), Proces
             }
         }
     }
-    if let Some(avif) = &overrides.avif
-        && (avif.quality() > 100 || avif.alpha_quality() > 100 || avif.speed() > 10)
-    {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InvalidOptions,
-            "AVIF quality/alpha_quality must be 0..=100 and speed 0..=10",
-        ));
+    if let Some(avif) = &overrides.avif {
+        if !emits_avif {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "AVIF encoder override is set, but no recipe variant emits OutputFormat::Avif",
+            ));
+        }
+        if avif.quality() > 100 || avif.alpha_quality() > 100 || avif.speed() > 10 {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "AVIF quality/alpha_quality must be 0..=100 and speed 0..=10",
+            ));
+        }
     }
     Ok(())
 }
@@ -1420,7 +1543,7 @@ pub(crate) fn resolve_variant_crop(
     metadata_focus: Option<xmp_focus::MetadataFocus>,
 ) -> Result<(Rect, ResolvedFocus), ProcessingError> {
     match crop.kind {
-        CropKind::Full => Ok((
+        CropKind::Full { .. } => Ok((
             Rect::new(0, 0, size.width, size.height)?,
             ResolvedFocus::Center,
         )),
@@ -1429,6 +1552,7 @@ pub(crate) fn resolve_variant_crop(
             y,
             width,
             height,
+            ..
         } => {
             let rect = Rect::new(x, y, width, height)?;
             if !rect.fits(size) {
@@ -1538,5 +1662,231 @@ pub(crate) fn infer_input_format(path: &Path) -> Result<ImageFormat, ProcessingE
                 path.display()
             ),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_invalid(recipe: &Recipe, expected_substr: &str) {
+        let err = recipe
+            .validate()
+            .expect_err("expected recipe validation to fail");
+        assert_eq!(
+            err.kind(),
+            ProcessingErrorKind::InvalidOptions,
+            "unexpected error kind for {err}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected_substr),
+            "expected error message {msg:?} to contain {expected_substr:?}"
+        );
+    }
+
+    #[test]
+    fn focus_on_non_aspect_crop_is_refused() {
+        for focus in [
+            Focus::Center,
+            Focus::Point { x: 0.9, y: 0.9 },
+            Focus::Region {
+                x: 0.1,
+                y: 0.2,
+                width: 0.3,
+                height: 0.4,
+            },
+            Focus::Metadata,
+        ] {
+            let rect_crop = Crop::rect(0, 0, 100, 100).focus(focus);
+            assert_eq!(rect_crop.aspect_focus(), None);
+            let rect_recipe = Recipe::new()
+                .variant(rect_crop)
+                .widths([64])
+                .formats([Format::WebP]);
+            assert_invalid(&rect_recipe, "Crop::aspect");
+
+            let full_crop = Crop::full().focus(focus);
+            assert_eq!(full_crop.aspect_focus(), None);
+            let full_recipe = Recipe::new()
+                .variant(full_crop)
+                .widths([64])
+                .formats([Format::WebP]);
+            assert_invalid(&full_recipe, "Crop::aspect");
+        }
+
+        // Valid aspect crops with any valid focus and full/rect crops without focus pass.
+        for crop in [
+            Crop::full(),
+            Crop::rect(0, 0, 100, 100),
+            Crop::aspect(16, 9),
+            Crop::aspect(16, 9).focus(Focus::Center),
+            Crop::aspect(16, 9).focus(Focus::Point { x: 0.9, y: 0.9 }),
+            Crop::aspect(16, 9).focus(Focus::Metadata),
+        ] {
+            let valid = Recipe::new()
+                .variant(crop)
+                .widths([64])
+                .formats([Format::WebP]);
+            valid.validate().expect("valid crop should pass validation");
+        }
+    }
+
+    #[test]
+    fn quality_for_unmatched_width_is_refused() {
+        // CSS 480 @ 2x expands to 960 px; keying on 480 matches no target.
+        let css_unmatched = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::css(480).densities([2]))
+            .formats([Format::WebP])
+            .quality_for(480, Quality::Lossless);
+        assert_invalid(&css_unmatched, "480");
+
+        // Matching the expanded pixel width (960) succeeds, regardless of builder order.
+        let css_matched = Recipe::new()
+            .variant(Crop::full())
+            .quality_for(960, Quality::Lossless)
+            .layout(Layout::css(480).densities([2]))
+            .formats([Format::WebP]);
+        css_matched
+            .validate()
+            .expect("expanded pixel width 960 should match");
+
+        // Explicit widths: unmatched key is refused, matched key passes.
+        let widths_unmatched = Recipe::new()
+            .variant(Crop::full())
+            .widths([320, 640])
+            .formats([Format::WebP])
+            .quality_for(960, Quality::Low);
+        assert_invalid(&widths_unmatched, "960");
+
+        let zero_key = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .quality_for(0, Quality::Low);
+        assert_invalid(&zero_key, "0");
+
+        // Scoped per variant: variant 0 only has width 320 even though variant 1 has 640.
+        let cross_variant = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .quality_for(640, Quality::Low)
+            .variant(Crop::aspect(4, 3))
+            .widths([640])
+            .formats([Format::WebP]);
+        assert_invalid(&cross_variant, "640");
+    }
+
+    #[test]
+    fn densities_on_widths_layout_is_refused() {
+        for densities in [vec![1, 2], vec![1], vec![]] {
+            let recipe = Recipe::new()
+                .variant(Crop::full())
+                .layout(Layout::widths([320]).densities(densities))
+                .formats([Format::WebP]);
+            assert_invalid(&recipe, "Layout::css");
+        }
+
+        // Chaining densities twice on a Widths layout still fails validation.
+        let chained = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([320]).densities([2]).densities([1]))
+            .formats([Format::WebP]);
+        assert_invalid(&chained, "Layout::css");
+
+        // Plain Layout::widths without densities still passes.
+        let valid = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([320, 640]))
+            .formats([Format::WebP]);
+        valid.validate().expect("plain widths layout should pass");
+    }
+
+    #[test]
+    fn css_density_outside_one_to_four_is_refused() {
+        for bad in [0_u8, 5, 8, 255] {
+            let recipe = Recipe::new()
+                .variant(Crop::full())
+                .layout(Layout::css(480).densities([bad]))
+                .formats([Format::WebP]);
+            assert_invalid(&recipe, "1..=4");
+        }
+
+        let mixed = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::Css {
+                width: 480,
+                densities: vec![1, 2, 5],
+            })
+            .formats([Format::WebP]);
+        assert_invalid(&mixed, "1..=4");
+
+        // Full documented range 1..=4 is accepted.
+        let valid = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::css(480).densities([1, 2, 3, 4]))
+            .formats([Format::WebP]);
+        valid.validate().expect("densities 1..=4 should pass");
+    }
+
+    #[test]
+    fn unused_encoder_overrides_are_refused() {
+        let unused_avif = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .with_avif_options(AvifOptions::default());
+        assert_invalid(&unused_avif, "AVIF");
+
+        let unused_webp = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::Avif])
+            .with_webp_options(WebpOptions::default());
+        assert_invalid(&unused_webp, "WebP");
+
+        let unused_jxl = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .with_jpeg_xl_options(JpegXlOptions::default());
+        assert_invalid(&unused_jxl, "JPEG XL");
+
+        let via_struct = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::JpegXl])
+            .with_encoder_overrides(EncoderOverrides::default().with_avif(AvifOptions::default()));
+        assert_invalid(&via_struct, "AVIF");
+
+        // Multi-variant: overrides used by at least one variant are accepted.
+        let multi_used = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .variant(Crop::aspect(16, 9))
+            .widths([640])
+            .formats([Format::Avif])
+            .with_webp_options(WebpOptions::default())
+            .with_avif_options(AvifOptions::default());
+        multi_used
+            .validate()
+            .expect("overrides matching emitted formats should pass");
+
+        // Adding an unused third override to the multi-variant recipe fails.
+        let multi_extra = multi_used.with_jpeg_xl_options(JpegXlOptions::default());
+        assert_invalid(&multi_extra, "JPEG XL");
+
+        // Empty EncoderOverrides passes.
+        let empty = Recipe::new()
+            .variant(Crop::full())
+            .widths([320])
+            .formats([Format::WebP])
+            .with_encoder_overrides(EncoderOverrides::default());
+        empty
+            .validate()
+            .expect("empty encoder overrides should pass");
     }
 }

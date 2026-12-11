@@ -542,6 +542,54 @@ fn external_backends_receive_every_encoder_setting() {
     assert_eq!(request.threads, 1);
 }
 
+/// Recipe settings that would have no effect are refused before decoding with
+/// `InvalidOptions` (ADR-0042, issue #493, audit row Q11): `Crop::focus` on
+/// non-aspect crops, `quality_for` keys matching no expanded target pixel
+/// width, `Layout::densities` on `Layout::widths`, `Layout::Css` densities
+/// outside `1..=4`, and `EncoderOverrides` for formats no variant emits.
+#[test]
+fn recipe_refuses_noop_settings_before_decoding() {
+    use ferrisma::recipe::{Crop, Focus, Format, Layout, Quality, Recipe, Source};
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let bogus = Source::bytes(b"not an image", ImageFormat::Jpeg);
+
+    for recipe in [
+        Recipe::new()
+            .variant(Crop::rect(0, 0, 100, 100).focus(Focus::Point { x: 0.9, y: 0.9 }))
+            .widths([64])
+            .formats([Format::WebP]),
+        Recipe::new()
+            .variant(Crop::full().focus(Focus::Center))
+            .widths([64])
+            .formats([Format::WebP]),
+        Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::css(480).densities([2]))
+            .formats([Format::WebP])
+            .quality_for(480, Quality::Lossless),
+        Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([320]).densities([1, 2]))
+            .formats([Format::WebP]),
+        Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::css(480).densities([5]))
+            .formats([Format::WebP]),
+        Recipe::new()
+            .variant(Crop::full())
+            .widths([64])
+            .formats([Format::WebP])
+            .with_avif_options(AvifOptions::default()),
+    ] {
+        let err = engine
+            .run(bogus.clone(), &recipe)
+            .expect_err("no-op recipe setting must be refused");
+        assert_eq!(err.kind(), ProcessingErrorKind::InvalidOptions, "{err}");
+        assert_eq!(err.refusal_reason(), None);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AVIF.
 

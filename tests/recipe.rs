@@ -114,6 +114,108 @@ fn invalid_recipes_and_limits_are_refused_before_decoding() {
     );
 }
 
+#[test]
+fn noop_recipe_settings_are_refused_before_decoding() {
+    use ferrisma::pipeline::{AvifOptions, JpegXlOptions, WebpOptions};
+    use ferrisma::recipe::Format;
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let bogus = Source::bytes(b"not a valid image", ImageFormat::Jpeg);
+
+    // 1. Issue #493 reproducer: focus() on a non-aspect crop.
+    let rect_focus = Recipe::new()
+        .variant(Crop::rect(0, 0, 100, 100).focus(Focus::Point { x: 0.9, y: 0.9 }))
+        .widths([64])
+        .formats([Format::WebP]);
+    assert_eq!(
+        engine.run(bogus.clone(), &rect_focus).unwrap_err().kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    let full_focus = Recipe::new()
+        .variant(Crop::full().focus(Focus::Center))
+        .widths([64])
+        .formats([Format::WebP]);
+    assert_eq!(
+        engine.run(bogus.clone(), &full_focus).unwrap_err().kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    // 2. quality_for() key matching no expanded target pixel width.
+    let unmatched_quality = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(480).densities([2]))
+        .formats([Format::WebP])
+        .quality_for(480, Quality::Lossless);
+    assert_eq!(
+        engine
+            .run(bogus.clone(), &unmatched_quality)
+            .unwrap_err()
+            .kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    // 3. Layout::densities() on a Widths layout.
+    let widths_densities = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([320]).densities([1, 2]))
+        .formats([Format::WebP]);
+    assert_eq!(
+        engine
+            .run(bogus.clone(), &widths_densities)
+            .unwrap_err()
+            .kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    // 4. Layout::Css density outside documented 1..=4 range.
+    let high_density = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(480).densities([5]))
+        .formats([Format::WebP]);
+    assert_eq!(
+        engine.run(bogus.clone(), &high_density).unwrap_err().kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    // 5. Encoder override for a format no variant emits.
+    for unused_override in [
+        Recipe::new()
+            .variant(Crop::full())
+            .widths([64])
+            .formats([Format::WebP])
+            .with_avif_options(AvifOptions::default()),
+        Recipe::new()
+            .variant(Crop::full())
+            .widths([64])
+            .formats([Format::Avif])
+            .with_webp_options(WebpOptions::default()),
+        Recipe::new()
+            .variant(Crop::full())
+            .widths([64])
+            .formats([Format::WebP])
+            .with_jpeg_xl_options(JpegXlOptions::default()),
+    ] {
+        assert_eq!(
+            engine
+                .run(bogus.clone(), &unused_override)
+                .unwrap_err()
+                .kind(),
+            ProcessingErrorKind::InvalidOptions
+        );
+    }
+
+    // `run_into` refuses before touching sinks or input bytes too.
+    let mut sinks = [ferrisma::recipe::Sink::Memory];
+    assert_eq!(
+        engine
+            .run_into(bogus, &rect_focus, &mut sinks)
+            .unwrap_err()
+            .kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+}
+
 #[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
 mod webp_execution {
     use super::*;

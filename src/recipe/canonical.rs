@@ -168,6 +168,29 @@ fn canonical_variant(variant: &Variant) -> String {
             }
             out.push_str("]}");
         }
+        Layout::WidthsWithIgnoredDensities { widths, densities } => {
+            let mut sorted_widths = widths.clone();
+            sorted_widths.sort_unstable();
+            sorted_widths.dedup();
+            let mut sorted_densities = densities.clone();
+            sorted_densities.sort_unstable();
+            sorted_densities.dedup();
+            out.push_str("{\"densities\":[");
+            for (idx, d) in sorted_densities.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{d}");
+            }
+            out.push_str("],\"kind\":\"widths\",\"widths\":[");
+            for (idx, w) in sorted_widths.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{w}");
+            }
+            out.push_str("]}");
+        }
         Layout::Css { width, densities } => {
             let mut sorted = densities.clone();
             sorted.sort_unstable();
@@ -207,19 +230,35 @@ fn canonical_variant(variant: &Variant) -> String {
 
 fn write_crop(out: &mut String, variant: &Variant) {
     match variant.crop.kind {
-        CropKind::Full => {
-            out.push_str("{\"kind\":\"full\"}");
+        CropKind::Full { focus } => {
+            if let Some(focus) = focus {
+                out.push_str("{\"focus\":");
+                write_focus(out, focus);
+                out.push_str(",\"kind\":\"full\"}");
+            } else {
+                out.push_str("{\"kind\":\"full\"}");
+            }
         }
         CropKind::Rect {
             x,
             y,
             width,
             height,
+            focus,
         } => {
-            let _ = write!(
-                out,
-                "{{\"height\":{height},\"kind\":\"rect\",\"width\":{width},\"x\":{x},\"y\":{y}}}"
-            );
+            if let Some(focus) = focus {
+                out.push_str("{\"focus\":");
+                write_focus(out, focus);
+                let _ = write!(
+                    out,
+                    ",\"height\":{height},\"kind\":\"rect\",\"width\":{width},\"x\":{x},\"y\":{y}}}"
+                );
+            } else {
+                let _ = write!(
+                    out,
+                    "{{\"height\":{height},\"kind\":\"rect\",\"width\":{width},\"x\":{x},\"y\":{y}}}"
+                );
+            }
         }
         CropKind::Aspect {
             width,
