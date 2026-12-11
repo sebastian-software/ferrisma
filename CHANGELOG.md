@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.1.0...ferrisma-v0.2.0) (2026-12-08)
+## [0.2.0](https://github.com/sebastian-software/ferrisma/compare/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae...ferrisma-v0.2.0) (2026-12-08)
 
 
 ### Features
