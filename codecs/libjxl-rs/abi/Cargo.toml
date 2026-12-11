@@ -1,0 +1,35 @@
+[package]
+name = "ferrisma-libjxl-abi"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.94"
+license = "BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception)"
+description = "The C ABI of libjxl's public headers over ferrisma-libjxl, for the port's upstream test harnesses only"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+# Test tooling of the port (owner decision 2026-11-08, issue #496): never
+# published, and never a dependency of the engine or of a published package.
+publish = false
+
+[dependencies]
+# `abi-internals` opens the library's crate-private items that the boundary
+# needs (issue #496); no other package enables it. A path dependency without
+# a version requirement: this crate is never published, and a release that
+# raises the library's version must not break it.
+ferrisma-libjxl = { path = "..", default-features = false, features = ["abi-internals"] }
+
+[lib]
+name = "jxl_abi"
+# The static and dynamic libraries export the C ABI of the public headers
+# (decode.h, encode.h, stats.h, thread_parallel_runner.h, and
+# resizable_parallel_runner.h) for the port's C ABI oracle drivers
+# (tools/oracle/CMakeLists.txt links the static one). The rlib serves this
+# crate's tests. Building them compiles and links no C or C++ code.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+# Forward the port's oracle and SIMD opt-in features so the oracle C ABI
+# drivers build with the same configuration as the library.
+cpp-oracle = ["ferrisma-libjxl/cpp-oracle"]
+skcms-skx = ["ferrisma-libjxl/skcms-skx"]
+cpp-oracle-simd = ["cpp-oracle", "ferrisma-libjxl/cpp-oracle-simd"]

@@ -966,7 +966,7 @@ fn c_abi_layouts_enumerators_and_exports_match_the_pinned_headers() {
 /// `JxlMemoryManager` & OOM, `JxlEncoderStats*`, `JxlEncoderSetParallelRunner`,
 /// `JxlEncoderSetDebugImageCallback`, and all lifecycle/setter/init helpers)
 /// through the in-process Rust port, `jxl_abi_original` (linked against
-/// upstream `libjxl.a`), and `jxl_abi_rust` (linked against Rust `libjxl.a`),
+/// upstream `libjxl.a`), and `jxl_abi_rust` (linked against Rust `libjxl_abi.a`),
 /// requiring 100% byte-exact equality across all three.
 #[test]
 fn encoder_c_abi_histories_match_original_across_all_features() {

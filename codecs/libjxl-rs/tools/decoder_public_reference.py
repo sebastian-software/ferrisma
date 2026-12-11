@@ -89,7 +89,7 @@ def main():
              "tools/decoder_public_captures.py", "tools/captures/decoder_public.tsv",
              "tests/decoder_public.rs", "tools/oracle/decoder_public.cc",
              "tools/oracle/decoder_public_driver.h", "tools/oracle/decoder_abi.cc",
-             "src/jxl/decode_abi.rs", "src/threads/abi.rs"]
+             "abi/src/decode.rs", "abi/src/threads.rs"]
     before = {str(ROOT / p): sha((ROOT / p).read_bytes()) for p in owned}
     sources = {}
     original = None

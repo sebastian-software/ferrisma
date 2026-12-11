@@ -911,19 +911,20 @@ sums wrap at 32 bits, which the port mirrors and no test reaches.
 
 ### Encoder C ABI and full encoder test inventory
 
-`src/jxl/encode_abi.rs` exports the 49 `JXL_EXPORT` functions of pinned
-`lib/include/jxl/encode.h` and the 4 `JXL_EXPORT` functions of pinned
-`lib/include/jxl/stats.h` (53 symbols, bringing the crate's C ABI export
-surface with `decode.h` and the parallel runners to 114 symbols). It forwards
-directly into `src/jxl/encode.rs` with thread-local active-encoder reentrancy
-guards matching `src/jxl/decode_abi.rs` and compile-time `assert_c_layout!`
-checks across 64-bit and 32-bit ILP32/wasm32 targets for
+`abi/src/encode.rs` (moved out of `src/jxl/encode_abi.rs` into the unpublished
+`ferrisma-libjxl-abi` crate in issue #496) exports the 49 `JXL_EXPORT`
+functions of pinned `lib/include/jxl/encode.h` and the 4 `JXL_EXPORT` functions
+of pinned `lib/include/jxl/stats.h` (53 symbols, bringing the C ABI crate's
+export surface with `decode.h` and the parallel runners to 114 symbols). It
+forwards directly into `src/jxl/encode.rs` with thread-local active-encoder
+reentrancy guards matching `abi/src/decode.rs` and compile-time
+`assert_c_layout!` checks across 64-bit and 32-bit ILP32/wasm32 targets for
 `JxlEncoderOutputProcessor`, `JxlChunkedFrameInputSource`, `JxlEncoderStatus`,
 `JxlEncoderError`, `JxlEncoderFrameSettingId`, and `JxlEncoderStatsKey`.
 
 `tools/oracle/encoder_public_driver.h` runs public-header-only encoder
 histories for both `jxl_abi_original` (linked against upstream `libjxl.a`) and
-`jxl_abi_rust` (linked against Rust `libjxl.a`), while
+`jxl_abi_rust` (linked against Rust `libjxl_abi.a`), while
 `tools/oracle/decoder_abi_layout.c` verifies symbol linkage and C layout across
 all 114 exports. `tests/parity/decoder_abi.rs` compares layout records and
 in-process encoder histories byte for byte between both C ABI binaries, and

@@ -134,6 +134,7 @@ class RunSanitizersTest(unittest.TestCase):
         self.assertIn("decoder_public", test_cmd)
         self.assertNotIn("vardct_image", test_cmd)
         staticlib_cmd = smoke[1]["command"]
+        self.assertIn("ferrisma-libjxl-abi", staticlib_cmd)
         self.assertIn("staticlib", staticlib_cmd)
         self.assertIn("-Zbuild-std", staticlib_cmd)
 
@@ -168,6 +169,7 @@ class RunSanitizersTest(unittest.TestCase):
             jobs=2,
             use_build_std=False,
         )
+        self.assertIn("ferrisma-libjxl-abi", prebuilt)
         self.assertNotIn("-Zbuild-std=std", prebuilt)
         self.assertIn("x86_64-pc-windows-msvc", prebuilt)
 

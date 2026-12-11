@@ -2123,22 +2123,34 @@ wrapper retains them across calls, as in the source.
 
 ### Exported decoder C ABI
 
-`src/jxl/decode_abi.rs` exports every function that `decode.h` declares
-under its original unmangled name, and `src/threads/abi.rs` exports every
+Historically `src/jxl/decode_abi.rs`, `src/jxl/encode_abi.rs`, and
+`src/threads/abi.rs` exported the C ABI directly from `ferrisma-libjxl`. Since
+2026-12-11 (owner decision 2026-11-08, issue #496, mirroring WebP ADR 0004),
+all 114 unmangled C ABI exports live in the separate unpublished `abi/` crate
+(`ferrisma-libjxl-abi`, library `jxl_abi`: `abi/src/decode.rs`,
+`abi/src/encode.rs`, and `abi/src/threads.rs`), while `ferrisma-libjxl` builds
+only as an `rlib` with zero unmangled C exports and exposes the single
+crate-private helper `frame_settings_encoder` behind its doc-hidden
+`abi-internals` feature.
+
+`abi/src/decode.rs` exports every function that `decode.h` declares
+under its original unmangled name, `abi/src/encode.rs` exports `encode.h` and
+`stats.h`, and `abi/src/threads.rs` exports every
 function of `thread_parallel_runner.h` and `resizable_parallel_runner.h`. The
-original builds the runners as a separate `jxl_threads` library; the Rust
-static and dynamic libraries export them next to the decoder, so a C program
-links one library in place of both. The runner callbacks keep the
+original builds the runners as a separate `jxl_threads` library; the Rust C ABI
+crate's static and dynamic libraries (`libjxl_abi.a` / `libjxl_abi.dylib` /
+`libjxl_abi.so`) export them next to the decoder and encoder, so a C test
+harness links one library in place of both. The runner callbacks keep the
 `JxlParallelRunner` signature with non-nullable init and data functions, which
 the decoder always passes. Each wrapper only maps representation: raw
 pointers become the references and options above, and the snake-case function
 performs every original argument check in source order. Structs crossing the
 boundary are the `#[repr(C)]` header types. Compile-time assertions fix their
-size, alignment and field offsets on 64-bit targets; the test oracle measures
-the same values, every enumerator, the version and the address of every
-exported function from the pinned headers with a C compiler. The crate builds
-an rlib, a static library and a dynamic library from the same Rust code; none
-of them compiles or links C or C++.
+size, alignment and field offsets on 64-bit and 32-bit targets; the test oracle
+measures the same values, every enumerator, the version and the address of
+every exported function from the pinned headers with a C compiler. The C ABI
+crate builds an rlib, a static library and a dynamic library from the same Rust
+code; none of them compiles or links C or C++.
 
 The source dereferences `dec` without a check, so a null decoder panics. A
 panic cannot unwind into C: the `extern "C"` boundary aborts the process.
