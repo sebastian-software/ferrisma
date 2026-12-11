@@ -1,10 +1,13 @@
 # Contributing to Ferrisma
 
-Ferrisma develops an experimental image pipeline and its codec ports in one
-workspace. Start with [current status](docs/status.md) and the
+Ferrisma develops a pre-1.0 Rust image pipeline, a feature-gated CLI, and its
+codec ports in one workspace, with published `0.x` previews on crates.io. Start
+with [current status](docs/status.md) and the
 [documentation guide](docs/README.md) to identify the component and its open
-gates. The project remains design-first; implementation does not by itself
-establish release readiness or a stable contract.
+gates. Public-contract stability tiers are defined in
+[ADR-0040](docs/adr/0040-stable-public-contract-and-compatibility-policy.md)
+and bind from `1.0.0`; implementation does not by itself satisfy release gates
+or promote an experimental interface to stable.
 
 ## Working agreements
 
@@ -20,26 +23,30 @@ Before material changes to graph semantics, memory ownership, decoder contracts,
 
 1. Open the related ADR or create a new one from [the template](docs/adr/TEMPLATE.md).
 2. Describe the actual problem and evidence; separate observations from assumptions.
-3. Mark the decision `Proposed`, `Accepted`, `Experimental`, `Superseded`, or `Rejected` as appropriate.
+3. Mark committed ADRs `Accepted`, `Superseded`, or `Rejected` per [the ADR index](docs/adr/README.md#lifecycle) (owner decision, 2026-11-26: `Proposed` and `Experimental` are no longer used for committed ADRs; state unimplemented parts explicitly and record genuinely open owner questions in an "Open questions" section).
 4. Update `Last reviewed` and any `Review when` triggers; document alternatives and consequences.
 5. Preserve a short amendment log for substantive changes and cross-link superseding ADRs.
 
-These documents are **living** but not context-free: do not replace a decision's reasoning without explaining why it changed. A proposed implementation is not an accepted commitment.
+These documents are **living** but not context-free: do not replace a decision's reasoning without explaining why it changed. Describing a future design in an ADR does not by itself turn it into a public API commitment.
 
 ## Validation
 
 Run these from the repository root. Default Cargo members are the engine and
-kernels; the pinned development nightly also supports the generated AVIF
-packages. See [codec setup](docs/codecs.md#setup) for upstream references,
-stable/MSRV verification, and native build prerequisites.
+kernels; every engine feature, including AVIF and `cli`, builds on stable
+Rust 1.99 or later (the pinned nightly in `rust-toolchain.toml` is for
+development formatting, sanitizers, and fuzzing). See [codec setup](docs/codecs.md#setup)
+for upstream references, stable/MSRV verification, and native build
+prerequisites.
 
 ```sh
 cargo fmt --all --check
 cargo test --all-targets
+cargo test --doc
 cargo clippy --all-targets -- -D warnings
 
-# Current engine adapters, ICC, and CLI on the pinned nightly.
+# Current engine adapters, ICC, and CLI (stable Rust 1.99+; requires a supported native target for AVIF).
 cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
+cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
 cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
 ```
 
@@ -60,9 +67,16 @@ Benchmarks should report the operation, input dimensions and format, hardware, d
 
 Changes to release automation, external APIs, bindings, C FFI, GPU execution,
 or public compatibility guarantees require an architectural decision. Existing
-experimental APIs and codec boundaries do not grant broader guarantees. First
-publication still requires an explicit decision; project dual-licensing is
-accepted in [ADR-0010](docs/adr/0010-dual-licensing.md).
+`0.x` previews and experimental APIs do not grant `1.0` stability guarantees
+([ADR-0040](docs/adr/0040-stable-public-contract-and-compatibility-policy.md)).
+All 15 workspace crates currently ship as `0.x` previews on crates.io (`0.2.0`
+through Release Please and `.github/workflows/publish.yml`; see
+[publishing](docs/publishing.md)), while internal adapters, tooling, and fuzz
+packages stay `publish = false`, the `0.0.0` npm package remains a name
+reservation, and `1.0.0` stays reserved until the
+[ADR-0041](docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)
+quality gates pass. Project dual-licensing is accepted in
+[ADR-0010](docs/adr/0010-dual-licensing.md).
 
 ## License of contributions
 
