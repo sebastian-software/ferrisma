@@ -144,18 +144,18 @@ cli = ["jpeg-read", "webp-read", "jpeg-xl-read", "avif-read", "avif-write", "web
 # with it (ADR-0040 problem 7, amendment of 2026-11-16). Release Please drops
 # the `=`; `scripts/release/preserve-exact-pins.mjs` restores it.
 # First-party, unconditional: the engine's kernels with runtime ISA dispatch.
-ferrisma-kernels = { path = "crates/ferrisma-kernels", version = "0.3.0" }
-ferrisma-avif-read = { path = "crates/ferrisma-avif-read", version = "0.3.0", optional = true }
-ferrisma-avif-write = { path = "crates/ferrisma-avif-write", version = "0.3.0", optional = true }
+ferrisma-kernels = { path = "crates/ferrisma-kernels", version = "=0.3.0" }
+ferrisma-avif-read = { path = "crates/ferrisma-avif-read", version = "=0.3.0", optional = true }
+ferrisma-avif-write = { path = "crates/ferrisma-avif-write", version = "=0.3.0", optional = true }
 moxcms = { version = "0.9.2", optional = true, features = ["extended_range"] }
 # The workspace decoder exposes safe RGB scanlines; SIMD stays inside its codec boundary.
 ferrisma-libjpeg-turbo = { path = "codecs/libjpeg-turbo-rs", version = "0.3.0", optional = true }
 ferrisma-libwebp = { path = "codecs/libwebp-rs", version = "0.3.0", optional = true }
-ferrisma-jxl-decoder = { path = "crates/ferrisma-jxl-decoder", version = "0.3.0", optional = true }
+ferrisma-jxl-decoder = { path = "crates/ferrisma-jxl-decoder", version = "=0.3.0", optional = true }
 # Safe fixed-profile encoder entry point of the workspace port (ADR-0039).
 ferrisma-libjxl = { path = "codecs/libjxl-rs", version = "0.3.0", optional = true }
 # Safe bridge to the port's public (raw-pointer) encoder API for lossy output.
-ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "0.3.0", optional = true }
+ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "=0.3.0", optional = true }
 
 [dev-dependencies]
 # Test-only since 2026-11-15 (ADR-0032): an independent JPEG XL decoder that
