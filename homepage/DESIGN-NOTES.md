@@ -32,7 +32,9 @@ action. The lockfile and the pin are unchanged.
    in ADR-0004's register: honor the originals, state that each port is a
    translation at a pinned version, give the why (memory safety, one
    toolchain, no C compiler). Then the anatomy drawing, and the plain truth on
-   assembly (the rule, the scalar fallback, the six remaining sites).
+   assembly (the rule, the scalar fallback, and that no inline assembly sites
+   remain—the six Brotli sites originally noted here were replaced on
+   2026-11-16; see ADR-0044).
 4. **The gate** — *The same bytes as the original, or it is not done.* What
    bit-identical means and how it is proven, the gate drawing, and where each
    port stands, dated, with the honest sentence that no port meets the whole
@@ -149,8 +151,10 @@ renders (`#…-v10` becomes `#…-v1-0`); a test covers it.
    factor get a record under `docs/benchmarks/` so the page can print it?
 4. **The gate state per port.** Keep a dated table on the homepage, or link
    to the quality gate guide only, so the homepage cannot go stale?
-5. **The six inline assembly sites.** The page names them. Keep that candor on
-   the homepage, or leave it to ADR-0044?
+5. **The six inline assembly sites (closed 2026-11-16).** The initial draft
+   named them; all six Brotli sites were replaced with plain Rust on
+   2026-11-16 (ADR-0044), so `/how-it-is-built` now states that no inline
+   assembly remains and `cargo xtask assembly` guards against regressions.
 
 ## Decisions of round two (2026-11-16)
 
@@ -159,7 +163,8 @@ the headline stays; "experimental" stays as prominent as it is until a 0.x
 exists; the speed table shows every operation, gaps included, and no dav1d
 comparison until its kernels are complete on both targets; the dated
 per-port gate state stays, with the link to the guide; the sentence about the
-remaining assembly stays as long as it is true.
+remaining assembly stays as long as it is true (resolved later on 2026-11-16
+when the six sites became zero).
 
 ## Round three (2026-11-16)
 
