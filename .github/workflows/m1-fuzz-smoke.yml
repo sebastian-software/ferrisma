@@ -9,6 +9,9 @@ on:
         default: false
   workflow_call:
 
+permissions:
+  contents: read
+
 concurrency:
   group: m1-fuzz-smoke-${{ github.run_id }}
   cancel-in-progress: true
@@ -189,6 +192,56 @@ jobs:
           path: |
             codecs/libavif-rs/crates/dav1d/fuzz/artifacts/${{ matrix.target }}/
             codecs/libavif-rs/crates/dav1d/fuzz/corpus/${{ matrix.target }}/
+          if-no-files-found: ignore
+
+  webp-port:
+    # The WebP port's ten cargo-fuzz targets (issue #500, port ADR 0005,
+    # docs/fuzzing.md "WebP port targets"): build all ten targets so
+    # compilation rot is caught immediately, then run bounded smokes on the
+    # decoder, advanced API, and mux/demux targets.
+    if: inputs.campaign != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: codecs/libwebp-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize the pinned WebP references
+        run: git submodule update --init upstream/libwebp upstream/libwebp-test-data
+      - name: Install pinned fuzz driver
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fetch pinned fuzz dependencies
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Build all ten WebP port fuzz targets
+        run: cargo fuzz build
+      - name: Seed corpora from upstream test vectors and engine fixtures
+        run: |
+          python3 fuzz/seed_corpus.py --target dec_fuzzer fuzz/corpus/dec_fuzzer
+          python3 fuzz/seed_corpus.py --target advanced_api_fuzzer fuzz/corpus/advanced_api_fuzzer
+          python3 fuzz/seed_corpus.py --target mux_demux_api_fuzzer fuzz/corpus/mux_demux_api_fuzzer
+      - name: Run bounded WebP port fuzz smokes
+        run: |
+          cargo fuzz run dec_fuzzer -- -runs=3000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 \
+            -dict=upstream/libwebp/tests/fuzzer/fuzz.dict
+          cargo fuzz run advanced_api_fuzzer -- -runs=3000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 \
+            -dict=upstream/libwebp/tests/fuzzer/fuzz.dict
+          cargo fuzz run mux_demux_api_fuzzer -- -runs=3000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 \
+            -dict=upstream/libwebp/tests/fuzzer/fuzz.dict
+      - name: Upload reproducible fuzz artifacts if a target crashes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m1-fuzz-artifacts-webp-port
+          path: |
+            codecs/libwebp-rs/fuzz/artifacts/dec_fuzzer/
+            codecs/libwebp-rs/fuzz/corpus/dec_fuzzer/
+            codecs/libwebp-rs/fuzz/artifacts/advanced_api_fuzzer/
+            codecs/libwebp-rs/fuzz/corpus/advanced_api_fuzzer/
+            codecs/libwebp-rs/fuzz/artifacts/mux_demux_api_fuzzer/
+            codecs/libwebp-rs/fuzz/corpus/mux_demux_api_fuzzer/
           if-no-files-found: ignore
 
   campaign:

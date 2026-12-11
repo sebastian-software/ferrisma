@@ -566,7 +566,7 @@ by the tests listed in the [silent-drops inventory](silent-drops-audit-2026-11-1
 
 ## CI bounded smoke
 
-The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. Separate jobs in the same nightly workflow run 3,000 bounded attempts each for the JPEG port (`decode`), the JPEG XL port (`djxl`), and the dav1d port (`dav1d` and `dav1d-mt`). This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
+The separate [M1 Decoder Fuzz Smoke](../.github/workflows/m1-fuzz-smoke.yml) uses the root pinned nightly and cargo-fuzz 0.13.2, verifies deterministic seed success, seeds eight input/output pairs from four real JPEG/JXL/AVIF/WebP fixtures, and runs **3,000 bounded attempts** with a 16 KiB maximum input and a 1 GiB process RSS cap. It then generates the campaign seeds, classifies them with `campaign_seeds_report_reachability` (the JPEG XL output lane's invariants included), and runs 3,000 bounded attempts of `transcode_jxl_out` from its 48 seeds with a 64 KiB maximum input, a 10-second timeout and the same RSS cap. Separate jobs in the same nightly workflow run 3,000 bounded attempts each for the JPEG port (`decode`), the JPEG XL port (`djxl`), the dav1d port (`dav1d` and `dav1d-mt`), and the WebP port (`webp-port`, which compiles all ten targets in `codecs/libwebp-rs/fuzz/` and runs 3,000 bounded attempts each of `dec_fuzzer`, `advanced_api_fuzzer`, and `mux_demux_api_fuzzer`). This is useful to catch shallow codec/protocol panics and integration bugs. It does **not** constitute a sustained, coverage-reviewed fuzz campaign and is not proof of process-wide memory safety; actual release acceptance still requires broader corpora, sanitizers and target-specific time budgets.
 
 ### Expanded hosted smoke, 2026-11-11
 
@@ -860,3 +860,59 @@ local smoke on the offline seeds without `dav1d-test-data` or `llvm-cov`
 replay; sustained 30-minute hosted runs on Linux x86-64 and macOS ARM64 with
 the full pinned `dav1d-test-data` corpus await the first scheduled or
 dispatched campaign run.
+
+## WebP port targets
+
+The workspace WebP port has ten cargo-fuzz targets in
+[codecs/libwebp-rs/fuzz](../codecs/libwebp-rs/fuzz/README.md) (port
+[ADR 0005](../codecs/libwebp-rs/docs/adr/0005-toolchain-and-unsafe-policy.md),
+issue #500): a separate crate with its own workspace and lockfile, never a
+dependency of the library, using only `libfuzzer-sys` besides `ferrisma-libwebp`.
+The ten targets translate upstream libwebp's `tests/fuzzer/` suite:
+`dec_fuzzer`, `simple_api_fuzzer`, `advanced_api_fuzzer`, `huffman_fuzzer`,
+`enc_fuzzer`, `enc_dec_fuzzer`, `animdecoder_fuzzer`, `mux_demux_api_fuzzer`,
+`animation_api_fuzzer`, and `animencoder_fuzzer`.
+
+While the engine's `transcode` lanes reach WebP only through `webp-read` and
+`webp-write` on single stills, these port targets exercise VP8/VP8L decoding
+options, incremental decoding (`WebPIUpdate`/`WebPIAppend`), VP8L Huffman tree
+parsing, encoding and lossless round-trip exactness, animation decoding and
+encoding, and the mux/demux chunk and frame iterators. The encoder targets embed
+upstream's `img_*.h` test pictures at compile time, so building all ten targets
+requires the pinned `upstream/libwebp` submodule.
+
+`codecs/libwebp-rs/fuzz/seed_corpus.py` collects WebP inputs up to 64 KiB from
+`upstream/libwebp-test-data/*.webp` (127 files) and the engine's checked-in
+`tests/fixtures/**/*.webp` (4 files, including `animated.webp`), framing each
+seed to match the target's `arbitrary` input tuple: raw bytes for `dec_fuzzer`,
+a 10-byte option prefix cycling across one-shot/incremental, cropping, scaling,
+dithering, filtering, threading, and colorspace setups for `advanced_api_fuzzer`,
+and both Demux (`0x00`) and Mux (`0x01`) 1-byte prefixes for
+`mux_demux_api_fuzzer`.
+
+In the daily nightly smoke (`webp-port` in
+[m1-fuzz-smoke.yml](../.github/workflows/m1-fuzz-smoke.yml)), CI initializes
+`upstream/libwebp` and `upstream/libwebp-test-data`, builds all ten targets with
+`cargo fuzz build` (catching compilation rot across the entire crate), and runs
+3,000 bounded attempts each of `dec_fuzzer`, `advanced_api_fuzzer`, and
+`mux_demux_api_fuzzer` with `-max_len=65536 -timeout=5 -rss_limit_mb=1024` and
+upstream's `fuzz.dict`. The sustained campaign has no lane for WebP yet.
+
+### Local ASan smoke, 2026-12-11
+
+| | `dec_fuzzer` | `advanced_api_fuzzer` | `mux_demux_api_fuzzer` |
+|---|---|---|---|
+| Seed files | 131 (118 retained at `INITED`, 1,115 KB) | 131 (124 retained at `INITED`, 1,176 KB) | 262 (23 retained at `INITED`, 22 KB) |
+| Runs | 3,000 (6 s) | 3,000 (7 s) | 3,000 (<1 s) |
+| Coverage at `INITED` | `cov: 4570 ft: 16352` | `cov: 5957 ft: 20136` | `cov: 783 ft: 1146` |
+| Final coverage (`DONE`) | `cov: 4900 ft: 19869` | `cov: 6215 ft: 25460` | `cov: 925 ft: 1459` |
+| Retained corpus | 395 files, 3,445 KB | 477 files, 3,992 KB | 89 files, 40 KB |
+| libFuzzer peak RSS (MB) | 373 | 411 | 61 |
+| Slowest unit (s) | 0 | 0 | 0 |
+| Crashes, leaks, timeouts, OOM, sanitizer reports | none | none | none |
+
+Settings: macOS arm64; `nightly-2026-09-07` from `rust-toolchain.toml`;
+cargo-fuzz 0.13.2 (default ASan); all ten targets built via `cargo fuzz build`;
+each smoke target run with `-runs=3000 -max_len=65536 -timeout=5
+-rss_limit_mb=1024 -dict=upstream/libwebp/tests/fuzzer/fuzz.dict`. This is a
+bounded local smoke, not a sustained campaign.

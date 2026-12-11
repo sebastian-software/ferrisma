@@ -31,8 +31,21 @@ cargo +nightly fuzz build
 cargo +nightly fuzz run dec_fuzzer -- -dict=upstream/libwebp/tests/fuzzer/fuzz.dict
 ```
 
-Seed the corpus with the test vectors, for example
-`mkdir -p fuzz/corpus/dec_fuzzer && cp upstream/libwebp-test-data/*.webp fuzz/corpus/dec_fuzzer/`.
+Seed the smoke corpora (framing the `arbitrary` tuple prefixes required by
+`advanced_api_fuzzer` and `mux_demux_api_fuzzer`) from `upstream/libwebp-test-data`
+and the engine's WebP fixtures:
+
+```sh
+python3 fuzz/seed_corpus.py --target dec_fuzzer fuzz/corpus/dec_fuzzer
+python3 fuzz/seed_corpus.py --target advanced_api_fuzzer fuzz/corpus/advanced_api_fuzzer
+python3 fuzz/seed_corpus.py --target mux_demux_api_fuzzer fuzz/corpus/mux_demux_api_fuzzer
+```
+
+The `webp-port` job in
+[m1-fuzz-smoke.yml](../../../.github/workflows/m1-fuzz-smoke.yml) builds all ten
+targets with `cargo fuzz build` and runs 3,000 bounded attempts each of
+`dec_fuzzer`, `advanced_api_fuzzer`, and `mux_demux_api_fuzzer` with
+`upstream/libwebp/tests/fuzzer/fuzz.dict` on every nightly smoke run.
 
 ## Deviations from upstream
 
