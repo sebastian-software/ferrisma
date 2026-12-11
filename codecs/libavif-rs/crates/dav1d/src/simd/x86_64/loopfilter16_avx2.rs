@@ -62,20 +62,29 @@
 //!   quadword to memory (`vpextrq`), one instruction as well.
 //! - `.v4` and `.h4` are inlined into both of their callers; the assembly
 //!   calls them.
+//! - Level loads read only byte `+0` of each `[u8; 4]` entry at stride 4
+//!   (instead of the assembly's 16-byte `pmovzxbw` or 8-byte `vpbroadcastq`
+//!   wide loads across all four channels and shuffling out the rest). In
+//!   4:2:0 multi-threaded decoding, `dav1d_create_lf_mask_{intra,inter}`
+//!   writes chroma levels (`[2]` and `[3]`) concurrently with luma
+//!   loopfiltering reading `[0]` or `[1]` of the same `lf.level` row;
+//!   byte-granular reads match the scalar C path and prevent cross-channel
+//!   data races while producing bit-identical `L`/`E`/`I`/`H` vectors.
 //!
 //! Safety (argued once for the family): the caller `lf_apply_tmpl` (and
 //! the test) passes a pointer into a picture plane of 16-bit pixels and
 //! its stride in bytes, three (`y`) or two (`uv`) mask words, the level
 //! entries of the edge's blocks with `l_stride` entries per row of
-//! blocks, the frame's `Av1FilterLUT`, the number of 4-pixel units along
-//! the edge, and `bitdepth_max` (1023 or 4095; `bitdepth_max >> 11`
-//! selects the row of the constant table, so no other value is allowed).
-//! The kernels read and write what the assembly reads and writes; the
-//! entry points state it, including the accesses that go beyond what the
-//! C equivalent touches (whole groups of four units, the 8 bytes behind
-//! `q1` in the rows of the second half in `h4`, `p7`/`q7` and `p3`/`q3`
-//! of the wd16 and wd8 `h` filters, the bytes behind the level a unit
-//! uses).
+//! blocks (pointing at the active channel byte of each `[u8; 4]` entry),
+//! the frame's `Av1FilterLUT`, the number of 4-pixel units along the edge,
+//! and `bitdepth_max` (1023 or 4095; `bitdepth_max >> 11` selects the row
+//! of the constant table, so no other value is allowed). The kernels read
+//! and write what the assembly reads and writes, except that `l` is read
+//! one byte at a time at byte offset `+0` of each `[u8; 4]` entry (never
+//! touching neighbor channel bytes `+1..+3`); the entry points state the
+//! remaining accesses that go beyond what the C equivalent touches (whole
+//! groups of four units, the 8 bytes behind `q1` in the rows of the second
+//! half in `h4`, `p7`/`q7` and `p3`/`q3` of the wd16 and wd8 `h` filters).
 #![allow(clippy::all, non_snake_case)]
 
 use core::arch::x86_64::*;
@@ -162,12 +171,6 @@ unsafe fn storeh(p: *mut u8, off: isize, xm: __m128i) {
 #[target_feature(enable = "avx2")]
 unsafe fn broadcastd<T>(p: *const T) -> __m256i {
     _mm256_set1_epi32(p.cast::<i32>().read_unaligned())
-}
-/// `vpbroadcastq m, [p+off]` (8 bytes).
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn broadcastq(p: *const u8, off: isize) -> __m256i {
-    _mm256_set1_epi64x(p.wrapping_offset(off).cast::<i64>().read_unaligned())
 }
 
 /// `SWAP a, b, ...` of x86inc: exchanges the names of `a` and `b`, then of
@@ -532,21 +535,37 @@ unsafe fn filter<const WD: usize, const DIR: bool>(
     }
 
     // load L/E/I/H
+    // Read only byte +0 of each [u8; 4] entry (stride 4) so luma loopfiltering
+    // never touches adjacent chroma level bytes written concurrently in 4:2:0
+    // multi-threaded decoding.
     if DIR == V {
-        m1 = _mm256_cvtepu8_epi16(loadx(l, 0)); // pmovzxbw m1, [lq]
-        m0 = _mm256_cvtepu8_epi16(loadx(l, l_stride)); // pmovzxbw m0, [lq+l_strideq]
+        let p0 = l.wrapping_offset(l_stride);
+        m1 = _mm256_setr_epi64x(
+            *l as i64,
+            *l.wrapping_add(4) as i64,
+            *l.wrapping_add(8) as i64,
+            *l.wrapping_add(12) as i64,
+        );
+        m0 = _mm256_setr_epi64x(
+            *p0 as i64,
+            *p0.wrapping_add(4) as i64,
+            *p0.wrapping_add(8) as i64,
+            *p0.wrapping_add(12) as i64,
+        );
         m2 = zero; // pxor m2, m2
     } else {
-        m0 = broadcastq(l, 0); // vpbroadcastq m0, [lq] ; l0, l1
-        m1 = broadcastq(l, l_stride); // vpbroadcastq m1, [lq+l_strideq] ; l2, l3
-        m2 = broadcastq(l, l_stride * 2); // vpbroadcastq m2, [lq+l_strideq*2] ; l4, l5
-        m10 = broadcastq(l, l_stride3); // vpbroadcastq m10, [lq+l_stride3q] ; l6, l7
-        m0 = _mm256_unpacklo_epi32(m0, m1); // punpckldq m0, m1 ; l0, l2, l1, l3 [2x]
-        m2 = _mm256_unpacklo_epi32(m2, m10); // punpckldq m2, m10 ; l4, l6, l5, l7 [2x]
-        m0 = _mm256_blend_epi32::<0b11110000>(m0, m2); // vpblendd m0, m0, m2, 11110000b ; l0, l2, l1, l3, l4, l6, l5, l7
+        let r0 = l;
+        let r1 = l.wrapping_offset(l_stride);
+        let r2 = l.wrapping_offset(l_stride * 2);
+        let r3 = l.wrapping_offset(l_stride3);
+        m1 = _mm256_setr_epi64x(*r0 as i64, *r1 as i64, *r2 as i64, *r3 as i64);
+        m0 = _mm256_setr_epi64x(
+            *r0.wrapping_add(4) as i64,
+            *r1.wrapping_add(4) as i64,
+            *r2.wrapping_add(4) as i64,
+            *r3.wrapping_add(4) as i64,
+        );
         m2 = zero; // pxor m2, m2
-        m1 = _mm256_unpacklo_epi8(m0, m2); // punpcklbw m1, m0, m2 ; l0, l2, l4, l6
-        m0 = _mm256_unpackhi_epi8(m0, m2); // punpckhbw m0, m2 ; l1, l3, l5, l7
     }
     m10 = _mm256_cmpeq_epi16(m2, m0); // pcmpeqw m10, m2, m0
     m1 = _mm256_and_si256(m1, m10); // pand m1, m10
@@ -1224,11 +1243,10 @@ unsafe fn pb_mask() -> __m256i {
 /// group:
 /// - reads `mask[0..3]`; for a group with a mask bit set, `lut.sharp[0..2]`
 ///   (the 16 bytes at offset 128; `sharp[0]` and the low word of
-///   `sharp[1]` are used), the 16 bytes at `l + 16 * g` and the 16 bytes
-///   `4 * l_stride` before them (bytes 0, 4, 8 and 12 are used: the level
-///   of each unit in the row of blocks and in the row above; `l` points
-///   to byte 1 of a level entry, so the load ends one byte behind the
-///   fourth entry);
+///   `sharp[1]` are used), and byte `+0` of `l[4 * g - l_stride + i]` and
+///   `l[4 * g + i]` for `i` in `0..4` (the active-channel level of each
+///   unit in the row above and the current row, never touching neighbor
+///   channel bytes `+1..+3`);
 /// - for a group with a bit set in `mask[2]`: reads the rows `-7` … `6`
 ///   (`p6` … `q6`) and writes the rows `-6` … `5`; otherwise with a bit
 ///   set in `mask[1]`: reads the rows `-4` … `3` and writes the rows
@@ -1296,10 +1314,10 @@ pub unsafe extern "C" fn dav1d_lpf_v_sb_y_16bpc_avx2(
 /// for the groups `g` = 0, 1, … of four units (the 16 rows from
 /// `dst + 16 * g * stride`) while `4 * g < w`, at least once. Per group:
 /// - reads `mask[0..3]`; for a group with a mask bit set, `lut.sharp[0..2]`
-///   as `lpf_v_sb_y`, and 8 bytes at `l - 4` in each of the four rows of
-///   level entries, `4 * l_stride` bytes apart (bytes 0 and 4 are used:
-///   the level of the block to the left and of the unit; the load ends
-///   as many bytes behind the unit's entry as `l` points into it);
+///   as `lpf_v_sb_y`, and byte `+0` of `l[(4 * g + i) * l_stride - 1]` and
+///   `l[(4 * g + i) * l_stride]` for `i` in `0..4` (the active-channel
+///   level of the block to the left and of the unit in each of the four
+///   block rows, never touching neighbor channel bytes `+1..+3`);
 /// - for a group with a bit set in `mask[2]`: reads and writes the 16
 ///   pixels `-8` … `7` (`p7` … `q7`) of each of the 16 rows; otherwise
 ///   with a bit set in `mask[1]`: reads and writes the 8 pixels `-4` … `3`
@@ -1371,8 +1389,8 @@ pub unsafe extern "C" fn dav1d_lpf_h_sb_y_16bpc_avx2(
 /// As `lpf_v_sb_y` with two mask words (`mask[0..2]`): for a group with a
 /// bit set in `mask[1]` reads the rows `-3` … `2` and writes the rows
 /// `-2` … `1`; otherwise with a bit set in `mask[0]` reads and writes the
-/// rows `-2` … `1`. `l` points to byte 2 or 3 of a level entry, so the
-/// 16-byte loads end two or three bytes behind the fourth entry.
+/// rows `-2` … `1`. `l` points to byte 2 or 3 of each level entry and only
+/// that byte is read.
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C" fn dav1d_lpf_v_sb_uv_16bpc_avx2(
     dst: *mut u16,
