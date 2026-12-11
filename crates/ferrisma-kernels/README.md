@@ -39,7 +39,7 @@ Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [A
 | 2026-11-26 | 139 | `Neon::fma_lane` (`vfmaq_laneq_f32::<0..3>` for 4-pixel pipelined `horizontal_rgba`, +4 in `lanes.rs`) and dispatch for fused `vertical_rgba` + `vertical_rgba_add` (+6 in `dispatch.rs`) (issue #283) |
 | 2026-12-11 | 232 | `LanesF64` range-reduced `log2`/`exp2` primitives (`load_f64`, `add`, `sub`, `div`, `max`, `min`, `frexp_log2`, `exp2_scale`, +72 in `lanes.rs`) and dispatch for HDR PQ/HLG transfer & OOTF kernels (+21 in `dispatch.rs`) (issue #511) |
 
-Growth without an amendment to ADR-0020 is a review finding (`grep -rn 'unsafe {' crates/ferrisma-kernels/src | wc -l`).
+Current breakdown: 232 blocks (193 in `src/lanes.rs`, 39 in `src/dispatch.rs`), 0 `unsafe fn`/`impl`/`trait`, and 0 `unsafe` in tests. `cargo xtask unsafe-kernels` checks all non-comment, non-string Rust code under `crates/ferrisma-kernels/src/` against both this README and [docs/unsafe-review.md](../../docs/unsafe-review.md) in CI; growth without an amendment to ADR-0020 is a review finding.
 
 ## Tests
 
