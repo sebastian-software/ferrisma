@@ -96,6 +96,8 @@ pub enum Error {
     Warning(Message),
     /// An argument of this API was not acceptable; libjpeg was not called.
     InvalidArgument(&'static str),
+    /// Starting a parallel decode worker thread failed.
+    ThreadSpawn,
 }
 
 impl fmt::Display for Error {
@@ -104,6 +106,7 @@ impl fmt::Display for Error {
             Error::Library(message) => write!(f, "JPEG error: {message}"),
             Error::Warning(message) => write!(f, "JPEG warning treated as error: {message}"),
             Error::InvalidArgument(reason) => write!(f, "invalid argument: {reason}"),
+            Error::ThreadSpawn => write!(f, "could not start a JPEG decode worker thread"),
         }
     }
 }
@@ -899,6 +902,7 @@ impl Scanlines<'_> {
             match outcome {
                 ParallelOutcome::Done(n) => read = n,
                 ParallelOutcome::Fallback => {}
+                ParallelOutcome::ThreadSpawn => return Err(Error::ThreadSpawn),
                 ParallelOutcome::DecodeError(err) => {
                     return Err(self.object.check::<()>(Err(err)).unwrap_err());
                 }
@@ -970,6 +974,9 @@ impl Scanlines<'_> {
             ) {
                 ParallelOutcome::Done(n) => delivered = n,
                 ParallelOutcome::Fallback => {}
+                ParallelOutcome::ThreadSpawn => {
+                    return Err(StreamError::Decode(Error::ThreadSpawn));
+                }
                 ParallelOutcome::DecodeError(err) => {
                     return Err(StreamError::Decode(
                         self.object.check::<()>(Err(err)).unwrap_err(),

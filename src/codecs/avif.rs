@@ -46,6 +46,7 @@ fn codec(decoder: AvifDecoder) -> Codec {
 fn bridge_error(error: ReadError) -> Error {
     match error {
         ReadError::Allocation => Error::AllocationFailed,
+        ReadError::ThreadSpawn => Error::ThreadSpawnFailed,
         ReadError::InvalidInput | ReadError::OutputSize => Error::DecodeFailed,
         ReadError::Unsupported => Error::UnsupportedCodecLayout,
         ReadError::ProfileTooLarge => Error::UnsupportedColorEncoding,
@@ -992,5 +993,32 @@ mod single_parse_tests {
             matched += 1;
         }
         assert!(matched >= 50, "only {matched} fixtures compared");
+    }
+
+    #[test]
+    fn resource_errors_map_to_resource_exhausted() {
+        use crate::pipeline::{ProcessingError, ProcessingErrorKind};
+        use ferrisma_avif_read::ReadError;
+
+        let alloc = super::bridge_error(ReadError::Allocation);
+        assert_eq!(alloc, Error::AllocationFailed);
+        assert_eq!(
+            ProcessingError::from(alloc).kind(),
+            ProcessingErrorKind::ResourceExhausted
+        );
+
+        let spawn = super::bridge_error(ReadError::ThreadSpawn);
+        assert_eq!(spawn, Error::ThreadSpawnFailed);
+        assert_eq!(
+            ProcessingError::from(spawn).kind(),
+            ProcessingErrorKind::ResourceExhausted
+        );
+
+        let corrupt = super::bridge_error(ReadError::InvalidInput);
+        assert_eq!(corrupt, Error::DecodeFailed);
+        assert_eq!(
+            ProcessingError::from(corrupt).kind(),
+            ProcessingErrorKind::MalformedInput
+        );
     }
 }
