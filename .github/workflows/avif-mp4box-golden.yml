@@ -1,4 +1,7 @@
 # Upstream libavif optional MP4Box golden box-dump suite linked against Rust libavif-rs (issue #156).
+# Scheduled weekly and before releases through deep.yml -> nightly.yml ->
+# nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
+# D5 failure reporting and the release validation gate cover every run.
 name: 'AVIF: Upstream MP4Box Golden Tests'
 'on':
   workflow_dispatch:
@@ -10,20 +13,32 @@ name: 'AVIF: Upstream MP4Box Golden Tests'
         - release
         - debug
         default: release
-  schedule:
-    - cron: '30 4 * * 0'
+  workflow_call:
+    inputs:
+      profile:
+        description: Rust and CMake build profile (release or debug)
+        type: string
+        default: release
   pull_request:
     paths:
+      - codecs/libavif-rs/Cargo.toml
+      - codecs/libavif-rs/build.rs
+      - codecs/libavif-rs/src/**
+      - codecs/libavif-rs/crates/aom/**
+      - codecs/libavif-rs/crates/dav1d/**
+      - codecs/libavif-rs/crates/dav1d-kernels/**
+      - codecs/libavif-rs/crates/sharpyuv/**
       - codecs/libavif-rs/tools/run_mp4box_golden.py
       - codecs/libavif-rs/tests/ports/mp4box_golden_test.py
       - codecs/libavif-rs/tools/local-dependencies.cmake
       - codecs/libavif-rs/tools/rust-library.cmake
       - codecs/libavif-rs/docs/mp4box-golden.md
+      - crates/libsharpyuv-core/**
       - .github/workflows/avif-mp4box-golden.yml
 permissions:
   contents: read
 concurrency:
-  group: avif-mp4box-golden-${{ github.ref }}-${{ github.event_name }}
+  group: avif-mp4box-golden-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   mp4box-golden-linux:

@@ -690,3 +690,65 @@ test("publish.yml and ci.yml enforce the Nightly and Deep release validation gat
   assert.match(ciWorkflow, /RELEASE_GATE: \$\{\{ needs\.release-gate\.result \}\}/);
   assert.match(ciWorkflow, /check "\$RELEASE_PR" "\$RELEASE_GATE"/);
 });
+
+test("deep tier wires the five weekly codec workflows through nightly-family.yml and watches AVIF port sources", () => {
+  const familyWorkflow = readRoot(".github/workflows/nightly-family.yml");
+  const expectedCalls = [
+    { job: "jxl-sanitizers", family: "jxl", file: "jxl-sanitizers.yml", env: "JXL_SANITIZERS" },
+    { job: "avif-sanitizers", family: "avif", file: "avif-sanitizers.yml", env: "AVIF_SANITIZERS" },
+    { job: "avif-fuzztest", family: "avif", file: "avif-fuzztest.yml", env: "AVIF_FUZZTEST" },
+    { job: "avif-mp4box-golden", family: "avif", file: "avif-mp4box-golden.yml", env: "AVIF_MP4BOX_GOLDEN" },
+    { job: "avif-compliance-warden", family: "avif", file: "avif-compliance-warden.yml", env: "AVIF_COMPLIANCE_WARDEN" },
+  ];
+
+  for (const { job, family, file, env } of expectedCalls) {
+    assert.match(
+      familyWorkflow,
+      new RegExp(`uses: \\./\\.github/workflows/${file.replace(".", "\\.")}`),
+      `nightly-family.yml must invoke ${file}`,
+    );
+    assert.match(
+      familyWorkflow,
+      new RegExp(`${env}: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`),
+      `nightly-family.yml gate must inspect ${job}`,
+    );
+    assert.match(
+      familyWorkflow,
+      new RegExp(`check ${family} deep "\\$${env}"`),
+      `nightly-family.yml gate must enforce ${job} at deep tier`,
+    );
+
+    const wf = readRoot(`.github/workflows/${file}`);
+    assert.match(wf, /^\s+workflow_call:/m, `${file} must support workflow_call`);
+    assert.doesNotMatch(
+      wf,
+      /^\s+schedule:/m,
+      `${file} must not keep an unmonitored standalone schedule outside deep.yml`,
+    );
+  }
+
+  const requiredAvifSourcePaths = [
+    "codecs/libavif-rs/Cargo.toml",
+    "codecs/libavif-rs/build.rs",
+    "codecs/libavif-rs/src/**",
+    "codecs/libavif-rs/crates/aom/**",
+    "codecs/libavif-rs/crates/dav1d/**",
+    "codecs/libavif-rs/crates/dav1d-kernels/**",
+    "codecs/libavif-rs/crates/sharpyuv/**",
+    "crates/libsharpyuv-core/**",
+  ];
+  for (const file of [
+    "avif-sanitizers.yml",
+    "avif-fuzztest.yml",
+    "avif-mp4box-golden.yml",
+    "avif-compliance-warden.yml",
+  ]) {
+    const wf = readRoot(`.github/workflows/${file}`);
+    for (const sourcePath of requiredAvifSourcePaths) {
+      assert.ok(
+        wf.includes(`- ${sourcePath}`),
+        `${file} pull_request.paths must include ${sourcePath}`,
+      );
+    }
+  }
+});

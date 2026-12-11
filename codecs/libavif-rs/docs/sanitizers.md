@@ -103,7 +103,7 @@ python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer all --crate all --
 
 ## CI Workflow (`.github/workflows/avif-sanitizers.yml`)
 
-- **Pull requests (path-scoped)**: runs `unit-tests` (`sanitizers_test.py` + Linux dry-run plan) followed by parallel `ubuntu-24.04` jobs for `undefined`, `thread`, and `leak` in `smoke` mode across `aom`, `dav1d`, and `sharpyuv` (`--strict-platform --vmaf`).
-- **Weekly schedule (`30 5 * * 0` UTC)**: runs `undefined`, `thread`, and `leak` in `full` mode plus `linux-msan-deep` (`--sanitizer memory --mode full --vmaf --strict-platform`).
+- **Pull requests (path-scoped)**: runs `unit-tests` (`sanitizers_test.py` + Linux dry-run plan) followed by parallel `ubuntu-24.04` jobs for `undefined`, `thread`, and `leak` in `smoke` mode across `aom`, `dav1d`, and `sharpyuv` (`--strict-platform --vmaf`) when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`, `crates/libsharpyuv-core/**`), sanitizer harnesses/tests, docs, or the workflow change. `linux-msan-deep` stays off PRs.
+- **Deep tier (`deep.yml` → `nightly.yml` → `nightly-family.yml`, weekly Sunday `17 7 * * 0` UTC and pre-release)**: runs `undefined`, `thread`, and `leak` in `full` mode plus `linux-msan-deep` (`--sanitizer memory --mode full --vmaf --strict-platform`), covered by D5 failure issue reporting and the release validation gate.
 - **Manual `workflow_dispatch`**: selectable `sanitizer` (`all`, `thread`, `leak`, `memory`, `undefined`), `crate` (`all`, `aom`, `dav1d`, `sharpyuv`), `mode` (`smoke`, `full`), and `include_vmaf`.
 - **Artifacts**: uploads `sanitizer-summary.json`, per-crate logs, and linker `.map` files for 30 days.

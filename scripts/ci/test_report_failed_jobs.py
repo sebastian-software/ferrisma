@@ -147,6 +147,31 @@ class Reporting(unittest.TestCase):
         actions = report.report(api, 5, None, "Deep", dry_run=True, out=io.StringIO(), strip="deep / ")
         self.assertEqual(actions[0][1], "Deep: families (jxl) / jxl / JXL: Tests (macos-latest, sanitized oracle, 1/6) failed")
 
+    def test_deep_tier_codec_sanitizer_fuzz_golden_and_compliance_failures(self):
+        jobs = [
+            job(1, "deep / families (jxl) / jxl-sanitizers / JXL Sanitizers: Linux x86-64 (address)", "failure"),
+            job(2, "deep / families (jxl) / gate", "failure"),
+            job(3, "deep / families (avif) / avif-sanitizers / AVIF Sanitizers: Linux x86-64 deep (memory + VMAF plan)", "failure"),
+            job(4, "deep / families (avif) / avif-fuzztest / AVIF FuzzTest: Linux x86-64", "failure"),
+            job(5, "deep / families (avif) / avif-mp4box-golden / AVIF MP4Box Golden: Linux x86-64", "failure"),
+            job(6, "deep / families (avif) / avif-compliance-warden / AVIF ComplianceWarden: Linux x86-64", "failure"),
+            job(7, "deep / families (avif) / gate", "failure"),
+            job(8, "deep / gate", "failure"),
+            job(9, "gate", "failure"),
+        ]
+        api = FakeApi(jobs)
+        actions = report.report(api, 42, 1, "Deep", dry_run=True, out=io.StringIO(), strip="deep / ")
+        self.assertEqual(
+            [title for _, title, _, _ in actions],
+            [
+                "Deep: families (jxl) / jxl-sanitizers / JXL Sanitizers: Linux x86-64 (address) failed",
+                "Deep: families (avif) / avif-sanitizers / AVIF Sanitizers: Linux x86-64 deep (memory + VMAF plan) failed",
+                "Deep: families (avif) / avif-fuzztest / AVIF FuzzTest: Linux x86-64 failed",
+                "Deep: families (avif) / avif-mp4box-golden / AVIF MP4Box Golden: Linux x86-64 failed",
+                "Deep: families (avif) / avif-compliance-warden / AVIF ComplianceWarden: Linux x86-64 failed",
+            ],
+        )
+
     def test_a_green_run_reports_nothing(self):
         api = FakeApi([job(1, "gate", "success")])
         out = io.StringIO()
