@@ -2,12 +2,18 @@
 """Create deterministic framed seed corpora for the sustained fuzz workflow."""
 from hashlib import sha256
 from pathlib import Path
+import struct
 import sys
 
 root = Path(__file__).resolve().parents[2]
 out = Path(sys.argv[1])
+
+EXTENDED_FRAME_TAG = 0xFF
+
+
 def read(path):
     return (root / path).read_bytes()
+
 
 def seed(lane, name, selector, image):
     data = bytes([selector]) + image
@@ -16,6 +22,78 @@ def seed(lane, name, selector, image):
     path = out / lane / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
+
+def seed_ext(lane, name, header, image):
+    data = bytes(header) + image
+    if len(image) > 512 * 1024:
+        raise ValueError(f"{name} exceeds the driver's input cap")
+    path = out / lane / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def build_minimal_jpeg(width: int, height: int, restart_interval: int) -> bytes:
+    """Build a compact valid YUV420 baseline JPEG (>= 262,144 px hits parallel.rs)."""
+    mcu_cols = (width + 15) // 16
+    mcu_rows = (height + 15) // 16
+    total_mcus = mcu_cols * mcu_rows
+
+    buf = bytearray(b"\xff\xd8")
+    # DQT table 0: all 16s.
+    buf += b"\xff\xdb\x00\x43\x00" + bytes([16] * 64)
+    # DHT DC table 0: 1-bit code `0` -> symbol 0 (DC diff = 0).
+    buf += b"\xff\xc4\x00\x14\x00\x01" + bytes(15) + b"\x00"
+    # DHT AC table 0: 1-bit code `0` -> symbol 0x00 (EOB).
+    buf += b"\xff\xc4\x00\x14\x10\x01" + bytes(15) + b"\x00"
+    # SOF0: 8-bit, YUV420 (2x2 luma, 1x1 chroma).
+    buf += struct.pack(">HHBHHB", 0xFFC0, 17, 8, height, width, 3)
+    buf += bytes([1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0])
+    if restart_interval > 0:
+        buf += struct.pack(">HHH", 0xFFDD, 4, restart_interval)
+    # SOS: 3 components, tables 0/0.
+    buf += bytes([0xFF, 0xDA, 0x00, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0])
+
+    # Each MCU has 6 blocks; each block is DC=0 (`0`) + AC EOB (`0`) = 2 zero bits -> 12 zero bits/MCU.
+    bit_buf = 0
+    bit_count = 0
+    rst = 0
+
+    def push_zero_bits(count: int) -> None:
+        nonlocal bit_buf, bit_count
+        bit_buf <<= count
+        bit_count += count
+        while bit_count >= 8:
+            bit_count -= 8
+            byte = (bit_buf >> bit_count) & 0xFF
+            buf.append(byte)
+            if byte == 0xFF:
+                buf.append(0x00)
+        bit_buf &= (1 << bit_count) - 1
+
+    def flush_ones() -> None:
+        nonlocal bit_buf, bit_count
+        if bit_count > 0:
+            pad = 8 - bit_count
+            byte = ((bit_buf << pad) | ((1 << pad) - 1)) & 0xFF
+            buf.append(byte)
+            if byte == 0xFF:
+                buf.append(0x00)
+            bit_buf = 0
+            bit_count = 0
+
+    for mcu in range(total_mcus):
+        push_zero_bits(12)
+        if restart_interval > 0 and mcu + 1 < total_mcus and (mcu + 1) % restart_interval == 0:
+            flush_ones()
+            buf.append(0xFF)
+            buf.append(0xD0 + (rst & 7))
+            rst = (rst + 1) & 7
+
+    flush_ones()
+    buf += b"\xff\xd9"
+    return bytes(buf)
+
 
 fixtures = [
     ("jpeg", "tests/fixtures/sample.jpg", 0),
@@ -41,18 +119,81 @@ seed("transcode", "jxl-unknown-colour-space", 5, hostile_jxl)
 oversized_toc = read("tests/fixtures/hostile/jxl-oversized-toc-section.jxl")
 seed("transcode", "jxl-oversized-toc-section", 1, oversized_toc)
 # Issue #485: crafted AVIF pixel-limit bypass shapes (oversized alpha ispe,
-# oversized alpha AV1 sequence header, and AV1 frame_size_override_flag).
+# oversized alpha AV1 sequence header, and AV1 frame_size_override_flag) under
+# both default Dav1d and opt-in Libaom (issue #499).
 for name in [
     "avif-oversized-alpha-ispe",
     "avif-oversized-alpha-seqhdr",
     "avif-frame-size-override",
 ]:
-    seed("transcode", name, 2, read(f"tests/fixtures/hostile/{name}.avif"))
+    image = read(f"tests/fixtures/hostile/{name}.avif")
+    seed("transcode", name, 2, image)
+    seed_ext("transcode", f"{name}-libaom", [EXTENDED_FRAME_TAG, 2, 3 | 8, 0], image)
+# Issue #488: crafted JPEG XL oversized regular/reference frames, zero-duration
+# layer flood, and skinny-allocator-cap bomb (both default and multi-threaded).
+for name in [
+    "jxl-oversized-regular-frame",
+    "jxl-oversized-reference-frame",
+    "jxl-zero-duration-layer-flood",
+    "jxl-skinny-allocator-cap",
+]:
+    image = read(f"tests/fixtures/hostile/{name}.jxl")
+    seed("transcode", name, 1 | 4, image)
+    seed_ext("transcode", f"{name}-mt", [EXTENDED_FRAME_TAG, 1 | 4, 3, 0], image)
 # The JPEG XL orientations, formerly of the `transcode_own_jxl` lane, which
 # differed from `transcode` only by its JPEG XL reader (merged 2026-11-15;
 # its other seeds were byte-identical to these lanes' own).
 for orientation in range(1, 9):
     seed("transcode", f"jxl-orientation-{orientation}", 1, read(f"tests/fixtures/orientation/jxl-{orientation}.jxl"))
+
+# Issue #499: extended-framing seeds (`[0xFF, c0, c1, c2] + image`) exercising
+# multi-threaded decode/transform/encode, Libaom, native YUV, HDR, JpegHalf,
+# crops, inspect, and Engine::run recipes.
+avif_sample = read("tests/fixtures/orientation/avif-1.avif")
+jpeg_dri_640x512 = build_minimal_jpeg(640, 512, 40)
+jpeg_nodri_640x512 = build_minimal_jpeg(640, 512, 0)
+jxl_multigroup = read("tests/fixtures/jxl-lossless/rgb-300x260.jxl")
+jxl_wide_alpha = read("tests/fixtures/jxl-lossless/rgba-2049x40.jxl")
+
+# AvifDecoder::Libaom + 4 transform threads + 2 encoder threads.
+seed_ext("transcode", "opt-avif-libaom-mt", [EXTENDED_FRAME_TAG, 2 | (3 << 6), 3 | 4 | 8, 0], avif_sample)
+# NativeYuvPolicy::GammaDomainStrict crop-only passthrough (even origin, 1:1 output).
+seed_ext("transcode", "opt-avif-native-yuv-crop", [EXTENDED_FRAME_TAG, 2, 1 | (2 << 6), (1 << 1) | 8], avif_sample)
+# NativeYuvPolicy::GammaDomainStrict 10-bit 4:2:0+alpha crop passthrough (depth=10 FollowInput encodes; depth=8 rejects mismatch).
+seed_ext("transcode", "avif-native-yuv-420-10bit-crop", [EXTENDED_FRAME_TAG, 2, 1 | (2 << 6), (1 << 1) | 8],
+         read("tests/fixtures/avif-deep/d10-420-alpha-q60.avif"))
+# NativeYuvPolicy::GammaDomainStrict 10-bit 4:4:4 planar resize (bit 5 selects Yuv444).
+seed_ext("transcode", "avif-native-yuv-444-10bit-resize", [EXTENDED_FRAME_TAG, 2 | 0x20 | (3 << 6), 2 | (2 << 6), 0],
+         read("tests/fixtures/avif-deep/d10-444-q60.avif"))
+# NativeYuvPolicy::GammaDomainStrict planar resize + Libaom.
+seed_ext("transcode", "opt-avif-native-yuv-resize-libaom", [EXTENDED_FRAME_TAG, 2 | (3 << 6), 2 | 8 | (2 << 6), 0], avif_sample)
+# NativeYuvPolicy::GammaDomainOrFallback + odd-origin 4:2:0 crop.
+seed_ext("transcode", "opt-avif-native-yuv-fallback-odd", [EXTENDED_FRAME_TAG, 2, 1 | (1 << 6), (3 << 1) | 8],
+         read("tests/fixtures/avif-deep/d10-420-alpha-q60.avif"))
+# HDR ToneMapToSdr (BT.2408 and Reinhard) to WebP, and Preserve to 10-bit AVIF.
+seed_ext("transcode", "opt-hdr-tonemap-avif-hlg", [EXTENDED_FRAME_TAG, 2 | 4 | (3 << 6), 3 | (1 << 4), 0],
+         read("tests/fixtures/avif-color/cicp-hlg.avif"))
+seed_ext("transcode", "opt-hdr-tonemap-reinhard-jxl-pq", [EXTENDED_FRAME_TAG, 1 | 4 | (3 << 6), 2 | (3 << 4), 0],
+         read("tests/fixtures/jxl-color/lossless-pq.jxl"))
+seed_ext("transcode", "hdr-preserve-avif-pq", [EXTENDED_FRAME_TAG, 2 | (3 << 6), 3 | (2 << 4), 0],
+         read("tests/fixtures/avif-color/cicp-pq-identity.avif"))
+# DecodeScaling::JpegHalf + 4 threads on even-sized sequential JPEGs.
+seed_ext("transcode", "opt-jpeg-half-640x512", [EXTENDED_FRAME_TAG, 0 | 4 | (3 << 6), 3, 1 | (1 << 4)], jpeg_nodri_640x512)
+# Multi-threaded parallel JPEG strip paths (DRI + non-DRI, >= 262,144 pixels) + inspect.
+seed_ext("transcode", "mt-jpeg-dri-640x512", [EXTENDED_FRAME_TAG, 0 | 4 | (3 << 6), 3, 1 << 4], jpeg_dri_640x512)
+seed_ext("transcode", "mt-jpeg-nodri-640x512", [EXTENDED_FRAME_TAG, 0 | 4 | (3 << 6), 3, 1 << 4], jpeg_nodri_640x512)
+seed_ext("transcode", "mt-jpeg-oriented-inspect", [EXTENDED_FRAME_TAG, 0 | 4 | (3 << 6), 3, 1 << 4],
+         read("tests/fixtures/orientation/jpeg-6.jpg"))
+# Multi-threaded multi-group JXL (concurrent unsafe region callback + full-frame).
+seed_ext("transcode", "mt-jxl-multigroup-crop", [EXTENDED_FRAME_TAG, 1 | 4 | (3 << 6), 3, 2 << 1], jxl_multigroup)
+seed_ext("transcode", "mt-jxl-multigroup-alpha", [EXTENDED_FRAME_TAG, 1 | 4 | (3 << 6), 3, 2 << 6], jxl_wide_alpha)
+# Engine::run recipe seeds (multi-threaded, multi-variant + Focus::Metadata).
+seed_ext("transcode", "recipe-valid-jpeg", [EXTENDED_FRAME_TAG, 0, 3, (2 << 4)], read("tests/fixtures/orientation/jpeg-6.jpg"))
+seed_ext("transcode", "recipe-valid-jxl", [EXTENDED_FRAME_TAG, 1, 3, (3 << 4) | (3 << 6)], jxl_multigroup)
+seed_ext("transcode", "recipe-valid-avif", [EXTENDED_FRAME_TAG, 2, 3 | 8, (2 << 4)], avif_sample)
+seed_ext("transcode", "recipe-valid-webp", [EXTENDED_FRAME_TAG, 3, 3, (3 << 4) | (3 << 6)], read("tests/fixtures/webp/reference-lossy.webp"))
+seed_ext("transcode", "recipe-valid-hdr-avif", [EXTENDED_FRAME_TAG, 2, 2 | (2 << 4), 2 << 4],
+         read("tests/fixtures/avif-color/cicp-pq-identity.avif"))
 
 # JPEG XL output lane: control byte = input format | profile << 2 (0 lossy
 # d1.0, 1 lossless) | policy << 3 | geometry class << 5 (fuzz/src/lib.rs).
@@ -61,6 +202,13 @@ def jxl_out(name, fmt, path, geometry, policy=0, profiles=("lossy", "lossless"))
     for profile in profiles:
         selector = fmt | (4 if profile == "lossless" else 0) | policy << 3 | geometry << 5
         seed("transcode_jxl_out", f"{name}-{profile}", selector, image)
+
+
+def jxl_out_ext(name, fmt, image, geometry, ext_c1, policy=0, profiles=("lossy", "lossless")):
+    for profile in profiles:
+        c0 = fmt | (4 if profile == "lossless" else 0) | policy << 3 | geometry << 5
+        seed_ext("transcode_jxl_out", f"{name}-{profile}", [EXTENDED_FRAME_TAG, c0, ext_c1], image)
+
 
 JXL_DATA = "codecs/libjxl-rs/tests/data/"
 for name, path, fmt in fixtures:
@@ -103,6 +251,20 @@ for name in [
     "avif-frame-size-override",
 ]:
     jxl_out(name, 2, f"tests/fixtures/hostile/{name}.avif", 3)
+for name in [
+    "jxl-oversized-regular-frame",
+    "jxl-oversized-reference-frame",
+    "jxl-zero-duration-layer-flood",
+    "jxl-skinny-allocator-cap",
+]:
+    jxl_out(name, 1, f"tests/fixtures/hostile/{name}.jxl", 3)
+# Extended JXL output seeds: multi-threaded Libaom, HDR Preserve/ToneMap,
+# JpegHalf, and multi-group JXL crop.
+jxl_out_ext("opt-avif-libaom-mt", 2, avif_sample, 3, 3 | 4 | 8)
+jxl_out_ext("opt-hdr-preserve-jxl-hlg", 1, read("tests/fixtures/jxl-color/lossless-hlg.jxl"), 3, 3 | (2 << 4))
+jxl_out_ext("opt-hdr-tonemap-avif-hlg", 2, read("tests/fixtures/avif-color/cicp-hlg.avif"), 3, 3 | (1 << 4))
+jxl_out_ext("opt-jpeg-half-640x512", 0, jpeg_dri_640x512, 3, 3 | 64)
+jxl_out_ext("mt-jxl-multigroup-crop", 1, jxl_multigroup, 3, 3 | 128)
 
 # JPEG APP2 carries a full ICC profile. Mutate the tag table count and the
 # first tag offset while retaining the container framing and a valid profile
@@ -117,12 +279,14 @@ for name, icc in [("icc-valid", profile),
     app2 = b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
     seed("transcode", name, 0x18, jpeg[:2] + app2 + jpeg[2:])
 
+
 def raw_seed(lane, name, data):
     if len(data) > 512 * 1024:
         raise ValueError(f"{name} exceeds the driver's input cap")
     path = out / lane / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
 
 # Recipe XMP focus parser lane (`parse_xmp_focus`, issue #489): raw UTF-8 XMP
 # payloads covering IPTC attribute/element forms, MWG Face/BarCode preference,
@@ -190,7 +354,7 @@ raw_seed(
     (
         '<x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li><mwg-rs:Name>'
         + ("a" * (65536 - 1 - len("RegionList><rdf:Bag><rdf:li><mwg-rs:Name>")))
-        + "日</mwg-rs:Name></rdf:li></rdf:Bag></x:xmpmeta>"
+        + "日</mwg-rs:Name></rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
     ).encode("utf-8"),
 )
 

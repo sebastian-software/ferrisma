@@ -11,7 +11,7 @@ dependency.
 
 | Target | What it calls |
 | --- | --- |
-| `djxl` | Upstream's `tools/djxl_fuzzer.cc` (with its tracking memory manager) translated to the port's decoder API: every decoder event, preview, extra-channel, JPEG-reconstruction and box buffers, the image-out callback, streaming input with a flush, both dispatch targets (`src/lib.rs`) |
+| `djxl` | Upstream's `tools/djxl_fuzzer.cc` (with its tracking memory manager) translated to the port's decoder API: every decoder event, preview, extra-channel, JPEG-reconstruction and box buffers, the image-out callback, streaming input with a flush, both dispatch targets, and both eager and lazy parallel runners (`src/lib.rs`) |
 
 The input is a JPEG XL file followed by four flag bytes that select the
 decoder setup, as upstream's. Frames above 2^21 pixels are skipped, and the
