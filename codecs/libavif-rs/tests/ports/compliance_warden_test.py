@@ -286,8 +286,8 @@ class LinkageVerificationTests(unittest.TestCase):
             archive.write_bytes(b"!<arch>\n")
             good_members = "\n".join(
                 [
-                    "avif.avif.1234-cgu.00.rcgu.o",
-                    "aom.aom.5678-cgu.00.rcgu.o",
+                    "avif-abcd1234.avif.1234-cgu.00.rcgu.o",
+                    "aom-5678ef90.aom.5678-cgu.00.rcgu.o",
                     "dav1d.dav1d.9abc-cgu.00.rcgu.o",
                     "sharpyuv.sharpyuv.def0-cgu.00.rcgu.o",
                 ]

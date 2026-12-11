@@ -462,15 +462,19 @@ def verify_compile_commands(cmake_build_dir: Path) -> dict[str, object]:
     }
 
 
+def _member_matches_crate(member: str, crate: str) -> bool:
+    if not member.endswith(".rcgu.o"):
+        return False
+    return member.startswith(f"{crate}.") or member.startswith(f"{crate}-")
+
+
 def verify_rust_archive(archive_path: Path) -> dict[str, object]:
     if not archive_path.is_file():
         raise SystemExit(f"Missing Rust static archive: {archive_path}")
     members = subprocess.check_output(["ar", "-t", str(archive_path)], text=True).splitlines()
     crate_units: dict[str, int] = {}
     for crate in REQUIRED_RUST_CRATES:
-        count = sum(
-            1 for name in members if name.startswith(f"{crate}.") and name.endswith(".rcgu.o")
-        )
+        count = sum(1 for name in members if _member_matches_crate(name, crate))
         if count == 0:
             raise SystemExit(
                 f"Rust archive {archive_path} is missing codegen units for crate '{crate}'"
@@ -495,7 +499,7 @@ def _is_rust_member(owner: str, archive_prefix: str, crate: str) -> bool:
     if not owner.startswith(f"{archive_prefix}(") or not owner.endswith(".rcgu.o)"):
         return False
     member = owner[len(archive_prefix) + 1 : -1]
-    return member.startswith(f"{crate}.") or member.startswith(f"{crate}-")
+    return _member_matches_crate(member, crate)
 
 
 def _is_allowed_test_harness_owner(owner: str) -> bool:
