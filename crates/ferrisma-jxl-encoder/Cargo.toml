@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-jxl-encoder"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -11,12 +11,12 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src
 publish = ["crates-io"]
 
 [dependencies]
-ferrisma-libjxl = { path = "../../codecs/libjxl-rs", version = "0.2.0" }
+ferrisma-libjxl = { path = "../../codecs/libjxl-rs", version = "0.3.0" }
 
 [dev-dependencies]
 # Tests only: `take_admissions` observes the port's admission checkpoint, so the
 # bridge's classification is checked against the port's own record. The
 # feature adds observation hooks and changes no encoder or decoder behavior.
-ferrisma-libjxl = { path = "../../codecs/libjxl-rs", version = "0.2.0", features = ["cpp-oracle"] }
+ferrisma-libjxl = { path = "../../codecs/libjxl-rs", version = "0.3.0", features = ["cpp-oracle"] }
 # Independent decoder for the round-trip tests.
 jxl-oxide = { version = "0.12.6", default-features = false }

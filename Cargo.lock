@@ -67,7 +67,7 @@ checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "ferrisma"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-avif-read",
  "ferrisma-avif-write",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-avif-adapter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma",
  "ferrisma-libavif",
@@ -91,21 +91,21 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-avif-read"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libavif",
 ]
 
 [[package]]
 name = "ferrisma-avif-write"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libavif",
 ]
 
 [[package]]
 name = "ferrisma-dav1d"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "c2rust-bitfields",
  "ferrisma-dav1d-kernels",
@@ -114,14 +114,14 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-dav1d-kernels"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fearless_simd",
 ]
 
 [[package]]
 name = "ferrisma-jxl-decoder"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libjxl",
  "jxl-oxide",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-jxl-encoder"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libjxl",
  "jxl-oxide",
@@ -137,11 +137,11 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-kernels"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "ferrisma-libaom"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "c2rust-bitfields",
  "libc",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libavif"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libavif-sharpyuv"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libwebp",
  "ferrisma-sharpyuv",
@@ -168,33 +168,33 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libjpeg-turbo"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "ferrisma-libjxl"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "ferrisma-libwebp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-sharpyuv",
 ]
 
 [[package]]
 name = "ferrisma-libwebp-abi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-libwebp",
 ]
 
 [[package]]
 name = "ferrisma-sharpyuv"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "ferrisma-unsafe-ratchet"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-xtask"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "jxl-bitstream"
