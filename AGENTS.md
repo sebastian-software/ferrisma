@@ -29,7 +29,13 @@ Ferrisma is in an intentionally **design-first** phase. Do not turn a proposed a
 ```sh
 cargo fmt --all --check
 cargo test --all-targets
+cargo test --doc
 cargo clippy --all-targets -- -D warnings
+
+# Full engine feature set (codec adapters, ICC, and CLI; requires a supported native target).
+cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
+cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
+cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
 ```
 
 ## Before expanding scope
