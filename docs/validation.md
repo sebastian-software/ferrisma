@@ -12,6 +12,8 @@ From the repository root, the default members are the engine and kernels
 
 ```sh
 cargo fmt --all --check
+cargo xtask assembly
+cargo xtask unsafe-kernels
 cargo test --all-targets
 cargo test --doc
 cargo clippy --all-targets -- -D warnings
@@ -41,7 +43,11 @@ output require a supported native target.
 
 ## Pull requests and deeper evidence
 
-The [PR workflow](../.github/workflows/ci.yml) selects affected components and
+The [PR workflow](../.github/workflows/ci.yml) runs `cargo xtask assembly`
+(ADR-0044) and `cargo xtask unsafe-kernels` (ADR-0020; keeps
+`crates/ferrisma-kernels/README.md` and [unsafe-review.md](unsafe-review.md)
+in sync with `crates/ferrisma-kernels/src/` and checks the engine's
+`#![forbid(unsafe_code)]`) on every event, selects affected components, and
 fails closed when it cannot determine the scope. Common configuration changes
 fan out; root documentation and website changes skip heavy tests. Codec-local
 documentation can still select component checks. Its native Linux checks

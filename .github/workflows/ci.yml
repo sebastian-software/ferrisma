@@ -29,6 +29,10 @@ jobs:
       # ADR-0044: no assembly outside tools/xtask/assembly-allowlist.txt. This
       # job runs on every event, so the guard does too.
       - run: cargo xtask assembly
+      # ADR-0020 / issue #508: keep `ferrisma-kernels` unsafe block counts in
+      # sync with `crates/ferrisma-kernels/README.md` and `docs/unsafe-review.md`,
+      # and verify the engine crate retains `#![forbid(unsafe_code)]`.
+      - run: cargo xtask unsafe-kernels
       - id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

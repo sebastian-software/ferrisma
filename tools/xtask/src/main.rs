@@ -7,6 +7,7 @@ use std::{
 };
 
 mod assembly;
+mod unsafe_kernels;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -621,8 +622,11 @@ fn main() -> ExitCode {
         Some("assembly") => {
             validate_args(&args[1..], &[], &[]).and_then(|()| assembly::check(&root()))
         }
+        Some("unsafe-kernels") => {
+            validate_args(&args[1..], &[], &[]).and_then(|()| unsafe_kernels::check(&root()))
+        }
         Some("aom-unsafe") => aom_unsafe(&args[1..], false),
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | assembly | aom-unsafe [--write] [--base REVISION]".into()),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
