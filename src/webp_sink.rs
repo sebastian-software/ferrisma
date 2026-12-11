@@ -4,9 +4,10 @@ use std::borrow::Cow;
 
 use webp::api::encode::{Config, EncodeError as WebpError, Encoder, Picture, Preset};
 use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk, webp_mux_set_image};
-use webp::webp::mux::webp_mux_new;
+use webp::webp::mux::{WebPMuxError, webp_mux_new};
 use webp::webp::mux_types::WebPData;
 
+use crate::codecs::CodecFailure;
 use crate::encoder_backend::EncodedImage;
 use crate::error::Error;
 use crate::geometry::Size;
@@ -61,20 +62,26 @@ impl WebpChunkWriter {
         // The ICC chunk is always added. VP8X may already be present.
         if new_len > self.max_codec_bytes {
             // The ICC chunk is added after the codec's chunks.
-            self.failure = Some(Error::OutputLimitExceeded {
-                needed: new_len.saturating_add(ICC_CHUNK_BYTES),
-                limit: self.max_output_bytes,
-            });
+            self.failure = Some(
+                CodecFailure::OutputLimit {
+                    needed: new_len.saturating_add(ICC_CHUNK_BYTES),
+                    limit: self.max_output_bytes,
+                }
+                .into(),
+            );
             return false;
         }
         if self.bytes.is_empty()
             && let Some(riff_total) = riff_total_bytes(chunk)
         {
             if riff_total > self.max_codec_bytes {
-                self.failure = Some(Error::OutputLimitExceeded {
-                    needed: riff_total.saturating_add(ICC_CHUNK_BYTES),
-                    limit: self.max_output_bytes,
-                });
+                self.failure = Some(
+                    CodecFailure::OutputLimit {
+                        needed: riff_total.saturating_add(ICC_CHUNK_BYTES),
+                        limit: self.max_output_bytes,
+                    }
+                    .into(),
+                );
                 return false;
             }
             if self
@@ -82,11 +89,11 @@ impl WebpChunkWriter {
                 .try_reserve_exact(riff_total.max(chunk.len()))
                 .is_err()
             {
-                self.failure = Some(Error::AllocationFailed);
+                self.failure = Some(CodecFailure::Allocation.into());
                 return false;
             }
         } else if self.bytes.try_reserve(chunk.len()).is_err() {
-            self.failure = Some(Error::AllocationFailed);
+            self.failure = Some(CodecFailure::Allocation.into());
             return false;
         }
         self.bytes.extend_from_slice(chunk);
@@ -101,6 +108,47 @@ impl WebpChunkWriter {
     #[cfg(all(test, feature = "webp-read"))]
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.bytes
+    }
+}
+
+#[allow(
+    clippy::match_same_arms,
+    reason = "enumerate every known #[non_exhaustive] EncodeError variant before the fallback arm"
+)]
+pub(crate) fn map_encode_error(error: WebpError) -> CodecFailure {
+    match error {
+        WebpError::OutOfMemory | WebpError::BitstreamOutOfMemory => CodecFailure::Allocation,
+        WebpError::InvalidConfiguration
+        | WebpError::InvalidParameter { .. }
+        | WebpError::InvalidDimensions { .. }
+        | WebpError::BadDimension => CodecFailure::InvalidEncodeOptions,
+        WebpError::UserAbort => CodecFailure::Cancelled,
+        WebpError::NullParameter
+        | WebpError::Partition0Overflow
+        | WebpError::PartitionOverflow
+        | WebpError::BadWrite
+        | WebpError::FileTooBig
+        | WebpError::Unreported
+        | WebpError::InvalidStride { .. }
+        | WebpError::BufferTooShort { .. } => CodecFailure::EncodeFailed,
+        // `webp::api::encode::EncodeError` is `#[non_exhaustive]`.
+        _ => CodecFailure::EncodeFailed,
+    }
+}
+
+#[allow(
+    clippy::match_same_arms,
+    reason = "enumerate every known WebPMuxError code before the fallback arm"
+)]
+pub(crate) fn map_mux_error(error: WebPMuxError) -> CodecFailure {
+    match error {
+        WebPMuxError::WEBP_MUX_MEMORY_ERROR => CodecFailure::Allocation,
+        WebPMuxError::WEBP_MUX_INVALID_ARGUMENT
+        | WebPMuxError::WEBP_MUX_BAD_DATA
+        | WebPMuxError::WEBP_MUX_NOT_FOUND
+        | WebPMuxError::WEBP_MUX_NOT_ENOUGH_DATA => CodecFailure::EncodeFailed,
+        // `WebPMuxError` is a C-compatible newtype over `i32`.
+        _ => CodecFailure::EncodeFailed,
     }
 }
 
@@ -124,15 +172,7 @@ fn encode_webp_chunks_observed(
     if let Some(error) = writer.failure {
         return Err(error);
     }
-    result.map_err(|error| match error {
-        WebpError::OutOfMemory | WebpError::BitstreamOutOfMemory => Error::AllocationFailed,
-        WebpError::InvalidConfiguration
-        | WebpError::InvalidParameter { .. }
-        | WebpError::InvalidDimensions { .. }
-        | WebpError::BadDimension => Error::InvalidEncodeOptions,
-        WebpError::UserAbort => Error::Cancelled,
-        _ => Error::EncodeFailed,
-    })?;
+    result.map_err(map_encode_error)?;
     Ok(writer.bytes)
 }
 
@@ -177,14 +217,14 @@ impl WebpSink {
         budget: &MemoryBudget,
     ) -> Result<Self, Error> {
         let OutputSettings::WebP(webp) = options.output() else {
-            return Err(Error::InvalidEncodeOptions);
+            return Err(CodecFailure::InvalidEncodeOptions.into());
         };
         if size.width > 16_383
             || size.height > 16_383
             || threads == 0
             || options.max_output_bytes() == 0
         {
-            return Err(Error::InvalidEncodeOptions);
+            return Err(CodecFailure::InvalidEncodeOptions.into());
         }
         let width = usize::try_from(size.width).map_err(|_| Error::GeometryOverflow)?;
         let height = usize::try_from(size.height).map_err(|_| Error::GeometryOverflow)?;
@@ -202,9 +242,9 @@ impl WebpSink {
                 Config::preset(Preset::Default, lossy.quality())
                     .map(|config| config.method(lossy.method()))
             }
-            _ => return Err(Error::InvalidEncodeOptions),
+            _ => return Err(CodecFailure::InvalidEncodeOptions.into()),
         }
-        .map_err(|_| Error::InvalidEncodeOptions)?
+        .map_err(map_encode_error)?
         .exact(true)
         .multithreaded(threads > 1);
         Ok(Self {
@@ -278,7 +318,7 @@ impl WebpSink {
             u32::try_from(self.height).map_err(|_| Error::GeometryOverflow)?,
             self.width,
         )
-        .map_err(|_| Error::InvalidEncodeOptions)?;
+        .map_err(map_encode_error)?;
         let bytes = encode_webp_chunks_observed(
             &self.config,
             &mut picture,
@@ -296,10 +336,11 @@ impl WebpSink {
             .checked_add(ICC_CHUNK_BYTES + vp8x_bytes)
             .ok_or(Error::GeometryOverflow)?;
         if needed > self.max_output_bytes {
-            return Err(Error::OutputLimitExceeded {
+            return Err(CodecFailure::OutputLimit {
                 needed,
                 limit: self.max_output_bytes,
-            });
+            }
+            .into());
         }
         let image = WebPData {
             bytes: Cow::Borrowed(&bytes),
@@ -307,15 +348,16 @@ impl WebpSink {
         let profile = WebPData {
             bytes: Cow::Borrowed(SRGB_ICC),
         };
-        let mut mux = webp_mux_new().ok_or(Error::AllocationFailed)?;
-        webp_mux_set_image(&mut mux, &image, 0).map_err(|_| Error::EncodeFailed)?;
-        webp_mux_set_chunk(&mut mux, b"ICCP", &profile, 0).map_err(|_| Error::EncodeFailed)?;
-        let encoded = webp_mux_assemble(&mut mux).map_err(|_| Error::EncodeFailed)?;
+        let mut mux = webp_mux_new().ok_or(CodecFailure::Allocation)?;
+        webp_mux_set_image(&mut mux, &image, 0).map_err(map_mux_error)?;
+        webp_mux_set_chunk(&mut mux, b"ICCP", &profile, 0).map_err(map_mux_error)?;
+        let encoded = webp_mux_assemble(&mut mux).map_err(map_mux_error)?;
         if encoded.bytes.len() > self.max_output_bytes {
-            return Err(Error::OutputLimitExceeded {
+            return Err(CodecFailure::OutputLimit {
                 needed: encoded.bytes.len(),
                 limit: self.max_output_bytes,
-            });
+            }
+            .into());
         }
         Ok((
             EncodedImage::new(

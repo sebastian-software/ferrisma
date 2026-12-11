@@ -3,6 +3,7 @@
 //! The wrapper's image-out callback retains only the requested upright
 //! region, so the engine-managed buffer is region-sized (ADR-0032).
 
+use super::CodecFailure;
 use crate::color::AlphaMode;
 use crate::decoder::{
     ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo,
@@ -42,13 +43,7 @@ impl<'a> JxlSource<'a> {
         max_pixels: u64,
         allow_hdr: bool,
     ) -> Result<Self, Error> {
-        // At inspection the wrapper's `Unsupported` means a layout outside
-        // the engine contract: float or exponent samples, a color channel
-        // count other than one or three, or extra channels besides one alpha.
-        let image = inspect(bytes, max_pixels).map_err(|error| match error {
-            ferrisma_jxl_decoder::Error::Unsupported => Error::UnsupportedLayout,
-            error => map_error(error),
-        })?;
+        let image = inspect(bytes, max_pixels).map_err(map_inspect_error)?;
         // A structurally signalled (enum) encoding with an H.273 code point
         // is reported as that typed signal, like AVIF `nclx`, and the
         // profile libjxl synthesizes from it is not reported beside it: it
@@ -72,7 +67,7 @@ impl<'a> JxlSource<'a> {
         if matches!(image.data_transfer, Some(Transfer::Pq | Transfer::Hlg))
             && (!allow_hdr || !typed.is_some_and(crate::hdr::is_supported_hdr_cicp))
         {
-            return Err(Error::HdrTransfer);
+            return Err(CodecFailure::HdrTransfer.into());
         }
         let size = Size::new(image.width, image.height)?;
         // The bridge asks libjxl to un-premultiply associated alpha (its own
@@ -84,13 +79,13 @@ impl<'a> JxlSource<'a> {
             2 => (ChannelLayout::GrayAlpha, AlphaMode::Straight),
             3 => (ChannelLayout::Rgb, AlphaMode::Opaque),
             4 => (ChannelLayout::Rgba, AlphaMode::Straight),
-            _ => return Err(Error::UnsupportedLayout),
+            _ => return Err(CodecFailure::UnsupportedLayout.into()),
         };
         let info = DecoderInfo {
             // Integer samples only (float is refused at inspection): the
             // deeper of color and alpha, so a deeper alpha is not lost.
             depth: u8::try_from(image.bits_per_sample.max(image.alpha_bits))
-                .map_err(|_| Error::UnsupportedLayout)?,
+                .map_err(|_| CodecFailure::UnsupportedLayout)?,
             size,
             layout,
             sample: SampleType::F32,
@@ -151,23 +146,32 @@ fn h273(encoding: EncodedColor) -> Option<[u8; 4]> {
     Some([primaries, transfer, 0, 1])
 }
 
-pub(super) fn map_error(error: ferrisma_jxl_decoder::Error) -> Error {
+pub(super) fn map_inspect_error(error: ferrisma_jxl_decoder::Error) -> CodecFailure {
     match error {
-        ferrisma_jxl_decoder::Error::Unsupported | ferrisma_jxl_decoder::Error::ProfileTooLarge => {
-            Error::UnsupportedCodecLayout
-        }
-        ferrisma_jxl_decoder::Error::Animation => Error::UnsupportedAnimation,
+        // At inspection the wrapper's `Unsupported` means a layout outside
+        // the engine contract: float or exponent samples, a color channel
+        // count other than one or three, or extra channels besides one alpha.
+        ferrisma_jxl_decoder::Error::Unsupported => CodecFailure::UnsupportedLayout,
+        error => map_decode_error(error),
+    }
+}
+
+pub(super) fn map_decode_error(error: ferrisma_jxl_decoder::Error) -> CodecFailure {
+    match error {
+        ferrisma_jxl_decoder::Error::Unsupported => CodecFailure::UnsupportedCodecLayout,
+        ferrisma_jxl_decoder::Error::ProfileTooLarge => CodecFailure::ProfileTooLarge,
+        ferrisma_jxl_decoder::Error::Animation => CodecFailure::Animation,
         ferrisma_jxl_decoder::Error::PixelLimit { pixels, limit } => {
-            Error::InputPixelLimitExceeded { pixels, limit }
+            CodecFailure::PixelLimit { pixels, limit }
         }
         ferrisma_jxl_decoder::Error::FrameLimit { frames, limit } => {
-            Error::JxlFrameLimitExceeded { frames, limit }
+            CodecFailure::FrameLimit { frames, limit }
         }
         ferrisma_jxl_decoder::Error::BufferSize | ferrisma_jxl_decoder::Error::Decode => {
-            Error::DecodeFailed
+            CodecFailure::Malformed
         }
-        ferrisma_jxl_decoder::Error::Allocation => Error::AllocationFailed,
-        ferrisma_jxl_decoder::Error::ThreadSpawn => Error::ThreadSpawnFailed,
+        ferrisma_jxl_decoder::Error::Allocation => CodecFailure::Allocation,
+        ferrisma_jxl_decoder::Error::ThreadSpawn => CodecFailure::ThreadSpawn,
     }
 }
 
@@ -213,7 +217,10 @@ impl DecodeSource for JxlSource<'_> {
             height: region.height,
         };
         let full_frame = wanted == Region::full(&self.image);
-        let samples = self.image.region_sample_count(wanted).map_err(map_error)?;
+        let samples = self
+            .image
+            .region_sample_count(wanted)
+            .map_err(map_decode_error)?;
         let mut retained = budget.allocate_typed::<f32>(samples)?;
         if full_frame {
             decode_into_with_threads(
@@ -233,7 +240,7 @@ impl DecodeSource for JxlSource<'_> {
                 self.decode_threads,
             )
         }
-        .map_err(map_error)?;
+        .map_err(map_decode_error)?;
         let row_len = region.width as usize * self.image.channels as usize;
         for (y, row) in (region.y..).zip(retained.as_slice().chunks_exact(row_len)) {
             sink(y, DecodedRow::F32(row))?;
@@ -284,37 +291,47 @@ mod tests {
 
     #[test]
     fn thread_spawn_and_allocation_errors_map_to_distinct_engine_errors() {
+        use super::CodecFailure;
+        use crate::error::Error;
         use crate::pipeline::{ProcessingError, ProcessingErrorKind};
 
-        let spawn = super::map_error(ferrisma_jxl_decoder::Error::ThreadSpawn);
-        assert_eq!(spawn, crate::error::Error::ThreadSpawnFailed);
+        let spawn_failure = super::map_decode_error(ferrisma_jxl_decoder::Error::ThreadSpawn);
+        assert_eq!(spawn_failure, CodecFailure::ThreadSpawn);
+        let spawn = Error::from(spawn_failure);
+        assert_eq!(spawn, Error::ThreadSpawnFailed);
         assert_eq!(
             ProcessingError::from(spawn).kind(),
             ProcessingErrorKind::ResourceExhausted
         );
 
-        let alloc = super::map_error(ferrisma_jxl_decoder::Error::Allocation);
-        assert_eq!(alloc, crate::error::Error::AllocationFailed);
+        let alloc_failure = super::map_decode_error(ferrisma_jxl_decoder::Error::Allocation);
+        assert_eq!(alloc_failure, CodecFailure::Allocation);
+        let alloc = Error::from(alloc_failure);
+        assert_eq!(alloc, Error::AllocationFailed);
         assert_eq!(
             ProcessingError::from(alloc).kind(),
             ProcessingErrorKind::ResourceExhausted
         );
         assert_eq!(
-            super::map_error(ferrisma_jxl_decoder::Error::PixelLimit {
-                pixels: 900_000_000,
-                limit: 100_000_000,
-            }),
-            crate::error::Error::InputPixelLimitExceeded {
+            Error::from(super::map_decode_error(
+                ferrisma_jxl_decoder::Error::PixelLimit {
+                    pixels: 900_000_000,
+                    limit: 100_000_000,
+                }
+            )),
+            Error::InputPixelLimitExceeded {
                 pixels: 900_000_000,
                 limit: 100_000_000,
             }
         );
         assert_eq!(
-            super::map_error(ferrisma_jxl_decoder::Error::FrameLimit {
-                frames: 65,
-                limit: 64,
-            }),
-            crate::error::Error::JxlFrameLimitExceeded {
+            Error::from(super::map_decode_error(
+                ferrisma_jxl_decoder::Error::FrameLimit {
+                    frames: 65,
+                    limit: 64,
+                }
+            )),
+            Error::JxlFrameLimitExceeded {
                 frames: 65,
                 limit: 64,
             }

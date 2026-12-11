@@ -54,43 +54,28 @@ pub(crate) enum Error {
     IncompleteDecoderOutput,
     NonFinitePixelSample,
     InvalidAlphaValue,
-    #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
     InputPixelLimitExceeded {
         pixels: u64,
         limit: u64,
     },
-    #[cfg(feature = "jpeg-read")]
     JpegScanLimitExceeded {
         limit: u32,
     },
-    #[cfg(feature = "jpeg-xl-read")]
     JxlFrameLimitExceeded {
         frames: usize,
         limit: usize,
     },
-    #[cfg(feature = "avif-read")]
     ContradictoryColorSignals,
     /// The primary AVIF item cites a property marked essential that the
     /// container parser does not understand (ISO/IEC 23008-12 section
     /// 10.2.1): a well-formed file the engine cannot process faithfully.
-    #[cfg(feature = "avif-read")]
     UnsupportedEssentialProperty([u8; 4]),
-    #[cfg_attr(
-        not(any(feature = "jpeg-read", feature = "webp-read", feature = "avif-read")),
-        allow(dead_code, reason = "constructed only by codec adapters")
-    )]
     UnsupportedImageTransform,
-    #[cfg(feature = "avif-read")]
     AvifAlphaOrientationMismatch,
-    #[cfg_attr(
-        not(any(feature = "webp-write", feature = "jpeg-xl-write")),
-        allow(dead_code)
-    )]
     InvalidEncodeOptions,
     /// A sink received fewer rows, or rows of another depth, than its plan.
     IncompleteOutput,
     /// A request outside the admitted JPEG XL encoder profile (ADR-0039).
-    #[cfg(feature = "jpeg-xl-write")]
     UnsupportedEncoderProfile(&'static str),
     EncodeFailed,
     UnsupportedColorEncoding,
@@ -211,35 +196,29 @@ impl fmt::Display for Error {
                 write!(f, "encoder settings or output dimensions are invalid")
             }
             Self::IncompleteOutput => write!(f, "output sink has not received every scanline"),
-            #[cfg(feature = "jpeg-xl-write")]
             Self::UnsupportedEncoderProfile(reason) => {
                 write!(f, "JPEG XL encoder profile: {reason}")
             }
             Self::EncodeFailed => write!(f, "encoder failed"),
-            #[cfg(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read"))]
             Self::InputPixelLimitExceeded { pixels, limit } => {
                 write!(
                     f,
                     "input has {pixels} pixels, exceeding the configured {limit} pixel limit"
                 )
             }
-            #[cfg(feature = "jpeg-read")]
             Self::JpegScanLimitExceeded { limit } => {
                 write!(f, "JPEG input exceeds the {limit}-scan limit")
             }
-            #[cfg(feature = "jpeg-xl-read")]
             Self::JxlFrameLimitExceeded { frames, limit } => {
                 write!(
                     f,
                     "JPEG XL still image has {frames} frames, exceeding the {limit}-frame limit"
                 )
             }
-            #[cfg(feature = "avif-read")]
             Self::ContradictoryColorSignals => write!(
                 f,
                 "container color information contradicts the coded bitstream"
             ),
-            #[cfg(feature = "avif-read")]
             Self::UnsupportedEssentialProperty(kind) => write!(
                 f,
                 "an essential container property is not supported: '{}'",
@@ -249,7 +228,6 @@ impl fmt::Display for Error {
                 f,
                 "orientation, mirroring or clean-aperture transforms are not supported yet"
             ),
-            #[cfg(feature = "avif-read")]
             Self::AvifAlphaOrientationMismatch => {
                 f.write_str("AVIF alpha orientation does not match the primary color image")
             }
