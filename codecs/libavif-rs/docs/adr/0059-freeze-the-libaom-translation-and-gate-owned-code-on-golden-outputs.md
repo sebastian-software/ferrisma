@@ -2,6 +2,8 @@
 
 Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-11: fail-closed owned-sources replay gate (#501).** `tools/check_owned_sources_replay.py` now replays the declared writing tools (`stable_rust`, `optimize_aom_overheads`, `aom_codec_features`, `enable_aom_dispatch`, `enable_dav1d_dispatch`) from the base commit into an isolated temporary tree and requires every translation manifest, manifest-listed translated Rust unit, AOM dispatch header, and canonical RTCD overlay to match byte for byte (taking a fast path when no guarded file changed). Both `.github/workflows/ci.yml`'s `workspace` job and `cargo xtask codecs --codec avif --stage static` / `pr` (accepting `--base <rev>` or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD`) run the gate, closing the hand-edit-plus-rehash bypass. See [Amendment: owned-sources replay gate](#amendment-owned-sources-replay-gate-2026-12-11).
+
 > **2026-12-11: fail-closed C-equivalence golden gate and workflow alignment (#502).** `tools/check_aom_golden.py` now fails closed in both Rust and C modes on any unconfirmed or Rust-vs-C diverging case unless explicitly listed in `crates/aom/golden/c-divergence-allowlist.txt` (empty today), and fails on stale allowlist entries. `.github/workflows/avif-aom-golden-c.yml` now runs on pull requests that touch golden records, the divergence allowlist, C patches, or golden tooling; `.github/workflows/avif-aom-simd-linux.yml` runs from `nightly-avif.yml` rather than on every push (since `8e253d58`, 2026-11-10). See [Amendment: fail-closed C-equivalence golden gate and workflow alignment](#amendment-fail-closed-c-equivalence-golden-gate-and-workflow-alignment-2026-12-11).
 
 > **2026-12-03: the safety ratchet exists.** `cargo xtask aom-unsafe` measures the safe share and the `unsafe` regions of `crates/aom/src` and compares them with the committed `crates/aom/unsafe-baseline.txt` and `crates/aom/UNSAFE.md`; CI runs it for changes under `codecs/libavif-rs`. The starting point is 0.06 % safe function-body lines. See [Amendment: the safety ratchet](#amendment-the-safety-ratchet-2026-12-03) for the definitions, the numbers and what is still open.
@@ -947,6 +949,84 @@ or the rule against refreshing a diverging golden to turn a failure green:
   to reflect both the restored PR trigger on `avif-aom-golden-c.yml` and the
   nightly placement of `avif-aom-simd-linux.yml` under `nightly-avif.yml`.
 
+## Amendment: owned-sources replay gate (2026-12-11)
+
+Issue #501. The 2026-11-15 amendment requires translated AVIF sources (libaom,
+dav1d, libavif including all profile copies, and SharpYUV) to change only
+through committed, re-runnable tools, never by hand. Before this amendment,
+every CI check evaluated the PR head against itself:
+
+- `tools/check_translation.py` compared each unit only against the digest
+  recorded in the same tree.
+- `tools/stable_rust.py --check`, `tools/optimize_aom_overheads.py --check`,
+  and `tools/aom_codec_features.py --check` re-applied their rewrites to the
+  current tree and checked that nothing further changed.
+- `tools/enable_aom_dispatch.py --check` verified RTCD setup and caller
+  rewrites, while `--rehash` and `tools/stable_rust.py` could refresh digests
+  for arbitrary hand edits across every manifest.
+
+Editing any line of `crates/aom/src/libaom/...` or any of the 16 libavif
+profile copies under `src/profiles/**`, refreshing digests with
+`tools/stable_rust.py` or `tools/enable_aom_dispatch.py --rehash`, and
+committing therefore passed every static CI check.
+
+### Replay gate mechanics
+
+`tools/check_owned_sources_replay.py` (unit tests in
+`tests/ports/check_owned_sources_replay_test.py`) closes the bypass by
+replaying from `--base`:
+
+- **Fast path:** unless `--force-replay` is set, if no translation manifest
+  (`TRANSLATION.json`, `translations/*.json`, `crates/*/TRANSLATION*.json`),
+  manifest-listed translated Rust unit (882 files across libaom, dav1d,
+  libavif, and SharpYUV), AOM dispatch header
+  (`crates/aom/reference/one-source/{macos,linux}/dispatch/config/*.h`), or
+  declarative tool config (`crates/dav1d/dispatch.txt`,
+  `crates/aom/rtcd/{arm64,x86_64}.pl`, `tools/stable_rust_edits.json`) changed
+  between `--base` and `--head` (the working tree by default), the check exits
+  0 immediately.
+- **Isolated replay:** when any guarded file changes (or `--force-replay` is
+  set), the tool materializes `--base`'s `codecs/libavif-rs` tree into a fresh
+  temporary directory via `git archive` without touching the caller's checkout,
+  overlays `--head`'s `tools/**` and declarative dispatch inputs (never
+  overlaying translated sources, manifests, or generated dispatch headers), and
+  runs the declared writing tools in order:
+  1. `tools/stable_rust.py`
+  2. `tools/optimize_aom_overheads.py`
+  3. `tools/aom_codec_features.py`
+  4. `tools/enable_aom_dispatch.py` (macOS Neon, then `--linux` x86;
+     deterministic sorted function order; fails closed on unsupported overlay
+     removals)
+  5. `tools/enable_dav1d_dispatch.py --apply`
+- **Printed x86 SIMD kernels:** `tools/x86_c2r/assemble.py --check` already
+  regenerates every printed file in `crates/aom/src/simd/**` from scratch from
+  `upstream/aom` and `tools/x86_c2r/**` (run directly in `.github/workflows/ci.yml`'s
+  `workspace` job and optionally invokable via `--with-x86-c2r`).
+- **Byte-for-byte verification:** every manifest, every manifest-listed
+  translated Rust file, every AOM dispatch header, and the canonical RTCD
+  overlays in `--head` must equal the replayed output byte for byte; any added
+  or removed manifest/unit, digest tampering, or hand edit fails closed with
+  per-file diagnostics and bounded unified diffs.
+
+### CI and local orchestration
+
+- `.github/workflows/ci.yml`'s `workspace` job now runs
+  `tools/aom_codec_features.py --check` alongside the other per-tool checks and
+  runs `tools/check_owned_sources_replay.py --base "$PR_BASE"` on pull requests
+  (fetching `github.event.pull_request.base.sha` at depth 1), `--base "$PUSH_BASE"`
+  on `main` pushes (`github.event.before`), and `--base HEAD --force-replay` on
+  `workflow_dispatch`.
+- `cargo xtask codecs --codec avif --stage static` and `--stage pr` now run
+  `tools/enable_dav1d_dispatch.py --check` and
+  `tools/check_owned_sources_replay.py --base <rev>` (accepting `--base <rev>`
+  or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD` to catch uncommitted
+  hand edits while taking the fast path on a clean tree), plus the
+  `tests/ports/*_test.py` suite including `check_owned_sources_replay_test.py`.
+- Replaying the real repository against itself at `532bbefa`
+  (`python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base HEAD --force-replay`)
+  verified all 882 translated units, 36 manifests, and 6 AOM dispatch headers
+  with zero byte differences.
+
 ## Open questions
 
 No issue tracks these; they are open.
@@ -971,6 +1051,18 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-11 — Issue #501: added `tools/check_owned_sources_replay.py` and
+  `tests/ports/check_owned_sources_replay_test.py` to replay the declared
+  writing tools (`stable_rust`, `optimize_aom_overheads`, `aom_codec_features`,
+  `enable_aom_dispatch`, `enable_dav1d_dispatch`) from `--base` and fail closed
+  on any byte mismatch across all 882 manifest-listed translated units, 36
+  manifests, 6 AOM dispatch headers, and RTCD overlays (with a fast path when
+  no guarded file changed); sorted multi-function dispatch order in
+  `tools/enable_aom_dispatch.py`; wired the replay gate into
+  `.github/workflows/ci.yml`'s `workspace` job and
+  `cargo xtask codecs --codec avif --stage static`/`pr` (`--base` /
+  `FERRISMA_AVIF_REPLAY_BASE`); and aligned `aom_codec_features.py --check` and
+  `enable_dav1d_dispatch.py --check` across CI and `xtask`.
 - 2026-12-11 — Issue #502: made `tools/check_aom_golden.py` fail closed in both
   Rust and C modes on unconfirmed or Rust-vs-C diverging cases unless listed in
   the committed `crates/aom/golden/c-divergence-allowlist.txt` (empty today,

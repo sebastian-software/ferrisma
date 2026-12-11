@@ -26,7 +26,12 @@ cargo xtask codecs --codec webp --stage pr
 
 The codec example needs the pinned references and toolchains described in the
 [setup guide](codecs.md#setup). Select `jpeg`, `webp`, `jxl`, or `avif` for the
-component under change. The PR stage checks retained fixtures and provenance;
+component under change. For `avif`, `--stage static` and `--stage pr` also run
+the owned-sources replay gate (`codecs/libavif-rs/tools/check_owned_sources_replay.py`),
+accepting `--base <rev>` (or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD`)
+to verify that translated AVIF sources and manifests replay byte-for-byte from
+committed tools ([libavif-rs ADR 0059](../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+The PR stage checks retained fixtures and provenance;
 it does not build a live C/C++ oracle. Do not run `--all-features` across the
 entire workspace; use scoped package checks for the engine, adapters, and
 [codec components](codecs.md#checks). The workspace AVIF reader and encoder
