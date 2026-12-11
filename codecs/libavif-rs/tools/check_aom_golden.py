@@ -14,9 +14,16 @@ of the C reference for the same case. `--implementation c` links
 `tools/encode_still.c`, which makes the same libavif calls, to the original
 libavif, portable libaom (`_c` functions only) and SharpYUV builds of root
 parity validation (`tools/root_pipeline.py --phase references`) and compares
-its outputs with that field. A case is C-confirmed when both hashes are
-equal; the Rust check reports how many are. `aom-golden-c.yml` runs the C
-side nightly and on pull requests that change the record.
+its outputs with that field. A case is C-confirmed when `c_reference_sha256`
+is present and equals `avif_sha256`. Both Rust and C check modes fail closed
+on any unconfirmed or diverging case unless that case is explicitly listed in
+the reviewed divergence allowlist
+(`crates/aom/golden/c-divergence-allowlist.txt`, empty today) with a recorded
+C reference, and fail on any stale allowlist entry.
+`.github/workflows/avif-aom-golden-c.yml` runs the C side nightly (via
+`nightly-avif.yml`), on manual dispatch, and on pull requests that change the
+golden records, the C-divergence allowlist, C patches, or the golden harness
+and tooling.
 
 The corpus is derived from PNG files in the committed upstream libavif test
 data by this script alone (Python standard library: PNG decoding, 16-to-8-bit
@@ -61,10 +68,42 @@ import aom_manifest
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'upstream/libavif/tests/data'
 GOLDEN = ROOT / 'crates/aom/golden'
+DEFAULT_ALLOWLIST = GOLDEN / 'c-divergence-allowlist.txt'
 RECORDED_FROM = ('avif_sha256: the Rust port (crates/aom, frozen libaom 3.15.2 translation) through the '
                  'root libavif port. c_reference_sha256: the C reference (tools/encode_still.c linked to the '
                  'original libavif, portable libaom, and SharpYUV builds of root parity validation; see '
                  'c_reference). A case is C-confirmed when both hashes are equal.')
+
+
+class AllowlistError(ValueError):
+    """Raised when the C-divergence allowlist is missing or malformed."""
+
+
+def load_allowlist(path):
+    """Parse `<case label> | <reason>` entries from the C-divergence allowlist."""
+    path = Path(path)
+    if not path.is_file():
+        raise AllowlistError(f'C-divergence allowlist file not found: {path}')
+    entries = {}
+    for number, raw_line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if '|' not in line:
+            raise AllowlistError(
+                f'{path}:{number}: expected `<case label> | <reason>`'
+            )
+        case_label, reason = (part.strip() for part in line.split('|', 1))
+        if not case_label or not reason:
+            raise AllowlistError(
+                f'{path}:{number}: both case label and reason must be non-empty'
+            )
+        if case_label in entries:
+            raise AllowlistError(
+                f'{path}:{number}: duplicate allowlist entry for `{case_label}`'
+            )
+        entries[case_label] = reason
+    return entries
 
 # name, source PNG, operations applied in order, purpose
 CORPUS = [
@@ -379,6 +418,9 @@ def main():
     parser.add_argument('--golden', type=Path,
                         help='Golden file (default: crates/aom/golden/<profile>.json if present, '
                              'else crates/aom/golden/release.json)')
+    parser.add_argument('--allowlist', type=Path, default=DEFAULT_ALLOWLIST,
+                        help='Reviewed C-divergence allowlist '
+                             '(default: crates/aom/golden/c-divergence-allowlist.txt)')
     parser.add_argument('--record', action='store_true',
                         help='Record this profile: create the golden file, or add the profile to a '
                              'file whose outputs it reproduces; with --implementation c, record the C '
@@ -391,6 +433,11 @@ def main():
         parser.error('--patches-dir and --rebuild-c-ref apply only to --implementation c')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    allowlist_path = args.allowlist
+    try:
+        allowlist = load_allowlist(allowlist_path)
+    except AllowlistError as error:
+        raise SystemExit(str(error)) from error
     implementation = (
         args.implementation
         if args.implementation is not None
@@ -456,6 +503,7 @@ def main():
             recorded = {label(item['image'], item): item for item in expected['cases']}
 
         cases, selections, failures, unconfirmed, differs_from_rust = [], {}, [], [], []
+        unconfirmed_failures, allowlisted_divergences, unallowlisted_divergences = [], [], []
         for name, settings in matrix():
             text = label(name, settings)
             digest, size, rtcd = encode(binary, images[name], work / 'out.avif', settings)
@@ -470,25 +518,60 @@ def main():
                 # Compare with the recorded C output; before the first C recording,
                 # with the Rust golden output.
                 target = want.get('c_reference_sha256', want['avif_sha256'])
-                if digest != want['avif_sha256']:
-                    differs_from_rust.append(f'{text}: C {digest} ({size} bytes), Rust golden '
-                                             f'{want["avif_sha256"]} ({want["bytes"]} bytes)')
-                status = 'ok  ' if digest == target else 'FAIL'
-                if digest != target:
+                diverges = digest != want['avif_sha256']
+                if diverges:
+                    detail = (f'{text}: C {digest} ({size} bytes), Rust golden '
+                              f'{want["avif_sha256"]} ({want["bytes"]} bytes)')
+                    differs_from_rust.append(detail)
+                    if text in allowlist and 'c_reference_sha256' in want:
+                        allowlisted_divergences.append(text)
+                    else:
+                        unallowlisted_divergences.append(detail)
+                c_mismatch = digest != target
+                if c_mismatch:
                     failures.append(f'{text}: C {digest} ({size} bytes), recorded C reference {target}')
+                status = 'FAIL' if (c_mismatch or (diverges and text not in allowlisted_divergences)) else 'ok  '
             else:
-                status = 'ok  ' if want['avif_sha256'] == digest else 'FAIL'
-                if want['avif_sha256'] != digest:
+                golden_mismatch = want['avif_sha256'] != digest
+                if golden_mismatch:
                     failures.append(f'{text}: {digest} ({size} bytes), golden {want["avif_sha256"]} '
                                     f'({want["bytes"]} bytes)')
-                if 'c_reference_sha256' in want:
-                    case['c_reference_sha256'] = want['c_reference_sha256']
-                if want.get('c_reference_sha256') != digest:
+                c_ref = want.get('c_reference_sha256')
+                if c_ref is not None:
+                    case['c_reference_sha256'] = c_ref
+                c_unconfirmed = False
+                if c_ref is None:
                     unconfirmed.append(text)
+                    unconfirmed_failures.append(f'{text}: missing c_reference_sha256 in {golden_path}')
+                    c_unconfirmed = True
+                elif c_ref != digest:
+                    unconfirmed.append(text)
+                    if text in allowlist:
+                        allowlisted_divergences.append(text)
+                    else:
+                        unconfirmed_failures.append(
+                            f'{text}: Rust {digest}, recorded C reference {c_ref}'
+                        )
+                        c_unconfirmed = True
+                status = 'FAIL' if (golden_mismatch or c_unconfirmed) else 'ok  '
             cases.append(case)
             print(f'{status} {text} bytes={size} rtcd={rtcd}', flush=True)
         labels = {label(case['image'], case) for case in cases}
         failures.extend(f'{text}: golden record without a case' for text in recorded if text not in labels)
+        stale_allowlist = []
+        allowlisted_set = set(allowlisted_divergences)
+        for entry_label in allowlist:
+            if entry_label not in labels:
+                stale_allowlist.append(f'{entry_label}: allowlisted case does not exist in golden matrix')
+            elif expected is not None and entry_label not in recorded:
+                stale_allowlist.append(f'{entry_label}: allowlisted case has no golden record')
+            elif expected is not None and not reference and recorded[entry_label].get('c_reference_sha256') is None:
+                continue
+            elif entry_label not in allowlisted_set:
+                kind = 'Rust golden' if reference else 'C reference'
+                stale_allowlist.append(
+                    f'{entry_label}: allowlisted case matches {kind} (remove stale entry from {allowlist_path})'
+                )
         seconds = time.monotonic() - started
 
         golden_diff = None
@@ -508,18 +591,30 @@ def main():
         if reference:
             report = dict(check='SHA-256 of AVIF output from the C reference (tools/encode_still.c)',
                           profile=profile, reference=provenance, cases=cases, seconds=round(seconds, 1),
-                          failed=failures, differs_from_rust=differs_from_rust)
+                          failed=failures, differs_from_rust=differs_from_rust,
+                          unallowlisted_divergences=unallowlisted_divergences,
+                          allowlisted_divergences=allowlisted_divergences,
+                          stale_allowlist=stale_allowlist)
             if golden_diff is not None:
                 report['golden_diff'] = golden_diff
             if args.output:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 args.output.write_text(json.dumps(report, indent=2) + '\n')
+            allowlist_note = (
+                f'; {len(allowlisted_divergences)} allowlisted'
+                if allowlisted_divergences else ''
+            )
             print(f'{len(cases) - len(failures)} of {len(cases)} C reference outputs match {golden_path} '
                   f'for {profile} in {seconds:.0f} s; {len(cases) - len(differs_from_rust)} of {len(cases)} '
-                  'equal the Rust golden outputs (C-confirmed)')
-            if differs_from_rust:
-                print('C reference outputs that differ from the Rust golden outputs:', *differs_from_rust,
-                      sep='\n  ', file=sys.stderr)
+                  f'equal the Rust golden outputs (C-confirmed){allowlist_note}')
+            if allowlisted_divergences:
+                print('Allowlisted C-vs-Rust divergences:',
+                      *(f'{text} ({allowlist[text]})' for text in allowlisted_divergences),
+                      sep='\n  ')
+            if unallowlisted_divergences:
+                print(f'C reference outputs that differ from the Rust golden outputs '
+                      f'(not listed in {allowlist_path}):',
+                      *unallowlisted_divergences, sep='\n  ', file=sys.stderr)
             if args.record:
                 if differs_from_rust and not args.replace:
                     raise SystemExit('Not recorded: the C reference differs from the Rust golden outputs. '
@@ -532,12 +627,16 @@ def main():
                 golden_path.write_text(json.dumps(expected, indent=2) + '\n')
                 print(f'Recorded the C reference for {profile} in {golden_path}')
                 return
-            if not failures and profile not in expected.get('c_reference', {}):
+            if (not failures and not unallowlisted_divergences and not stale_allowlist
+                    and profile not in expected.get('c_reference', {})):
                 print(f'Note: {profile} reproduces every recorded C output but is not listed under '
                       f'c_reference in {golden_path}; its provenance:')
                 print(json.dumps({profile: provenance}, indent=2))
             if failures:
                 print('C reference mismatches:', *failures, sep='\n  ', file=sys.stderr)
+            if stale_allowlist:
+                print('Stale C-divergence allowlist entries:', *stale_allowlist, sep='\n  ', file=sys.stderr)
+            if failures or unallowlisted_divergences or stale_allowlist:
                 raise SystemExit(1)
             return
 
@@ -550,7 +649,8 @@ def main():
             rtcd=selections,
             evidence=evidence(),
         )
-        unlisted = expected is not None and not failures and profile not in expected['profiles']
+        unlisted = (expected is not None and not failures and not unconfirmed_failures
+                    and not stale_allowlist and profile not in expected['profiles'])
         report = dict(
             check='SHA-256 of AVIF output from encode_still equals the golden record (ADR 0059)',
             recorded_from=RECORDED_FROM,
@@ -565,7 +665,16 @@ def main():
         )
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            out_report = dict(report, profile=profile, seconds=round(seconds, 1), failed=failures)
+            out_report = dict(
+                report,
+                profile=profile,
+                seconds=round(seconds, 1),
+                failed=failures,
+                unconfirmed=unconfirmed,
+                unconfirmed_failures=unconfirmed_failures,
+                allowlisted_divergences=allowlisted_divergences,
+                stale_allowlist=stale_allowlist,
+            )
             if golden_diff is not None:
                 out_report['golden_diff'] = golden_diff
             args.output.write_text(json.dumps(out_report, indent=2) + '\n')
@@ -584,17 +693,29 @@ def main():
         if expected is None:
             raise SystemExit(f'No golden file for {profile}: {golden_path}. Review the observed outputs '
                              'and record them with --record.')
+        allowlist_note = (
+            f'; {len(allowlisted_divergences)} allowlisted'
+            if allowlisted_divergences else ''
+        )
         print(f'{len(cases) - len(failures)} of {len(cases)} cases match {golden_path} '
               f'for {profile} in {seconds:.0f} s; {len(cases) - len(unconfirmed)} of {len(cases)} are '
-              'C-confirmed')
-        if unconfirmed and len(unconfirmed) < len(cases):
-            print('Not C-confirmed (the golden output differs from the recorded C reference):',
-                  *unconfirmed, sep='\n  ')
+              f'C-confirmed{allowlist_note}')
+        if allowlisted_divergences:
+            print('Allowlisted C-vs-Rust divergences:',
+                  *(f'{text} ({allowlist[text]})' for text in allowlisted_divergences),
+                  sep='\n  ')
         if unlisted:
             print(f'Note: {profile} reproduces every output but is not listed in {golden_path}; '
                   'add it with --record (the observed report from --output already lists it).')
         if failures:
             print('Golden output mismatches:', *failures, sep='\n  ', file=sys.stderr)
+        if unconfirmed_failures:
+            print(f'Not C-confirmed (missing or mismatching c_reference_sha256; '
+                  f'reviewed divergences must be listed in {allowlist_path}):',
+                  *unconfirmed_failures, sep='\n  ', file=sys.stderr)
+        if stale_allowlist:
+            print('Stale C-divergence allowlist entries:', *stale_allowlist, sep='\n  ', file=sys.stderr)
+        if failures or unconfirmed_failures or stale_allowlist:
             raise SystemExit(1)
 
 

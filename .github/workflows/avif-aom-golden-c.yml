@@ -1,6 +1,14 @@
 # Codec checks share the workspace and keep their original oracle tiers.
 name: 'AVIF: AOM golden outputs against the C reference'
 'on':
+  pull_request:
+    paths:
+      - 'codecs/libavif-rs/crates/aom/golden/**'
+      - 'codecs/libavif-rs/crates/aom/patches/**'
+      - 'codecs/libavif-rs/tools/check_aom_golden.py'
+      - 'codecs/libavif-rs/tools/aom_c_patches.py'
+      - 'codecs/libavif-rs/tools/encode_still.c'
+      - '.github/workflows/avif-aom-golden-c.yml'
   workflow_dispatch:
     inputs:
       macos:
@@ -16,7 +24,7 @@ name: 'AVIF: AOM golden outputs against the C reference'
 permissions:
   contents: read
 concurrency:
-  group: avif-aom-golden-c-${{ github.run_id }}
+  group: avif-aom-golden-c-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   c-reference:
@@ -78,12 +86,14 @@ jobs:
     defaults:
       run:
         working-directory: codecs/libavif-rs
-  # The Rust side on macOS ARM64 (ADR 0059, amendments 2026-12-03 and
-  # 2026-12-08). On Linux x86-64 these checks run on every pull request in
-  # avif-aom-simd-linux.yml; macOS shares the golden record (profile
-  # macos-aarch64-release, RTCD detected at run time) and runs the release and
-  # checked Neon kernel tests in the same job so no second macOS runner is
-  # allocated (engine ADR-0027, amendment 2026-12-08).
+  # The Rust side on macOS ARM64 (ADR 0059, amendments 2026-12-03, 2026-12-08,
+  # and 2026-12-11). On Linux x86-64, the Rust golden check runs on pull
+  # requests in ci.yml (`cargo xtask codecs --codec avif --stage pr`), while
+  # avif-aom-simd-linux.yml runs nightly from nightly-avif.yml. macOS shares
+  # the golden record (profile macos-aarch64-release, RTCD detected at run
+  # time) and runs the release and checked Neon kernel tests in the same job
+  # so no second macOS runner is allocated (engine ADR-0027, amendment
+  # 2026-12-08).
   rust-macos:
     name: 'AVIF: Rust golden and Neon kernels (macos-26)'
     if: github.event_name == 'schedule' || inputs.macos
