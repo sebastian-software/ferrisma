@@ -23,9 +23,12 @@ use aom::simd::aom_dsp__x86__variance_avx2::{aom_mse_16xh_16bit_avx2, aom_mse_wx
 use aom::simd::aom_dsp__x86__variance_sse2::{aom_mse_16xh_16bit_sse2, aom_mse_wxh_16bit_sse2};
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_c")]
     fn aom_mse_wxh_16bit_c(dst: *mut u8, dstride: i32, src: *mut u16, sstride: i32, w: i32,
                            h: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_16xh_16bit_c")]
     fn aom_mse_16xh_16bit_c(dst: *mut u8, dstride: i32, src: *mut u16, w: i32, h: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_highbd_c")]
     fn aom_mse_wxh_16bit_highbd_c(dst: *mut u16, dstride: i32, src: *mut u16, sstride: i32,
                                   w: i32, h: i32) -> u64;
 }

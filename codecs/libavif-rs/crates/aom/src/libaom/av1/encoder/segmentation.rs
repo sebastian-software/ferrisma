@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/segmentation.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_clearall_segfeatures")]
     fn av1_clearall_segfeatures(seg: *mut segmentation);
 }
 pub type size_t = usize;
@@ -1126,21 +1127,24 @@ pub struct SkipModeInfo {
 }
 pub type REFERENCE_MODE = uint8_t;
 pub type AV1_COMMON = AV1Common;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_enable_segmentation")]
 pub unsafe extern "C-unwind" fn av1_enable_segmentation(mut seg: *mut segmentation) {
     (*seg).enabled = 1 as uint8_t;
     (*seg).update_map = 1 as uint8_t;
     (*seg).update_data = 1 as uint8_t;
     (*seg).temporal_update = 0 as uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_disable_segmentation")]
 pub unsafe extern "C-unwind" fn av1_disable_segmentation(mut seg: *mut segmentation) {
     (*seg).enabled = 0 as uint8_t;
     (*seg).update_map = 0 as uint8_t;
     (*seg).update_data = 0 as uint8_t;
     (*seg).temporal_update = 0 as uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_disable_segfeature")]
 pub unsafe extern "C-unwind" fn av1_disable_segfeature(
     mut seg: *mut segmentation,
     mut segment_id: core::ffi::c_int,
@@ -1149,7 +1153,8 @@ pub unsafe extern "C-unwind" fn av1_disable_segfeature(
     (*seg).feature_mask[segment_id as usize]
         &= !((1 as core::ffi::c_uint) << feature_id as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_clear_segdata")]
 pub unsafe extern "C-unwind" fn av1_clear_segdata(
     mut seg: *mut segmentation,
     mut segment_id: core::ffi::c_int,
@@ -1157,7 +1162,8 @@ pub unsafe extern "C-unwind" fn av1_clear_segdata(
 ) {
     (*seg).feature_data[segment_id as usize][feature_id as usize] = 0 as int16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_reset_segment_features")]
 pub unsafe extern "C-unwind" fn av1_reset_segment_features(mut cm: *mut AV1_COMMON) {
     let mut seg: *mut segmentation = &raw mut (*cm).seg;
     (*seg).enabled = 0 as uint8_t;

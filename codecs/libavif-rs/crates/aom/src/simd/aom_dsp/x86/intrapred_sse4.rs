@@ -629,7 +629,11 @@ unsafe fn dr_prediction_z1_64xN_sse4_1(
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_dr_prediction_z1_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_sse4_1(
     dst: *mut u8,
@@ -1240,7 +1244,11 @@ unsafe fn dr_prediction_z2_HxW_sse4_1(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_dr_prediction_z2_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_sse4_1(
     dst: *mut u8,
@@ -1932,7 +1940,11 @@ unsafe fn dr_prediction_z3_64x16_sse4_1(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_dr_prediction_z3_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_sse4_1(
     dst: *mut u8,

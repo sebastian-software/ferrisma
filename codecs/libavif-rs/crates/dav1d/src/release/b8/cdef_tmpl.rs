@@ -29,6 +29,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     fn abs(_: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_cdef_directions")]
     static dav1d_cdef_directions: [[int8_t; 2]; 12];
 }
 pub type int8_t = i8;
@@ -723,7 +724,8 @@ unsafe extern "C" fn cdef_find_dir_c(
         >> 10 as core::ffi::c_int;
     return best_dir;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdef_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
     (*c).dir = Some(

@@ -62,6 +62,7 @@ type TX_TYPE = u8;
 extern "C-unwind" {
     // av1/encoder/hybrid_fwd_txfm.c, declared with this crate's TxfmParam as the Neon
     // translation does.
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
     fn av1_lowbd_fwd_txfm_c(
         src_diff: *const i16,
         coeff: *mut i32,

@@ -10,21 +10,24 @@ extern "C" {
 }
 pub type size_t = usize;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifAlloc")]
 pub unsafe extern "C" fn avifAlloc(mut size: size_t) -> *mut core::ffi::c_void {
     if size == 0 as size_t {
         return NULL;
     }
     return malloc(size);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalloc")]
 pub unsafe extern "C" fn avifCalloc(
     mut count: size_t,
     mut size: size_t,
 ) -> *mut core::ffi::c_void {
     return calloc(count, size);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFree")]
 pub unsafe extern "C" fn avifFree(mut p: *mut core::ffi::c_void) {
     free(p);
 }

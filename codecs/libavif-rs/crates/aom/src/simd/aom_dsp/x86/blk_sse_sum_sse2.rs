@@ -122,7 +122,11 @@ unsafe fn sse_sum_wd8_sse2(
 }
 
 // This functions adds SSE2 Support for the functions 'get_blk_sse_sum_c'
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_get_blk_sse_sum_sse2"
+)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_sse2(
     data: *const i16,

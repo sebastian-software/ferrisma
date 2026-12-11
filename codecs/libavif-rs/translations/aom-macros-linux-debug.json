@@ -25,7 +25,7 @@
       "source": "tests/ports/aom_macro_subjects.c",
       "rust": "crates/aom/src/macros-linux-debug.rs",
       "raw_sha256": "37cbecae5d47405d193dc95e99b8bc8f159b505e4899f77afb4c5962cfb0beff",
-      "rust_sha256": "14020ee370ad353840b54716f9e7312712b3931f4676f0516b7978c19c3f542c",
+      "rust_sha256": "b93a089e716f44dd2c9cec4358f438ac7552f80cca33c8b2253bdf569ea498ab",
       "corrections": {
         "unwinding-codec-and-callback-abi": 3,
         "system-and-vmaf-c-abi-declarations": 1

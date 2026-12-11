@@ -225,7 +225,7 @@ impl FullPrecisionQuantizeTest {
 macro_rules! quantize_c {
     ($($name:ident),*) => {
         extern "C-unwind" {
-            $(fn $name(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16,
+            $(#[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($name)))] fn $name(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16,
                        round_ptr: *const i16, quant_ptr: *const i16, quant_shift_ptr: *const i16,
                        qcoeff_ptr: *mut i32, dqcoeff_ptr: *mut i32, dequant_ptr: *const i16,
                        eob_ptr: *mut u16, scan: *const i16, iscan: *const i16);)*
@@ -244,6 +244,7 @@ pub type LPQuantizeFunc = unsafe extern "C-unwind" fn(
     *const i16, *const i16);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_lp_c")]
     fn av1_quantize_lp_c(coeff_ptr: *const i16, n_coeffs: isize, round_ptr: *const i16,
                          quant_ptr: *const i16, qcoeff_ptr: *mut i16, dqcoeff_ptr: *mut i16,
                          dequant_ptr: *const i16, eob_ptr: *mut u16, scan: *const i16,
@@ -362,6 +363,7 @@ impl LowPrecisionQuantizeTest {
 }
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp_c")]
     fn av1_highbd_quantize_fp_c(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16,
                                 round_ptr: *const i16, quant_ptr: *const i16,
                                 quant_shift_ptr: *const i16, qcoeff_ptr: *mut i32,

@@ -4,6 +4,7 @@
 // Mechanically translated from upstream/libavif/src/colrconvert.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifColorPrimariesGetValues")]
     fn avifColorPrimariesGetValues(
         acp: avifColorPrimaries,
         outPrimaries: *mut core::ffi::c_float,
@@ -284,7 +285,8 @@ static mut avifBradford: [[core::ffi::c_double; 3]; 3] = [
     [0.0389f64, -0.0685f64, 1.0296f64],
 ];
 static mut avifLmsD50: [core::ffi::c_double; 3] = [0.996284f64, 1.02043f64, 0.818644f64];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesComputeRGBToXYZD50Matrix")]
 pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     mut colorPrimaries: avifColorPrimaries,
     mut coeffs: *mut [core::ffi::c_double; 3],
@@ -367,7 +369,8 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     avifMatMul(adaptation.as_mut_ptr(), rgbXYZ.as_mut_ptr(), coeffs);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesComputeXYZD50ToRGBMatrix")]
 pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
     mut colorPrimaries: avifColorPrimaries,
     mut coeffs: *mut [core::ffi::c_double; 3],
@@ -383,7 +386,8 @@ pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesComputeRGBToRGBMatrix")]
 pub unsafe extern "C" fn avifColorPrimariesComputeRGBToRGBMatrix(
     mut srcColorPrimaries: avifColorPrimaries,
     mut dstColorPrimaries: avifColorPrimaries,
@@ -408,7 +412,8 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToRGBMatrix(
     avifMatMul(xyzToDstRGB.as_mut_ptr(), srcRGBToXYZ.as_mut_ptr(), coeffs);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLinearRGBConvertColorSpace")]
 pub unsafe extern "C" fn avifLinearRGBConvertColorSpace(
     mut rgb: *mut core::ffi::c_float,
     mut coeffs: *mut [core::ffi::c_double; 3],

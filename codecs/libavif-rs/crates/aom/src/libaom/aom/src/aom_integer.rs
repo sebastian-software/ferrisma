@@ -18,7 +18,8 @@ pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
 static mut kMaximumLeb128Size: size_t = 8 as size_t;
 static mut kLeb128ByteMask: uint8_t = 0x7f as uint8_t;
 static mut kMaximumLeb128Value: uint64_t = UINT32_MAX as uint64_t;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_size_in_bytes")]
 pub unsafe extern "C-unwind" fn aom_uleb_size_in_bytes(mut value: uint64_t) -> size_t {
     let mut size: size_t = 0 as size_t;
     loop {
@@ -30,7 +31,8 @@ pub unsafe extern "C-unwind" fn aom_uleb_size_in_bytes(mut value: uint64_t) -> s
     }
     return size;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_decode")]
 pub unsafe extern "C-unwind" fn aom_uleb_decode(
     mut buffer: *const uint8_t,
     mut available: size_t,
@@ -60,7 +62,8 @@ pub unsafe extern "C-unwind" fn aom_uleb_decode(
     }
     return -(1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_encode")]
 pub unsafe extern "C-unwind" fn aom_uleb_encode(
     mut value: uint64_t,
     mut available: size_t,
@@ -86,7 +89,8 @@ pub unsafe extern "C-unwind" fn aom_uleb_encode(
     *coded_size = leb_size;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_encode_fixed_size")]
 pub unsafe extern "C-unwind" fn aom_uleb_encode_fixed_size(
     mut value: uint64_t,
     mut available: size_t,

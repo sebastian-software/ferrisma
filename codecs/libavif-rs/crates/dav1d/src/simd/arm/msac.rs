@@ -131,7 +131,8 @@ mod bridges {
 
     macro_rules! bridge {
         ($($accessor:ident => $kernel:ident),* $(,)?) => {$(
-            #[no_mangle]
+            #[cfg_attr(feature = "c-abi", no_mangle)]
+            #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($accessor)))]
             pub extern "C" fn $accessor() -> *const c_void {
                 $kernel as *const c_void
             }

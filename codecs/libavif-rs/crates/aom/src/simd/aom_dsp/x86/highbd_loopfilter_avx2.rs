@@ -46,7 +46,11 @@ struct Aligned16<T>(T);
 #[repr(C, align(32))]
 struct Aligned32<T>(T);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_horizontal_14_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_avx2(
     s: *mut u16,
@@ -64,7 +68,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_avx2(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_vertical_14_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_avx2(
     s: *mut u16,
@@ -82,7 +90,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_avx2(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_horizontal_4_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_avx2(
     s: *mut u16,
@@ -100,7 +112,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_avx2(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_horizontal_8_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_avx2(
     s: *mut u16,
@@ -118,7 +134,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_avx2(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_vertical_4_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_avx2(
     s: *mut u16,
@@ -136,7 +156,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_avx2(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_lpf_vertical_8_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_avx2(
     s: *mut u16,

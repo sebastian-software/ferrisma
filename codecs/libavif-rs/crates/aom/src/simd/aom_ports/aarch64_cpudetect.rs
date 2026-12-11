@@ -73,7 +73,8 @@ unsafe fn arm_get_cpu_caps() -> c_int {
     flags
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_arm_cpu_caps")]
 pub unsafe extern "C-unwind" fn aom_arm_cpu_caps() -> c_int {
     let mut flags: c_int = 0;
     if !arm_cpu_env_flags(&mut flags) {

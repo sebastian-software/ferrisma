@@ -34,13 +34,16 @@
 // Mechanically translated from upstream/aom/aom_dsp/grain_table.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type int64_t = i64;
@@ -493,7 +496,8 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
         fprintf(file, b"\n\0" as *const u8 as *const core::ffi::c_char);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_append")]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
     mut t: *mut aom_film_grain_table_t,
     mut time_stamp: int64_t,
@@ -542,7 +546,8 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
         };
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_lookup")]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     mut t: *mut aom_film_grain_table_t,
     mut time_stamp: int64_t,
@@ -626,7 +631,8 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_read")]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
     mut t: *mut aom_film_grain_table_t,
     mut filename: *const core::ffi::c_char,
@@ -708,7 +714,8 @@ Some(crate::jump::Scope::Done) | None => (),
     (*error_info).setjmp = 0 as core::ffi::c_int;
     return (*error_info).error_code;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_write")]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
     mut t: *const aom_film_grain_table_t,
     mut filename: *const core::ffi::c_char,
@@ -754,7 +761,8 @@ Some(crate::jump::Scope::Done) | None => (),
     (*error_info).setjmp = 0 as core::ffi::c_int;
     return (*error_info).error_code;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_free")]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_free(mut t: *mut aom_film_grain_table_t) {
     let mut entry: *mut aom_film_grain_table_entry_t = (*t).head;
     while !entry.is_null() {

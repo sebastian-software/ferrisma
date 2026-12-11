@@ -33,6 +33,7 @@ extern "C" {
         __src: *const core::ffi::c_void,
         __n: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_sgr_params")]
     static dav1d_sgr_params: [[uint16_t; 2]; 16];
 }
 #[derive(Copy, Clone)]
@@ -2500,7 +2501,8 @@ unsafe extern "C" fn lr_sbrow(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_lr_sbrow_16bpc")]
 pub unsafe extern "C" fn dav1d_lr_sbrow_16bpc(
     f: *mut Dav1dFrameContext,
     mut dst: *const *mut pixel,

@@ -51,7 +51,8 @@ def main():
             raise SystemExit(f'The native reference and Rust preprocessing differ: {name}')
     output = ROOT / f'build/aom-rust-{profile}'
     output.mkdir(parents=True, exist_ok=True)
-    cargo = ['cargo', 'build', '-p', 'ferrisma-libaom', '--locked']
+    cargo = ['cargo', 'rustc', '-p', 'ferrisma-libaom', '--locked', '--lib',
+             '--features', 'c-abi', '--crate-type', 'staticlib']
     if not args.debug:
         cargo.append('--release')
     subprocess.run(cargo, check=True)

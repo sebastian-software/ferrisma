@@ -35,6 +35,7 @@ extern "C" {
         __line: core::ffi::c_uint,
         __function: *const core::ffi::c_char,
     ) -> !;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_cdef_directions")]
     static dav1d_cdef_directions: [[int8_t; 2]; 12];
 }
 pub type __int8_t = i8;
@@ -755,7 +756,8 @@ unsafe extern "C" fn cdef_find_dir_c(
         >> 10 as core::ffi::c_int;
     return best_dir;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdef_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
     (*c).dir = Some(

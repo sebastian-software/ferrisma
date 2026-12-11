@@ -180,6 +180,7 @@ fn rtcd_selection() -> &'static str {
     extern "C" {
         // RTCD pointer defined by the translated av1_rtcd.c (aom_ports/arm.h
         // dispatch); only its address value is read.
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp")]
         static av1_highbd_quantize_fp: usize;
     }
     // SAFETY: setup_rtcd_internal() assigned the pointer during encoder
@@ -198,7 +199,9 @@ fn rtcd_selection() -> &'static str {
     extern "C" {
         // RTCD pointers defined by the translated av1_rtcd.c (aom_ports/x86.h
         // dispatch); only their address values are read.
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error")]
         static av1_block_error: usize;
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_predictor")]
         static av1_filter_intra_predictor: usize;
     }
     // SAFETY: setup_rtcd_internal() assigned the pointers during encoder

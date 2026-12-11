@@ -5273,7 +5273,8 @@ static mut av1_nz_map_ctx_offset_32x8: [int8_t; 256] = [
     21 as core::ffi::c_int as int8_t,
     21 as core::ffi::c_int as int8_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nz_map_ctx_offset")]
 pub static mut av1_nz_map_ctx_offset: [*const int8_t; 19] = unsafe {
     [
         core::ptr::addr_of!(av1_nz_map_ctx_offset_4x4).cast::<int8_t>(),
@@ -5297,7 +5298,8 @@ pub static mut av1_nz_map_ctx_offset: [*const int8_t; 19] = unsafe {
         core::ptr::addr_of!(av1_nz_map_ctx_offset_32x16).cast::<int8_t>(),
     ]
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_eob_group_start")]
 pub static mut av1_eob_group_start: [int16_t; 12] = [
     0 as core::ffi::c_int as int16_t,
     1 as core::ffi::c_int as int16_t,
@@ -5312,7 +5314,8 @@ pub static mut av1_eob_group_start: [int16_t; 12] = [
     257 as core::ffi::c_int as int16_t,
     513 as core::ffi::c_int as int16_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_eob_offset_bits")]
 pub static mut av1_eob_offset_bits: [int16_t; 12] = [
     0 as core::ffi::c_int as int16_t,
     0 as core::ffi::c_int as int16_t,

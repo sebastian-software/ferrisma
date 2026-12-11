@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/av1/common/av1_loopfilter.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_14")]
     static mut aom_highbd_lpf_horizontal_14: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -23,6 +25,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_14_dual")]
     static mut aom_highbd_lpf_horizontal_14_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -36,6 +39,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_4")]
     static mut aom_highbd_lpf_horizontal_4: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -46,6 +50,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_4_dual")]
     static mut aom_highbd_lpf_horizontal_4_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -59,6 +64,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_6")]
     static mut aom_highbd_lpf_horizontal_6: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -69,6 +75,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_6_dual")]
     static mut aom_highbd_lpf_horizontal_6_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -82,6 +89,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_8")]
     static mut aom_highbd_lpf_horizontal_8: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -92,6 +100,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_8_dual")]
     static mut aom_highbd_lpf_horizontal_8_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -105,6 +114,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_14")]
     static mut aom_highbd_lpf_vertical_14: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -115,6 +125,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_14_dual")]
     static mut aom_highbd_lpf_vertical_14_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -128,6 +139,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_4")]
     static mut aom_highbd_lpf_vertical_4: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -138,6 +150,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_4_dual")]
     static mut aom_highbd_lpf_vertical_4_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -151,6 +164,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_6")]
     static mut aom_highbd_lpf_vertical_6: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -161,6 +175,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_6_dual")]
     static mut aom_highbd_lpf_vertical_6_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -174,6 +189,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_8")]
     static mut aom_highbd_lpf_vertical_8: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -184,6 +200,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_8_dual")]
     static mut aom_highbd_lpf_vertical_8_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -197,6 +214,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14")]
     static mut aom_lpf_horizontal_14: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -206,6 +224,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14_dual")]
     static mut aom_lpf_horizontal_14_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -218,6 +237,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14_quad")]
     static mut aom_lpf_horizontal_14_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -227,6 +247,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4")]
     static mut aom_lpf_horizontal_4: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -236,6 +257,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4_dual")]
     static mut aom_lpf_horizontal_4_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -248,6 +270,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4_quad")]
     static mut aom_lpf_horizontal_4_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -257,6 +280,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6")]
     static mut aom_lpf_horizontal_6: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -266,6 +290,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6_dual")]
     static mut aom_lpf_horizontal_6_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -278,6 +303,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6_quad")]
     static mut aom_lpf_horizontal_6_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -287,6 +313,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8")]
     static mut aom_lpf_horizontal_8: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -296,6 +323,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8_dual")]
     static mut aom_lpf_horizontal_8_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -308,6 +336,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8_quad")]
     static mut aom_lpf_horizontal_8_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -317,6 +346,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14")]
     static mut aom_lpf_vertical_14: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -326,6 +356,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14_dual")]
     static mut aom_lpf_vertical_14_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -338,6 +369,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14_quad")]
     static mut aom_lpf_vertical_14_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -347,6 +379,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4")]
     static mut aom_lpf_vertical_4: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -356,6 +389,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4_dual")]
     static mut aom_lpf_vertical_4_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -368,6 +402,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4_quad")]
     static mut aom_lpf_vertical_4_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -377,6 +412,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6")]
     static mut aom_lpf_vertical_6: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -386,6 +422,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6_dual")]
     static mut aom_lpf_vertical_6_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -398,6 +435,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6_quad")]
     static mut aom_lpf_vertical_6_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -407,6 +445,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8")]
     static mut aom_lpf_vertical_8: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -416,6 +455,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8_dual")]
     static mut aom_lpf_vertical_8_dual: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -428,6 +468,7 @@ extern "C-unwind" {
             *const uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8_quad")]
     static mut aom_lpf_vertical_8_quad: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -2440,7 +2481,8 @@ unsafe extern "C-unwind" fn get_filter_level(
             as usize][mode_lf_lut[(*mbmi).mode as usize] as usize]
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_filter_init")]
 pub unsafe extern "C-unwind" fn av1_loop_filter_init(mut cm: *mut AV1_COMMON) {
     if cfg!(debug_assertions) as core::ffi::c_int != 0
         && !(MB_MODE_COUNT as core::ffi::c_int
@@ -2475,7 +2517,8 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_init(mut cm: *mut AV1_COMMON) {
         lvl += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_filter_frame_init")]
 pub unsafe extern "C-unwind" fn av1_loop_filter_frame_init(
     mut cm: *mut AV1_COMMON,
     mut plane_start: core::ffi::c_int,
@@ -6141,7 +6184,8 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_vert")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -6232,7 +6276,8 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_vert_opt")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -6322,7 +6367,8 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_vert_opt_chroma")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt_chroma(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -7481,7 +7527,8 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_horz")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -7577,7 +7624,8 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz(
         x += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_horz_opt")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -7672,7 +7720,8 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt(
         x += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_block_plane_horz_opt_chroma")]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt_chroma(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,

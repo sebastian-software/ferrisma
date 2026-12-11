@@ -644,7 +644,8 @@ unsafe extern "C" fn generate_scaling(
         (scaling_size - n) as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_prep_grain_8bpc")]
 pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
@@ -796,7 +797,8 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_apply_grain_row_8bpc")]
 pub unsafe extern "C" fn dav1d_apply_grain_row_8bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
@@ -927,7 +929,8 @@ pub unsafe extern "C" fn dav1d_apply_grain_row_8bpc(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_apply_grain_8bpc")]
 pub unsafe extern "C" fn dav1d_apply_grain_8bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,

@@ -580,7 +580,8 @@ unsafe extern "C" fn loop_filter_v_sb128uv_c(
         l = l.offset(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_loop_filter_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_8bpc(
     c: *mut Dav1dLoopFilterDSPContext,

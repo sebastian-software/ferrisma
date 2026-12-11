@@ -12,16 +12,19 @@
 // Mechanically translated from upstream/aom/av1/encoder/mv_prec.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tile_set_row")]
     fn av1_tile_set_row(
         tile: *mut TileInfo,
         cm: *const AV1Common,
         row: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tile_set_col")]
     fn av1_tile_set_col(
         tile: *mut TileInfo,
         cm: *const AV1Common,
         col: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_predict")]
     static mut av1_nn_predict: Option<
         unsafe extern "C-unwind" fn(
             *const core::ffi::c_float,
@@ -30,6 +33,7 @@ extern "C-unwind" {
             *mut core::ffi::c_float,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_prob_cost")]
     static av1_prob_cost: [uint16_t; 128];
 }
 #[repr(C)]
@@ -7454,7 +7458,8 @@ unsafe extern "C-unwind" fn collect_mv_stats_tile(
         mi_row += sb_size_mi;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_collect_mv_stats")]
 pub unsafe extern "C-unwind" fn av1_collect_mv_stats(
     mut cpi: *mut AV1_COMP,
     mut current_q: core::ffi::c_int,
@@ -7545,7 +7550,8 @@ unsafe extern "C-unwind" fn get_smart_mv_prec(
     let use_high_hp: core::ffi::c_int = (score >= 0.0f32) as core::ffi::c_int;
     return use_high_hp;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pick_and_set_high_precision_mv")]
 pub unsafe extern "C-unwind" fn av1_pick_and_set_high_precision_mv(
     mut cpi: *mut AV1_COMP,
     mut qindex: core::ffi::c_int,

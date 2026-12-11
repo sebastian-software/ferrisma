@@ -12,15 +12,21 @@
 // Mechanically translated from upstream/aom/av1/encoder/pickcdef.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ac_quant_QTX")]
     fn av1_ac_quant_QTX(
         qindex: core::ffi::c_int,
         delta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> int16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_16xh_16bit")]
     static mut aom_mse_16xh_16bit: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -30,6 +36,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> uint64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit")]
     static mut aom_mse_wxh_16bit: Option<
         unsafe extern "C-unwind" fn(
             *mut uint8_t,
@@ -40,6 +47,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> uint64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_highbd")]
     static mut aom_mse_wxh_16bit_highbd: Option<
         unsafe extern "C-unwind" fn(
             *mut uint16_t,
@@ -50,6 +58,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> uint64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sse")]
     static mut aom_sse: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -60,12 +69,14 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> int64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_dst_planes")]
     fn av1_setup_dst_planes(
         planes: *mut macroblockd_plane,
         bsize: BLOCK_SIZE,
@@ -75,6 +86,7 @@ extern "C-unwind" {
         plane_start: core::ffi::c_int,
         plane_end: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_filter_fb")]
     fn av1_cdef_filter_fb(
         dst8: *mut uint8_t,
         dst16: *mut uint16_t,
@@ -93,6 +105,7 @@ extern "C-unwind" {
         damping: core::ffi::c_int,
         coeff_shift: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_compute_sb_list")]
     fn av1_cdef_compute_sb_list(
         mi_params: *const CommonModeInfoParams,
         mi_row: core::ffi::c_int,
@@ -100,6 +113,7 @@ extern "C-unwind" {
         dlist: *mut cdef_list,
         bsize: BLOCK_SIZE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_copy_sb8_16_lowbd")]
     fn av1_cdef_copy_sb8_16_lowbd(
         dst: *mut uint16_t,
         dstride: core::ffi::c_int,
@@ -110,6 +124,7 @@ extern "C-unwind" {
         vsize: core::ffi::c_int,
         hsize: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_copy_sb8_16_highbd")]
     fn av1_cdef_copy_sb8_16_highbd(
         dst: *mut uint16_t,
         dstride: core::ffi::c_int,
@@ -120,6 +135,7 @@ extern "C-unwind" {
         vsize: core::ffi::c_int,
         hsize: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_mse_calc_frame_mt")]
     fn av1_cdef_mse_calc_frame_mt(cpi: *mut AV1_COMP);
 }
 #[repr(C)]
@@ -6747,7 +6763,8 @@ unsafe extern "C-unwind" fn get_filt_error(
     }
     return curr_sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_mse_calc_block")]
 pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_block(
     mut cdef_search_ctx: *mut CdefSearchCtx,
     mut error_info: *mut aom_internal_error_info,
@@ -7130,7 +7147,8 @@ unsafe extern "C-unwind" fn cdef_alloc_data(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_dealloc_data")]
 pub unsafe extern "C-unwind" fn av1_cdef_dealloc_data(mut cdef_search_ctx: *mut CdefSearchCtx) {
     if !cdef_search_ctx.is_null() {
         aom_free(
@@ -7273,7 +7291,8 @@ unsafe extern "C-unwind" fn cdef_params_init(
         ) as compute_cdef_dist_t;
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pick_cdef_from_qp")]
 pub unsafe extern "C-unwind" fn av1_pick_cdef_from_qp(
     cm: *mut AV1_COMMON,
     mut skip_cdef: core::ffi::c_int,
@@ -7438,7 +7457,8 @@ pub unsafe extern "C-unwind" fn av1_pick_cdef_from_qp(
         r += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_search")]
 pub unsafe extern "C-unwind" fn av1_cdef_search(mut cpi: *mut AV1_COMP) {
     let mut cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mut cdef_control: CDEF_CONTROL = (*cpi).oxcf.tool_cfg.cdef_control;

@@ -12,8 +12,11 @@
 // Mechanically translated from upstream/aom/av1/encoder/cnn.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid")]
     static mut av1_cnn_convolve_no_maxpool_padding_valid: Option<
         unsafe extern "C-unwind" fn(
             *mut *const core::ffi::c_float,
@@ -28,6 +31,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_worker_interface")]
     fn aom_get_worker_interface() -> *const AVxWorkerInterface;
 }
 #[repr(C)]
@@ -429,7 +433,8 @@ unsafe extern "C-unwind" fn check_tensor_equal_size(
     return ((*t1).channels == (*t2).channels && (*t1).width == (*t2).width
         && (*t1).height == (*t2).height) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_cnn_layer_output_size")]
 pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
     mut in_width: core::ffi::c_int,
     mut in_height: core::ffi::c_int,
@@ -635,7 +640,8 @@ unsafe extern "C-unwind" fn cnn_has_at_least_one_output(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_cnn_output_size")]
 pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
     mut in_width: core::ffi::c_int,
     mut in_height: core::ffi::c_int,
@@ -762,7 +768,8 @@ unsafe extern "C-unwind" fn get_start_shift_convolve(
         filt_off
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_add_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_add_c(
     mut output: *mut *mut core::ffi::c_float,
     mut channels: core::ffi::c_int,
@@ -786,7 +793,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_add_c(
         c += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_activate_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_activate_c(
     mut output: *mut *mut core::ffi::c_float,
     mut channels: core::ffi::c_int,
@@ -1499,7 +1507,8 @@ unsafe extern "C-unwind" fn convolve_no_maxpool_padding_replicate(
         i += channel_step;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
     mut input: *mut *const core::ffi::c_float,
     mut in_width: core::ffi::c_int,
@@ -1947,7 +1956,8 @@ unsafe extern "C-unwind" fn get_start_shift_deconvolve(
     };
     return dif / 2 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_batchnorm_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_batchnorm_c(
     mut image: *mut *mut core::ffi::c_float,
     mut channels: core::ffi::c_int,
@@ -1998,7 +2008,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_batchnorm_c(
         ch += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_deconvolve_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
     mut input: *mut *const core::ffi::c_float,
     mut in_width: core::ffi::c_int,
@@ -2256,7 +2267,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_predict_c")]
 pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
     mut input: *mut *const core::ffi::c_float,
     mut in_width: core::ffi::c_int,
@@ -2774,7 +2786,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
     }
     return success;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_predict_img_multi_out")]
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     mut dgd: *mut *mut uint8_t,
     mut width: core::ffi::c_int,
@@ -2899,7 +2912,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     aom_free(input_ as *mut core::ffi::c_void);
     return success;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_predict_img_multi_out_highbd")]
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
     mut dgd: *mut *mut uint16_t,
     mut width: core::ffi::c_int,

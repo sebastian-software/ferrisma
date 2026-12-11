@@ -107,7 +107,13 @@ Rust versions below were recorded from the 0.1.0 crates.io release records.
 | 15 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
 All published packages build with stable Rust. Their licenses and vendored
-notices are recorded in the [license audit](license-audit.md). The compatibility
+notices are recorded in the [license audit](license-audit.md). All four
+published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`,
+`ferrisma-libavif-sharpyuv`) declare `crate-type = ["rlib"]` only and prefix
+internal C symbols with `ferrisma_` by default, avoiding duplicate-symbol
+collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
+builds; unprefixed C ABI exports remain available behind the non-default `c-abi`
+feature for C oracle and fuzzer harnesses (#497). The compatibility
 adapter `ferrisma-avif-adapter`, the tooling `ferrisma-xtask` and
 `ferrisma-unsafe-ratchet`, and the WebP and JPEG XL upstream test harness
 crates `ferrisma-libwebp-abi` and `ferrisma-libjxl-abi` are internal workspace

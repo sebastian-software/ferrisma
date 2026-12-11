@@ -54,7 +54,8 @@ def instrumented_libraries(work):
                        '-Clink-arg=-Wl,-rpath,' + str(runtime.parent)]
         link += ['-liconv', '-lresolv', '-lpthread']
     rust_environment['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(rust_flags)
-    subprocess.run(['cargo', 'build', '-p', 'ferrisma-dav1d', '--release', '--locked',
+    subprocess.run(['cargo', 'rustc', '-p', 'ferrisma-dav1d', '--release', '--locked', '--lib',
+                    '--features', 'c-abi', '--crate-type', 'staticlib',
                     '--target', triple, '--target-dir', work / 'target'],
                    cwd=ROOT, env=rust_environment, check=True)
     candidate = work / 'target' / triple / 'release/libdav1d.a'

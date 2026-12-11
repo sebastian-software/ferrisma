@@ -809,7 +809,8 @@ unsafe extern "C-unwind" fn get_ref_filter_type(
         SWITCHABLE_FILTERS as core::ffi::c_int
     }) as InterpFilter;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_switchable_interp")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_switchable_interp(
     mut xd: *const MACROBLOCKD,
     mut dir: core::ffi::c_int,
@@ -916,7 +917,8 @@ unsafe extern "C-unwind" fn palette_add_to_cache(
     *n = *n + 1;
     *cache.offset(fresh4 as isize) = val;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_palette_cache")]
 pub unsafe extern "C-unwind" fn av1_get_palette_cache(
     xd: *const MACROBLOCKD,
     mut plane: core::ffi::c_int,
@@ -1017,7 +1019,8 @@ pub unsafe extern "C-unwind" fn av1_get_palette_cache(
     } else {};
     return n;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_intra_inter_context")]
 pub unsafe extern "C-unwind" fn av1_get_intra_inter_context(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1043,7 +1046,8 @@ pub unsafe extern "C-unwind" fn av1_get_intra_inter_context(
         return 0 as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_reference_mode_context")]
 pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1117,7 +1121,8 @@ pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(
     } else {};
     return ctx;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_comp_reference_type_context")]
 pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1238,7 +1243,8 @@ pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(
     } else {};
     return pred_context;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1285,7 +1291,8 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(
     } else {};
     return pred_context;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p1")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1324,7 +1331,8 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
     } else {};
     return pred_context;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p2")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p2(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1547,37 +1555,43 @@ unsafe extern "C-unwind" fn get_pred_context_brf_or_arf2(
     } else {};
     return pred_context;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_comp_ref_p")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_ll2_or_l3gld(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_comp_ref_p1")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p1(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_last_or_last2(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_comp_ref_p2")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p2(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_last3_or_gld(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_comp_bwdref_p")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_brfarf2_or_arf(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_comp_bwdref_p1")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p1(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_brf_or_arf2(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p1")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
@@ -1624,31 +1638,36 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(
     } else {};
     return pred_context;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p2")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p2(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_brfarf2_or_arf(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p3")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p3(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_ll2_or_l3gld(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p4")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p4(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_last_or_last2(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p5")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p5(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {
     return get_pred_context_last3_or_gld(xd);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_pred_context_single_ref_p6")]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p6(
     mut xd: *const MACROBLOCKD,
 ) -> core::ffi::c_int {

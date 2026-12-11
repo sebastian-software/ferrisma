@@ -12,13 +12,16 @@
 // Mechanically translated from upstream/aom/av1/common/obu_util.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_decode")]
     fn aom_uleb_decode(
         buffer: *const uint8_t,
         available: size_t,
         value: *mut uint64_t,
         length: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_bit")]
     fn aom_rb_read_bit(rb: *mut aom_read_bit_buffer) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_literal")]
     fn aom_rb_read_literal(
         rb: *mut aom_read_bit_buffer,
         bits: core::ffi::c_int,
@@ -130,7 +133,8 @@ unsafe extern "C-unwind" fn read_obu_header(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_read_obu_header")]
 pub unsafe extern "C-unwind" fn aom_read_obu_header(
     mut buffer: *mut uint8_t,
     mut buffer_length: size_t,
@@ -159,7 +163,8 @@ pub unsafe extern "C-unwind" fn aom_read_obu_header(
     }
     return parse_result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_read_obu_header_and_size")]
 pub unsafe extern "C-unwind" fn aom_read_obu_header_and_size(
     mut data: *const uint8_t,
     mut bytes_available: size_t,

@@ -14,7 +14,8 @@
 // Mechanically translated from upstream/aom/aom_dsp/odintrin.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 pub type uint32_t = u32;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_OD_DIVU_SMALL_CONSTS")]
 pub static mut OD_DIVU_SMALL_CONSTS: [[uint32_t; 2]; 1024] = [
     [0xffffffff as core::ffi::c_uint, 0xffffffff as core::ffi::c_uint],
     [0xffffffff as core::ffi::c_uint, 0xffffffff as core::ffi::c_uint],

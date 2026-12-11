@@ -150,7 +150,11 @@ unsafe fn mse_8xh_16bit_highbd_sse2(
     return sum;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_mse_wxh_16bit_highbd_sse2"
+)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_sse2(
     dst: *mut u16,

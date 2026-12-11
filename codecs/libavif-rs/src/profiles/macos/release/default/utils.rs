@@ -4,7 +4,9 @@
 // Mechanically translated from upstream/libavif/src/utils.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
     fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
     fn fabs(_: core::ffi::c_double) -> core::ffi::c_double;
     fn floorf(_: core::ffi::c_float) -> core::ffi::c_float;
@@ -75,11 +77,13 @@ unsafe extern "C" fn __inline_isnand(mut __x: core::ffi::c_double) -> core::ffi:
 unsafe extern "C" fn __inline_isnanl(mut __x: core::ffi::c_double) -> core::ffi::c_int {
     return (__x != __x) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRoundf")]
 pub unsafe extern "C" fn avifRoundf(mut v: core::ffi::c_float) -> core::ffi::c_float {
     return floorf(v + 0.5f32);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTONS")]
 pub unsafe extern "C" fn avifHTONS(mut s: uint16_t) -> uint16_t {
     let mut result: uint16_t = 0 as uint16_t;
     let mut data: *mut uint8_t = &mut result as *mut uint16_t as *mut uint8_t;
@@ -89,7 +93,8 @@ pub unsafe extern "C" fn avifHTONS(mut s: uint16_t) -> uint16_t {
         >> 0 as core::ffi::c_int & 0xff as core::ffi::c_int) as uint8_t;
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOHS")]
 pub unsafe extern "C" fn avifNTOHS(mut s: uint16_t) -> uint16_t {
     let mut data: *const uint8_t = &mut s as *mut uint16_t as *const uint8_t;
     return ((*data.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int)
@@ -97,7 +102,8 @@ pub unsafe extern "C" fn avifNTOHS(mut s: uint16_t) -> uint16_t {
         | (*data.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
             << 8 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCTOHS")]
 pub unsafe extern "C" fn avifCTOHS(mut s: uint16_t) -> uint16_t {
     let mut data: *const uint8_t = &mut s as *mut uint16_t as *const uint8_t;
     return ((*data.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
@@ -105,7 +111,8 @@ pub unsafe extern "C" fn avifCTOHS(mut s: uint16_t) -> uint16_t {
         | (*data.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int)
             << 8 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTONL")]
 pub unsafe extern "C" fn avifHTONL(mut l: uint32_t) -> uint32_t {
     let mut result: uint32_t = 0 as uint32_t;
     let mut data: *mut uint8_t = &mut result as *mut uint32_t as *mut uint8_t;
@@ -119,7 +126,8 @@ pub unsafe extern "C" fn avifHTONL(mut l: uint32_t) -> uint32_t {
         & 0xff as uint32_t) as uint8_t;
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOHL")]
 pub unsafe extern "C" fn avifNTOHL(mut l: uint32_t) -> uint32_t {
     let mut data: *const uint8_t = &mut l as *mut uint32_t as *const uint8_t;
     return (*data.offset(3 as core::ffi::c_int as isize) as uint32_t)
@@ -131,7 +139,8 @@ pub unsafe extern "C" fn avifNTOHL(mut l: uint32_t) -> uint32_t {
         | (*data.offset(0 as core::ffi::c_int as isize) as uint32_t)
             << 24 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCTOHL")]
 pub unsafe extern "C" fn avifCTOHL(mut l: uint32_t) -> uint32_t {
     let mut data: *const uint8_t = &mut l as *mut uint32_t as *const uint8_t;
     return (*data.offset(0 as core::ffi::c_int as isize) as uint32_t)
@@ -143,7 +152,8 @@ pub unsafe extern "C" fn avifCTOHL(mut l: uint32_t) -> uint32_t {
         | (*data.offset(3 as core::ffi::c_int as isize) as uint32_t)
             << 24 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTON64")]
 pub unsafe extern "C" fn avifHTON64(mut l: uint64_t) -> uint64_t {
     let mut result: uint64_t = 0 as uint64_t;
     let mut data: *mut uint8_t = &mut result as *mut uint64_t as *mut uint8_t;
@@ -165,7 +175,8 @@ pub unsafe extern "C" fn avifHTON64(mut l: uint64_t) -> uint64_t {
         & 0xff as uint64_t) as uint8_t;
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOH64")]
 pub unsafe extern "C" fn avifNTOH64(mut l: uint64_t) -> uint64_t {
     let mut data: *const uint8_t = &mut l as *mut uint64_t as *const uint8_t;
     return (*data.offset(7 as core::ffi::c_int as isize) as uint64_t)
@@ -185,7 +196,8 @@ pub unsafe extern "C" fn avifNTOH64(mut l: uint64_t) -> uint64_t {
         | (*data.offset(0 as core::ffi::c_int as isize) as uint64_t)
             << 56 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayCreate")]
 pub unsafe extern "C" fn avifArrayCreate(
     mut arrayStruct: *mut core::ffi::c_void,
     mut elementSize: uint32_t,
@@ -212,7 +224,8 @@ pub unsafe extern "C" fn avifArrayCreate(
     memset((*arr).ptr as *mut core::ffi::c_void, 0 as core::ffi::c_int, byteCount);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayPush")]
 pub unsafe extern "C" fn avifArrayPush(
     mut arrayStruct: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
@@ -252,7 +265,8 @@ pub unsafe extern "C" fn avifArrayPush(
                 .wrapping_mul((*arr).elementSize as size_t) as isize,
         ) as *mut uint8_t as *mut core::ffi::c_void;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayPop")]
 pub unsafe extern "C" fn avifArrayPop(mut arrayStruct: *mut core::ffi::c_void) {
     let mut arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     (*arr).count = ((*arr).count).wrapping_sub(1);
@@ -266,7 +280,8 @@ pub unsafe extern "C" fn avifArrayPop(mut arrayStruct: *mut core::ffi::c_void) {
         (*arr).elementSize as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayDestroy")]
 pub unsafe extern "C" fn avifArrayDestroy(mut arrayStruct: *mut core::ffi::c_void) {
     let mut arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     if !((*arr).ptr).is_null() {
@@ -293,7 +308,8 @@ unsafe extern "C" fn calcGCD(mut a: int64_t, mut b: int64_t) -> int64_t {
     }
     return a;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionSimplify")]
 pub unsafe extern "C" fn avifFractionSimplify(mut f: *mut avifFraction) {
     let mut gcd: int64_t = calcGCD((*f).n as int64_t, (*f).d as int64_t);
     if gcd > 1 as int64_t {
@@ -304,7 +320,8 @@ pub unsafe extern "C" fn avifFractionSimplify(mut f: *mut avifFraction) {
 unsafe extern "C" fn overflowsInt32(mut x: int64_t) -> avifBool {
     return (x < INT32_MIN as int64_t || x > INT32_MAX as int64_t) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionCD")]
 pub unsafe extern "C" fn avifFractionCD(
     mut a: *mut avifFraction,
     mut b: *mut avifFraction,
@@ -330,7 +347,8 @@ pub unsafe extern "C" fn avifFractionCD(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionAdd")]
 pub unsafe extern "C" fn avifFractionAdd(
     mut a: avifFraction,
     mut b: avifFraction,
@@ -348,7 +366,8 @@ pub unsafe extern "C" fn avifFractionAdd(
     avifFractionSimplify(result);
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionSub")]
 pub unsafe extern "C" fn avifFractionSub(
     mut a: avifFraction,
     mut b: avifFraction,
@@ -421,7 +440,8 @@ unsafe extern "C" fn avifDoubleToUnsignedFractionImpl(
     *numerator = round(*denominator as core::ffi::c_double * v) as uint32_t;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDoubleToSignedFraction")]
 pub unsafe extern "C" fn avifDoubleToSignedFraction(
     mut v: core::ffi::c_double,
     mut fraction: *mut avifSignedFraction,
@@ -443,7 +463,8 @@ pub unsafe extern "C" fn avifDoubleToSignedFraction(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDoubleToUnsignedFraction")]
 pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
     mut v: core::ffi::c_double,
     mut fraction: *mut avifUnsignedFraction,

@@ -4,48 +4,67 @@
 // Mechanically translated from upstream/libavif/src/reformat.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
     fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGetPixelFormatInfo")]
     fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPixelFormatInfo);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageSetViewRect")]
     fn avifImageSetViewRect(
         dstImage: *mut avifImage,
         srcImage: *const avifImage,
         rect: *const avifCropRect,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageAllocatePlanes")]
     fn avifImageAllocatePlanes(
         image: *mut avifImage,
         planes: avifPlanesFlags,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatChannelCount")]
     fn avifRGBFormatChannelCount(format: avifRGBFormat) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatHasAlpha")]
     fn avifRGBFormatHasAlpha(format: avifRGBFormat) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatIsGray")]
     fn avifRGBFormatIsGray(format: avifRGBFormat) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePixelSize")]
     fn avifRGBImagePixelSize(rgb: *const avifRGBImage) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePremultiplyAlpha")]
     fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageUnpremultiplyAlpha")]
     fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRoundf")]
     fn avifRoundf(v: core::ffi::c_float) -> core::ffi::c_float;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalcYUVCoefficients")]
     fn avifCalcYUVCoefficients(
         image: *const avifImage,
         outR: *mut core::ffi::c_float,
         outG: *mut core::ffi::c_float,
         outB: *mut core::ffi::c_float,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFillAlpha")]
     fn avifFillAlpha(params: *const avifAlphaParams);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifReformatAlpha")]
     fn avifReformatAlpha(params: *const avifAlphaParams);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageRGBToYUVLibYUV")]
     fn avifImageRGBToYUVLibYUV(
         image: *mut avifImage,
         rgb: *const avifRGBImage,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageYUVToRGBLibYUV")]
     fn avifImageYUVToRGBLibYUV(
         image: *const avifImage,
         rgb: *mut avifRGBImage,
         reformatAlpha: avifBool,
         alphaReformattedWithLibYUV: *mut avifBool,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageRGBToYUVLibSharpYUV")]
     fn avifImageRGBToYUVLibSharpYUV(
         image: *mut avifImage,
         rgb: *const avifRGBImage,
         state: *const avifReformatState,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageToF16LibYUV")]
     fn avifRGBImageToF16LibYUV(rgb: *mut avifRGBImage) -> avifResult;
     fn __assert_rtn(
         _: *const core::ffi::c_char,
@@ -456,7 +475,8 @@ unsafe extern "C" fn avifMemset16(
     }
     return dest;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetRGBColorSpaceInfo")]
 pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
     mut rgb: *const avifRGBImage,
     mut info: *mut avifRGBColorSpaceInfo,
@@ -554,7 +574,8 @@ pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
     (*info).maxChannelF = (*info).maxChannel as core::ffi::c_float;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetYUVColorSpaceInfo")]
 pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
     mut image: *const avifImage,
     mut info: *mut avifYUVColorSpaceInfo,
@@ -753,7 +774,8 @@ unsafe extern "C" fn avifYUVColorSpaceInfoUVToUNorm(
         unorm
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageRGBToYUV")]
 pub unsafe extern "C" fn avifImageRGBToYUV(
     mut image: *mut avifImage,
     mut rgb: *const avifRGBImage,
@@ -3483,7 +3505,8 @@ unsafe extern "C" fn avifJoinYUVToRGBThread(
     return (pthread_join((*tdata).thread as pthread_t, 0 as *mut *mut core::ffi::c_void)
         == 0 as core::ffi::c_int) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageYUVToRGB")]
 pub unsafe extern "C" fn avifImageYUVToRGB(
     mut image: *const avifImage,
     mut rgb: *mut avifRGBImage,
@@ -3649,7 +3672,8 @@ pub unsafe extern "C" fn avifImageYUVToRGB(
     avifFree(threadData as *mut core::ffi::c_void);
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLimitedToFullY")]
 pub unsafe extern "C" fn avifLimitedToFullY(
     mut depth: uint32_t,
     mut v: core::ffi::c_int,
@@ -3698,7 +3722,8 @@ pub unsafe extern "C" fn avifLimitedToFullY(
     }
     return v;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLimitedToFullUV")]
 pub unsafe extern "C" fn avifLimitedToFullUV(
     mut depth: uint32_t,
     mut v: core::ffi::c_int,
@@ -3747,7 +3772,8 @@ pub unsafe extern "C" fn avifLimitedToFullUV(
     }
     return v;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFullToLimitedY")]
 pub unsafe extern "C" fn avifFullToLimitedY(
     mut depth: uint32_t,
     mut v: core::ffi::c_int,
@@ -3793,7 +3819,8 @@ pub unsafe extern "C" fn avifFullToLimitedY(
     }
     return v;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFullToLimitedUV")]
 pub unsafe extern "C" fn avifFullToLimitedUV(
     mut depth: uint32_t,
     mut v: core::ffi::c_int,
@@ -3851,7 +3878,8 @@ unsafe extern "C" fn avifF16ToFloat(mut v: uint16_t) -> core::ffi::c_float {
     f16.u32_0 = ((v as core::ffi::c_int) << 13 as core::ffi::c_int) as uint32_t;
     return f16.f / F16_MULTIPLIER;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetRGBAPixel")]
 pub unsafe extern "C" fn avifGetRGBAPixel(
     mut src: *const avifRGBImage,
     mut x: uint32_t,
@@ -3984,7 +4012,8 @@ pub unsafe extern "C" fn avifGetRGBAPixel(
         };
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSetRGBAPixel")]
 pub unsafe extern "C" fn avifSetRGBAPixel(
     mut dst: *const avifRGBImage,
     mut x: uint32_t,

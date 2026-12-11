@@ -4,9 +4,13 @@
 // Mechanically translated from upstream/libavif/src/io.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataRealloc")]
     fn avifRWDataRealloc(raw: *mut avifRWData, newSize: size_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataFree")]
     fn avifRWDataFree(raw: *mut avifRWData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
     fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
     fn fclose(__stream: *mut FILE) -> core::ffi::c_int;
     fn fopen(
@@ -188,7 +192,8 @@ unsafe extern "C" fn avif_fseeko(
 unsafe extern "C" fn avif_ftello(mut stream: *mut FILE) -> avif_off_t {
     return ftello(stream) as avif_off_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIODestroy")]
 pub unsafe extern "C" fn avifIODestroy(mut io: *mut avifIO) {
     if !io.is_null() && ((*io).destroy).is_some() {
         ((*io).destroy).expect("non-null function pointer")(io as *mut avifIO);
@@ -224,7 +229,8 @@ unsafe extern "C" fn avifIOMemoryReaderRead(
 unsafe extern "C" fn avifIOMemoryReaderDestroy(mut io: *mut avifIO) {
     avifFree(io as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIOCreateMemoryReader")]
 pub unsafe extern "C" fn avifIOCreateMemoryReader(
     mut data: *const uint8_t,
     mut size: size_t,
@@ -314,7 +320,8 @@ unsafe extern "C" fn avifIOFileReaderDestroy(mut io: *mut avifIO) {
     avifRWDataFree(&mut (*reader).buffer);
     avifFree(io as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIOCreateFileReader")]
 pub unsafe extern "C" fn avifIOCreateFileReader(
     mut filename: *const core::ffi::c_char,
 ) -> *mut avifIO {

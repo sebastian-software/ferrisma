@@ -20,11 +20,13 @@ pub struct avifDiagnostics {
 }
 pub type va_list<'a> = core::ffi::VaList<'a>;
 pub const AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE: core::ffi::c_int = 256 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsClearError")]
 pub unsafe extern "C" fn avifDiagnosticsClearError(mut diag: *mut avifDiagnostics) {
     *((*diag).error).as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
 pub unsafe extern "C" fn avifDiagnosticsPrintf(
     mut diag: *mut avifDiagnostics,
     mut format: *const core::ffi::c_char,

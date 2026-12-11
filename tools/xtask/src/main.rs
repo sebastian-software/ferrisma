@@ -350,6 +350,7 @@ fn codecs(args: &[String]) -> Result<()> {
                     "--check",
                 ],
                 &["python3", "-I", "tools/enable_dav1d_dispatch.py", "--check"],
+                &["python3", "-I", "tools/prefix_c_abi_symbols.py", "--check"],
                 &["python3", "tools/generate_licenses.py", "--check"],
                 &[
                     "python3",
@@ -503,12 +504,17 @@ fn codecs(args: &[String]) -> Result<()> {
                 &["python3", "tools/build_sharpyuv.py"][..],
                 &[
                     "cargo",
-                    "build",
+                    "rustc",
                     "--release",
                     "--locked",
                     "--offline",
                     "-p",
                     "ferrisma-libavif-sharpyuv",
+                    "--lib",
+                    "--features",
+                    "c-abi",
+                    "--crate-type",
+                    "staticlib,cdylib",
                 ],
                 &["python3", "tools/check_sharpyuv.py"],
                 &[

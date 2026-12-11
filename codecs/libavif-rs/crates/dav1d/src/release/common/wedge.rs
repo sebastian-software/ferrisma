@@ -577,7 +577,8 @@ static mut wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_masks")]
 pub static mut dav1d_masks: Dav1dMasks = Dav1dMasks { __dav1d_align_wedge_444_32x32: [], __dav1d_align_wedge_444_32x16: [], __dav1d_align_wedge_444_32x8: [], __dav1d_align_wedge_444_16x32: [], __dav1d_align_wedge_444_16x16: [], __dav1d_align_wedge_444_16x8: [], __dav1d_align_wedge_444_8x32: [], __dav1d_align_wedge_444_8x16: [], __dav1d_align_wedge_444_8x8: [], __dav1d_align_wedge_422_16x32: [], __dav1d_align_wedge_422_16x16: [], __dav1d_align_wedge_422_16x8: [], __dav1d_align_wedge_422_8x32: [], __dav1d_align_wedge_422_8x16: [], __dav1d_align_wedge_422_8x8: [], __dav1d_align_wedge_422_4x32: [], __dav1d_align_wedge_422_4x16: [], __dav1d_align_wedge_422_4x8: [], __dav1d_align_wedge_420_16x16: [], __dav1d_align_wedge_420_16x8: [], __dav1d_align_wedge_420_16x4: [], __dav1d_align_wedge_420_8x16: [], __dav1d_align_wedge_420_8x8: [], __dav1d_align_wedge_420_8x4: [], __dav1d_align_wedge_420_4x16: [], __dav1d_align_wedge_420_4x8: [], __dav1d_align_wedge_420_4x4: [], __dav1d_align_ii_dc: [], __dav1d_align_ii_nondc_32x32: [], __dav1d_align_ii_nondc_16x32: [], __dav1d_align_ii_nondc_16x16: [], __dav1d_align_ii_nondc_8x32: [], __dav1d_align_ii_nondc_8x16: [], __dav1d_align_ii_nondc_8x8: [], __dav1d_align_ii_nondc_4x16: [], __dav1d_align_ii_nondc_4x8: [], __dav1d_align_ii_nondc_4x4: [],
     offsets: [[C2RustUnnamed {
         wedge: [[0; 16]; 2],
@@ -909,7 +910,8 @@ unsafe extern "C" fn build_nondc_ii_masks(
         off += w;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_ii_wedge_masks")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_ii_wedge_masks() {
     static mut wedge_master_border: [[uint8_t; 8]; 3] = [

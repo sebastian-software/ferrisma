@@ -4,25 +4,32 @@
 // Mechanically translated from upstream/libavif/src/exif.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataSet")]
     fn avifRWDataSet(
         raw: *mut avifRWData,
         data: *const uint8_t,
         len: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamStart")]
     fn avifROStreamStart(
         stream: *mut avifROStream,
         raw: *mut avifROData,
         diag: *mut avifDiagnostics,
         diagContext: *const core::ffi::c_char,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamOffset")]
     fn avifROStreamOffset(stream: *const avifROStream) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamSetOffset")]
     fn avifROStreamSetOffset(stream: *mut avifROStream, offset: size_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamSkip")]
     fn avifROStreamSkip(stream: *mut avifROStream, byteCount: size_t) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamReadU16Endianness")]
     fn avifROStreamReadU16Endianness(
         stream: *mut avifROStream,
         v: *mut uint16_t,
         littleEndian: avifBool,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamReadU32Endianness")]
     fn avifROStreamReadU32Endianness(
         stream: *mut avifROStream,
         v: *mut uint32_t,
@@ -235,7 +242,8 @@ pub struct avifImageItemProperty {
     pub boxPayload: avifRWData,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetExifTiffHeaderOffset")]
 pub unsafe extern "C" fn avifGetExifTiffHeaderOffset(
     mut exif: *const uint8_t,
     mut exifSize: size_t,
@@ -279,7 +287,8 @@ pub unsafe extern "C" fn avifGetExifTiffHeaderOffset(
     }
     return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetExifOrientationOffset")]
 pub unsafe extern "C" fn avifGetExifOrientationOffset(
     mut exif: *const uint8_t,
     mut exifSize: size_t,
@@ -370,7 +379,8 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
     *offset = exifSize;
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageExtractExifOrientationToIrotImir")]
 pub unsafe extern "C" fn avifImageExtractExifOrientationToIrotImir(
     mut image: *mut avifImage,
 ) -> avifResult {
@@ -456,7 +466,8 @@ pub unsafe extern "C" fn avifImageExtractExifOrientationToIrotImir(
     (*image).imir.axis = 0 as uint8_t;
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageIrotImirToExifOrientation")]
 pub unsafe extern "C" fn avifImageIrotImirToExifOrientation(
     mut image: *const avifImage,
 ) -> uint8_t {
@@ -506,7 +517,8 @@ pub unsafe extern "C" fn avifImageIrotImirToExifOrientation(
     }
     return 5 as uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageSetMetadataExif")]
 pub unsafe extern "C" fn avifImageSetMetadataExif(
     mut image: *mut avifImage,
     mut exif: *const uint8_t,

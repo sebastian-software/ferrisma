@@ -114,7 +114,11 @@ unsafe fn horver_correlation_4x4(
     *x2_sum_32 = _mm_add_epi32(*x2_sum_32, sum2);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_get_horver_correlation_full_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_sse4_1(
     diff: *const i16,

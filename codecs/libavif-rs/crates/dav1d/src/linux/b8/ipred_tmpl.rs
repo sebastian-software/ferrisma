@@ -45,8 +45,11 @@ extern "C" {
         __line: core::ffi::c_uint,
         __function: *const core::ffi::c_char,
     ) -> !;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_sm_weights")]
     static dav1d_sm_weights: [uint8_t; 128];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_dr_intra_derivative")]
     static dav1d_dr_intra_derivative: [uint16_t; 44];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_filter_intra_taps")]
     static dav1d_filter_intra_taps: [[int8_t; 64]; 5];
 }
 pub type size_t = usize;
@@ -1553,7 +1556,8 @@ unsafe extern "C" fn pal_pred_c(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_intra_pred_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_8bpc(
     c: *mut Dav1dIntraPredDSPContext,

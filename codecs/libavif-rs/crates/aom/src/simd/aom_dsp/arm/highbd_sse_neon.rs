@@ -223,7 +223,8 @@ unsafe fn highbd_sse_wxh_neon(mut src: *const u16, mut src_stride: i32, mut ref_
     return sse as i64;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_neon(mut src8: *const u8, mut src_stride: i32, mut ref8: *const u8, mut ref_stride: i32, mut width: i32, mut height: i32) -> i64 {
     let mut src: *mut u16 = CONVERT_TO_SHORTPTR(src8);
     let mut ref_: *mut u16 = CONVERT_TO_SHORTPTR(ref8);

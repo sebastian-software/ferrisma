@@ -145,6 +145,14 @@ The WebP and JPEG XL ports' C ABI crates (`ferrisma-libwebp-abi` and
 `ferrisma-libjxl-abi`) are test tooling: they are `publish = false` for good,
 no package depends on them, and they are in no release configuration (WebP
 [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md), issue #496).
+The four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
+`ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) build as `rlib` only by default
+and export internal C symbols with a `ferrisma_` prefix (`export_name` /
+`link_name`), so downstream binaries linking system C `libavif`, `libaom`,
+`libdav1d`, or `libsharpyuv` do not collide; their unprefixed C ABI exports and
+`staticlib`/`cdylib` artifacts are opt-in via `--features c-abi` and
+`cargo rustc --crate-type ...` for C harnesses, oracles, and fuzzers (issue
+#497, libavif-rs ADR 0059).
 Shared development does not grant publication authority or relicense imported
 source. The root license screen still covers the engine's reachable dependency
 graph; codec notice and provenance checks remain separate.

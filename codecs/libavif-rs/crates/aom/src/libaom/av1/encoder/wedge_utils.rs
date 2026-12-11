@@ -30,7 +30,8 @@ unsafe extern "C-unwind" fn clamp(
 pub const WEDGE_WEIGHT_BITS: core::ffi::c_int = 6 as core::ffi::c_int;
 pub const MAX_MASK_VALUE: core::ffi::c_int = (1 as core::ffi::c_int)
     << WEDGE_WEIGHT_BITS;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_wedge_sse_from_residuals_c")]
 pub unsafe extern "C-unwind" fn av1_wedge_sse_from_residuals_c(
     mut r1: *const int16_t,
     mut d: *const int16_t,
@@ -54,7 +55,8 @@ pub unsafe extern "C-unwind" fn av1_wedge_sse_from_residuals_c(
                 >> 1 as core::ffi::c_int) as uint64_t,
         ) >> 2 as core::ffi::c_int * 6 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_wedge_sign_from_residuals_c")]
 pub unsafe extern "C-unwind" fn av1_wedge_sign_from_residuals_c(
     mut ds: *const int16_t,
     mut m: *const uint8_t,
@@ -75,7 +77,8 @@ pub unsafe extern "C-unwind" fn av1_wedge_sign_from_residuals_c(
     }
     return (acc > limit) as core::ffi::c_int as int8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_wedge_compute_delta_squares_c")]
 pub unsafe extern "C-unwind" fn av1_wedge_compute_delta_squares_c(
     mut d: *mut int16_t,
     mut a: *const int16_t,

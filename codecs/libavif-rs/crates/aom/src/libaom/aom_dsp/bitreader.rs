@@ -12,12 +12,15 @@
 // Mechanically translated from upstream/aom/aom_dsp/bitreader.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_dec_init")]
     fn od_ec_dec_init(
         dec: *mut od_ec_dec,
         buf: *const core::ffi::c_uchar,
         storage: uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_dec_tell")]
     fn od_ec_dec_tell(dec: *const od_ec_dec) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_dec_tell_frac")]
     fn od_ec_dec_tell_frac(dec: *const od_ec_dec) -> uint32_t;
 }
 pub type ptrdiff_t = isize;
@@ -47,7 +50,8 @@ pub struct aom_reader {
     pub ec: od_ec_dec,
     pub allow_update_cdf: uint8_t,
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_init")]
 pub unsafe extern "C-unwind" fn aom_reader_init(
     mut r: *mut aom_reader,
     mut buffer: *const uint8_t,
@@ -61,25 +65,30 @@ pub unsafe extern "C-unwind" fn aom_reader_init(
     od_ec_dec_init(&raw mut (*r).ec, buffer as *const core::ffi::c_uchar, size as uint32_t);
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_find_begin")]
 pub unsafe extern "C-unwind" fn aom_reader_find_begin(
     mut r: *mut aom_reader,
 ) -> *const uint8_t {
     return (*r).buffer;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_find_end")]
 pub unsafe extern "C-unwind" fn aom_reader_find_end(mut r: *mut aom_reader) -> *const uint8_t {
     return (*r).buffer_end;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_tell")]
 pub unsafe extern "C-unwind" fn aom_reader_tell(mut r: *const aom_reader) -> uint32_t {
     return od_ec_dec_tell(&(*r).ec) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_tell_frac")]
 pub unsafe extern "C-unwind" fn aom_reader_tell_frac(mut r: *const aom_reader) -> uint32_t {
     return od_ec_dec_tell_frac(&(*r).ec);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_has_overflowed")]
 pub unsafe extern "C-unwind" fn aom_reader_has_overflowed(
     mut r: *const aom_reader,
 ) -> core::ffi::c_int {

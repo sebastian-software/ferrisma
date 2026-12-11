@@ -205,7 +205,8 @@ pub const WARPEDPIXEL_PREC_BITS: core::ffi::c_int = 6 as core::ffi::c_int;
 pub const WARPEDPIXEL_PREC_SHIFTS: core::ffi::c_int = (1 as core::ffi::c_int)
     << WARPEDPIXEL_PREC_BITS;
 pub const WARP_PARAM_REDUCE_BITS: core::ffi::c_int = 6 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warped_filter")]
 pub static mut av1_warped_filter: [[WarpedFilterCoeff; 8]; 193] = [
     [
         0 as core::ffi::c_int as WarpedFilterCoeff,
@@ -2642,7 +2643,8 @@ unsafe extern "C-unwind" fn check_model_consistency(mut wm: *mut WarpedMotionPar
         _ => {}
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_shear_params")]
 pub unsafe extern "C-unwind" fn av1_get_shear_params(
     mut wm: *mut WarpedMotionParams,
 ) -> core::ffi::c_int {
@@ -2744,7 +2746,8 @@ pub unsafe extern "C-unwind" fn av1_get_shear_params(
     }
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_warp_affine_c")]
 pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
     mut mat: *const int32_t,
     mut ref_0: *const uint16_t,
@@ -3078,7 +3081,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
         i += 8 as core::ffi::c_int;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_highbd_warp_plane")]
 pub unsafe extern "C-unwind" fn highbd_warp_plane(
     mut wm: *mut WarpedMotionParams,
     ref_0: *const uint16_t,
@@ -3123,7 +3127,8 @@ pub unsafe extern "C-unwind" fn highbd_warp_plane(
         delta,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warp_affine_c")]
 pub unsafe extern "C-unwind" fn av1_warp_affine_c(
     mut mat: *const int32_t,
     mut ref_0: *const uint8_t,
@@ -3454,7 +3459,8 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
         i += 8 as core::ffi::c_int;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_warp_plane")]
 pub unsafe extern "C-unwind" fn warp_plane(
     mut wm: *mut WarpedMotionParams,
     ref_0: *const uint8_t,
@@ -3497,7 +3503,8 @@ pub unsafe extern "C-unwind" fn warp_plane(
         delta,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warp_plane")]
 pub unsafe extern "C-unwind" fn av1_warp_plane(
     mut wm: *mut WarpedMotionParams,
     mut use_hbd: core::ffi::c_int,
@@ -3940,7 +3947,8 @@ unsafe extern "C-unwind" fn find_affine_int(
     ) as int32_t;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_projection")]
 pub unsafe extern "C-unwind" fn av1_find_projection(
     mut np: core::ffi::c_int,
     mut pts1: *const core::ffi::c_int,

@@ -4,7 +4,9 @@
 // Mechanically translated from upstream/libavif/src/rawdata.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
     fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
     fn memcpy(
         __dst: *mut core::ffi::c_void,
@@ -58,7 +60,8 @@ pub struct avifRWData {
     pub size: size_t,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataRealloc")]
 pub unsafe extern "C" fn avifRWDataRealloc(
     mut raw: *mut avifRWData,
     mut newSize: size_t,
@@ -85,7 +88,8 @@ pub unsafe extern "C" fn avifRWDataRealloc(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataSet")]
 pub unsafe extern "C" fn avifRWDataSet(
     mut raw: *mut avifRWData,
     mut data: *const uint8_t,
@@ -108,7 +112,8 @@ pub unsafe extern "C" fn avifRWDataSet(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataFree")]
 pub unsafe extern "C" fn avifRWDataFree(mut raw: *mut avifRWData) {
     avifFree((*raw).data as *mut core::ffi::c_void);
     (*raw).data = 0 as *mut uint8_t;

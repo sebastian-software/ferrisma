@@ -4,9 +4,13 @@
 // Mechanically translated from upstream/libavif/src/alpha.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatHasAlpha")]
     fn avifRGBFormatHasAlpha(format: avifRGBFormat) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRoundf")]
     fn avifRoundf(v: core::ffi::c_float) -> core::ffi::c_float;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePremultiplyAlphaLibYUV")]
     fn avifRGBImagePremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageUnpremultiplyAlphaLibYUV")]
     fn avifRGBImageUnpremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult;
 }
 pub type uint8_t = u8;
@@ -107,7 +111,8 @@ pub struct avifAlphaParams {
     pub dstOffsetBytes: uint32_t,
     pub dstPixelBytes: uint32_t,
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFillAlpha")]
 pub unsafe extern "C" fn avifFillAlpha(mut params: *const avifAlphaParams) {
     if (*params).dstDepth > 8 as uint32_t {
         let maxChannel: uint16_t = (((1 as core::ffi::c_int) << (*params).dstDepth)
@@ -144,7 +149,8 @@ pub unsafe extern "C" fn avifFillAlpha(mut params: *const avifAlphaParams) {
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifReformatAlpha")]
 pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
     let srcMaxChannel: core::ffi::c_int = ((1 as core::ffi::c_int) << (*params).srcDepth)
         - 1 as core::ffi::c_int;
@@ -296,7 +302,8 @@ pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImagePremultiplyAlpha")]
 pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(
     mut rgb: *mut avifRGBImage,
 ) -> avifResult {
@@ -591,7 +598,8 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageUnpremultiplyAlpha")]
 pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(
     mut rgb: *mut avifRGBImage,
 ) -> avifResult {

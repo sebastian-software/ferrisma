@@ -573,7 +573,8 @@ unsafe fn lpf_4_neon(p1q1: *mut uint8x8_t, p0q0: *mut uint8x8_t, blimit: u8, lim
     *p1q1 = out_f4_pq1;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_14_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_neon(src: *mut u8, stride: i32,
                                                          blimit: *const u8, limit: *const u8,
                                                          thresh: *const u8) {
@@ -674,7 +675,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_neon(src: *mut u8, stride: i
     store_u8_16x4(src.offset(-8), stride, row0, row1, row2, row3);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_14_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -683,7 +685,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_neon(
     aom_lpf_vertical_14_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_14_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_neon(s: *mut u8, pitch: i32,
                                                               blimit: *const u8,
                                                               limit: *const u8,
@@ -693,7 +696,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_neon(s: *mut u8, pitch:
                                   thresh, blimit, limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_8_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_neon(src: *mut u8, stride: i32,
                                                         blimit: *const u8, limit: *const u8,
                                                         thresh: *const u8) {
@@ -746,7 +750,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_neon(src: *mut u8, stride: i3
     store_u8_8x4(src.offset(-4), stride, p3q0, p2q1, p1q2, p0q3);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_8_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -755,7 +760,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_neon(
     aom_lpf_vertical_8_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_8_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_neon(s: *mut u8, pitch: i32,
                                                              blimit: *const u8,
                                                              limit: *const u8,
@@ -765,7 +771,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_neon(s: *mut u8, pitch: 
                                  thresh, blimit, limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_6_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_neon(src: *mut u8, stride: i32,
                                                         blimit: *const u8, limit: *const u8,
                                                         thresh: *const u8) {
@@ -818,7 +825,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_neon(src: *mut u8, stride: i3
     store_u8_8x4(src.offset(-4), stride, pxq0, p2q1, p1q2, p0qy);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_6_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -827,7 +835,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_neon(
     aom_lpf_vertical_6_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_6_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_neon(s: *mut u8, pitch: i32,
                                                              blimit: *const u8,
                                                              limit: *const u8,
@@ -837,7 +846,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_neon(s: *mut u8, pitch: 
                                  thresh, blimit, limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_4_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_neon(src: *mut u8, stride: i32,
                                                         blimit: *const u8, limit: *const u8,
                                                         thresh: *const u8) {
@@ -880,7 +890,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_neon(src: *mut u8, stride: i3
     store_u8x4_strided_x2(src.offset(stride - 2), 2 * stride, q0q1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_4_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -889,7 +900,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_neon(
     aom_lpf_vertical_4_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_4_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_neon(s: *mut u8, pitch: i32,
                                                              blimit: *const u8,
                                                              limit: *const u8,
@@ -899,7 +911,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_neon(s: *mut u8, pitch: 
                                  thresh, blimit, limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_14_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(src: *mut u8, stride: i32,
                                                            blimit: *const u8,
                                                            limit: *const u8,
@@ -924,7 +937,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(src: *mut u8, stride:
     store_u8x4_strided_x2(src.offset(-6 * stride), 11 * stride, p5q5);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_14_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -935,7 +949,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_neon(
 
 // TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
 // up.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_14_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_neon(s: *mut u8, pitch: i32,
                                                                 blimit: *const u8,
                                                                 limit: *const u8,
@@ -945,7 +960,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_neon(s: *mut u8, pitc
                                     limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_8_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_neon(src: *mut u8, stride: i32,
                                                           blimit: *const u8, limit: *const u8,
                                                           thresh: *const u8) {
@@ -980,7 +996,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_neon(src: *mut u8, stride: 
     vst1_lane_u32_unaligned::<1>(src.offset(3 * stride) as *mut u32, vreinterpret_u32_u8(p3q3));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_8_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -991,7 +1008,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_neon(
 
 // TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
 // up.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_8_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_neon(s: *mut u8, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,
@@ -1001,7 +1019,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_neon(s: *mut u8, pitch
                                    limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_6_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_neon(src: *mut u8, stride: i32,
                                                           blimit: *const u8, limit: *const u8,
                                                           thresh: *const u8) {
@@ -1030,7 +1049,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_neon(src: *mut u8, stride: 
     vst1_lane_u32_unaligned::<1>(src.offset(2 * stride) as *mut u32, vreinterpret_u32_u8(p2q2));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_6_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -1041,7 +1061,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_neon(
 
 // TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
 // up.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_6_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_neon(s: *mut u8, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,
@@ -1051,7 +1072,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_neon(s: *mut u8, pitch
                                    limit, thresh);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_4_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_neon(src: *mut u8, stride: i32,
                                                           blimit: *const u8, limit: *const u8,
                                                           thresh: *const u8) {
@@ -1065,7 +1087,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_neon(src: *mut u8, stride: 
     store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p1q1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_4_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_neon(
     s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
@@ -1076,7 +1099,8 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_neon(
 
 // TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
 // up.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_horizontal_4_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_neon(s: *mut u8, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,

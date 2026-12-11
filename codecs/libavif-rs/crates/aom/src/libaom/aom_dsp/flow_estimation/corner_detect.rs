@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/aom_dsp/flow_estimation/corner_detect.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fast9_detect_nonmax")]
     fn aom_fast9_detect_nonmax(
         im: *const byte,
         xsize: core::ffi::c_int,
@@ -21,13 +22,16 @@ extern "C-unwind" {
         ret_scores: *mut *mut core::ffi::c_int,
         ret_num_corners: *mut core::ffi::c_int,
     ) -> *mut xy;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_pyramid")]
     fn aom_compute_pyramid(
         frame: *const YV12_BUFFER_CONFIG,
         bit_depth: core::ffi::c_int,
         n_levels: core::ffi::c_int,
         pyr: *mut ImagePyramid,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -275,11 +279,13 @@ pub const true_0: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
 pub const MAX_CORNERS: core::ffi::c_int = 4096 as core::ffi::c_int;
 pub const FAST_BARRIER: core::ffi::c_int = 18 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_corner_list_size")]
 pub unsafe extern "C-unwind" fn av1_get_corner_list_size() -> size_t {
     return ::core::mem::size_of::<CornerList>() as size_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_corner_list")]
 pub unsafe extern "C-unwind" fn av1_alloc_corner_list() -> *mut CornerList {
     let mut corners: *mut CornerList = aom_calloc(
         1 as size_t,
@@ -464,7 +470,8 @@ unsafe extern "C-unwind" fn compute_corner_list(
     free(frame_corners_xy as *mut core::ffi::c_void);
     return true_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_corner_list")]
 pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     mut frame: *const YV12_BUFFER_CONFIG,
     mut bit_depth: core::ffi::c_int,
@@ -497,7 +504,8 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     pthread_mutex_unlock(&raw mut (*corners).mutex);
     return valid;
 }
-#[cfg_attr(debug_assertions, no_mangle)]
+#[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
+#[cfg_attr(all(debug_assertions, not(feature = "c-abi")), export_name = "ferrisma_aom_is_corner_list_valid")]
 pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(mut corners: *mut CornerList) -> bool {
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && corners.is_null() {
         crate::platform::ferrisma_assert_fail(
@@ -517,7 +525,8 @@ pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(mut corners: *mut Corne
     pthread_mutex_unlock(&raw mut (*corners).mutex);
     return valid;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_invalidate_corner_list")]
 pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(mut corners: *mut CornerList) {
     if !corners.is_null() {
         pthread_mutex_lock(&raw mut (*corners).mutex);
@@ -525,7 +534,8 @@ pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(mut corners: *mut Cor
         pthread_mutex_unlock(&raw mut (*corners).mutex);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_corner_list")]
 pub unsafe extern "C-unwind" fn av1_free_corner_list(mut corners: *mut CornerList) {
     if !corners.is_null() {
         pthread_mutex_destroy(&raw mut (*corners).mutex);

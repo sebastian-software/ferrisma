@@ -149,6 +149,32 @@ def header_order(header_text):
     return re.findall(r'^\s*(\w+) = \1_c;', header_text, re.M)
 
 
+EXPORT_ATTR = (
+    r'(?:#\[no_mangle\]\n'
+    r'|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\n'
+    r'#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_\w+"\)\]\n)'
+)
+
+
+def find_rtcd_statics(text):
+    """Return {name: option_type} for every exported RTCD pointer global."""
+    out = {}
+    pattern = re.compile(
+        r'^(?:#\[no_mangle\]\n'
+        r'|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\n'
+        r'#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_(?P<export>\w+)"\)\]\n)'
+        r'pub static mut (?P<name>\w+): (?P<ty>Option<.*?>) = None;$',
+        re.M | re.S,
+    )
+    for m in pattern.finditer(text):
+        name = m.group('name')
+        export = m.group('export')
+        if export is not None and export != name:
+            continue
+        out[name] = m.group('ty')
+    return out
+
+
 def edit_rtcd_unit(text, name, params, ret, order, others=()):
     ftype = fn_type(params, ret)
     opt = f'Option<{ftype}>'
@@ -163,7 +189,7 @@ def edit_rtcd_unit(text, name, params, ret, order, others=()):
     text = text.replace(anchor, f'    fn {name}_c({decl_params}){r};\n    fn {name}_neon({decl_params}){r};\n' + anchor, 1)
     # pointer global, alphabetical among the existing ones
     static = f'#[no_mangle]\npub static mut {name}: {opt} = None;\n'
-    statics = [(m.start(), m.group(1)) for m in re.finditer(r'^#\[no_mangle\]\npub static mut (\w+):', text, re.M)]
+    statics = [(m.start(), m.group(1)) for m in re.finditer(r'^' + EXPORT_ATTR + r'pub static mut (\w+):', text, re.M)]
     later = [pos for pos, n in statics if n > name]
     pos = later[0] if later else text.index('pub const HAS_NEON')
     text = text[:pos] + static + text[pos:]
@@ -308,7 +334,7 @@ def edit_rtcd_unit_linux(text, name, params, ret, order, variants, others=()):
     decls = ''.join(f'    fn {name}_{ext}({decl_params}){r};\n' for ext in ['c', *variants])
     text = text.replace(anchor, anchor + decls, 1)
     static = f'#[no_mangle]\npub static mut {name}: {opt} = None;\n'
-    statics = [(m.start(), m.group(1)) for m in re.finditer(r'^#\[no_mangle\]\npub static mut (\w+):', text, re.M)]
+    statics = [(m.start(), m.group(1)) for m in re.finditer(r'^' + EXPORT_ATTR + r'pub static mut (\w+):', text, re.M)]
     later = [pos for pos, n in statics if n > name]
     pos = later[0] if later else text.index('pub const HAS_MMX')
     text = text[:pos] + static + text[pos:]
@@ -440,7 +466,14 @@ def edit_caller(text, csource, name, params, ret, report, rel):
     if not (n_ptr or n_call):
         return text
     report.append(f'{rel}: {name} calls={n_call} pointers={n_ptr}')
-    decl = re.compile(r'\n(\s*)fn ' + name + r'_c\((.*?)\)(\s*->\s*[^;{]+?)?;', re.S)
+    decl = re.compile(
+        r'\n(\s*)(?:#\[cfg_attr\(not\(feature = "c-abi"\), link_name = "ferrisma_'
+        + name
+        + r'_c"\)\]\n\s*)?fn '
+        + name
+        + r'_c\((.*?)\)(\s*->\s*[^;{]+?)?;',
+        re.S,
+    )
     static = f'static mut {name}: {opt};'
     remaining = count_code(re.compile(r'\b' + name + r'_c\b'), text)
     m = decl.search(text)
@@ -559,14 +592,14 @@ def rtcd_unit_problems(rel, text, header_text, signature):
     if normalized(text[start:end]) != normalized(expected):
         problems.append(f'{rel}: setup_rtcd_internal differs from the regenerated header'
                         + setup_diff(f'{rel}: setup_rtcd_internal', text[start:end], expected))
-    statics = dict(re.findall(r'^#\[no_mangle\]\npub static mut (\w+): (Option<.*?>) = None;$', text, re.M | re.S))
+    statics = find_rtcd_statics(text)
     every = set(re.findall(r'^pub static mut (\w+): Option<', text, re.M))
     for name in sorted(every - set(dispatched)):
         problems.append(f'{rel}: pointer global {name} is not dispatched by the regenerated header')
     for name in dispatched:
         ftype = signature(name)
         if name not in statics:
-            problems.append(f'{rel}: no #[no_mangle] pointer global for {name}')
+            problems.append(f'{rel}: no exported pointer global for {name}')
         elif normalized(statics[name]) != normalized(f'Option<{ftype}>'):
             committed = re.sub(r'\s+', ' ', statics[name])
             problems.append(f'{rel}: pointer global {name} has another type\n'

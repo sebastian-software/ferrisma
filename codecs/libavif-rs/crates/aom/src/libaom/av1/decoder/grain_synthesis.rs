@@ -17,8 +17,11 @@
 // Mechanically translated from upstream/aom/av1/decoder/grain_synthesis.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 #[repr(C)]
@@ -4587,7 +4590,8 @@ unsafe extern "C-unwind" fn add_film_grain_run(
     );
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_add_film_grain")]
 pub unsafe extern "C-unwind" fn av1_add_film_grain(
     mut params: *const aom_film_grain_t,
     mut src: *const aom_image_t,

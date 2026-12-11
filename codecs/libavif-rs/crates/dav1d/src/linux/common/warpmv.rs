@@ -421,7 +421,8 @@ unsafe extern "C" fn resolve_divisor_32(
     *shift += 14 as core::ffi::c_int;
     return div_lut[f as usize] as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_shear_params")]
 pub unsafe extern "C" fn dav1d_get_shear_params(
     wm: *mut Dav1dWarpedMotionParams,
 ) -> core::ffi::c_int {
@@ -528,7 +529,8 @@ unsafe extern "C" fn get_mult_shift_diag(
     ) as core::ffi::c_int;
     return iclip(v2, 0xe001 as core::ffi::c_int, 0x11fff as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_set_affine_mv2d")]
 pub unsafe extern "C" fn dav1d_set_affine_mv2d(
     bw4: core::ffi::c_int,
     bh4: core::ffi::c_int,
@@ -561,7 +563,8 @@ pub unsafe extern "C" fn dav1d_set_affine_mv2d(
         0x7fffff as core::ffi::c_int,
     ) as int32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_find_affine_int")]
 pub unsafe extern "C" fn dav1d_find_affine_int(
     mut pts: *const [[core::ffi::c_int; 2]; 2],
     np: core::ffi::c_int,

@@ -13,6 +13,7 @@ use aom::simd::av1__encoder__x86__model_rd_sse2::av1_interp_cubic_rate_dist_sse2
 use super::acm_random::ACMRandom;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_interp_cubic_rate_dist_c")]
     fn av1_interp_cubic_rate_dist_c(p1: *const f64, p2: *const f64, x: f64, rate_dist_f: *mut f64);
 }
 

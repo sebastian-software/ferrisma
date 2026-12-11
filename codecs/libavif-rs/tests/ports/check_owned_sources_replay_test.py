@@ -513,6 +513,75 @@ class OwnedSourcesReplayTest(unittest.TestCase):
         self.assertIn('unexpected manifest added', joined)
         self.assertIn('translations/extra-bogus.json', joined)
 
+    def test_legitimate_prefix_c_abi_symbols_replays_from_no_mangle_base(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='ferrisma-replay-prefix-') as tmp:
+            repo = Path(tmp)
+            port = build_fixture_repo(repo, monorepo=True)
+            unprefixed_read = (
+                'extern "C" {\n'
+                '    fn malloc(sz: usize) -> *mut u8;\n'
+                '    fn SharpYuvConvert() -> i32;\n'
+                '}\n'
+                '#[no_mangle]\n'
+                'pub unsafe extern "C" fn avifDecoderRead() -> i32 {\n'
+                '    SharpYuvConvert()\n'
+                '}\n'
+            )
+            unprefixed_sharp = '#[no_mangle]\npub unsafe extern "C" fn SharpYuvConvert() -> i32 { 1 }\n'
+            write_text(port / 'src/read.rs', unprefixed_read)
+            write_text(port / 'src/profiles/linux/release/default/read.rs', unprefixed_read)
+            write_text(port / 'crates/sharpyuv/src/sharpyuv.rs', unprefixed_sharp)
+            for manifest_rel, unit_rel, text in (
+                ('TRANSLATION.json', 'src/read.rs', unprefixed_read),
+                ('translations/root-linux-release-default.json', 'src/profiles/linux/release/default/read.rs', unprefixed_read),
+                ('crates/sharpyuv/TRANSLATION.json', 'crates/sharpyuv/src/sharpyuv.rs', unprefixed_sharp),
+            ):
+                mpath = port / manifest_rel
+                mdata = json.loads(mpath.read_text(encoding='utf-8'))
+                for u in mdata['units']:
+                    if u['rust'] == unit_rel:
+                        u['rust_sha256'] = sha256_text(text)
+                write_json(mpath, mdata)
+            git(repo, 'add', '-A')
+            git(repo, 'commit', '-qm', 'unprefixed no_mangle base')
+            base = git(repo, 'rev-parse', 'HEAD')
+
+            subprocess.run(
+                [sys.executable, '-I', 'tools/prefix_c_abi_symbols.py'],
+                cwd=port,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            git(repo, 'add', '-A')
+            git(repo, 'commit', '-qm', 'apply prefix_c_abi_symbols')
+            head = git(repo, 'rev-parse', 'HEAD')
+
+            result = replay.verify_replay(port, base, head)
+            self.assertEqual(result['status'], 'ok', result['mismatches'])
+            self.assertIn('prefix_c_abi_symbols', result['ran_tools'])
+
+            # Hand-editing a prefixed unit and rehashing must still fail closed.
+            tampered = (port / 'src/read.rs').read_text(encoding='utf-8').replace(
+                'ferrisma_avifDecoderRead',
+                'custom_avifDecoderRead',
+            )
+            write_text(port / 'src/read.rs', tampered)
+            subprocess.run(
+                [sys.executable, '-I', 'tools/stable_rust.py'],
+                cwd=port,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            bad_head = git(repo, 'rev-parse', 'HEAD')
+            git(repo, 'add', '-A')
+            git(repo, 'commit', '-qm', 'tamper prefixed export name')
+            bad_head = git(repo, 'rev-parse', 'HEAD')
+            bad_result = replay.verify_replay(port, base, bad_head)
+            self.assertEqual(bad_result['status'], 'failed')
+            self.assertIn('src/read.rs', '\n'.join(bad_result['mismatches']))
+
     def test_standalone_repo_layout_without_prefix_works(self) -> None:
         with tempfile.TemporaryDirectory(prefix='ferrisma-replay-standalone-') as tmp:
             standalone = Path(tmp)

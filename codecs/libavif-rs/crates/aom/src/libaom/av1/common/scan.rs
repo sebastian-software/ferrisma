@@ -20250,7 +20250,8 @@ static mut av1_default_iscan_32x32: crate::platform::Aligned16<[int16_t; 1024]> 
     1021 as core::ffi::c_int as int16_t,
     1023 as core::ffi::c_int as int16_t,
 ]);
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_scan_orders")]
 pub static mut av1_scan_orders: [[SCAN_ORDER; 16]; 19] = unsafe {
     [
         [

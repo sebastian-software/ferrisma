@@ -42,7 +42,7 @@ pub const REPORT: &str = "codecs/libavif-rs/crates/aom/UNSAFE.md";
 pub const TEST_FEATURES: [&str; 2] = ["port-test-bridges", "port-macro-tests"];
 /// The crate's production features that gate measured code: every module they
 /// gate remains part of the measured non-test tree.
-pub const MEASURED_FEATURES: [&str; 3] = ["default", "encode", "decode"];
+pub const MEASURED_FEATURES: [&str; 4] = ["default", "encode", "decode", "c-abi"];
 /// What a contributor runs.
 pub const CHECK: &str = "cargo xtask aom-unsafe";
 pub const WRITE: &str = "cargo xtask aom-unsafe --write";

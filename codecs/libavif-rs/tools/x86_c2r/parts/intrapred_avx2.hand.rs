@@ -1345,7 +1345,8 @@ unsafe fn highbd_dr_prediction_z1_64xN_avx2(N: i32, mut dst: *mut u16, stride: i
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z1_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(dst: *mut u16, stride: isize, bw: i32,
                                                                  bh: i32, above: *const u16,
@@ -2430,7 +2431,8 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(H: i32, W: i32, mut dst: *mut u16, st
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z2_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(dst: *mut u16, stride: isize, bw: i32,
                                                                  bh: i32, above: *const u16,
@@ -2896,7 +2898,8 @@ unsafe fn highbd_dr_prediction_z3_64x16_avx2(dst: *mut u16, stride: isize, left:
 }
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z3_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(dst: *mut u16, stride: isize, bw: i32,
                                                                  bh: i32, above: *const u16,

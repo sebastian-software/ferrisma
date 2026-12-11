@@ -22,9 +22,11 @@ type GetSseSum16x16DualFunc =
     unsafe extern "C-unwind" fn(*const u8, i32, *const u8, i32, *mut u32, *mut u32, *mut i32, *mut u32);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_var_sse_sum_8x8_quad_c")]
     fn aom_get_var_sse_sum_8x8_quad_c(a: *const u8, a_stride: i32, b: *const u8, b_stride: i32,
                                       sse8x8: *mut u32, sum8x8: *mut i32, tot_sse: *mut u32,
                                       tot_sum: *mut i32, var8x8: *mut u32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_var_sse_sum_16x16_dual_c")]
     fn aom_get_var_sse_sum_16x16_dual_c(a: *const u8, a_stride: i32, b: *const u8, b_stride: i32,
                                         sse16x16: *mut u32, tot_sse: *mut u32, tot_sum: *mut i32,
                                         var16x16: *mut u32);

@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/av1/decoder/decodetxb.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_iqmatrix")]
     fn av1_get_iqmatrix(
         quant_params: *const CommonQuantParams,
         xd: *const macroblockd,
@@ -20,6 +22,7 @@ extern "C-unwind" {
         tx_size: TX_SIZE,
         tx_type: TX_TYPE,
     ) -> *const qm_val_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_entropy_contexts")]
     fn av1_set_entropy_contexts(
         xd: *const MACROBLOCKD,
         pd: *mut macroblockd_plane,
@@ -30,26 +33,35 @@ extern "C-unwind" {
         aoff: core::ffi::c_int,
         loff: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_tx_scale")]
     fn av1_get_tx_scale(tx_size: TX_SIZE) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scan_orders")]
     static av1_scan_orders: [[SCAN_ORDER; 16]; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_eob_group_start")]
     static av1_eob_group_start: [int16_t; 12];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_eob_offset_bits")]
     static av1_eob_offset_bits: [int16_t; 12];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nz_map_ctx_offset")]
     static mut av1_nz_map_ctx_offset: [*const int8_t; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_bool_q15")]
     fn od_ec_decode_bool_q15(
         dec: *mut od_ec_dec,
         f: core::ffi::c_uint,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_cdf_q15")]
     fn od_ec_decode_cdf_q15(
         dec: *mut od_ec_dec,
         cdf: *const uint16_t,
         nsyms: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_tx_type")]
     fn av1_read_tx_type(
         cm: *const AV1_COMMON,
         xd: *mut MACROBLOCKD,
@@ -4325,7 +4337,8 @@ unsafe extern "C-unwind" fn read_coeffs_txb(
     set_dc_sign(&raw mut cul_level, dc_val);
     return cul_level as uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_coeffs_txb")]
 pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     cm: *const AV1_COMMON,
     mut dcb: *mut DecoderCodingBlock,
@@ -4452,7 +4465,8 @@ extern "C" {
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_get_default_scan")]
 pub unsafe extern "C-unwind" fn port_aom_inline_get_default_scan(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,

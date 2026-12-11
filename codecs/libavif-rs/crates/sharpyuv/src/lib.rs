@@ -12,7 +12,7 @@
 //! and live for the call. Allocation ownership and synchronization follow the
 //! original source. This crate does not provide a checked safe API.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(dead_code, unused_assignments, unused_mut)]
+#![allow(dead_code, unused_assignments, unused_mut, clashing_extern_declarations)]
 
 #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
               all(target_os = "linux", target_arch = "x86_64"))))]

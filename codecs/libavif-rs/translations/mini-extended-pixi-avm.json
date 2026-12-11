@@ -7,14 +7,14 @@
       "source": "upstream/libavif/src/alpha.c",
       "rust": "src/alpha.rs",
       "raw_sha256": "4c00fde310a2c3fa3ee62f338da0d1e0bcbad50dff958b1e434030dfa120d1ae",
-      "rust_sha256": "e4229ef4fd5cd0ac5493fe5befdf2de3ae81d6317baac594a357fe887fee263c",
+      "rust_sha256": "933d28d84af69cea5a3a7d4f49280a53a3a4a821e3c55de98f9a6858b7a61e09",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/avif.c",
       "rust": "src/variants/mini-extended-pixi-avm/avif.rs",
       "raw_sha256": "be03a200653d83aa34b6c70b15fbf4055768fd331808a36c90cdf60569ab0d9c",
-      "rust_sha256": "2fdf8f6d05180c9a09aef4d8ba433bf1de7bdc3c63f6ed02dd73ad28f5c06f38",
+      "rust_sha256": "4ee734d9f2a29fabdbb2148d62d4c488968a99d96ea70a9ec10db7867ad8fb89",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1,
@@ -25,7 +25,7 @@
       "source": "upstream/libavif/src/colr.c",
       "rust": "src/colr.rs",
       "raw_sha256": "a07601808bc01455b36ecfceb5fa11d95f09f45f18943a8bb122085ac2d547d6",
-      "rust_sha256": "7f82f8b3687b69f68dd1cfcfdcce165a49df871b0bbfe8ea58ca8133926e2536",
+      "rust_sha256": "51e84be6bd2f13f150819db13dfd87153553c72c0e76bc647585a86f391ebd04",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 3
@@ -35,7 +35,7 @@
       "source": "upstream/libavif/src/colrconvert.c",
       "rust": "src/colrconvert.rs",
       "raw_sha256": "70deabe458c11277ee1354e0157769d6ba637f464a1db373583844a304cf75f2",
-      "rust_sha256": "c4b088bccd2db24f57edffab1b209e0494b39462f97ac8b85d4ad154eef73c91",
+      "rust_sha256": "78b99ffd343dd6e5a9cd67033e2aad1ed971b6cd81e86c772454101abb5247fc",
       "corrections": {
         "static-raw-address": 3
       }
@@ -44,7 +44,7 @@
       "source": "upstream/libavif/src/diag.c",
       "rust": "src/diag.rs",
       "raw_sha256": "476d8902a9bc42c689b09283992072a745080f8ac33776247c695e427dc44401",
-      "rust_sha256": "76f0655e8da1351fd8e760152ce87723ffb60e7c0465fff7686a43eed072ae3d",
+      "rust_sha256": "731fc21c12920bb0131b62b75afe93fb9624d07a050b0d0d5a5f06653a73b1e2",
       "corrections": {
         "variadic-abi": 2
       }
@@ -53,14 +53,14 @@
       "source": "upstream/libavif/src/exif.c",
       "rust": "src/variants/mini-extended-pixi-avm/exif.rs",
       "raw_sha256": "9f4a0ee2a24aa7c764924f5b6dacd93c73fd2b60f2953cf8785891883056f526",
-      "rust_sha256": "2fe83bfa53767206a7315a1f5a5cb9fcd4f96691cc331ada78e9e967b160946f",
+      "rust_sha256": "35976e982e0884a232bbbcb871b5f55b596a486ee0ffb9ed321769e8930ba4b3",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/gainmap.c",
       "rust": "src/gainmap.rs",
       "raw_sha256": "a3235b552dde13e38a3542e693bc82ec37f009f8c7d65c18922028acadd1b8e1",
-      "rust_sha256": "d81b034b8ca13436bc66c6509a26841e1d3a15a8fb2dd5974aeec74ba1dd2401",
+      "rust_sha256": "842cabb1c663656324e21a572cc4e0bc2f1e162b668291ae4a07c39b65db41d9",
       "corrections": {
         "canonical-cfg-labels": 8,
         "darwin-long-double": 3
@@ -70,28 +70,28 @@
       "source": "upstream/libavif/src/io.c",
       "rust": "src/io.rs",
       "raw_sha256": "3d7d308d951eb9e1c671dd3dcf016a1936f5a94b6b36f542b13a8af17eb821c0",
-      "rust_sha256": "0f261968b5927fef6bdd38e2810cabf9cfd3b62c284d8108da8228f9c1265b63",
+      "rust_sha256": "6c539eb7ca052a25d32b1771139b996c3063ad203a0fd31a1f64333b24789dd6",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/mem.c",
       "rust": "src/mem.rs",
       "raw_sha256": "99980ce781f047974025fbb93971a2b137a65f1056eb872ba882ac2de079d7e3",
-      "rust_sha256": "d92ec8a35e227f054a7fe3cd06fa6e849b74581ae1860752b70172791856fee2",
+      "rust_sha256": "db5130a6df91c83bae2abeafe0000305ea07f518ff59b636591eff61a39a22c0",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/obu.c",
       "rust": "src/variants/mini-extended-pixi-avm/obu.rs",
       "raw_sha256": "0c9c8bdf1401d93d41b969f46aebf20200d8e2cd86ff8f0380a48b1d774eda3b",
-      "rust_sha256": "90883102832da858007cbfd162b0a2fb4bb7ffb7b9fde0d3109efa6087fcb56e",
+      "rust_sha256": "bcfdeecb1f45161aa4df9e4ad6ff81c515b7b7422e42a7d21465c3c34a64b99a",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/properties.c",
       "rust": "src/properties.rs",
       "raw_sha256": "35ce5f8a002d03a4aeb92dde29b8d375e308eb63de257178c17f81b9cba8bdee",
-      "rust_sha256": "7e65bfdc930663636bea364e3d66c56cea1dab320139bbfea6451a8bb5d02e34",
+      "rust_sha256": "76300aae4e8a4191c6239ac304e26c9885c3a5d7bcad01d849779ecdaf397d07",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1
@@ -101,14 +101,14 @@
       "source": "upstream/libavif/src/rawdata.c",
       "rust": "src/rawdata.rs",
       "raw_sha256": "68c58d0f6fa85c0d3829c1c8cc834619cd9abd8409b2731c9caba10e80557490",
-      "rust_sha256": "3c496c0279c5b32469bfb7a4a1b8a735a95e7b5e9f417de9ad8dd7836c05caf5",
+      "rust_sha256": "eaea04648de8654a24ee15109f191267721477d49c6ae3333c81c601569803eb",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/read.c",
       "rust": "src/variants/mini-extended-pixi-avm/read.rs",
       "raw_sha256": "27431d47f9d9c39e38e4364281657b320f85efde55288923076f04c2a8a90377",
-      "rust_sha256": "aaa5c7c0314d4ea92af4d1ac34003ce31a4953a11e8cb99b6c82d90e47d7b62a",
+      "rust_sha256": "b604110755b5abb5b8c5c970e16aa5b6ce78abaa159449316e1fdc35d1673fa8",
       "corrections": {
         "canonical-cfg-labels": 4,
         "static-raw-address": 1,
@@ -119,35 +119,35 @@
       "source": "upstream/libavif/src/reformat.c",
       "rust": "src/reformat.rs",
       "raw_sha256": "fb83e30a2ff294e542b802c85498ae06e8ba3323cd1b960583c26189567fd9b1",
-      "rust_sha256": "2b36d9c61efb569273c7699fd9504f18d8e5432d4ce4fdc1003acd496610662f",
+      "rust_sha256": "1d17bedf2252a28bbff4669088d8935d48e3529f2e6bec59fb0df805c163978c",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/reformat_libsharpyuv.c",
       "rust": "src/reformat_libsharpyuv.rs",
       "raw_sha256": "e2d8f93ffba6c2a0505bb1b7955e2ee4c209826caa2256d885332fcc7196af05",
-      "rust_sha256": "497c789524222c0008cd8d1c73e84afd19a2ab2dd51bf3ee371de228cf7d9e77",
+      "rust_sha256": "d144a6b2dbb1d8ed5d5a8ddbb38013d16954e88a2f1caaf8e37d3fe7e30f854b",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/reformat_libyuv.c",
       "rust": "src/reformat_libyuv.rs",
       "raw_sha256": "38f35810f7eab8147a17fc61ae35dba6ba5b585bd09d538100302865e8e57322",
-      "rust_sha256": "30022e6a646e66b229226607036457f67acb9e1163c4e4f00442da420e432626",
+      "rust_sha256": "6da39760b50c2e14f83d16b48e68e57e450592f158bc265e58fa250e971f3800",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/sampletransform.c",
       "rust": "src/sampletransform.rs",
       "raw_sha256": "cabac12bcb24b34a627b46c8a0cecec0f33ac4991530994a01f899d7d7094988",
-      "rust_sha256": "4ea723a5432a72103e1f415d728bc1da9915d44fd0bb4f76296f2c6cc8238fb3",
+      "rust_sha256": "a52016c42167b134827787146fc8cceae58f95251c26e2de0ab6054645deb33f",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/scale.c",
       "rust": "src/scale.rs",
       "raw_sha256": "1e1c79a91dc93eeba87b4ae32369d2faa0a3779c16eb7850f70ff651dbb7a097",
-      "rust_sha256": "bf7530d7d2679dfa0b16d42f062b970f83c8eb28420bc5ce0311ce0e542e8e05",
+      "rust_sha256": "2d9d9d989bb16eb5b743d2454df30474c0c9a4a635b53ad8a2c3c80b058520b6",
       "corrections": {
         "canonical-cfg-labels": 3
       }
@@ -156,14 +156,14 @@
       "source": "upstream/libavif/src/stream.c",
       "rust": "src/stream.rs",
       "raw_sha256": "ce57e9cd5c2babbe0a5fa5c072d15fb8e439110ce80f46dc671ff05f4ad05302",
-      "rust_sha256": "c7665d09afb6e4a741d62ef62d54cc6de5f1bebf1dab5177add351d482dd43e5",
+      "rust_sha256": "e221693996884246e4b5e55b3a112b6428652cebcd0ec45c873c2fba18fd4cb5",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/utils.c",
       "rust": "src/utils.rs",
       "raw_sha256": "bbd816a6210c9ede2bf1cd72630065a047377987719d77fdef3182ed99a0a2d3",
-      "rust_sha256": "ccb3ace14c8cb40d7416285d02350bc0c0a95760f3b459d0f5691d2ba413e8c2",
+      "rust_sha256": "ef06d2a612cee26c270f4a878f124c856ab68000d343b8f16dc4a34c910e575d",
       "corrections": {
         "darwin-long-double": 3
       }
@@ -172,7 +172,7 @@
       "source": "upstream/libavif/src/write.c",
       "rust": "src/variants/mini-extended-pixi-avm/write.rs",
       "raw_sha256": "d900b48ffce396b3589b5ce54236b2f02a54a9afc1070e5731b4f8d284cb3e16",
-      "rust_sha256": "c99456bf344e0794fb488c3dad78c5a4e311fd182e2f38cd61b20009357c4370",
+      "rust_sha256": "76f8021bf12014509128d23fe44e1e44178be3b7cea65290f215f156ad38e2e3",
       "corrections": {
         "canonical-cfg-labels": 4,
         "static-raw-address": 13
@@ -182,42 +182,42 @@
       "source": "upstream/libavif/third_party/libyuv/source/scale.c",
       "rust": "src/libyuv/scale.rs",
       "raw_sha256": "bdbabefc2d5378944dfbc961ac7121f2d267d5475abb51ec43881c561095cc2d",
-      "rust_sha256": "a02fa08835d148f6f5d8a28b7aa2f1249742d86d5df36ea07d9212718932543d",
+      "rust_sha256": "c28e6fdc9382b1368d0e6e6dc7031b22dbfa513788a9fa854ff75995c543f15d",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/third_party/libyuv/source/scale_common.c",
       "rust": "src/libyuv/scale_common.rs",
       "raw_sha256": "dd69ee43594f353b786183108734ee692eb7ee2e8fb2b7198c4a4a88e61da332",
-      "rust_sha256": "a8126c5369f72f58f6b0d1a73a8bc6beafa42e166ee467bf4291d6065f28d2f1",
+      "rust_sha256": "2213409ab9fcb3fd1779d6b1927537771e27eff2b9c593bb31e1a884c3e69055",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/third_party/libyuv/source/scale_any.c",
       "rust": "src/libyuv/scale_any.rs",
       "raw_sha256": "70dc00197fac61da0d36e0898b1217510a30fd0410493be014c49203bb2ee4c7",
-      "rust_sha256": "8dd9254c0d2bc6b78dc25d3ad76ed88602b098da011f99d86a48feca3de9039a",
+      "rust_sha256": "e191f6885cd3987ba7daeeffd879d400abfceb12d76d21c79cf485944d5a9ed1",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/third_party/libyuv/source/row_common.c",
       "rust": "src/libyuv/row_common.rs",
       "raw_sha256": "c4dd513baa7d75d90bfab87b750a9e9640fccd618a734a3845d6afcf9e0a7003",
-      "rust_sha256": "377fc38eb7b29d9b2d61d5a1562c89e4a53bb2f6331df1121148d463b4c16d1e",
+      "rust_sha256": "528b7813534bd33c5971d5c4a8901a415c9b4a209fddfe568b161d9a3b44d30b",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/third_party/libyuv/source/planar_functions.c",
       "rust": "src/libyuv/planar_functions.rs",
       "raw_sha256": "dccf419c581a6441dd402405630135b75e181f86b65c8cfe41752af7a9663e6b",
-      "rust_sha256": "528d60ea35937e78bab7720a540b85bdbb3b91f0e727d67acaf6a01e29e4c41b",
+      "rust_sha256": "775512462d11864307aa782e713bb01bcff44b03930594a2c5c5d41731d81a91",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/codec_dav1d.c",
       "rust": "src/codec_dav1d.rs",
       "raw_sha256": "7b1fdfc3cad1c44fc3979322387e19e34fd30c428e217899132f18914600e1a2",
-      "rust_sha256": "21a5b0be6a8494b2be357c4792bb4b94faa9c764c907542c14bdff596ed4c007",
+      "rust_sha256": "214fd6a14f01ebb09365fe37a24a497d93de34b6bd0fe6f6eb5fee007cab6c81",
       "corrections": {
         "variadic-abi": 1
       }
@@ -226,7 +226,7 @@
       "source": "upstream/libavif/src/codec_aom.c",
       "rust": "src/codec_aom.rs",
       "raw_sha256": "00387d2ae94d8b36a8c8975638466d59c1adf6e30821877b0bbfd13f71afcc8b",
-      "rust_sha256": "5c1459b1edae3e2b661a02a24c05653fed4cd511efc0cbb0b810890bab857ec0",
+      "rust_sha256": "4793aa2af45e5f9ee05fee1cf18a4507ac3d96921381f88969aa0fa77b030d2c",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 2
@@ -236,7 +236,7 @@
       "source": "upstream/libavif/src/codec_avm.c",
       "rust": "src/codec_avm.rs",
       "raw_sha256": "e85dc2aebc574395626aac4c448c8f9e72eb61d23e51727a4baec51ace71d24c",
-      "rust_sha256": "4ab3bad49a66b0242f39540777c2feed63d054db55270362386a41da1849952e",
+      "rust_sha256": "5aa809bf8a5a9715b1b80c540f30872e543dbdfabca2226325091f47a084d93a",
       "corrections": {
         "loader-array-sanitizer-layout": 1,
         "static-raw-address": 1

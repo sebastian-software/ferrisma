@@ -38,7 +38,11 @@
 
 use core::arch::x86_64::*;
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_interp_cubic_rate_dist_sse2"
+)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn av1_interp_cubic_rate_dist_sse2(
     p1: *const f64,

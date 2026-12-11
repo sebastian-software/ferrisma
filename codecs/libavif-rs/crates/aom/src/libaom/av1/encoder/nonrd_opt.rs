@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/av1/encoder/nonrd_opt.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_convolve_copy_c")]
     fn aom_convolve_copy_c(
         src: *const uint8_t,
         src_stride: ptrdiff_t,
@@ -21,31 +23,39 @@ extern "C-unwind" {
         w: core::ffi::c_int,
         h: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fdct4x4_c")]
     fn aom_fdct4x4_c(
         input: *const int16_t,
         output: *mut tran_low_t,
         stride: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fdct4x4_lp_c")]
     fn aom_fdct4x4_lp_c(
         input: *const int16_t,
         output: *mut int16_t,
         stride: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_16x16")]
     static mut aom_hadamard_16x16: Option<
         unsafe extern "C-unwind" fn(*const int16_t, ptrdiff_t, *mut tran_low_t) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_8x8")]
     static mut aom_hadamard_8x8: Option<
         unsafe extern "C-unwind" fn(*const int16_t, ptrdiff_t, *mut tran_low_t) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_16x16")]
     static mut aom_hadamard_lp_16x16: Option<
         unsafe extern "C-unwind" fn(*const int16_t, ptrdiff_t, *mut int16_t) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_8x8")]
     static mut aom_hadamard_lp_8x8: Option<
         unsafe extern "C-unwind" fn(*const int16_t, ptrdiff_t, *mut int16_t) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_8x8_dual")]
     static mut aom_hadamard_lp_8x8_dual: Option<
         unsafe extern "C-unwind" fn(*const int16_t, ptrdiff_t, *mut int16_t) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_subtract_block")]
     static mut aom_highbd_subtract_block: Option<
         unsafe extern "C-unwind" fn(
             core::ffi::c_int,
@@ -58,14 +68,17 @@ extern "C-unwind" {
             ptrdiff_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_satd_c")]
     fn aom_satd_c(
         coeff: *const tran_low_t,
         length: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_satd_lp_c")]
     fn aom_satd_lp_c(
         coeff: *const int16_t,
         length: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_subtract_block")]
     static mut aom_subtract_block: Option<
         unsafe extern "C-unwind" fn(
             core::ffi::c_int,
@@ -78,9 +91,11 @@ extern "C-unwind" {
             ptrdiff_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error_lp")]
     static mut av1_block_error_lp: Option<
         unsafe extern "C-unwind" fn(*const int16_t, *const int16_t, intptr_t) -> int64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_block_error")]
     static mut av1_highbd_block_error: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -90,6 +105,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> int64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp")]
     static mut av1_quantize_fp: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -106,6 +122,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_lp")]
     static mut av1_quantize_lp: Option<
         unsafe extern "C-unwind" fn(
             *const int16_t,
@@ -120,6 +137,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_predict_intra_block_facade")]
     fn av1_predict_intra_block_facade(
         cm: *const AV1_COMMON,
         xd: *mut MACROBLOCKD,
@@ -128,6 +146,7 @@ extern "C-unwind" {
         blk_row: core::ffi::c_int,
         tx_size: TX_SIZE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_predict_intra_block")]
     fn av1_predict_intra_block(
         xd: *const MACROBLOCKD,
         sb_size: BLOCK_SIZE,
@@ -147,7 +166,9 @@ extern "C-unwind" {
         row_off: core::ffi::c_int,
         plane: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scan_orders")]
     static av1_scan_orders: [[SCAN_ORDER; 16]; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_model_rd_from_var_lapndz")]
     fn av1_model_rd_from_var_lapndz(
         var: int64_t,
         n: core::ffi::c_uint,
@@ -155,11 +176,13 @@ extern "C-unwind" {
         rate: *mut core::ffi::c_int,
         dist: *mut int64_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_intra_cost_penalty")]
     fn av1_get_intra_cost_penalty(
         qindex: core::ffi::c_int,
         qdelta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_foreach_transformed_block_in_plane")]
     fn av1_foreach_transformed_block_in_plane(
         xd: *const MACROBLOCKD,
         plane_bsize: BLOCK_SIZE,
@@ -8304,7 +8327,8 @@ unsafe extern "C-unwind" fn update_yrd_loop_vars_hbd(
             (*xd).bd,
         ) >> 2 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_yrd")]
 pub unsafe extern "C-unwind" fn av1_block_yrd(
     mut x: *mut MACROBLOCK,
     mut this_rdc: *mut RD_STATS,
@@ -8712,7 +8736,8 @@ unsafe extern "C-unwind" fn scale_square_buf_vals(
         } else {};
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_yrd_idtx")]
 pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     mut x: *mut MACROBLOCK,
     pred_buf: *const uint8_t,
@@ -8933,7 +8958,8 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     (*this_rdc).rate <<= 2 as core::ffi::c_int + AV1_PROB_COST_SHIFT;
     (*this_rdc).rate += eob_cost << AV1_PROB_COST_SHIFT;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_model_rd_for_sb_uv")]
 pub unsafe extern "C-unwind" fn av1_model_rd_for_sb_uv(
     mut cpi: *mut AV1_COMP,
     mut plane_bsize: BLOCK_SIZE,
@@ -9145,7 +9171,8 @@ unsafe extern "C-unwind" fn is_prune_intra_mode(
     }
     return false_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_estimate_block_intra")]
 pub unsafe extern "C-unwind" fn av1_estimate_block_intra(
     mut plane: core::ffi::c_int,
     mut block: core::ffi::c_int,
@@ -9248,7 +9275,8 @@ pub unsafe extern "C-unwind" fn av1_estimate_block_intra(
     (*(*args).rdc).rate += this_rdc.rate;
     (*(*args).rdc).dist += this_rdc.dist;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_estimate_intra_mode")]
 pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     mut cpi: *mut AV1_COMP,
     mut x: *mut MACROBLOCK,

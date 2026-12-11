@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/superres_scale.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_realloc_frame_buffer")]
     fn aom_realloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -27,7 +28,9 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_is_min_tile_width_satisfied")]
     fn av1_is_min_tile_width_satisfied(cm: *const AV1Common) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x4")]
     static mut av1_fwd_txfm2d_16x4: Option<
         unsafe extern "C-unwind" fn(
             *const int16_t,
@@ -37,37 +40,44 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_and_extend_frame_nonnormative")]
     fn av1_resize_and_extend_frame_nonnormative(
         src: *const YV12_BUFFER_CONFIG,
         dst: *mut YV12_BUFFER_CONFIG,
         bd: core::ffi::c_int,
         num_planes: core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calculate_scaled_size")]
     fn av1_calculate_scaled_size(
         width: *mut core::ffi::c_int,
         height: *mut core::ffi::c_int,
         resize_denom: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calculate_scaled_superres_size")]
     fn av1_calculate_scaled_superres_size(
         width: *mut core::ffi::c_int,
         height: *mut core::ffi::c_int,
         superres_denom: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_superres_upscale")]
     fn av1_superres_upscale(
         cm: *mut AV1_COMMON,
         pool: *mut BufferPool,
         alloc_pyramid: bool,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convert_qindex_to_q")]
     fn av1_convert_qindex_to_q(
         qindex: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> core::ffi::c_double;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_pick_q_and_bounds")]
     fn av1_rc_pick_q_and_bounds(
         cpi: *mut AV1_COMP,
         width: core::ffi::c_int,
@@ -76,11 +86,13 @@ extern "C-unwind" {
         bottom_index: *mut core::ffi::c_int,
         top_index: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_target_rate")]
     fn av1_set_target_rate(
         cpi: *mut AV1_COMP,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_frame_size")]
     fn av1_set_frame_size(
         cpi: *mut AV1_COMP,
         width: core::ffi::c_int,
@@ -5856,7 +5868,8 @@ unsafe extern "C-unwind" fn calculate_next_resize_scale(mut cpi: *const AV1_COMP
     }
     return new_denom;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_superres_in_recode_allowed")]
 pub unsafe extern "C-unwind" fn av1_superres_in_recode_allowed(
     cpi: *const AV1_COMP,
 ) -> core::ffi::c_int {
@@ -6394,7 +6407,8 @@ unsafe extern "C-unwind" fn setup_frame_size_from_params(
     );
     av1_set_frame_size(cpi, encode_width, encode_height);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_frame_size")]
 pub unsafe extern "C-unwind" fn av1_setup_frame_size(mut cpi: *mut AV1_COMP) {
     let mut cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     (*cm).superres_scale_denominator = SCALE_NUMERATOR as uint8_t;
@@ -6417,7 +6431,8 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_size(mut cpi: *mut AV1_COMP) {
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_superres_post_encode")]
 pub unsafe extern "C-unwind" fn av1_superres_post_encode(mut cpi: *mut AV1_COMP) {
     let mut cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     if cfg!(debug_assertions) as core::ffi::c_int != 0

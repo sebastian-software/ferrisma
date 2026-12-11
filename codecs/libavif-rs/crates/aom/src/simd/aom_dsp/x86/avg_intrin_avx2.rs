@@ -132,7 +132,11 @@ unsafe fn hadamard_col8x2_avx2(in_: *mut __m256i, iter: i32) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_hadamard_lp_8x8_dual_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_avx2(
     mut src_diff: *const i16,
@@ -273,7 +277,11 @@ unsafe fn hadamard_16x16_avx2(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_hadamard_16x16_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_16x16_avx2(
     src_diff: *const i16,
@@ -283,7 +291,11 @@ pub unsafe extern "C-unwind" fn aom_hadamard_16x16_avx2(
     hadamard_16x16_avx2(src_diff, src_stride, coeff, 1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_hadamard_lp_16x16_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_avx2(
     src_diff: *const i16,
@@ -317,7 +329,11 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_avx2(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_hadamard_32x32_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_32x32_avx2(
     src_diff: *const i16,
@@ -483,7 +499,11 @@ unsafe fn highbd_hadamard_col8_avx2(in_: *mut __m256i, iter: i32) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_hadamard_8x8_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_avx2(
     mut src_diff: *const i16,
@@ -545,7 +565,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_avx2(
     _mm256_storeu_si256(coeff as *mut __m256i, src32[7]);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_hadamard_16x16_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_avx2(
     src_diff: *const i16,
@@ -594,7 +618,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_avx2(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_hadamard_32x32_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_avx2(
     src_diff: *const i16,

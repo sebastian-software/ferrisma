@@ -102,7 +102,11 @@ unsafe fn variance4x4_64_sse4_1(
     *sum = _mm_extract_epi32::<0>(y0) as i64;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_8_variance4x4_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_sse4_1(
     a: *const u8,
@@ -120,7 +124,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_sse4_1(
     return if diff >= 0 { diff as u32 } else { 0 };
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_10_variance4x4_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_sse4_1(
     a: *const u8,
@@ -139,7 +147,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_sse4_1(
     return if diff >= 0 { diff as u32 } else { 0 };
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_12_variance4x4_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x4_sse4_1(
     a: *const u8,

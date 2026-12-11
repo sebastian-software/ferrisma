@@ -127,8 +127,8 @@ jobs:
     - name: Check only the supplementary scalar DSP additions
       if: inputs.mode == 'dsp'
       run: |
-        cargo build -p ferrisma-libaom --locked
-        cargo build -p ferrisma-libaom --locked --release
+        cargo rustc -p ferrisma-libaom --locked --lib --features c-abi --crate-type staticlib
+        cargo rustc -p ferrisma-libaom --locked --release --lib --features c-abi --crate-type staticlib
         python3 tools/fetch_aom_test_data.py --jobs 1 --only bus_352x288_420_f20_b8.yuv
         for aom_suite in kmeans nn-predict directional-prediction round-shift-array cubic-rd optical-flow; do
           python3 tools/check_aom_oracles.py --debug --suite "$aom_suite"
@@ -139,8 +139,8 @@ jobs:
       env:
         AOM_ORACLE_SUITE: ${{ inputs.oracle_suite }}
       run: |
-        cargo build -p ferrisma-libaom --locked
-        cargo build -p ferrisma-libaom --locked --release
+        cargo rustc -p ferrisma-libaom --locked --lib --features c-abi --crate-type staticlib
+        cargo rustc -p ferrisma-libaom --locked --release --lib --features c-abi --crate-type staticlib
         for aom_suite in scaled-convolution blend-mask-1d blend-mask-d16 variance-mse-sum satd warp-affine; do
           if [ "$AOM_ORACLE_SUITE" != all ] && [ "$AOM_ORACLE_SUITE" != "$aom_suite" ]; then continue; fi
           python3 tools/check_aom_oracles.py --debug --suite "$aom_suite"
@@ -261,8 +261,8 @@ jobs:
       run: |
         # The same `cargo build` that tools/build_aom_consumers.py runs for
         # target/<profile>/libaom.a, the archive every oracle check reads.
-        cargo build -p ferrisma-libaom --locked
-        cargo build -p ferrisma-libaom --locked --release
+        cargo rustc -p ferrisma-libaom --locked --lib --features c-abi --crate-type staticlib
+        cargo rustc -p ferrisma-libaom --locked --release --lib --features c-abi --crate-type staticlib
     - name: Compare original 2D and compound convolution reference roles
       if: ${{ !cancelled() && steps.subjects.outcome == 'success' }}
       run: |
@@ -334,8 +334,8 @@ jobs:
       run: |
         # The same `cargo build` that tools/build_aom_consumers.py runs for
         # target/<profile>/libaom.a, the archive every oracle check reads.
-        cargo build -p ferrisma-libaom --locked
-        cargo build -p ferrisma-libaom --locked --release
+        cargo rustc -p ferrisma-libaom --locked --lib --features c-abi --crate-type staticlib
+        cargo rustc -p ferrisma-libaom --locked --release --lib --features c-abi --crate-type staticlib
     - name: Compare supplementary scalar directional prediction
       if: ${{ !cancelled() && steps.subjects.outcome == 'success' }}
       run: |

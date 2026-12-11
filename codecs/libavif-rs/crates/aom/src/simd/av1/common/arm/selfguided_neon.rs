@@ -2044,7 +2044,8 @@ unsafe fn src_convert_hbd_copy(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_selfguided_restoration_neon")]
 pub unsafe extern "C-unwind" fn av1_selfguided_restoration_neon(
     dat8: *const u8,
     width: i32,
@@ -2127,7 +2128,8 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_neon(
     0
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_apply_selfguided_restoration_neon")]
 pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_neon(
     dat8: *const u8,
     width: i32,

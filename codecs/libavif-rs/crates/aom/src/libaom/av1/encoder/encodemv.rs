@@ -12,11 +12,13 @@
 // Mechanically translated from upstream/aom/av1/encoder/encodemv.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cost_tokens_from_cdf")]
     fn av1_cost_tokens_from_cdf(
         costs: *mut core::ffi::c_int,
         cdf: *const aom_cdf_prob,
         inv_map: *const core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_encode_cdf_q15")]
     fn od_ec_encode_cdf_q15(
         enc: *mut od_ec_enc,
         s: core::ffi::c_int,
@@ -5830,7 +5832,8 @@ unsafe extern "C-unwind" fn update_mv_component_stats(
         update_cdf(hp_cdf, hp as int8_t, 2 as core::ffi::c_int);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_mv_stats")]
 pub unsafe extern "C-unwind" fn av1_update_mv_stats(
     mut mv: *const MV,
     mut ref_0: *const MV,
@@ -5937,7 +5940,8 @@ unsafe extern "C-unwind" fn encode_mv_component(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_build_nmv_component_cost_table")]
 pub unsafe extern "C-unwind" fn av1_build_nmv_component_cost_table(
     mut mvcost: *mut core::ffi::c_int,
     mvcomp: *const nmv_component,
@@ -6113,7 +6117,8 @@ pub unsafe extern "C-unwind" fn av1_build_nmv_component_cost_table(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_mv")]
 pub unsafe extern "C-unwind" fn av1_encode_mv(
     mut cpi: *mut AV1_COMP,
     mut w: *mut aom_writer,
@@ -6188,7 +6193,8 @@ pub unsafe extern "C-unwind" fn av1_encode_mv(
         };
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_dv")]
 pub unsafe extern "C-unwind" fn av1_encode_dv(
     mut w: *mut aom_writer,
     mut mv: *const MV,
@@ -6292,7 +6298,8 @@ pub unsafe extern "C-unwind" fn av1_encode_dv(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_build_nmv_cost_table")]
 pub unsafe extern "C-unwind" fn av1_build_nmv_cost_table(
     mut mvjoint: *mut core::ffi::c_int,
     mut mvcost: *mut *mut core::ffi::c_int,
@@ -6315,7 +6322,8 @@ pub unsafe extern "C-unwind" fn av1_build_nmv_cost_table(
         precision,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_ref_mv_from_stack")]
 pub unsafe extern "C-unwind" fn av1_get_ref_mv_from_stack(
     mut ref_idx: core::ffi::c_int,
     mut ref_frame: *const MV_REFERENCE_FRAME,
@@ -6374,7 +6382,8 @@ pub unsafe extern "C-unwind" fn av1_get_ref_mv_from_stack(
         (*mbmi_ext).global_mvs[ref_frame_type as usize]
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_ref_mv")]
 pub unsafe extern "C-unwind" fn av1_get_ref_mv(
     mut x: *const MACROBLOCK,
     mut ref_idx: core::ffi::c_int,
@@ -6410,7 +6419,8 @@ pub unsafe extern "C-unwind" fn av1_get_ref_mv(
         &(*x).mbmi_ext,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_best_ref_mvs_from_stack")]
 pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs_from_stack(
     mut allow_hp: core::ffi::c_int,
     mut mbmi_ext: *const MB_MODE_INFO_EXT,

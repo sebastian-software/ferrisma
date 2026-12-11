@@ -115,7 +115,8 @@ unsafe extern "C-unwind" fn fixed_point_scale_to_coarse_point_scale(
         + ((1 as core::ffi::c_int) << 14 as core::ffi::c_int - 10 as core::ffi::c_int
             >> 1 as core::ffi::c_int) >> 14 as core::ffi::c_int - 10 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_scale_mv")]
 pub unsafe extern "C-unwind" fn av1_scale_mv(
     mut mvq4: *const MV,
     mut x: core::ffi::c_int,
@@ -137,7 +138,8 @@ pub unsafe extern "C-unwind" fn av1_scale_mv(
     };
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_scale_factors_for_frame")]
 pub unsafe extern "C-unwind" fn av1_setup_scale_factors_for_frame(
     mut sf: *mut scale_factors,
     mut other_w: core::ffi::c_int,

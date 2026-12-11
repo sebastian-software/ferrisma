@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/decoder/detokenize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_palette_color_index_context")]
     fn av1_get_palette_color_index_context(
         color_map: *const uint8_t,
         stride: core::ffi::c_int,
@@ -21,10 +22,12 @@ extern "C-unwind" {
         color_order: *mut uint8_t,
         color_idx: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_bool_q15")]
     fn od_ec_decode_bool_q15(
         dec: *mut od_ec_dec,
         f: core::ffi::c_uint,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_cdf_q15")]
     fn od_ec_decode_cdf_q15(
         dec: *mut od_ec_dec,
         cdf: *const uint16_t,
@@ -1285,7 +1288,8 @@ unsafe extern "C-unwind" fn decode_color_map_tokens(
         i_1 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decode_palette_tokens")]
 pub unsafe extern "C-unwind" fn av1_decode_palette_tokens(
     xd: *mut MACROBLOCKD,
     mut plane: core::ffi::c_int,

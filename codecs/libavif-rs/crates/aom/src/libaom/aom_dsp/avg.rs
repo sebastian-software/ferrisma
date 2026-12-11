@@ -18,7 +18,8 @@ pub type uint8_t = u8;
 pub type uint16_t = u16;
 pub type uintptr_t = usize;
 pub type tran_low_t = int32_t;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_minmax_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_minmax_8x8_c(
     mut s: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -48,7 +49,8 @@ pub unsafe extern "C-unwind" fn aom_minmax_8x8_c(
         d = d.offset(dp as isize);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_avg_4x4_c")]
 pub unsafe extern "C-unwind" fn aom_avg_4x4_c(
     mut s: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -68,7 +70,8 @@ pub unsafe extern "C-unwind" fn aom_avg_4x4_c(
     }
     return (sum + 8 as core::ffi::c_int >> 4 as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_avg_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_avg_8x8_c(
     mut s: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -88,7 +91,8 @@ pub unsafe extern "C-unwind" fn aom_avg_8x8_c(
     }
     return (sum + 32 as core::ffi::c_int >> 6 as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_avg_8x8_quad_c")]
 pub unsafe extern "C-unwind" fn aom_avg_8x8_quad_c(
     mut s: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -109,7 +113,8 @@ pub unsafe extern "C-unwind" fn aom_avg_8x8_quad_c(
         k += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_avg_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_avg_8x8_c(
     mut s8: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -131,7 +136,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_avg_8x8_c(
     }
     return (sum + 32 as core::ffi::c_int >> 6 as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_avg_4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_avg_4x4_c(
     mut s8: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -153,7 +159,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_avg_4x4_c(
     }
     return (sum + 8 as core::ffi::c_int >> 4 as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_minmax_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_minmax_8x8_c(
     mut s8: *const uint8_t,
     mut p: core::ffi::c_int,
@@ -217,7 +224,8 @@ unsafe extern "C-unwind" fn hadamard_col4(
     *coeff.offset(3 as core::ffi::c_int as isize) = (b1 as core::ffi::c_int
         - b3 as core::ffi::c_int) as int16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_4x4_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_4x4_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -321,7 +329,8 @@ unsafe extern "C-unwind" fn hadamard_col8(
     *coeff.offset(5 as core::ffi::c_int as isize) = (c3 as core::ffi::c_int
         - c7 as core::ffi::c_int) as int16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_8x8_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -363,7 +372,8 @@ pub unsafe extern "C-unwind" fn aom_hadamard_8x8_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_lp_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -409,7 +419,8 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_lp_8x8_dual_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -425,7 +436,8 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_16x16_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_16x16_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -489,7 +501,8 @@ pub unsafe extern "C-unwind" fn aom_hadamard_16x16_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_lp_16x16_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -536,7 +549,8 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_c(
         idx_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_32x32_c")]
 pub unsafe extern "C-unwind" fn aom_hadamard_32x32_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -676,7 +690,8 @@ unsafe extern "C-unwind" fn hadamard_highbd_col8_second_pass(
     *coeff.offset(1 as core::ffi::c_int as isize) = c2 - c6;
     *coeff.offset(5 as core::ffi::c_int as isize) = c3 - c7;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -713,7 +728,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_c(
         idx += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -753,7 +769,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_c(
         idx += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_hadamard_32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_c(
     mut src_diff: *const int16_t,
     mut src_stride: ptrdiff_t,
@@ -793,7 +810,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_c(
         idx += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_satd_c")]
 pub unsafe extern "C-unwind" fn aom_satd_c(
     mut coeff: *const tran_low_t,
     mut length: core::ffi::c_int,
@@ -807,7 +825,8 @@ pub unsafe extern "C-unwind" fn aom_satd_c(
     }
     return satd;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_satd_lp_c")]
 pub unsafe extern "C-unwind" fn aom_satd_lp_c(
     mut coeff: *const int16_t,
     mut length: core::ffi::c_int,
@@ -820,7 +839,8 @@ pub unsafe extern "C-unwind" fn aom_satd_lp_c(
     }
     return satd;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_int_pro_row_c")]
 pub unsafe extern "C-unwind" fn aom_int_pro_row_c(
     mut hbuf: *mut int16_t,
     mut ref_0: *const uint8_t,
@@ -860,7 +880,8 @@ pub unsafe extern "C-unwind" fn aom_int_pro_row_c(
         idx += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_int_pro_col_c")]
 pub unsafe extern "C-unwind" fn aom_int_pro_col_c(
     mut vbuf: *mut int16_t,
     mut ref_0: *const uint8_t,
@@ -883,7 +904,8 @@ pub unsafe extern "C-unwind" fn aom_int_pro_col_c(
         ht += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_var_c")]
 pub unsafe extern "C-unwind" fn aom_vector_var_c(
     mut ref_0: *const int16_t,
     mut src: *const int16_t,

@@ -23,7 +23,8 @@ pub struct _CRC32C {
 }
 pub type CRC32C = _CRC32C;
 pub const POLY: core::ffi::c_uint = 0x82f63b78 as core::ffi::c_uint;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_crc32c_calculator_init")]
 pub unsafe extern "C-unwind" fn av1_crc32c_calculator_init(mut p_crc32c: *mut CRC32C) {
     let mut crc: uint32_t = 0;
     let mut n: core::ffi::c_int = 0 as core::ffi::c_int;
@@ -86,7 +87,8 @@ pub unsafe extern "C-unwind" fn av1_crc32c_calculator_init(mut p_crc32c: *mut CR
         n_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_crc32c_value_c")]
 pub unsafe extern "C-unwind" fn av1_get_crc32c_value_c(
     mut c: *mut core::ffi::c_void,
     mut buf: *const uint8_t,

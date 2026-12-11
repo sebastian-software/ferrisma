@@ -2,7 +2,9 @@
 
 Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision)
 
-> **2026-12-11: fail-closed owned-sources replay gate (#501).** `tools/check_owned_sources_replay.py` now replays the declared writing tools (`stable_rust`, `optimize_aom_overheads`, `aom_codec_features`, `enable_aom_dispatch`, `enable_dav1d_dispatch`) from the base commit into an isolated temporary tree and requires every translation manifest, manifest-listed translated Rust unit, AOM dispatch header, and canonical RTCD overlay to match byte for byte (taking a fast path when no guarded file changed). Both `.github/workflows/ci.yml`'s `workspace` job and `cargo xtask codecs --codec avif --stage static` / `pr` (accepting `--base <rev>` or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD`) run the gate, closing the hand-edit-plus-rehash bypass. See [Amendment: owned-sources replay gate](#amendment-owned-sources-replay-gate-2026-12-11).
+> **2026-12-11: C ABI symbol isolation and `rlib`-only published crates (#497).** All four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) now declare `crate-type = ["rlib"]` only and isolate all 5,194 defined C symbols behind a non-default `c-abi` feature (`ferrisma_*` via `export_name`/`link_name` by default; unprefixed `no_mangle` only under `--features c-abi`). The committed, idempotent `tools/prefix_c_abi_symbols.py` applies the rewrite and refreshes manifests, runs as step 6 of `tools/check_owned_sources_replay.py`, and is checked by both `ci.yml` and `cargo xtask codecs --codec avif --stage static`/`pr`.
+
+> **2026-12-11: fail-closed owned-sources replay gate (#501).** `tools/check_owned_sources_replay.py` now replays the declared writing tools (`stable_rust`, `optimize_aom_overheads`, `aom_codec_features`, `enable_aom_dispatch`, `enable_dav1d_dispatch`, `prefix_c_abi_symbols`) from the base commit into an isolated temporary tree and requires every translation manifest, manifest-listed translated Rust unit, AOM dispatch header, and canonical RTCD overlay to match byte for byte (taking a fast path when no guarded file changed). Both `.github/workflows/ci.yml`'s `workspace` job and `cargo xtask codecs --codec avif --stage static` / `pr` (accepting `--base <rev>` or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD`) run the gate, closing the hand-edit-plus-rehash bypass. See [Amendment: owned-sources replay gate](#amendment-owned-sources-replay-gate-2026-12-11).
 
 > **2026-12-11: fail-closed C-equivalence golden gate and workflow alignment (#502).** `tools/check_aom_golden.py` now fails closed in both Rust and C modes on any unconfirmed or Rust-vs-C diverging case unless explicitly listed in `crates/aom/golden/c-divergence-allowlist.txt` (empty today), and fails on stale allowlist entries. `.github/workflows/avif-aom-golden-c.yml` now runs on pull requests that touch golden records, the divergence allowlist, C patches, or golden tooling; `.github/workflows/avif-aom-simd-linux.yml` runs from `nightly-avif.yml` rather than on every push (since `8e253d58`, 2026-11-10). See [Amendment: fail-closed C-equivalence golden gate and workflow alignment](#amendment-fail-closed-c-equivalence-golden-gate-and-workflow-alignment-2026-12-11).
 
@@ -998,6 +1000,9 @@ replaying from `--base`:
      deterministic sorted function order; fails closed on unsupported overlay
      removals)
   5. `tools/enable_dav1d_dispatch.py --apply`
+  6. `tools/prefix_c_abi_symbols.py` (prefixes all defined C symbols with
+     `ferrisma_*` unless `--features c-abi` is enabled, and binds internal
+     `extern "C"` / `extern "C-unwind"` declarations via `link_name`)
 - **Printed x86 SIMD kernels:** `tools/x86_c2r/assemble.py --check` already
   regenerates every printed file in `crates/aom/src/simd/**` from scratch from
   `upstream/aom` and `tools/x86_c2r/**` (run directly in `.github/workflows/ci.yml`'s
@@ -1051,6 +1056,16 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-11 — Issue #497: dropped `staticlib` and `cdylib` from all four
+  published AVIF crate manifests (`ferrisma-libavif`, `ferrisma-libaom`,
+  `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv` now emit `rlib` only by
+  default), added the non-default `c-abi` feature across all four crates
+  (registered in `ferrisma-unsafe-ratchet`), added the committed idempotent
+  `tools/prefix_c_abi_symbols.py` (step 6 of `tools/check_owned_sources_replay.py`
+  and checked by `ci.yml` and `xtask`), updated `tools/x86_c2r/` and C-harness
+  build tooling/workflows to invoke `cargo rustc --features c-abi --crate-type ...`,
+  and verified zero leaked C symbols and C-object coexistence via
+  `tests/symbol_isolation.rs` and `tools/check_symbol_isolation.py`.
 - 2026-12-11 — Issue #501: added `tools/check_owned_sources_replay.py` and
   `tests/ports/check_owned_sources_replay_test.py` to replay the declared
   writing tools (`stable_rust`, `optimize_aom_overheads`, `aom_codec_features`,

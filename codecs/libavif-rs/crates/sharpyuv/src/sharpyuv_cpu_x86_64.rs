@@ -155,7 +155,8 @@ unsafe extern "C" fn x86CPUInfo(mut feature: CPUFeature) -> core::ffi::c_int {
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGetCPUInfo")]
 pub static mut SharpYuvGetCPUInfo: VP8CPUInfo = unsafe {
     Some(x86CPUInfo as unsafe extern "C" fn(CPUFeature) -> core::ffi::c_int)
 };

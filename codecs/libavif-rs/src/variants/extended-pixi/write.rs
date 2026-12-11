@@ -4,21 +4,29 @@
 // Mechanically translated from upstream/libavif/src/write.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
     fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataRealloc")]
     fn avifRWDataRealloc(raw: *mut avifRWData, newSize: size_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataSet")]
     fn avifRWDataSet(
         raw: *mut avifRWData,
         data: *const uint8_t,
         len: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataFree")]
     fn avifRWDataFree(raw: *mut avifRWData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGetExifTiffHeaderOffset")]
     fn avifGetExifTiffHeaderOffset(
         exif: *const uint8_t,
         exifSize: size_t,
         offset: *mut size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsClearError")]
     fn avifDiagnosticsClearError(diag: *mut avifDiagnostics);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCropRectFromCleanApertureBox")]
     fn avifCropRectFromCleanApertureBox(
         cropRect: *mut avifCropRect,
         clap: *const avifCleanApertureBox,
@@ -26,58 +34,77 @@ extern "C" {
         imageH: uint32_t,
         diag: *mut avifDiagnostics,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageCreate")]
     fn avifImageCreate(
         width: uint32_t,
         height: uint32_t,
         depth: uint32_t,
         yuvFormat: avifPixelFormat,
     ) -> *mut avifImage;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageCreateEmpty")]
     fn avifImageCreateEmpty() -> *mut avifImage;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageCopy")]
     fn avifImageCopy(
         dstImage: *mut avifImage,
         srcImage: *const avifImage,
         planes: avifPlanesFlags,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageDestroy")]
     fn avifImageDestroy(image: *mut avifImage);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageAllocatePlanes")]
     fn avifImageAllocatePlanes(
         image: *mut avifImage,
         planes: avifPlanesFlags,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecName")]
     fn avifCodecName(
         choice: avifCodecChoice,
         requiredFlags: avifCodecFlags,
     ) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageUsesU16")]
     fn avifImageUsesU16(image: *const avifImage) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageIsOpaque")]
     fn avifImageIsOpaque(image: *const avifImage) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlane")]
     fn avifImagePlane(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> *mut uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneRowBytes")]
     fn avifImagePlaneRowBytes(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneWidth")]
     fn avifImagePlaneWidth(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneHeight")]
     fn avifImagePlaneHeight(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTONL")]
     fn avifHTONL(l: uint32_t) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayCreate")]
     fn avifArrayCreate(
         arrayStruct: *mut core::ffi::c_void,
         elementSize: uint32_t,
         initialCapacity: uint32_t,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayPush")]
     fn avifArrayPush(arrayStruct: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayPop")]
     fn avifArrayPop(arrayStruct: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayDestroy")]
     fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifSampleTransformRecipeToExpression")]
     fn avifSampleTransformRecipeToExpression(
         recipe: avifSampleTransformRecipe,
         expression: *mut avifSampleTransformExpression,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageApplyOperations")]
     fn avifImageApplyOperations(
         dstImage: *mut avifImage,
         bitDepth: avifSampleTransformBitDepth,
@@ -87,7 +114,9 @@ extern "C" {
         inputImageItems: *mut *const avifImage,
         planes: avifPlanesFlags,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifIsAlpha")]
     fn avifIsAlpha(itemCategory: avifItemCategory) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAreGridDimensionsValid")]
     fn avifAreGridDimensionsValid(
         yuvFormat: avifPixelFormat,
         imageW: uint32_t,
@@ -96,49 +125,65 @@ extern "C" {
         tileH: uint32_t,
         diag: *mut avifDiagnostics,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecSpecificOptionsCreate")]
     fn avifCodecSpecificOptionsCreate() -> *mut avifCodecSpecificOptions;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecSpecificOptionsClear")]
     fn avifCodecSpecificOptionsClear(csOptions: *mut avifCodecSpecificOptions);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecSpecificOptionsDestroy")]
     fn avifCodecSpecificOptionsDestroy(csOptions: *mut avifCodecSpecificOptions);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecSpecificOptionsSet")]
     fn avifCodecSpecificOptionsSet(
         csOptions: *mut avifCodecSpecificOptions,
         key: *const core::ffi::c_char,
         value: *const core::ffi::c_char,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecTypeFromChoice")]
     fn avifCodecTypeFromChoice(
         choice: avifCodecChoice,
         requiredFlags: avifCodecFlags,
     ) -> avifCodecType;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecCreate")]
     fn avifCodecCreate(
         choice: avifCodecChoice,
         requiredFlags: avifCodecFlags,
         codec: *mut *mut avifCodec,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecDestroy")]
     fn avifCodecDestroy(codec: *mut avifCodec);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
     fn avifDiagnosticsPrintf(
         diag: *mut avifDiagnostics,
         format: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamStart")]
     fn avifRWStreamStart(stream: *mut avifRWStream, raw: *mut avifRWData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamOffset")]
     fn avifRWStreamOffset(stream: *const avifRWStream) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamSetOffset")]
     fn avifRWStreamSetOffset(stream: *mut avifRWStream, offset: size_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamFinishWrite")]
     fn avifRWStreamFinishWrite(stream: *mut avifRWStream);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWrite")]
     fn avifRWStreamWrite(
         stream: *mut avifRWStream,
         data: *const core::ffi::c_void,
         size: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteChars")]
     fn avifRWStreamWriteChars(
         stream: *mut avifRWStream,
         chars: *const core::ffi::c_char,
         size: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteBox")]
     fn avifRWStreamWriteBox(
         stream: *mut avifRWStream,
         type_0: *const core::ffi::c_char,
         contentSize: size_t,
         marker: *mut avifBoxMarker,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteFullBox")]
     fn avifRWStreamWriteFullBox(
         stream: *mut avifRWStream,
         type_0: *const core::ffi::c_char,
@@ -147,37 +192,49 @@ extern "C" {
         flags: uint32_t,
         marker: *mut avifBoxMarker,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamFinishBox")]
     fn avifRWStreamFinishBox(
         stream: *mut avifRWStream,
         marker: avifBoxMarker,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteU8")]
     fn avifRWStreamWriteU8(stream: *mut avifRWStream, v: uint8_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteU16")]
     fn avifRWStreamWriteU16(stream: *mut avifRWStream, v: uint16_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteU32")]
     fn avifRWStreamWriteU32(stream: *mut avifRWStream, v: uint32_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteU64")]
     fn avifRWStreamWriteU64(stream: *mut avifRWStream, v: uint64_t) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteZeros")]
     fn avifRWStreamWriteZeros(
         stream: *mut avifRWStream,
         byteCount: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWStreamWriteBits")]
     fn avifRWStreamWriteBits(
         stream: *mut avifRWStream,
         v: uint32_t,
         bitCount: size_t,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifSequenceHeaderParse")]
     fn avifSequenceHeaderParse(
         header: *mut avifSequenceHeader,
         sample: *const avifROData,
         codecType: avifCodecType,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecConfigurationBoxGetSubsamplingType")]
     fn avifCodecConfigurationBoxGetSubsamplingType(
         av1C: *const avifCodecConfigurationBox,
         channelIndex: uint8_t,
     ) -> uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGainMapValidateMetadata")]
     fn avifGainMapValidateMetadata(
         gainMap: *const avifGainMap,
         diag: *mut avifDiagnostics,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifSameGainMapMetadata")]
     fn avifSameGainMapMetadata(a: *const avifGainMap, b: *const avifGainMap) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifSameGainMapAltMetadata")]
     fn avifSameGainMapAltMetadata(
         a: *const avifGainMap,
         b: *const avifGainMap,
@@ -955,7 +1012,8 @@ unsafe extern "C" fn splitTilesLog2(
     *tileDim2Log2 = subtract / 2 as core::ffi::c_int;
     *tileDim1Log2 = tilesLog2 - *tileDim2Log2;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSetTileConfiguration")]
 pub unsafe extern "C" fn avifSetTileConfiguration(
     mut threads: core::ffi::c_int,
     mut width: uint32_t,
@@ -988,7 +1046,8 @@ pub unsafe extern "C" fn avifSetTileConfiguration(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputCreate")]
 pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOutput {
     let mut encodeOutput: *mut avifCodecEncodeOutput = avifAlloc(
         ::core::mem::size_of::<avifCodecEncodeOutput>() as size_t,
@@ -1013,7 +1072,8 @@ pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOu
     }
     return encodeOutput;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputAddSample")]
 pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     mut encodeOutput: *mut avifCodecEncodeOutput,
     mut data: *const uint8_t,
@@ -1040,7 +1100,8 @@ pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     (*sample).sync = sync;
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputDestroy")]
 pub unsafe extern "C" fn avifCodecEncodeOutputDestroy(
     mut encodeOutput: *mut avifCodecEncodeOutput,
 ) {
@@ -1418,7 +1479,8 @@ unsafe extern "C" fn avifImageHasEquivalentTransformProperties(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderCreate")]
 pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
     let mut encoder: *mut avifEncoder = avifAlloc(
         ::core::mem::size_of::<avifEncoder>() as size_t,
@@ -1464,7 +1526,8 @@ pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
     (*encoder).height = 0 as uint32_t;
     return encoder;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderDestroy")]
 pub unsafe extern "C" fn avifEncoderDestroy(mut encoder: *mut avifEncoder) {
     if !((*encoder).csOptions).is_null() {
         avifCodecSpecificOptionsDestroy(
@@ -1476,7 +1539,8 @@ pub unsafe extern "C" fn avifEncoderDestroy(mut encoder: *mut avifEncoder) {
     }
     avifFree(encoder as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderSetCodecSpecificOption")]
 pub unsafe extern "C" fn avifEncoderSetCodecSpecificOption(
     mut encoder: *mut avifEncoder,
     mut key: *const core::ffi::c_char,
@@ -2980,7 +3044,8 @@ unsafe extern "C" fn avifWriteToneMappedImagePayload(
     avifRWStreamFinishWrite(&mut s);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderGetGainMapSizeBytes")]
 pub unsafe extern "C" fn avifEncoderGetGainMapSizeBytes(
     mut encoder: *mut avifEncoder,
 ) -> size_t {
@@ -5273,7 +5338,8 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     avifCodecSpecificOptionsClear((*encoder).csOptions as *mut avifCodecSpecificOptions);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderAddImage")]
 pub unsafe extern "C" fn avifEncoderAddImage(
     mut encoder: *mut avifEncoder,
     mut image: *const avifImage,
@@ -5290,7 +5356,8 @@ pub unsafe extern "C" fn avifEncoderAddImage(
         addImageFlags,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderAddImageGrid")]
 pub unsafe extern "C" fn avifEncoderAddImageGrid(
     mut encoder: *mut avifEncoder,
     mut gridCols: uint32_t,
@@ -6493,7 +6560,8 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderFinish")]
 pub unsafe extern "C" fn avifEncoderFinish(
     mut encoder: *mut avifEncoder,
     mut output: *mut avifRWData,
@@ -9123,7 +9191,8 @@ pub unsafe extern "C" fn avifEncoderFinish(
     avifRWStreamFinishWrite(&mut s);
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderWrite")]
 pub unsafe extern "C" fn avifEncoderWrite(
     mut encoder: *mut avifEncoder,
     mut image: *const avifImage,

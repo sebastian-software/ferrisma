@@ -560,6 +560,15 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertEqual(summary["counts"]["golden_files_failed"], 1)
         self.assertEqual(summary["total_duration_seconds"], 2.346)
 
+    def test_cargo_command_builds_staticlib_with_c_abi(self):
+        cmd = subject.build_cargo_command("debug", [], Path("/tmp/target"))
+        self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
+        self.assertIn("--lib", cmd)
+        self.assertIn("--crate-type", cmd)
+        self.assertIn("staticlib", cmd)
+        self.assertNotIn("--release", cmd)
+        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi")
+
 
 if __name__ == "__main__":
     unittest.main()

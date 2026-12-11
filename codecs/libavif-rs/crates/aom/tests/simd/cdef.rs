@@ -325,26 +325,35 @@ fn test_copy_rect_16_to_16(test_func: CopyRect16To16, ref_func: CopyRect16To16) 
 }
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_0_c")]
     fn cdef_filter_8_0_c(dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
                          sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
                          coeff_shift: i32, block_width: i32, block_height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_1_c")]
     fn cdef_filter_8_1_c(dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
                          sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
                          coeff_shift: i32, block_width: i32, block_height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_2_c")]
     fn cdef_filter_8_2_c(dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
                          sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
                          coeff_shift: i32, block_width: i32, block_height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_3_c")]
     fn cdef_filter_8_3_c(dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
                          sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
                          coeff_shift: i32, block_width: i32, block_height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_0_c")]
     fn cdef_filter_16_0_c(dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
                           sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
                           coeff_shift: i32, block_width: i32, block_height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir_c")]
     fn cdef_find_dir_c(img: *const u16, stride: i32, var: *mut i32, coeff_shift: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir_dual_c")]
     fn cdef_find_dir_dual_c(img1: *const u16, img2: *const u16, stride: i32, var1: *mut i32,
                             var2: *mut i32, coeff_shift: i32, out1: *mut i32, out2: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_copy_rect8_8bit_to_16bit_c")]
     fn cdef_copy_rect8_8bit_to_16bit_c(dst: *mut u16, dstride: i32, src: *const u8,
                                        sstride: i32, width: i32, height: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_copy_rect8_16bit_to_16bit_c")]
     fn cdef_copy_rect8_16bit_to_16bit_c(dst: *mut u16, dstride: i32, src: *const u16,
                                         sstride: i32, width: i32, height: i32);
 }

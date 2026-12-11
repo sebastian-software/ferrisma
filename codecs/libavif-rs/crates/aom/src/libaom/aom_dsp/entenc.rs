@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/aom_dsp/entenc.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_tell_frac")]
     fn od_ec_tell_frac(nbits_total: uint32_t, rng: uint32_t) -> uint32_t;
 }
 pub type size_t = usize;
@@ -196,7 +197,8 @@ unsafe extern "C-unwind" fn od_ec_enc_normalize(
     (*enc).rng = (rng << d) as uint16_t;
     (*enc).cnt = s as int16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_init")]
 pub unsafe extern "C-unwind" fn od_ec_enc_init(mut enc: *mut od_ec_enc, mut size: uint32_t) {
     od_ec_enc_reset(enc);
     (*enc).buf = malloc(
@@ -209,7 +211,8 @@ pub unsafe extern "C-unwind" fn od_ec_enc_init(mut enc: *mut od_ec_enc, mut size
         (*enc).error = -(1 as core::ffi::c_int);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_reset")]
 pub unsafe extern "C-unwind" fn od_ec_enc_reset(mut enc: *mut od_ec_enc) {
     (*enc).offs = 0 as uint32_t;
     (*enc).low = 0 as od_ec_enc_window;
@@ -217,7 +220,8 @@ pub unsafe extern "C-unwind" fn od_ec_enc_reset(mut enc: *mut od_ec_enc) {
     (*enc).cnt = -(9 as core::ffi::c_int) as int16_t;
     (*enc).error = 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_clear")]
 pub unsafe extern "C-unwind" fn od_ec_enc_clear(mut enc: *mut od_ec_enc) {
     free((*enc).buf as *mut core::ffi::c_void);
 }
@@ -315,7 +319,8 @@ unsafe extern "C-unwind" fn od_ec_encode_q15(
     }
     od_ec_enc_normalize(enc, l, r);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_bool_q15")]
 pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(
     mut enc: *mut od_ec_enc,
     mut val: core::ffi::c_int,
@@ -378,7 +383,8 @@ pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(
     r = if val != 0 { v } else { r.wrapping_sub(v) };
     od_ec_enc_normalize(enc, l, r);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_cdf_q15")]
 pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
     mut enc: *mut od_ec_enc,
     mut s: core::ffi::c_int,
@@ -440,7 +446,8 @@ pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
         nsyms,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_done")]
 pub unsafe extern "C-unwind" fn od_ec_enc_done(
     mut enc: *mut od_ec_enc,
     mut nbytes: *mut uint32_t,
@@ -538,12 +545,14 @@ pub unsafe extern "C-unwind" fn od_ec_enc_done(
     *nbytes = offs;
     return out;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell")]
 pub unsafe extern "C-unwind" fn od_ec_enc_tell(mut enc: *const od_ec_enc) -> core::ffi::c_int {
     return (((*enc).cnt as core::ffi::c_int + 10 as core::ffi::c_int) as uint32_t)
         .wrapping_add(((*enc).offs).wrapping_mul(8 as uint32_t)) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell_frac")]
 pub unsafe extern "C-unwind" fn od_ec_enc_tell_frac(mut enc: *const od_ec_enc) -> uint32_t {
     return od_ec_tell_frac(od_ec_enc_tell(enc) as uint32_t, (*enc).rng as uint32_t);
 }

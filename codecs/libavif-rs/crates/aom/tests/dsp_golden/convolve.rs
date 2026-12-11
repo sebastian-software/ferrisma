@@ -102,6 +102,7 @@ static AV1_INTRABC_BILINEAR_FILTER: [i16; 32] = [
 ];
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_convolve_copy_c")]
     fn aom_convolve_copy_c(
         src: *const u8,
         src_stride: isize,
@@ -110,6 +111,7 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_convolve_copy_c")]
     fn aom_highbd_convolve_copy_c(
         src: *const u16,
         src_stride: isize,
@@ -118,6 +120,7 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_x_sr_c")]
     fn av1_convolve_x_sr_c(
         src: *const u8,
         src_stride: i32,
@@ -129,6 +132,7 @@ extern "C-unwind" {
         subpel_x_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_x_sr_c")]
     fn av1_highbd_convolve_x_sr_c(
         src: *const u16,
         src_stride: i32,
@@ -141,6 +145,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_y_sr_c")]
     fn av1_convolve_y_sr_c(
         src: *const u8,
         src_stride: i32,
@@ -151,6 +156,7 @@ extern "C-unwind" {
         filter_params_y: *const InterpFilterParams,
         subpel_y_qn: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_y_sr_c")]
     fn av1_highbd_convolve_y_sr_c(
         src: *const u16,
         src_stride: i32,
@@ -162,6 +168,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_2d_sr_c")]
     fn av1_convolve_2d_sr_c(
         src: *const u8,
         src_stride: i32,
@@ -175,6 +182,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_2d_sr_c")]
     fn av1_highbd_convolve_2d_sr_c(
         src: *const u16,
         src_stride: i32,
@@ -189,6 +197,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_x_sr_intrabc_c")]
     fn av1_convolve_x_sr_intrabc_c(
         src: *const u8,
         src_stride: i32,
@@ -200,6 +209,7 @@ extern "C-unwind" {
         subpel_x_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_x_sr_intrabc_c")]
     fn av1_highbd_convolve_x_sr_intrabc_c(
         src: *const u16,
         src_stride: i32,
@@ -212,6 +222,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_y_sr_intrabc_c")]
     fn av1_convolve_y_sr_intrabc_c(
         src: *const u8,
         src_stride: i32,
@@ -222,6 +233,7 @@ extern "C-unwind" {
         filter_params_y: *const InterpFilterParams,
         subpel_y_qn: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_y_sr_intrabc_c")]
     fn av1_highbd_convolve_y_sr_intrabc_c(
         src: *const u16,
         src_stride: i32,
@@ -233,6 +245,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convolve_2d_sr_intrabc_c")]
     fn av1_convolve_2d_sr_intrabc_c(
         src: *const u8,
         src_stride: i32,
@@ -246,6 +259,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_convolve_2d_sr_intrabc_c")]
     fn av1_highbd_convolve_2d_sr_intrabc_c(
         src: *const u16,
         src_stride: i32,
@@ -260,6 +274,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dist_wtd_convolve_x_c")]
     fn av1_dist_wtd_convolve_x_c(
         src: *const u8,
         src_stride: i32,
@@ -271,6 +286,7 @@ extern "C-unwind" {
         subpel_x_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dist_wtd_convolve_x_c")]
     fn av1_highbd_dist_wtd_convolve_x_c(
         src: *const u16,
         src_stride: i32,
@@ -283,6 +299,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dist_wtd_convolve_y_c")]
     fn av1_dist_wtd_convolve_y_c(
         src: *const u8,
         src_stride: i32,
@@ -294,6 +311,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dist_wtd_convolve_y_c")]
     fn av1_highbd_dist_wtd_convolve_y_c(
         src: *const u16,
         src_stride: i32,
@@ -306,6 +324,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dist_wtd_convolve_2d_copy_c")]
     fn av1_dist_wtd_convolve_2d_copy_c(
         src: *const u8,
         src_stride: i32,
@@ -315,6 +334,7 @@ extern "C-unwind" {
         h: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dist_wtd_convolve_2d_copy_c")]
     fn av1_highbd_dist_wtd_convolve_2d_copy_c(
         src: *const u16,
         src_stride: i32,
@@ -325,6 +345,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dist_wtd_convolve_2d_c")]
     fn av1_dist_wtd_convolve_2d_c(
         src: *const u8,
         src_stride: i32,
@@ -338,6 +359,7 @@ extern "C-unwind" {
         subpel_y_qn: i32,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dist_wtd_convolve_2d_c")]
     fn av1_highbd_dist_wtd_convolve_2d_c(
         src: *const u16,
         src_stride: i32,
@@ -352,6 +374,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_scaled_2d_c")]
     fn aom_scaled_2d_c(
         src: *const u8,
         src_stride: isize,

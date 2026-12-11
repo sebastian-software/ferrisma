@@ -16,7 +16,8 @@ pub type uint8_t = u8;
 pub type uint16_t = u16;
 pub type uint32_t = u32;
 pub type uintptr_t = usize;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ssim_parms_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_ssim_parms_8x8_c(
     mut s: *const uint8_t,
     mut sp: core::ffi::c_int,
@@ -151,7 +152,8 @@ unsafe extern "C-unwind" fn ssim_8x8(
         8 as uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ssim2")]
 pub unsafe extern "C-unwind" fn aom_ssim2(
     mut img1: *const uint8_t,
     mut img2: *const uint8_t,
@@ -186,7 +188,8 @@ pub unsafe extern "C-unwind" fn aom_ssim2(
     ssim_total /= samples as core::ffi::c_double;
     return ssim_total;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_ssim_parms_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_ssim_parms_8x8_c(
     mut s: *const uint16_t,
     mut sp: core::ffi::c_int,
@@ -262,7 +265,8 @@ unsafe extern "C-unwind" fn highbd_ssim_8x8(
         bd,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_ssim2")]
 pub unsafe extern "C-unwind" fn aom_highbd_ssim2(
     mut img1: *const uint8_t,
     mut img2: *const uint8_t,
