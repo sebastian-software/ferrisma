@@ -1,0 +1,12 @@
+# Intentional Rust-vs-C AOM golden output divergences allowed under libavif-rs
+# ADR 0059 ("Ferrisma's own encoder changes"). Empty today: all 68 cases in
+# crates/aom/golden/release.json are C-confirmed against the pinned C reference
+# (ADR-0041).
+#
+# Checked by `tools/check_aom_golden.py` in both Rust and C modes:
+# - Any case whose Rust output does not match `c_reference_sha256` (or lacks
+#   `c_reference_sha256`) fails unless listed here with a recorded C reference.
+# - Every entry here must still diverge from C; stale entries (matching C or
+#   unknown cases) fail the check.
+#
+# Format: <case label> | <reason and ADR/PR reference>

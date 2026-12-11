@@ -2,6 +2,8 @@
 
 Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-11: fail-closed C-equivalence golden gate and workflow alignment (#502).** `tools/check_aom_golden.py` now fails closed in both Rust and C modes on any unconfirmed or Rust-vs-C diverging case unless explicitly listed in `crates/aom/golden/c-divergence-allowlist.txt` (empty today), and fails on stale allowlist entries. `.github/workflows/avif-aom-golden-c.yml` now runs on pull requests that touch golden records, the divergence allowlist, C patches, or golden tooling; `.github/workflows/avif-aom-simd-linux.yml` runs from `nightly-avif.yml` rather than on every push (since `8e253d58`, 2026-11-10). See [Amendment: fail-closed C-equivalence golden gate and workflow alignment](#amendment-fail-closed-c-equivalence-golden-gate-and-workflow-alignment-2026-12-11).
+
 > **2026-12-03: the safety ratchet exists.** `cargo xtask aom-unsafe` measures the safe share and the `unsafe` regions of `crates/aom/src` and compares them with the committed `crates/aom/unsafe-baseline.txt` and `crates/aom/UNSAFE.md`; CI runs it for changes under `codecs/libavif-rs`. The starting point is 0.06 % safe function-body lines. See [Amendment: the safety ratchet](#amendment-the-safety-ratchet-2026-12-03) for the definitions, the numbers and what is still open.
 
 > **2026-11-15: owner decision on O8 of engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** The translated code is owned code, changed only through committed, re-runnable tools that have a check mode run in CI, never by hand; the frozen manifests stay as provenance. See [Amendment: how owned code changes](#amendment-how-owned-code-changes-2026-11-15).
@@ -109,8 +111,9 @@ upstream change.
 
 | Tier | Runs on | Content | Target |
 | --- | --- | --- | --- |
-| Pull request | every push | build, `cargo test`, root smoke tier, SIMD kernel tests (Release and Debug in parallel jobs), SIMD/scalar identity corpus, golden outputs, safety ratchet, end-to-end benchmark against `main` for changes to hot paths; no C build | about 10 minutes |
-| Nightly | `main` | re-record golden outputs from the C reference and require equality, live independent C oracles as a parallel matrix, fault injection, ABI layouts, ASan, macOS | hours allowed |
+| Pull request | pull requests touching AVIF (`ci.yml`, `avif-aom-bench-pr.yml`, `avif-aom-golden-c.yml`) | build, `cargo test`, static/provenance checks, safety ratchet, C-confirmed Rust golden outputs (`cargo xtask codecs --codec avif --stage pr`, no C build); informational paired benchmark (`avif-aom-bench-pr.yml`) on hot-path PRs; Linux C reference golden check (`avif-aom-golden-c.yml`) on PRs changing golden records, the divergence allowlist, C patches, or golden tooling | about 10 minutes |
+| Nightly | `main` (`nightly-avif.yml`) | C reference golden check on Linux and macOS plus macOS Rust golden and Release/`checked` Neon kernel tests (`avif-aom-golden-c.yml`); x86 SIMD kernel tests (Release, `checked`, and unoptimized Debug), SIMD/scalar identity corpus, SIMD-vs-original check, and Linux Rust golden (`avif-aom-simd-linux.yml`, moved from per-push to nightly in `8e253d58`, 2026-11-10); `avif-root.yml`, `avif-sharpyuv.yml`, `avif-dav1d.yml` | under 60 minutes per job |
+| Deep | weekly + pre-RC (`nightly-family.yml`) | live independent C oracles, allocation and worker-creation fault sweeps, and ABI layouts (`avif-aom-translate-linux.yml`, `mode: compile`; see 2026-12-03 amendment) | hours allowed |
 | Reference change | upstream feature port | rebuild the C reference, record golden outputs, review their diff | once per change |
 
 A pull request that fails the golden outputs is not mergeable. A nightly run
@@ -873,6 +876,77 @@ confirmed SHA-pinned actions, least-privilege `contents: read`, clean
 `$GITHUB_STEP_SUMMARY` output, and `aom-bench-pr-ubuntu-24.04` artifact
 uploads (`report.json` and `report.md`). No workflow edits were required.
 
+## Amendment: fail-closed C-equivalence golden gate and workflow alignment (2026-12-11)
+
+Issue #502. Before this amendment, `tools/check_aom_golden.py` did not
+mechanically enforce C equivalence (engine
+[ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md))
+or the rule against refreshing a diverging golden to turn a failure green:
+
+- In Rust mode (`--implementation rust`), cases whose observed output differed
+  from `c_reference_sha256` (or lacked `c_reference_sha256`) were collected in
+  `unconfirmed` and printed only when `0 < len(unconfirmed) < len(cases)` —
+  printing nothing when all cases were unconfirmed — without affecting the exit
+  code. Re-recording a diverging Rust golden with `--record --replace` therefore
+  left the PR tier green.
+- In C mode (`--implementation c`), `differs_from_rust` was printed to stderr
+  without affecting the exit code, so the nightly C job also stayed green when
+  `avif_sha256` diverged from `c_reference_sha256`.
+- `.github/workflows/avif-aom-golden-c.yml` lost its `pull_request` trigger in
+  `8e253d58` (2026-11-10) when codec validation moved to tiered orchestration,
+  leaving only `workflow_dispatch` and `workflow_call`, even though this ADR's
+  2026-11-09 amendment and `check_aom_golden.py`'s docstring still stated it
+  ran on pull requests changing the golden record. The same commit moved
+  `.github/workflows/avif-aom-simd-linux.yml` to `nightly-avif.yml`, while the
+  tier table above still listed the SIMD/scalar identity corpus and `checked`
+  kernel tests under every push.
+
+### Mechanical enforcement
+
+- **Committed divergence allowlist (`crates/aom/golden/c-divergence-allowlist.txt`):**
+  an explicit, reviewed list for any future intentional Ferrisma encoder
+  divergence ("Ferrisma's own encoder changes" above). Format is
+  `<case label> | <reason and ADR/PR reference>` with `#` comments and blank
+  lines ignored; missing files, malformed lines, empty labels or reasons, and
+  duplicate entries fail closed. The file is empty today because all 68 cases
+  in `crates/aom/golden/release.json` are C-confirmed.
+- **Fail-closed Rust mode (`--implementation rust`):** any case whose output
+  differs from `c_reference_sha256`, or whose record lacks
+  `c_reference_sha256`, exits non-zero and prints every failing case to stderr
+  (including when all cases are unconfirmed) unless the case has a recorded
+  `c_reference_sha256` and is explicitly listed in the allowlist. Missing
+  `c_reference_sha256` always fails, even if listed.
+- **Fail-closed C mode (`--implementation c`):** any case where the C
+  reference output differs from the Rust golden (`differs_from_rust`) exits
+  non-zero and prints every diverging case to stderr unless the case has a
+  recorded `c_reference_sha256` and is explicitly listed in the same allowlist.
+- **Stale allowlist rejection:** in both Rust and C modes, any allowlist entry
+  whose case no longer diverges from the reference or does not exist in the
+  golden matrix fails with exit code 1, matching `tools/xtask/assembly-allowlist.txt`.
+- **Unit tests (`tests/ports/check_aom_golden_test.py`):** cover all 68
+  committed C-confirmed cases with the empty allowlist, single and all-case
+  unconfirmed Rust failures, missing `c_reference_sha256`, unallowlisted C-mode
+  `differs_from_rust` failures, explicit allowlist acceptance, stale allowlist
+  rejection (both matching and nonexistent cases), and allowlist parser errors.
+  They run automatically under `cargo xtask codecs --codec avif --stage static`
+  and `ci.yml`'s `workspace` job (`unittest discover -s tests/ports -p '*_test.py'`).
+
+### Workflow and tier alignment
+
+- `.github/workflows/avif-aom-golden-c.yml` restores a `pull_request` trigger
+  scoped to `codecs/libavif-rs/crates/aom/golden/**` (covering `release.json`
+  and `c-divergence-allowlist.txt`), `codecs/libavif-rs/crates/aom/patches/**`,
+  `codecs/libavif-rs/tools/check_aom_golden.py`,
+  `codecs/libavif-rs/tools/aom_c_patches.py`,
+  `codecs/libavif-rs/tools/encode_still.c`, and the workflow file itself. On
+  pull requests it runs the Linux x86-64 C reference job (`ubuntu-24.04`) with
+  least-privilege `contents: read` permissions and per-PR concurrency
+  cancellation; `macos-26` C and Rust jobs continue to run from
+  `nightly-avif.yml` and `workflow_dispatch` (`macos: true`).
+- The tier table above and `tools/check_aom_golden.py`'s docstring are updated
+  to reflect both the restored PR trigger on `avif-aom-golden-c.yml` and the
+  nightly placement of `avif-aom-simd-linux.yml` under `nightly-avif.yml`.
+
 ## Open questions
 
 No issue tracks these; they are open.
@@ -897,6 +971,15 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-11 — Issue #502: made `tools/check_aom_golden.py` fail closed in both
+  Rust and C modes on unconfirmed or Rust-vs-C diverging cases unless listed in
+  the committed `crates/aom/golden/c-divergence-allowlist.txt` (empty today,
+  all 68 cases C-confirmed), rejected stale allowlist entries and missing
+  `c_reference_sha256`, added unit tests in
+  `tests/ports/check_aom_golden_test.py`, restored the path-filtered
+  `pull_request` trigger on `.github/workflows/avif-aom-golden-c.yml`, and
+  aligned the tier table and docstrings with the nightly placement of
+  `avif-aom-simd-linux.yml` (since `8e253d58`, 2026-11-10).
 - 2026-12-09 — Issue #132: audited the three live hosted `ubuntu-24.04`
   null-change PR runs (`48126964755` on AMD EPYC 9V74, `48142578018` and
   `48308397997` on Intel Xeon 6975P-C; 15 paired ABBA rounds total), recorded
