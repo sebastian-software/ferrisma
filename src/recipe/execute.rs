@@ -75,6 +75,33 @@ impl InputData<'_> {
     }
 }
 
+fn read_bounded(
+    reader: &mut impl Read,
+    max_input_bytes: usize,
+    display_label: &str,
+) -> Result<Vec<u8>, ProcessingError> {
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(max_input_bytes as u64)
+        .read_to_end(&mut data)
+        .map_err(|error| {
+            ProcessingError::io(format!("cannot read {display_label}: {error}"), error)
+        })?;
+    let mut sentinel = [0_u8; 1];
+    match reader.read_exact(&mut sentinel) {
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(data),
+        Ok(()) => Err(ProcessingError::new(
+            ProcessingErrorKind::InputLimitExceeded,
+            "compressed image exceeds max_input_bytes",
+        )),
+        Err(error) => Err(ProcessingError::io(
+            format!("cannot read {display_label}: {error}"),
+            error,
+        )),
+    }
+}
+
 fn load_source(
     source: Source<'_>,
     max_input_bytes: usize,
@@ -94,36 +121,12 @@ fn load_source(
                 Some(fmt) => fmt,
                 None => infer_input_format(&path)?,
             };
+            let label = path.display().to_string();
             let mut file = File::open(&path).map_err(|error| {
-                ProcessingError::new(
-                    ProcessingErrorKind::InvalidOptions,
-                    format!("cannot read {}: {error}", path.display()),
-                )
+                ProcessingError::io(format!("cannot read {label}: {error}"), error)
             })?;
-            let mut data = Vec::new();
-            file.by_ref()
-                .take(max_input_bytes as u64)
-                .read_to_end(&mut data)
-                .map_err(|error| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::MalformedInput,
-                        format!("cannot read {}: {error}", path.display()),
-                    )
-                })?;
-            let mut sentinel = [0_u8; 1];
-            match file.read_exact(&mut sentinel) {
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    Ok((InputData::Owned(data), format))
-                }
-                Ok(()) => Err(ProcessingError::new(
-                    ProcessingErrorKind::InputLimitExceeded,
-                    "compressed image exceeds max_input_bytes",
-                )),
-                Err(error) => Err(ProcessingError::new(
-                    ProcessingErrorKind::MalformedInput,
-                    format!("cannot read {}: {error}", path.display()),
-                )),
-            }
+            let data = read_bounded(&mut file, max_input_bytes, &label)?;
+            Ok((InputData::Owned(data), format))
         }
     }
 }
@@ -559,20 +562,23 @@ fn run_recipe_inner(
                         std::io::Write::write_all(file, &target.bytes)
                     })
                     .map_err(|error| {
-                        ProcessingError::new(
-                            ProcessingErrorKind::EncodeFailed,
+                        ProcessingError::io(
                             format!("cannot write {}: {error}", path.display()),
+                            error,
                         )
                     })?;
                     target.bytes.clear();
                 }
                 Sink::Writer(writer) => {
-                    writer.write_all(&target.bytes).map_err(|error| {
-                        ProcessingError::new(
-                            ProcessingErrorKind::EncodeFailed,
-                            format!("cannot write to output sink: {error}"),
-                        )
-                    })?;
+                    writer
+                        .write_all(&target.bytes)
+                        .and_then(|()| writer.flush())
+                        .map_err(|error| {
+                            ProcessingError::io(
+                                format!("cannot write to output sink: {error}"),
+                                error,
+                            )
+                        })?;
                     target.bytes.clear();
                 }
             }
@@ -2505,5 +2511,85 @@ impl DecodeSource for CachedRegionView<'_> {
                 entropy_rows: WorkCount::Exact(u64::from(rect.height)),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::io;
+
+    use super::*;
+
+    struct FailingReader {
+        prefix: Vec<u8>,
+        offset: usize,
+        kind: io::ErrorKind,
+        message: &'static str,
+    }
+
+    impl Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.offset < self.prefix.len() {
+                let remaining = &self.prefix[self.offset..];
+                let count = remaining.len().min(buf.len());
+                buf[..count].copy_from_slice(&remaining[..count]);
+                self.offset += count;
+                return Ok(count);
+            }
+            Err(io::Error::new(self.kind, self.message))
+        }
+    }
+
+    #[test]
+    fn read_bounded_maps_read_errors_to_io_with_source() {
+        // Error during read_to_end.
+        let mut failing = FailingReader {
+            prefix: vec![1, 2, 3],
+            offset: 0,
+            kind: io::ErrorKind::PermissionDenied,
+            message: "simulated read failure",
+        };
+        let err = read_bounded(&mut failing, 16, "broken.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io);
+        assert_eq!(err.refusal_reason(), None);
+        assert!(err.to_string().contains("broken.jpg"));
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("read_to_end failure must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(io_err.to_string().contains("simulated read failure"));
+
+        // Error during sentinel read_exact after exactly max_input_bytes bytes.
+        let mut sentinel_failing = FailingReader {
+            prefix: vec![0xAA; 8],
+            offset: 0,
+            kind: io::ErrorKind::BrokenPipe,
+            message: "simulated sentinel failure",
+        };
+        let err = read_bounded(&mut sentinel_failing, 8, "sentinel.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io);
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("sentinel read failure must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(io_err.to_string().contains("simulated sentinel failure"));
+    }
+
+    #[test]
+    fn read_bounded_enforces_max_input_bytes_without_io_source() {
+        let mut exact = io::Cursor::new(vec![1_u8, 2, 3, 4]);
+        assert_eq!(
+            read_bounded(&mut exact, 4, "exact.jpg").unwrap(),
+            vec![1, 2, 3, 4]
+        );
+
+        let mut oversized = io::Cursor::new(vec![1_u8, 2, 3, 4, 5]);
+        let err = read_bounded(&mut oversized, 4, "big.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::InputLimitExceeded);
+        assert!(err.source().is_none());
     }
 }

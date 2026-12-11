@@ -90,6 +90,7 @@ mod consumer {
             }
             ProcessingErrorKind::InvalidOptions
             | ProcessingErrorKind::EncodeFailed
+            | ProcessingErrorKind::Io
             | ProcessingErrorKind::Internal
             | _ => Disposition::Operator,
         }

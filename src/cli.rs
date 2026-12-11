@@ -499,6 +499,7 @@ fn kind_name(kind: ProcessingErrorKind) -> &'static str {
         ProcessingErrorKind::OutputLimitExceeded => "output-limit-exceeded",
         ProcessingErrorKind::Cancelled => "cancelled",
         ProcessingErrorKind::EncodeFailed => "encode-failed",
+        ProcessingErrorKind::Io => "io",
         ProcessingErrorKind::Internal => "internal",
     }
 }
@@ -1384,6 +1385,18 @@ mod tests {
         );
         let io: Box<dyn std::error::Error> = "cannot read missing.jpg".into();
         assert_eq!(exit_status(&*io), 1);
+        let processing_io = crate::pipeline::ProcessingError::io(
+            "cannot read missing.jpg: not found",
+            io::Error::new(io::ErrorKind::NotFound, "not found"),
+        );
+        assert_eq!(exit_status(&processing_io), 1);
+        assert_eq!(failure_line(&processing_io), "failure: kind=io reason=none");
+        assert_eq!(
+            std::error::Error::source(&processing_io)
+                .and_then(|source| source.downcast_ref::<io::Error>())
+                .map(io::Error::kind),
+            Some(io::ErrorKind::NotFound)
+        );
         // The output limit is a processing error with its own kind (since
         // 2026-11-16; `resource-exhausted` before).
         #[cfg(feature = "webp-write")]

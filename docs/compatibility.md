@@ -303,7 +303,7 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   (`invalid-options`, `input-limit-exceeded`, `feature-disabled`,
   `malformed-input`, `unsupported-input`, `unsupported-color`,
   `resource-exhausted`, `output-limit-exceeded` (since 2026-11-16),
-  `cancelled`, `encode-failed`, `internal`), written
+  `cancelled`, `encode-failed`, `io`, `internal`), written
   by the command itself, so renaming a Rust variant does not change them.
   Until 2026-11-16 Rust printed `Error: ` and the error's `Debug` form.
 - `--help` or `-h` prints the usage on standard output and exits 0 (since
