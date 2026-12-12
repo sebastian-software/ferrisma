@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-avif-write"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # C-variadic definitions and core::ffi::VaList are stable since 1.99 (port ADR 0060).
 rust-version = "1.99"
@@ -12,4 +12,4 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src
 publish = ["crates-io"]
 
 [dependencies]
-ferrisma-libavif = { path = "../../codecs/libavif-rs", version = "0.2.0" }
+ferrisma-libavif = { path = "../../codecs/libavif-rs", version = "0.3.0" }
