@@ -7,12 +7,11 @@
 # pass `release-gate` so Release Please keeps updating the open release PR;
 # merging a release PR (or pushing a manifest bump) requires passing full
 # Nightly (`nightly.yml`) and Deep (`deep.yml`) validation runs before Release
-# Please tags the commit, and `validate-release` enforces the same gate before
-# `publish-crates` uploads to crates.io through Trusted Publishing (OIDC).
-#
-# `workflow_dispatch` is the retry path only: it takes an existing release tag
-# and republishes from exactly that commit. The shared publish action skips
-# versions that are already on crates.io, so a retry is safe.
+# Please tags the commit. Release Please then dispatches this workflow on the
+# release tag. The tagged run enforces the same validation before publishing
+# through crates.io Trusted Publishing (OIDC) in the crates-release environment.
+# For retries, dispatch on the exact tag and pass the same tag as input. The
+# shared publish action skips versions already on crates.io.
 #
 # Adapted from sebastian-software/ferromark `.github/workflows/publish.yml` and
 # sebastian-software/project-infra `ci-and-releases.md`.
@@ -34,7 +33,7 @@ permissions:
 
 concurrency:
   group: publish-${{ github.repository }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   release-gate:
@@ -73,12 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: write # dispatch publication on the release tag
       contents: write # push the release branch, create tags and releases
       pull-requests: write # open and update the release pull request
       issues: write # create and move the `autorelease:` labels
-    outputs:
-      releases_created: ${{ steps.release.outputs.releases_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
         # v5.0.1, peeled commit of the annotated `v5.0.1` tag. Bundles
@@ -119,14 +116,16 @@ jobs:
             git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
           fi
 
+      - name: Start publication on the release tag
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
+
   validate-release:
     name: validate release source
-    needs: release-please
-    if: >-
-      ${{ !cancelled() && (
-        (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.releases_created == 'true') ||
-        github.event_name == 'workflow_dispatch'
-      ) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/ferrisma-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -137,6 +136,12 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
     steps:
+      - name: Require the exact release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" == ferrisma-v* && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+
       - name: Check out release tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,8 +157,15 @@ jobs:
         name: Resolve release tag and verify published GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: node scripts/release/verify-release-source.mjs --resolve-only
+
+      - name: Require the dispatched commit from main
+        env:
+          RELEASE_SHA: ${{ steps.resolve.outputs.source_sha }}
+        run: |
+          test "$RELEASE_SHA" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
 
       - name: Verify Nightly and Deep validation for release source
         env:
@@ -182,14 +194,10 @@ jobs:
 
   publish-crates:
     name: publish to crates.io
-    needs: [release-please, validate-release]
-    if: >-
-      ${{ !cancelled() && needs.validate-release.result == 'success' && (
-        (github.event_name == 'push' && needs.release-please.outputs.releases_created == 'true') ||
-        github.event_name == 'workflow_dispatch'
-      ) }}
+    needs: validate-release
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    environment: crates-release
     permissions:
       contents: read
       # crates.io Trusted Publishing exchanges this OIDC token for a

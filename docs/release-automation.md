@@ -414,11 +414,14 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    `GITHUB_TOKEN` fallback) and runs
    [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs)
    whenever a release PR is created or updated (`prs_created == 'true'`).
-3. `validate-release` checks out the workflow commit (`github.workflow_sha`),
-   runs
+   When Release Please creates a release, it dispatches `publish.yml` on
+   the release tag and supplies the same tag as the `tag` input. Use
+   `gh workflow run publish.yml --ref <tag> -f tag=<tag>` to retry.
+3. `validate-release` requires the input to match the dispatched tag,
+   checks out the workflow commit (`github.workflow_sha`), and runs
    [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs)
-   to resolve `inputs.tag || needs.release-please.outputs.tag_name` and require
-   a published (non-draft) GitHub release for that tag, enforces the same
+   to require a published GitHub release on that exact commit from `main`.
+   It enforces the same
    Nightly and Deep validation gate on `source_sha`
    (`verify-release-validation.mjs --mode commit`, covering both automatic
    releases and `workflow_dispatch` retries), and verifies all 19 workspace
@@ -429,7 +432,8 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    crates up front with `cargo package --locked --no-verify --registry
    crates-io`, and publishes them in dependency order through
    `sebastian-software/project-infra/.github/actions/publish-crates` using
-   crates.io Trusted Publishing (`id-token: write`).
+   crates.io Trusted Publishing (`id-token: write`) in the `crates-release`
+   environment, which accepts release tags without a reviewer gate.
 
 Pull request titles are validated by
 [`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml).

@@ -541,8 +541,8 @@ remains untagged (`ferrisma-v0.1.0` was not created).
 2. Add the project's crates.io owner team to the 15 crates and configure
    [Trusted Publishing](https://crates.io/docs/trusted-publishing) for each
    crate. Set the GitHub organization to `sebastian-software`, the repository to
-   `ferrisma`, and the workflow filename to `publish.yml`. Leave Environment
-   empty to match the draft. Confirm the temporary token was revoked and remove
+   `ferrisma`, the workflow filename to `publish.yml`, and Environment to
+   `crates-release`. Confirm the temporary token was revoked and remove
    the local credential with `cargo logout --registry crates-io` if needed.
 3. Follow the [Release Please activation procedure](release-automation.md#activation-after-the-manual-010-release)
    for the next version. The first generated release PR should start from
