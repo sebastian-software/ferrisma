@@ -17,7 +17,8 @@ use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 use crate::simd::types::*;
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_neon")]
 pub unsafe extern "C-unwind" fn av1_block_error_neon(
     mut coeff: *const tran_low_t,
     mut dqcoeff: *const tran_low_t,
@@ -69,7 +70,8 @@ pub unsafe extern "C-unwind" fn av1_block_error_neon(
     horizontal_add_u64x2(err_u64) as i64
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_lp_neon")]
 pub unsafe extern "C-unwind" fn av1_block_error_lp_neon(
     mut coeff: *const i16,
     mut dqcoeff: *const i16,

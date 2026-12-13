@@ -103,7 +103,7 @@ Verified on macOS ARM64 (`aarch64-apple-darwin`, CMake 4.5.1, Ninja 1.13.2, Appl
 ## CI workflow
 
 `.github/workflows/avif-fuzztest.yml` runs the Linux x86-64 FuzzTest suite (`ubuntu-24.04` with `clang`/`clang++`):
-- **Weekly schedule**: Sundays at `04:00 UTC` (unit-test mode, release profile).
+- **Deep tier (`deep.yml` → `nightly.yml` → `nightly-family.yml`, weekly Sunday `17 7 * * 0` UTC and pre-release)**: runs in unit-test mode with the `release` profile, covered by D5 failure issue reporting and the release validation gate.
 - **Manual `workflow_dispatch`**: selectable `mode` (`unit` or `fuzz`), `profile` (`release` or `debug`), `fuzz_for`, and `seed`.
-- **Path-scoped `pull_request`**: runs when `run_fuzztest.py`, `fuzztest_test.py`, CMake Rust overlay files, or the workflow itself change.
+- **Path-scoped `pull_request`**: runs when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`, `crates/libsharpyuv-core/**`), `run_fuzztest.py`, `fuzztest_test.py`, CMake Rust overlay files, docs, or the workflow itself change.
 - **Artifacts**: uploads `fuzztest-summary.json`, per-target logs, `CMakeCache.txt`, `compile_commands.json`, and linker `.map` files for 30 days.

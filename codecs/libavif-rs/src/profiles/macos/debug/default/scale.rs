@@ -4,32 +4,41 @@
 // Mechanically translated from upstream/libavif/src/scale.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifResultToString")]
     fn avifResultToString(result: avifResult) -> *const core::ffi::c_char;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsClearError")]
     fn avifDiagnosticsClearError(diag: *mut avifDiagnostics);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageAllocatePlanes")]
     fn avifImageAllocatePlanes(
         image: *mut avifImage,
         planes: avifPlanesFlags,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneWidth")]
     fn avifImagePlaneWidth(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneHeight")]
     fn avifImagePlaneHeight(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDimensionsTooLarge")]
     fn avifDimensionsTooLarge(
         width: uint32_t,
         height: uint32_t,
         imageSizeLimit: uint32_t,
         imageDimensionLimit: uint32_t,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
     fn avifDiagnosticsPrintf(
         diag: *mut avifDiagnostics,
         format: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScalePlane")]
     fn ScalePlane(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -41,6 +50,7 @@ extern "C" {
         dst_height: core::ffi::c_int,
         filtering: FilterMode,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScalePlane_12")]
     fn ScalePlane_12(
         src: *const uint16_t,
         src_stride: core::ffi::c_int,
@@ -254,7 +264,8 @@ pub const AVIF_DEFAULT_IMAGE_SIZE_LIMIT: core::ffi::c_int = 16384 as core::ffi::
 pub const AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT: core::ffi::c_int = 32768
     as core::ffi::c_int;
 pub const AVIF_PLANE_COUNT_YUV: core::ffi::c_int = 3 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageScaleWithLimit")]
 pub unsafe extern "C" fn avifImageScaleWithLimit(
     mut image: *mut avifImage,
     mut dstWidth: uint32_t,
@@ -571,7 +582,8 @@ pub unsafe extern "C" fn avifImageScaleWithLimit(
     }
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageScale")]
 pub unsafe extern "C" fn avifImageScale(
     mut image: *mut avifImage,
     mut dstWidth: uint32_t,

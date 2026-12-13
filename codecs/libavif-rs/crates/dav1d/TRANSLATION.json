@@ -17,7 +17,7 @@
         "original-c-record-field-alignment": 109
       },
       "raw_sha256": "5eed5a5cec256b6b1be9c763955bb374767e3729bcc03b0367fd7c2c3728dea5",
-      "rust_sha256": "abab5f5dac21cd8ae214e1f18254ba8bc3b8b941ef6fdb74ccab80a0b6db424f"
+      "rust_sha256": "3c516606ef3bf772884a6bcadf68b182fbc855be060498b8c0740fcbcbeb820f"
     },
     {
       "source": "upstream/dav1d/src/cpu.c",
@@ -27,7 +27,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "9e0c1c47b37c36c53259bdc2b1bca89bae87a05fcc28a96ce1ae02ddfcef5ab4",
-      "rust_sha256": "0b2f5ee29eb751405866e697ec4b5d0fb4be73d9b160c7f22412953e9030518e"
+      "rust_sha256": "241dea33d87b082fe9456ad38eb943c2dd744328ebee1c61ac610b3044601f94"
     },
     {
       "source": "upstream/dav1d/src/ctx.c",
@@ -37,7 +37,7 @@
         "raw-c-mutable-address": 6
       },
       "raw_sha256": "0caf70b04d28f5c6675e05d7a4407ec724bbe9310589c10c999f570ff31acb6d",
-      "rust_sha256": "1db07c2e8ff80ce639265cd25b4946e54912888750ccb16421ea5c59557c170e"
+      "rust_sha256": "9f28721a0b610209e4baef9892438ff7639cbe7fb17251d50c884f1ca2880dc3"
     },
     {
       "source": "upstream/dav1d/src/data.c",
@@ -50,7 +50,7 @@
         "raw-c-mutable-address": 9
       },
       "raw_sha256": "98ce73b1b9b171f07f848292b7b39b1449880d39c48d687acbe35e326b5fe610",
-      "rust_sha256": "635a8ed6c083cc979ee1ea71552c2c684469ade7a873bcd21e055c548fcd7ce8"
+      "rust_sha256": "973521c34096f3aff9282e887aaf7501d8ae754bbac70f2f9a7a374ecb68d005"
     },
     {
       "source": "upstream/dav1d/src/decode.c",
@@ -67,7 +67,7 @@
         "original-c-object-alignment": 4
       },
       "raw_sha256": "ecff30a3db6d8ee3d2b78b806122023ce4a161564baed52a00bba2107ff1f0e6",
-      "rust_sha256": "831fed8a4f23bf5548003f87f2a95c20abc4f259d85eba778258b071db168c24"
+      "rust_sha256": "6ab990cd6f47ef1bfb005a869837d35d3765a4d358db90cda95160de5b1f5c5e"
     },
     {
       "source": "upstream/dav1d/src/dequant_tables.c",
@@ -75,7 +75,7 @@
       "rust": "crates/dav1d/src/common/dequant_tables.rs",
       "corrections": {},
       "raw_sha256": "2a0481545816e646ec4c703be4ab05aeeec3b3d5bb6c9937b5b3ce350f123239",
-      "rust_sha256": "e3a508e8c391c0b8a9d48cbf4f5c8f67dff320db1ad2fde9e9580eef4f0c96d0"
+      "rust_sha256": "27d56c7b5f6d1f9ec08ea6cfafa38899270d21809a9d04eec9a18db7b2fe0516"
     },
     {
       "source": "upstream/dav1d/src/getbits.c",
@@ -85,7 +85,7 @@
         "target-runtime-assertion": 6
       },
       "raw_sha256": "d93c1d1701973bed82f5f24d31071f466b447d29b8bf5e0305510e32faadeead",
-      "rust_sha256": "16b8fb39fe965b6c9ab7b81673b9266ebf42fcbb287f85b8bb3ea77c68bf0dfa"
+      "rust_sha256": "8920d13bc37c7dad6fe2058f5fed2753aa9f3bce01708c19f93649ca8b350a94"
     },
     {
       "source": "upstream/dav1d/src/intra_edge.c",
@@ -100,7 +100,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "f2ed7ad514888ecea31f5e01578a2f9e075cada420dcd5ea1f08fa64223de2d0",
-      "rust_sha256": "315726463d8e4eecefc477ec0dcf0c5ced3f499ed640ed59fedb5b0259b7f3ab"
+      "rust_sha256": "948561e25836fad3f066c5b81784a8bbf80512e8b4574151ab8f8fd02b6c031f"
     },
     {
       "source": "upstream/dav1d/src/itx_1d.c",
@@ -112,7 +112,7 @@
         "raw-c-assignment-temporary": 2
       },
       "raw_sha256": "1846a3a6d18fe9faceea62edcdb1fed2f872790f73576e939123bde3e600d50d",
-      "rust_sha256": "99eb82e94a0c3e35a8671ac59c655b5782ea2bc21fb91fd0e8514bd19718996d"
+      "rust_sha256": "e6ac6b60da081667246ae0f17c4f9ffa7d57688c354e997503d37a3a5cac4805"
     },
     {
       "source": "upstream/dav1d/src/lf_mask.c",
@@ -126,7 +126,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "0a3d250af50d9ae438f9e241a7a837feb03472fd4ada213e0f260035d777e2d9",
-      "rust_sha256": "c0f3d0eec00ded0d45fe7b41845852bcd784cb0eb7df6cbd77989bfd207305b9"
+      "rust_sha256": "e9c1f175342e441e198eb24fe13c3d62290564bd11a662decffa3d62b1c18263"
     },
     {
       "source": "upstream/dav1d/src/lib.c",
@@ -146,7 +146,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "f45b3dee80b8c7521ec5661087bc7add03247ec8dbb69718fc1848ec2f9f480f",
-      "rust_sha256": "fb09108330c87d6c7350255146dd67fd5dd94e2def157da2260c29520ab1d4f2"
+      "rust_sha256": "5355ead4a78bfe5c9891f9abca19459ef13a64b524b9e3c6162c9af563133d05"
     },
     {
       "source": "upstream/dav1d/src/log.c",
@@ -161,7 +161,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "9c93a43153a370b7664feedf43e06147915053f5768834d431d8157294a08c6c",
-      "rust_sha256": "3062e5be9985a3e1fc1835ad2ac5a812f0de4b670d23d30b48e38aad0e590918"
+      "rust_sha256": "de620499682f9860e9655e71a6edb26e6d7d2f5976213e1c8fe15374b8af1149"
     },
     {
       "source": "upstream/dav1d/src/mem.c",
@@ -174,7 +174,7 @@
         "raw-c-mutable-address": 13
       },
       "raw_sha256": "118434b770358d0fe774d820c77d708e53cb1aceb101ce5dd165bdc0ee0cea7a",
-      "rust_sha256": "2b69e2537c0a1e5d34cfcbb14de8f1ef50c5623c7f4d2f58f9ab17d74b9bc78d"
+      "rust_sha256": "2a42ac7e3fb64dd89dc2652b474a3887a1f65b7b6977edbf5eb8a527c24ea167"
     },
     {
       "source": "upstream/dav1d/src/msac.c",
@@ -185,7 +185,7 @@
         "raw-c-assignment-temporary": 4
       },
       "raw_sha256": "afd742f583b94ea9dec02119d9afcbf9c6aeb4e16b2f846b73ba5677a1be037c",
-      "rust_sha256": "3f9df5508948e3e8d7a3860e3a1d31e7ec22349c6a7b6f082e7fb5bed93b69b9"
+      "rust_sha256": "d49e9836f7b7de9cc9372bca1ea9646ca398707d1c0c32d8d9fbb0424509a10e"
     },
     {
       "source": "upstream/dav1d/src/obu.c",
@@ -202,7 +202,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "9c2c50a54a69901a295573e7b08876ed33be2e97b8897e0f6370cd932ffd4659",
-      "rust_sha256": "d4ed32008f98b2fea3ad85a5da417b9c5e976ca79353d5cad8b54b4f1b2dd944"
+      "rust_sha256": "2aec6b7b1f9723ec91e5755a2f04d23fc77297f078b4805b4590b2a2a58b81de"
     },
     {
       "source": "upstream/dav1d/src/pal.c",
@@ -213,7 +213,7 @@
         "raw-c-mutable-address": 1
       },
       "raw_sha256": "aca5fd6892d394b643695281318589e74e6211b6151a5dad743b6a96ebf507b8",
-      "rust_sha256": "0f92eca02eca94f0013ba2229c9d690390b567a692d68934c071692fbb591cd4"
+      "rust_sha256": "043014c7533cf31157dc3800a1ffdec5003211c3008aa65a154fb2db431b2ba6"
     },
     {
       "source": "upstream/dav1d/src/picture.c",
@@ -228,7 +228,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "0a6fb77371bfe399bb0ac7267168e6927e0ab17a953a9520225c39397c6cb3be",
-      "rust_sha256": "8852d371cede4bc1fa7291279787f5c1131cfa943939393b641d35783f5ebed4"
+      "rust_sha256": "d103b98309a1329482c2aaa91af6db39923fcd6230d94ff6035a1dbb2d265e2f"
     },
     {
       "source": "upstream/dav1d/src/qm.c",
@@ -236,7 +236,7 @@
       "rust": "crates/dav1d/src/common/qm.rs",
       "corrections": {},
       "raw_sha256": "a8d2e7c6b47fb5a814cdd2df061b85e68e6d0b0acae70ac39a41cb9621ea7471",
-      "rust_sha256": "81ea53c023a5a985c5c44507f9983a966deb315ef0b125667637a334cfe10c10"
+      "rust_sha256": "91cc43f8a10fb389b6c904985379755799326c0a5462d87ec4b0279f7ea96988"
     },
     {
       "source": "upstream/dav1d/src/ref.c",
@@ -249,7 +249,7 @@
         "raw-c-mutable-address": 5
       },
       "raw_sha256": "f3fd4f1909b1a119095d86b77ed65a5fccc04dce7a645a0574403e8da5f3c21c",
-      "rust_sha256": "cfb3c6ae55564c94627d2b81e110d4e3a58a7e66fbd24af2d51c51d6f9831d29"
+      "rust_sha256": "8fda7cc24f632829101d6240f2e52670bda564c2ee0fd58f7c9e5215ec0f2950"
     },
     {
       "source": "upstream/dav1d/src/refmvs.c",
@@ -263,7 +263,7 @@
         "original-c-record-field-alignment": 2
       },
       "raw_sha256": "03f985e6f2883bb2fcc2fdda17bebe78d754a771e1754390f96e673496e700c7",
-      "rust_sha256": "fcaddab84c6909af3aa841f359f298f39cfc651e3af67066c303c992409d8b50"
+      "rust_sha256": "548d9430afbea6829e6c875483a8723db60349ebdfc92405b097e4ec06ae8f80"
     },
     {
       "source": "upstream/dav1d/src/scan.c",
@@ -278,7 +278,7 @@
         "original-c-object-alignment": 14
       },
       "raw_sha256": "af0161691d6fa717fe1e8cc186404f4853d11fe86f8995aa0bbc2d504f4c3a81",
-      "rust_sha256": "aa04c14d94dedcab3c067987601e453e71898858c4c68078c670355670012dee"
+      "rust_sha256": "4d2251bd48160bf115d23294d6b4ffc6189801782f53a38b2acb5e1028fe84fb"
     },
     {
       "source": "upstream/dav1d/src/tables.c",
@@ -288,7 +288,7 @@
         "original-c-object-alignment": 8
       },
       "raw_sha256": "4723d714e2d40b65f7eebe29ae03809af5e4d8e3de2df388f4876928b635bf70",
-      "rust_sha256": "5145c4f251496719d6363bb623210feb54404df90e5cb1cc67963ef041471d1a"
+      "rust_sha256": "db5b2d25aa91e12680656579c28feec7409090df97199205934b9784b4b96339"
     },
     {
       "source": "upstream/dav1d/src/thread_task.c",
@@ -305,7 +305,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "335c02f8a3586c7237ea68bfa7511b473e1d0ea1d91c3b7bc1a220ded4e76c4b",
-      "rust_sha256": "43bf4f28825c95ff5e093ea2b5cd9b7b6d44c648e8a16b47dc2cfac9c2fe5d11"
+      "rust_sha256": "22af3670fb8bdb97a495480ba534e156063b07dd5a2a4214765dc44fcca2917c"
     },
     {
       "source": "upstream/dav1d/src/warpmv.c",
@@ -316,7 +316,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "2e6dc79b1c2ed183ed94e686a807ea95086635096cdb21fbfba841417c6fb127",
-      "rust_sha256": "f14dc43b4553a0cfdc026d347edc1ba844cfd844a818098d7598ad5b6856885e"
+      "rust_sha256": "0fd65a3439ffb9dd57c2bc228a3adff879081c892c2b5f3c96cd164633cd2d22"
     },
     {
       "source": "upstream/dav1d/src/wedge.c",
@@ -329,7 +329,7 @@
         "original-c-record-field-alignment": 37
       },
       "raw_sha256": "61a7a06244558ba2a267ca2725f0a75dd4619ab054929455b4e3ac9f04a73a51",
-      "rust_sha256": "3587f02a8efb600b48915d50af3766e93b96ea9af5dd1f7612e23dbc5f6fc002"
+      "rust_sha256": "af69ca48e364e5e5e7faf77cdd48049f9620fb136ea425260371dbfdc6536308"
     },
     {
       "source": "upstream/dav1d/src/cdef_apply_tmpl.c",
@@ -345,7 +345,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "935bd9e82b40789b93866893b1bb3018f52ade37b10de00f27b6e95390c37db1",
-      "rust_sha256": "d4a03e4ebbd021199787eaac77897b571a435b2d8d3f993e0b547707db2e598c"
+      "rust_sha256": "e9fa99fd868b4e28c5fdc57b751154372aa1dedc8a02490ec7f214de107e411b"
     },
     {
       "source": "upstream/dav1d/src/cdef_tmpl.c",
@@ -356,7 +356,7 @@
         "raw-c-mutable-address": 1
       },
       "raw_sha256": "494217fd000efd322c9eacae93ee7bb66fa9f5b955ea557a7674b034f923f153",
-      "rust_sha256": "50dc590f60c9d8ba9c854c18cab1a74a84d599359097b15a850abacce0f2bb7b"
+      "rust_sha256": "f3c35e283f2a03b125768018f76095073f3cc431525511a8520099d8de72ba1f"
     },
     {
       "source": "upstream/dav1d/src/fg_apply_tmpl.c",
@@ -368,7 +368,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "bc0a1d3deacc32fa452ff34a9954a2675b4859b8bd85a89a396dc6537439da00",
-      "rust_sha256": "486104ba4c74e1a95dec3465e707a5156a563b8ce93f63a59e04ff97d66899ee"
+      "rust_sha256": "e7736f4a0b026ff5b5daa674975c234df8366929f54b4d07dc9647598760cdb9"
     },
     {
       "source": "upstream/dav1d/src/filmgrain_tmpl.c",
@@ -379,7 +379,7 @@
         "raw-c-mutable-address": 4
       },
       "raw_sha256": "34448d8118159232b906ca648a9a0f9dacf7d96b47c06b55ecad19eea3b81960",
-      "rust_sha256": "5a5590f44eba642341a2a21d989fb86b3c7e3a2d5a3bc9360a89eae6c8c87eb8"
+      "rust_sha256": "2cc6169365bea348d1b91f9a029be3c054a44bbc357ef6f390c0cfedfc528415"
     },
     {
       "source": "upstream/dav1d/src/ipred_prepare_tmpl.c",
@@ -391,7 +391,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "f79b0b59c2a70c948037ccf82b07e311981f67a3c0681b2a9a7631cfa656d1f5",
-      "rust_sha256": "7a034ea7df23de54647fbfd195379d9d5915011f3548a342097f6130420e3285"
+      "rust_sha256": "9218da94233b4f0558e29f3ecde3dd84e46d99d32a0e539904997463b779b329"
     },
     {
       "source": "upstream/dav1d/src/ipred_tmpl.c",
@@ -403,7 +403,7 @@
         "raw-c-assignment-temporary": 1
       },
       "raw_sha256": "811c2eff1dc7e9f4ee792ac5acb955475a28b729a2608c53d0717dc77ac65826",
-      "rust_sha256": "2faeedd2adf53bf87b4480ba1fe29a06646060f0cdac1b7c084d093f72415881"
+      "rust_sha256": "745f4a79ef29b6e9abeb1e2f211db1810a80bb506fc83111c469f3c1231901d1"
     },
     {
       "source": "upstream/dav1d/src/itx_tmpl.c",
@@ -414,7 +414,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "b6d249ac8850630870b58df91bbd77a22ec8f03dbfb6677e950a7fa6b42a3b4d",
-      "rust_sha256": "d5b3279277265636234f826d6bdd0117e0fef16b29bc4af004cde73faf6bfb3b"
+      "rust_sha256": "8f8c16609b557975941aec9eafb894d88f41853b7f8db76dee63819cdf89df57"
     },
     {
       "source": "upstream/dav1d/src/lf_apply_tmpl.c",
@@ -428,7 +428,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "4be1185666e37e9687a6fe24c10a47c1c876c7da32cbeb36be6f8092bec223d7",
-      "rust_sha256": "494c9572e3a8c1393faf3e6c93e6faa7725b21aa55bf01b39435fdbc1284f4aa"
+      "rust_sha256": "25c1fd6651e5fcf92262ec2a8cab2c13a73c1a564dc3d5eac05eac648853e7b7"
     },
     {
       "source": "upstream/dav1d/src/loopfilter_tmpl.c",
@@ -438,7 +438,7 @@
         "original-c-record-field-alignment": 3
       },
       "raw_sha256": "f8a65491a86d67ebd77d362a65aa4271b698cba5eb0a988cb3dfe8c0a2d70bfa",
-      "rust_sha256": "92f234df7fcd406f9e00db52922d48f76c240228ee8a3f0d61bddad36c02c73c"
+      "rust_sha256": "667afa391328fbb77051b40449e80f99cb6fdd603d63bf90d56dc1028c6e6bed"
     },
     {
       "source": "upstream/dav1d/src/looprestoration_tmpl.c",
@@ -452,7 +452,7 @@
         "original-c-object-alignment": 20
       },
       "raw_sha256": "bcafdf31ca81d929d64a7e1a53dde6f34b22c2d08223608abf18d41709984b1a",
-      "rust_sha256": "1a673393c9cdab3837589b7c76d3045a86541dd0f8d6c047eaaa4e623930b1b1"
+      "rust_sha256": "73b6754b3f9fc16c6e2a8c7493b06ba581eb9bb00f1ccb143e94e8f3a828c3f7"
     },
     {
       "source": "upstream/dav1d/src/lr_apply_tmpl.c",
@@ -467,7 +467,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "58b91920abbfdd07fabecf591826bc56b53b2b230ee34e3230981964d257933b",
-      "rust_sha256": "1b9e3d49628d206dd9edf0f13ddaf4d4461fa2ff3f7b3c4428680155cc4b2b88"
+      "rust_sha256": "7581564fe30496589bf1706803172c6515fd6b95a4e905364caca0fee724c45c"
     },
     {
       "source": "upstream/dav1d/src/mc_tmpl.c",
@@ -478,7 +478,7 @@
         "raw-c-mutable-address": 11
       },
       "raw_sha256": "6cd75e054faaafbc24c3ab565b543404aa7557a5a516e1ff6058dc709131d1bf",
-      "rust_sha256": "84bba3da9b918341df4665178fc18d4d41d446db54a5d80dd16745e9330be254"
+      "rust_sha256": "2ecedbfa16be594fa7b14785a6798f5aa62c8490d9f3dab43f5e9c5fd7c7f54a"
     },
     {
       "source": "upstream/dav1d/src/recon_tmpl.c",
@@ -494,7 +494,7 @@
         "original-c-record-field-alignment": 144
       },
       "raw_sha256": "020c7e3aed900670cd40df19aa3a62ce6beab9c5cad56b098f49365e3d86bfe8",
-      "rust_sha256": "8d417a979d5e8665ca5218cdc92e6344f8afe20b965066d9d4d2cb41603a2278"
+      "rust_sha256": "f3eee151b79684244e11a23145151638b38068f95c19159d0f53145abe2c8cd0"
     },
     {
       "source": "upstream/dav1d/src/cdef_apply_tmpl.c",
@@ -510,7 +510,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "674affc93dbaa0ae822f5cf43d86802025640d1dc8cc3dfd44fa1cc5a3bf98dd",
-      "rust_sha256": "d9091f311beb1793921c7b1781b2cafead351498b46c3b5b9c104453707d62f1"
+      "rust_sha256": "e938c6ef2b91cd48b794c59daafa14659a857fdaca29f66da3dbb4e35a7f83f3"
     },
     {
       "source": "upstream/dav1d/src/cdef_tmpl.c",
@@ -521,7 +521,7 @@
         "raw-c-mutable-address": 1
       },
       "raw_sha256": "59c9dac3c765e46876c5de46a18370e4ff2f0ea02349bf361742c09ef50ce7c8",
-      "rust_sha256": "606789d68b87e83164b34a02ab4d83706e6dce8488e45dc9c12ed1e2c296cb8a"
+      "rust_sha256": "a7aa6a9d1d2f1d9ac7a3d006e3a1a66cc7cc9c203cc23e8ffe362b2d3cf11706"
     },
     {
       "source": "upstream/dav1d/src/fg_apply_tmpl.c",
@@ -533,7 +533,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "89f9c5c640849be71f7c6d399e2b3147f7553511cce3746ae467eeaa7cad2890",
-      "rust_sha256": "2acfe3887f56148f9a98a595faba28aa50bc7c3565a7449dccd74e64b5176a1f"
+      "rust_sha256": "6cbec3f2df9da7fdcfa168da5144db20fdffccd003724d2cf11bdedd0c614a37"
     },
     {
       "source": "upstream/dav1d/src/filmgrain_tmpl.c",
@@ -544,7 +544,7 @@
         "raw-c-mutable-address": 4
       },
       "raw_sha256": "b7989b85370768c9f31e377fcca9741073448b62b19e6f1d8ed4d8f38a4a5c6f",
-      "rust_sha256": "69163039653cd38e130d4fc33632ef626e2c94f26bab4fbb678169e9317a6f44"
+      "rust_sha256": "caad50a93cc30b0734c9d8d8873b221e70a63072e34a673e76b7d61c948feba6"
     },
     {
       "source": "upstream/dav1d/src/ipred_prepare_tmpl.c",
@@ -556,7 +556,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "73ace0ef34a802f4082e9a2e7c5c772be38348035c627f81e6ba7cbf575fe62e",
-      "rust_sha256": "d3ba00b36118bf2012fbb27a3b33ec953f40162b9edc9fb35f74ab56c7eb5220"
+      "rust_sha256": "1e29167e97ab8538abb31c7e7ffeb3eccd3f5816e2376de128c3343d91c34e1c"
     },
     {
       "source": "upstream/dav1d/src/ipred_tmpl.c",
@@ -568,7 +568,7 @@
         "raw-c-assignment-temporary": 1
       },
       "raw_sha256": "ea98f316a52a9ff3e7d881eab190315f3f8c0c05122701e82b5808a9a58b0a4f",
-      "rust_sha256": "a007147358afd42130ce6e4d95114f0482816e39f51b642ec426e24ec4a99292"
+      "rust_sha256": "c024791a3f17b18fa12e900bd1e88e42d8fb864198b3ff03d342c09896b788f8"
     },
     {
       "source": "upstream/dav1d/src/itx_tmpl.c",
@@ -579,7 +579,7 @@
         "raw-c-mutable-address": 2
       },
       "raw_sha256": "22374736ff0e7ded28ed76a7fed18edfaec41b978b4a7e035f83770578ada2a6",
-      "rust_sha256": "361001ccc5e0bff1bb50a63fcbfffddc07e70adbd39b03d04027d53667d561ef"
+      "rust_sha256": "02906f75c4f2e5df5b53bd9e55ec2eb8be11897b966edafe25e6e8bb7d64ea48"
     },
     {
       "source": "upstream/dav1d/src/lf_apply_tmpl.c",
@@ -594,7 +594,7 @@
         "original-c-record-field-alignment": 107
       },
       "raw_sha256": "d2fa73e222879e6fb8f514b354ede18075f79376f3dbca1b4e56967f87486ef4",
-      "rust_sha256": "42a7f707c70c22de43fe5c20e9fc7c357dcf80f9b2c33ce56f62cfa905485616"
+      "rust_sha256": "16924d80cd1d97d87a9d5c203ea83003edcc7572739df44596f9647f8666a996"
     },
     {
       "source": "upstream/dav1d/src/loopfilter_tmpl.c",
@@ -605,7 +605,7 @@
         "original-c-record-field-alignment": 3
       },
       "raw_sha256": "7c175284bf1f00e6db402ead1190f60fc03d42d93e84c21044591ac595bd506f",
-      "rust_sha256": "9148a8ee418f5f95531f72cf7b73088479a395b58596fe741bfb966f913b544b"
+      "rust_sha256": "8d61918c66310860248b40ad9a4f3d0981d7c284ca3a35288a156e4989d57f71"
     },
     {
       "source": "upstream/dav1d/src/looprestoration_tmpl.c",
@@ -620,7 +620,7 @@
         "original-c-object-alignment": 20
       },
       "raw_sha256": "4f19cc0c06054af9b98147bfacb1ed2f9212524f80c26ee052eb3efd8c4762c8",
-      "rust_sha256": "91c4707e4401e43559db12f992c633dbf6b194146fc67e124c51267577342356"
+      "rust_sha256": "50efdddb6b1f115b849409f9d9190e5e74e285e30f2cf50446c249719e274c58"
     },
     {
       "source": "upstream/dav1d/src/lr_apply_tmpl.c",
@@ -635,7 +635,7 @@
         "original-c-object-alignment": 1
       },
       "raw_sha256": "54c1bba42b5863090b78749830fbf70b4f03e5af0f40b7b2e1dfd39fe2350d74",
-      "rust_sha256": "e2970b1b9c8ca20e0df416e268d859965cb0a16874f5b4a2ba2138803037de8a"
+      "rust_sha256": "4215bdddf1da86a0fb2f1e4e86d00b4b003d246e76dc132cb36061a77a2ddb55"
     },
     {
       "source": "upstream/dav1d/src/mc_tmpl.c",
@@ -646,7 +646,7 @@
         "raw-c-mutable-address": 11
       },
       "raw_sha256": "ffab22e4ec4ad282e3ca05ee2a19a642c6cdc8345b7f57b05a89d0d02df910ba",
-      "rust_sha256": "bbee89c7354cbcc23c45b8f87d7407de6c309d46b71101b76acd5b090d47fd65"
+      "rust_sha256": "1beb16c04014f81fd84fdf4d22e73d8fe790d4a87c175f8344d150cd5a5a62d2"
     },
     {
       "source": "upstream/dav1d/src/recon_tmpl.c",
@@ -662,7 +662,7 @@
         "original-c-record-field-alignment": 144
       },
       "raw_sha256": "278efbaa38a3ae99498bc6a1fddb5a723ddfcf8c7a513af40681a9dcf29c39fb",
-      "rust_sha256": "f4efc068b2c4cf033670d6a7071e6e66016c16bfb28de780eccd121eefbf4036"
+      "rust_sha256": "bf26d719206915a64d0016aa8547d35be768481fc653cfa6e4d8935078ca02ef"
     }
   ]
 }

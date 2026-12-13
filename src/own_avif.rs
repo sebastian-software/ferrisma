@@ -1,7 +1,8 @@
 //! Ferrisma's row contract over the independent libavif writer boundary.
 
+use crate::codecs::CodecFailure;
 use crate::encoder_backend::{
-    EncodeError, EncodeErrorKind, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
+    EncodeError, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
 };
 use crate::pipeline::{ChromaSubsampling, OutputFormat, OutputSettings};
 use ferrisma_avif_write as writer;
@@ -41,23 +42,35 @@ impl LibavifBackend {
     }
 }
 
-fn map_error(error: writer::EncodeError) -> EncodeError {
+pub(crate) fn map_writer_error_kind(kind: writer::ErrorKind) -> CodecFailure {
+    match kind {
+        writer::ErrorKind::InvalidOptions => CodecFailure::InvalidEncodeOptions,
+        writer::ErrorKind::ResourceExhausted => CodecFailure::Allocation,
+        writer::ErrorKind::Failed => CodecFailure::EncodeFailed,
+    }
+}
+
+pub(crate) fn map_writer_error(error: writer::EncodeError) -> EncodeError {
     let (error_kind, message) = error.into_parts();
-    let kind = match error_kind {
-        writer::ErrorKind::InvalidOptions => EncodeErrorKind::InvalidOptions,
-        writer::ErrorKind::ResourceExhausted => EncodeErrorKind::ResourceExhausted,
-        writer::ErrorKind::Failed => EncodeErrorKind::Failed,
-    };
-    EncodeError::new(kind, message)
+    map_writer_error_kind(error_kind).into_encode_error(message)
+}
+
+pub(crate) fn map_bounded_writer_error(error: writer::BoundedEncodeError) -> EncodeError {
+    match error {
+        writer::BoundedEncodeError::Encode(error) => map_writer_error(error),
+        writer::BoundedEncodeError::OutputLimitExceeded { needed, limit } => {
+            let message =
+                writer::BoundedEncodeError::OutputLimitExceeded { needed, limit }.to_string();
+            CodecFailure::OutputLimit { needed, limit }.into_encode_error(message)
+        }
+    }
 }
 
 impl LibavifBackend {
     fn config(request: &EncodeRequest) -> Result<writer::Config, EncodeError> {
         let OutputSettings::Avif(avif) = &request.output else {
-            return Err(EncodeError::new(
-                EncodeErrorKind::InvalidOptions,
-                "libavif-rs backend requires AVIF output",
-            ));
+            return Err(CodecFailure::InvalidEncodeOptions
+                .into_encode_error("libavif-rs backend requires AVIF output".to_owned()));
         };
         Ok(writer::Config {
             width: request.width,
@@ -101,7 +114,7 @@ impl EncoderBackend for LibavifBackend {
         } else {
             writer::required_frame_bytes(&config)
         };
-        bytes.map_err(map_error)
+        bytes.map_err(map_writer_error)
     }
     fn begin(&self, request: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
         let config = Self::config(request)?;
@@ -134,14 +147,15 @@ impl EncoderBackend for LibavifBackend {
         };
         let (bytes, frame) = if request.concurrent_row_producer {
             (
-                writer::required_frame_bytes_serial_conversion(&config).map_err(map_error)?,
+                writer::required_frame_bytes_serial_conversion(&config)
+                    .map_err(map_writer_error)?,
                 writer::Frame::new_serial_conversion_with_color(config, color, clli)
-                    .map_err(map_error)?,
+                    .map_err(map_writer_error)?,
             )
         } else {
             (
-                writer::required_frame_bytes(&config).map_err(map_error)?,
-                writer::Frame::new_with_color(config, color, clli).map_err(map_error)?,
+                writer::required_frame_bytes(&config).map_err(map_writer_error)?,
+                writer::Frame::new_with_color(config, color, clli).map_err(map_writer_error)?,
             )
         };
         Ok(Box::new(AvifRowEncoder {
@@ -159,21 +173,16 @@ struct AvifRowEncoder {
 }
 impl RowEncoder for AvifRowEncoder {
     fn write_row(&mut self, y: u32, rgba: &[u8]) -> Result<(), EncodeError> {
-        self.frame.write_row(y, rgba).map_err(map_error)
+        self.frame.write_row(y, rgba).map_err(map_writer_error)
     }
     fn write_row_u16(&mut self, y: u32, rgba: &[u16]) -> Result<(), EncodeError> {
-        self.frame.write_row_u16(y, rgba).map_err(map_error)
+        self.frame.write_row_u16(y, rgba).map_err(map_writer_error)
     }
     fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
         let bytes = self
             .frame
             .finish_with_limit(self.max_output_bytes)
-            .map_err(|error| match error {
-                writer::BoundedEncodeError::Encode(error) => map_error(error),
-                excess @ writer::BoundedEncodeError::OutputLimitExceeded { .. } => {
-                    EncodeError::new(EncodeErrorKind::OutputLimitExceeded, excess.to_string())
-                }
-            })?;
+            .map_err(map_bounded_writer_error)?;
         Ok(EncodedImage::new(
             OutputFormat::Avif,
             bytes,

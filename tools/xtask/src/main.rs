@@ -7,6 +7,7 @@ use std::{
 };
 
 mod assembly;
+mod unsafe_kernels;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -287,9 +288,10 @@ fn aom_unsafe(args: &[String], offline: bool) -> Result<()> {
     run(&root(), &command)
 }
 fn codecs(args: &[String]) -> Result<()> {
-    validate_args(args, &["--codec", "--stage"], &["--tests-only"])?;
+    validate_args(args, &["--codec", "--stage", "--base"], &["--tests-only"])?;
     let codec = option(args, "--codec")?.ok_or("missing --codec")?;
     let stage = option(args, "--stage")?.ok_or("missing --stage")?;
+    let base = option(args, "--base")?;
     let tests_only = args.iter().any(|x| x == "--tests-only");
     let dir = root().join("codecs").join(match codec.as_str() {
         "jpeg" => "libjpeg-turbo-rs",
@@ -303,6 +305,9 @@ fn codecs(args: &[String]) -> Result<()> {
     }
     if tests_only && stage != "pr" {
         return Err("--tests-only requires --stage pr".into());
+    }
+    if base.is_some() && codec != "avif" {
+        return Err("--base is only supported for --codec avif".into());
     }
     if stage != "pr" && codec != "avif" {
         let wrapper_stage = if stage == "oracle" { "test" } else { &stage };
@@ -319,6 +324,13 @@ fn codecs(args: &[String]) -> Result<()> {
     }
     if codec == "avif" {
         if stage == "static" || (stage == "pr" && !tests_only) {
+            let replay_base = base
+                .or_else(|| {
+                    env::var("FERRISMA_AVIF_REPLAY_BASE")
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                })
+                .unwrap_or_else(|| "HEAD".into());
             for cmd in [
                 &["python3", "tools/verify_upstream.py", "--tracked"][..],
                 &["python3", "tools/check_translation.py"],
@@ -338,6 +350,8 @@ fn codecs(args: &[String]) -> Result<()> {
                     "--linux",
                     "--check",
                 ],
+                &["python3", "-I", "tools/enable_dav1d_dispatch.py", "--check"],
+                &["python3", "-I", "tools/prefix_c_abi_symbols.py", "--check"],
                 &["python3", "tools/generate_licenses.py", "--check"],
                 &[
                     "python3",
@@ -352,6 +366,16 @@ fn codecs(args: &[String]) -> Result<()> {
             ] {
                 run(&dir, cmd)?;
             }
+            run(
+                &dir,
+                &[
+                    "python3",
+                    "-I",
+                    "tools/check_owned_sources_replay.py",
+                    "--base",
+                    replay_base.as_str(),
+                ],
+            )?;
             aom_unsafe(&[], true)?;
         }
         if stage == "test" || stage == "pr" {
@@ -481,12 +505,17 @@ fn codecs(args: &[String]) -> Result<()> {
                 &["python3", "tools/build_sharpyuv.py"][..],
                 &[
                     "cargo",
-                    "build",
+                    "rustc",
                     "--release",
                     "--locked",
                     "--offline",
                     "-p",
                     "ferrisma-libavif-sharpyuv",
+                    "--lib",
+                    "--features",
+                    "c-abi",
+                    "--crate-type",
+                    "staticlib,cdylib",
                 ],
                 &["python3", "tools/check_sharpyuv.py"],
                 &[
@@ -507,13 +536,14 @@ fn codecs(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    // The WebP port has a second package: the C ABI crate for its upstream
-    // test harnesses (port ADR 0004). Each package is tested by itself, so
-    // the library is tested as it ships, without the feature that crate enables.
+    // The WebP and JPEG XL ports each have a second package: the C ABI crate
+    // for their upstream test harnesses (WebP ADR 0004, issue #496). Each
+    // package is tested by itself, so the library is tested as it ships,
+    // without the `abi-internals` feature that the C ABI crate enables.
     let packages: &[&str] = match codec.as_str() {
         "jpeg" => &["ferrisma-libjpeg-turbo"],
         "webp" => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
-        _ => &["ferrisma-libjxl"],
+        _ => &["ferrisma-libjxl", "ferrisma-libjxl-abi"],
     };
     let package = packages[0];
     if !tests_only {
@@ -592,8 +622,11 @@ fn main() -> ExitCode {
         Some("assembly") => {
             validate_args(&args[1..], &[], &[]).and_then(|()| assembly::check(&root()))
         }
+        Some("unsafe-kernels") => {
+            validate_args(&args[1..], &[], &[]).and_then(|()| unsafe_kernels::check(&root()))
+        }
         Some("aom-unsafe") => aom_unsafe(&args[1..], false),
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] | assembly | aom-unsafe [--write] [--base REVISION]".into()),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -658,6 +691,7 @@ mod tests {
         for path in [
             "crates/ferrisma-jxl-decoder/src/lib.rs",
             "codecs/libjxl-rs/src/lib.rs",
+            "codecs/libjxl-rs/abi/src/lib.rs",
         ] {
             let mut selection = Selection::default();
             selection.classify(path);
@@ -734,6 +768,18 @@ mod tests {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             assert!(aom_unsafe(&args, true).is_err(), "{args:?}");
         }
+    }
+    #[test]
+    fn codecs_rejects_base_for_non_avif_codec() {
+        let args: Vec<String> = ["--codec", "webp", "--stage", "static", "--base", "HEAD"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let err = codecs(&args).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("--base is only supported for --codec avif")
+        );
     }
     #[test]
     fn failed_subcommand_propagates() {

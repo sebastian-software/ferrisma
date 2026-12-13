@@ -552,6 +552,28 @@ fn jpeg_xl_pixel_limit_is_checked_before_decoding() {
         ProcessingErrorKind::InputLimitExceeded,
         reason,
     );
+
+    // Oversized custom-size regular/reference frames and zero-duration layer
+    // floods are also rejected before frame-buffer allocation, even when the
+    // declared 1x1 canvas fits `max_input_pixels`.
+    let oversized_regular = include_bytes!("fixtures/hostile/jxl-oversized-regular-frame.jxl");
+    rejected(
+        transcode(oversized_regular, ImageFormat::JpegXl, &jxl_options(STRICT)),
+        ProcessingErrorKind::InputLimitExceeded,
+        reason,
+    );
+    let oversized_ref = include_bytes!("fixtures/hostile/jxl-oversized-reference-frame.jxl");
+    rejected(
+        transcode(oversized_ref, ImageFormat::JpegXl, &jxl_options(STRICT)),
+        ProcessingErrorKind::InputLimitExceeded,
+        reason,
+    );
+    let layer_flood = include_bytes!("fixtures/hostile/jxl-zero-duration-layer-flood.jxl");
+    rejected(
+        transcode(layer_flood, ImageFormat::JpegXl, &jxl_options(STRICT)),
+        ProcessingErrorKind::InputLimitExceeded,
+        "JPEG XL still image has 65 frames, exceeding the 64-frame limit",
+    );
 }
 
 // ===========================================================================

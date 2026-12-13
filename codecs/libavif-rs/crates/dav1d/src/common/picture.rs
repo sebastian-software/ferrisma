@@ -37,14 +37,20 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_push")]
     fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_pop")]
     fn dav1d_mem_pool_pop(
         pool: *mut Dav1dMemPool,
         size: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_dec")]
     fn dav1d_ref_dec(ref_0: *mut *mut Dav1dRef);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_data_props_copy")]
     fn dav1d_data_props_copy(dst: *mut Dav1dDataProps, src: *const Dav1dDataProps);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_data_props_set_defaults")]
     fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProps);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_log")]
     fn dav1d_log(c: *mut Dav1dContext, format: *const core::ffi::c_char, ...);
 }
 #[repr(C)]
@@ -2205,7 +2211,8 @@ unsafe extern "C" fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_default_picture_alloc")]
 pub unsafe extern "C" fn dav1d_default_picture_alloc(
     p: *mut Dav1dPicture,
     cookie: *mut core::ffi::c_void,
@@ -2262,7 +2269,8 @@ pub unsafe extern "C" fn dav1d_default_picture_alloc(
     }) as *mut core::ffi::c_void;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_default_picture_release")]
 pub unsafe extern "C" fn dav1d_default_picture_release(
     p: *mut Dav1dPicture,
     cookie: *mut core::ffi::c_void,
@@ -2283,7 +2291,8 @@ unsafe extern "C" fn free_buffer(
         pic_ctx as *mut core::ffi::c_void,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_free_itut_t35")]
 pub unsafe extern "C" fn dav1d_picture_free_itut_t35(
     data: *const uint8_t,
     user_data: *mut core::ffi::c_void,
@@ -2388,7 +2397,8 @@ unsafe extern "C" fn picture_alloc(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_copy_props")]
 pub unsafe extern "C" fn dav1d_picture_copy_props(
     p: *mut Dav1dPicture,
     content_light: *mut Dav1dContentLightLevel,
@@ -2421,7 +2431,8 @@ pub unsafe extern "C" fn dav1d_picture_copy_props(
         dav1d_ref_inc(itut_t35_ref);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_thread_picture_alloc")]
 pub unsafe extern "C" fn dav1d_thread_picture_alloc(
     c: *mut Dav1dContext,
     f: *mut Dav1dFrameContext,
@@ -2490,7 +2501,8 @@ pub unsafe extern "C" fn dav1d_thread_picture_alloc(
     }
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_alloc_copy")]
 pub unsafe extern "C" fn dav1d_picture_alloc_copy(
     c: *mut Dav1dContext,
     dst: *mut Dav1dPicture,
@@ -2529,7 +2541,8 @@ pub unsafe extern "C" fn dav1d_picture_alloc_copy(
     );
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_ref")]
 pub unsafe extern "C" fn dav1d_picture_ref(
     dst: *mut Dav1dPicture,
     src: *const Dav1dPicture,
@@ -2609,7 +2622,8 @@ pub unsafe extern "C" fn dav1d_picture_ref(
     }
     *dst = *src;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_move_ref")]
 pub unsafe extern "C" fn dav1d_picture_move_ref(
     dst: *mut Dav1dPicture,
     src: *mut Dav1dPicture,
@@ -2675,7 +2689,8 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
         ::core::mem::size_of::<Dav1dPicture>() as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_thread_picture_ref")]
 pub unsafe extern "C" fn dav1d_thread_picture_ref(
     dst: *mut Dav1dThreadPicture,
     src: *const Dav1dThreadPicture,
@@ -2686,7 +2701,8 @@ pub unsafe extern "C" fn dav1d_thread_picture_ref(
     (*dst).progress = (*src).progress;
     (*dst).flags = (*src).flags;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_thread_picture_move_ref")]
 pub unsafe extern "C" fn dav1d_thread_picture_move_ref(
     dst: *mut Dav1dThreadPicture,
     src: *mut Dav1dThreadPicture,
@@ -2702,7 +2718,8 @@ pub unsafe extern "C" fn dav1d_thread_picture_move_ref(
         ::core::mem::size_of::<Dav1dThreadPicture>() as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_unref_internal")]
 pub unsafe extern "C" fn dav1d_picture_unref_internal(p: *mut Dav1dPicture) {
     if p.is_null() {
         fprintf(
@@ -2748,12 +2765,14 @@ pub unsafe extern "C" fn dav1d_picture_unref_internal(p: *mut Dav1dPicture) {
     );
     dav1d_data_props_set_defaults(&raw mut (*p).m);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_thread_picture_unref")]
 pub unsafe extern "C" fn dav1d_thread_picture_unref(p: *mut Dav1dThreadPicture) {
     dav1d_picture_unref_internal(&raw mut (*p).p);
     (*p).progress = 0 as *mut atomic_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_get_event_flags")]
 pub unsafe extern "C" fn dav1d_picture_get_event_flags(
     p: *const Dav1dThreadPicture,
 ) -> Dav1dEventFlags {

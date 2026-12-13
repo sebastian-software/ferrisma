@@ -25,11 +25,23 @@
 //! - Lane loads and stores of 4 and 8 pixels (`ld1 {vN.s}[i]`,
 //!   `ld1 {vN.d}[i]`) are unaligned reads and writes.
 //!
+//! Deviations from the assembly:
+//! - Level loads read only byte `+0` of each `[u8; 4]` entry at stride 4,
+//!   and only for groups with a non-zero mask (instead of the assembly's
+//!   unconditional 16-byte `ld1 {vN.16b}` or 8-byte `ld2 {v0.s, v1.s}[i]`
+//!   loads across all four channels followed by masking with `0xff`). In
+//!   4:2:0 multi-threaded decoding, `dav1d_create_lf_mask_{intra,inter}`
+//!   writes chroma levels (`[2]` and `[3]`) concurrently with luma
+//!   loopfiltering reading `[0]` or `[1]` of the same `lf.level` row;
+//!   byte-granular reads match the scalar C path and prevent cross-channel
+//!   data races while producing bit-identical `L`/`E`/`I`/`H` vectors.
+//!
 //! Safety (argued once for the family): the translated caller
 //! `lf_apply_tmpl` passes what the original passes to the assembly:
 //! `dst` points into a picture plane with `stride` bytes per row, `vmask`
 //! to 2 (`uv`) or 3 (`y`) masks, `l` to the filter levels of the edge's
-//! blocks with `b4_stride` blocks per row, and `lut` to the frame's
+//! blocks with `b4_stride` blocks per row (pointing at the active channel
+//! byte of each `[u8; 4]` entry), and `lut` to the frame's
 //! `Av1FilterLUT`. The original's C equivalent (`loop_filter_*_sb128*_c`)
 //! reads and writes, for each 4-pixel unit `i` whose bit is set in the
 //! combined mask, the rows (`h`) or columns (`v`) `4i..4i+4` and up to 7
@@ -37,8 +49,10 @@
 //! the assembly loads), which the caller guarantees are inside the
 //! plane; the assembly accesses the same pixels (it loads all 16 lines of
 //! a group of four units only when one of them is set, and all four
-//! units of a group lie in the plane) and the `l` entries `0..4n` of the
-//! row (and the row above for `v`, the column to the left for `h`).
+//! units of a group lie in the plane), and this rebuild reads only byte
+//! `+0` of each `l` entry in active groups (never touching neighbor
+//! channel bytes `+1..+3`) of the row (and the row above for `v`, the
+//! column to the left for `h`).
 #![allow(clippy::all, non_snake_case)]
 
 use core::arch::aarch64::*;
@@ -1022,45 +1036,50 @@ unsafe fn lpf_func<const V: bool, const Y: bool>(
     let mut x4: *const u8 = core::ptr::null();
     let x4s = b4_stride * 4;
     if V {
-        x4 = x3.offset(-x4s);
+        x4 = x3.wrapping_offset(-x4s);
     } else {
-        x3 = x3.offset(-4);
+        x3 = x3.wrapping_offset(-4);
     }
     w6 |= w7; // vmask[0] |= vmask[1]
 
     loop {
         // 1:
         let skip = w6 & 0x0f == 0;
-        if V {
-            v[0] = vld1q_u8(x4);
-            x4 = x4.add(16);
-            v[1] = vld1q_u8(x3);
-            x3 = x3.add(16);
-        } else {
-            // ld2 {v0.s, v1.s}[i], [x3], x4
-            let mut a = vreinterpretq_u32_u8(v[0]);
-            let mut c = vreinterpretq_u32_u8(v[1]);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<0>(p[0], a);
-            c = vsetq_lane_u32::<0>(p[1], c);
-            x3 = x3.offset(x4s);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<1>(p[0], a);
-            c = vsetq_lane_u32::<1>(p[1], c);
-            x3 = x3.offset(x4s);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<2>(p[0], a);
-            c = vsetq_lane_u32::<2>(p[1], c);
-            x3 = x3.offset(x4s);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<3>(p[0], a);
-            c = vsetq_lane_u32::<3>(p[1], c);
-            x3 = x3.offset(x4s);
-            v[0] = vreinterpretq_u8_u32(a);
-            v[1] = vreinterpretq_u8_u32(c);
-        }
         // b.eq 7f  // if (!(vm & bits)) continue;
         if !skip {
+            // Read only byte +0 of each [u8; 4] entry (stride 4) so luma
+            // loopfiltering never touches adjacent chroma level bytes written
+            // concurrently in 4:2:0 multi-threaded decoding.
+            if V {
+                let a = [
+                    *x4 as u32,
+                    *x4.wrapping_add(4) as u32,
+                    *x4.wrapping_add(8) as u32,
+                    *x4.wrapping_add(12) as u32,
+                ];
+                let c = [
+                    *x3 as u32,
+                    *x3.wrapping_add(4) as u32,
+                    *x3.wrapping_add(8) as u32,
+                    *x3.wrapping_add(12) as u32,
+                ];
+                v[0] = vreinterpretq_u8_u32(vld1q_u32(a.as_ptr()));
+                v[1] = vreinterpretq_u8_u32(vld1q_u32(c.as_ptr()));
+            } else {
+                let r0 = x3;
+                let r1 = x3.wrapping_offset(x4s);
+                let r2 = x3.wrapping_offset(x4s * 2);
+                let r3 = x3.wrapping_offset(x4s * 3);
+                let a = [*r0 as u32, *r1 as u32, *r2 as u32, *r3 as u32];
+                let c = [
+                    *r0.wrapping_add(4) as u32,
+                    *r1.wrapping_add(4) as u32,
+                    *r2.wrapping_add(4) as u32,
+                    *r3.wrapping_add(4) as u32,
+                ];
+                v[0] = vreinterpretq_u8_u32(vld1q_u32(a.as_ptr()));
+                v[1] = vreinterpretq_u8_u32(vld1q_u32(c.as_ptr()));
+            }
             v[5] = vld1q_dup_u8(x5); // sharp[0]
             v[2] = vreinterpretq_u8_u32(vdupq_n_u32(0xff));
             v[13] = vreinterpretq_u8_u32(vdupq_n_u32(w6)); // vmask[0]
@@ -1115,7 +1134,11 @@ unsafe fn lpf_func<const V: bool, const Y: bool>(
         }
         // 7: for dir h, the column filters advance x0 by 16 rows; if the
         // whole function is skipped, it is advanced here instead.
-        if !V {
+        if V {
+            x4 = x4.wrapping_add(16);
+            x3 = x3.wrapping_add(16);
+        } else {
+            x3 = x3.wrapping_offset(x4s * 4);
             x0 = row(x0, x1, 16);
         }
         // 8:

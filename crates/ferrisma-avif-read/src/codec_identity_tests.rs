@@ -9,7 +9,7 @@
 //! skipped, and the test asserts how many files decoded so a shrinking
 //! corpus cannot pass silently.
 
-use super::{Codec, Decoder, ImageInfo, Samples, read};
+use super::{Codec, Decoder, ImageInfo, ReadError, Samples, read};
 use std::path::{Path, PathBuf};
 
 const MAX_PIXELS: u64 = 100_000_000;
@@ -41,17 +41,19 @@ pub(crate) fn corpus() -> Vec<PathBuf> {
     files
 }
 
+type DecodedPlanes = (u32, u32, u32, u32, Vec<Vec<u8>>);
+
 /// Every plane of the decoded image as bytes, in Y, U, V, alpha order, with
 /// the image's format and depth.
-fn planes(bytes: &[u8], codec: Codec) -> (u32, u32, u32, u32, Vec<Vec<u8>>) {
-    planes_with(bytes, codec, 1)
+fn try_planes(bytes: &[u8], codec: Codec) -> Result<DecodedPlanes, ReadError> {
+    try_planes_with(bytes, codec, 1)
 }
 
-/// [`planes`] with the decoder run on `threads` threads.
-fn planes_with(bytes: &[u8], codec: Codec, threads: u32) -> (u32, u32, u32, u32, Vec<Vec<u8>>) {
-    let (mut decoder, _) = Decoder::parse_with(bytes, MAX_PIXELS, codec).unwrap();
+/// [`try_planes`] with the decoder run on `threads` threads.
+fn try_planes_with(bytes: &[u8], codec: Codec, threads: u32) -> Result<DecodedPlanes, ReadError> {
+    let (mut decoder, _) = Decoder::parse_with(bytes, MAX_PIXELS, codec)?;
     decoder.set_threads(threads);
-    let image = decoder.next_image().unwrap();
+    let image = decoder.next_image()?;
     // SAFETY: `next_image` returned the decoder's non-null decoded image,
     // which stays valid until the decoder is dropped at the end of this
     // function; every plane pointer libavif sets covers `row_bytes` times
@@ -104,13 +106,13 @@ fn planes_with(bytes: &[u8], codec: Codec, threads: u32) -> (u32, u32, u32, u32,
                 image.height,
             ));
         }
-        (
+        Ok((
             image.width,
             image.height,
             image.depth,
             image.yuvFormat,
             planes,
-        )
+        ))
     }
 }
 
@@ -165,9 +167,20 @@ fn dav1d_and_libaom_decode_the_avif_corpus_identically() {
             }
             (dav1d, libaom) => panic!("{name}: dav1d {dav1d:?}, libaom {libaom:?}"),
         }
-        let (dav1d_width, dav1d_height, dav1d_depth, dav1d_format, dav1d_planes) =
-            planes(&bytes, Codec::Dav1d);
-        let (width, height, depth, format, libaom_planes) = planes(&bytes, Codec::Libaom);
+        let (
+            (dav1d_width, dav1d_height, dav1d_depth, dav1d_format, dav1d_planes),
+            (width, height, depth, format, libaom_planes),
+        ) = match (
+            try_planes(&bytes, Codec::Dav1d),
+            try_planes(&bytes, Codec::Libaom),
+        ) {
+            (Err(dav1d), Err(libaom)) => {
+                assert_eq!(dav1d, libaom, "{name}: decode refusals differ");
+                continue;
+            }
+            (Ok(dav1d), Ok(libaom)) => (dav1d, libaom),
+            (dav1d, libaom) => panic!("{name}: dav1d {dav1d:?}, libaom {libaom:?}"),
+        };
         assert_eq!(
             (dav1d_width, dav1d_height, dav1d_depth, dav1d_format),
             (width, height, depth, format),
@@ -214,10 +227,18 @@ fn dav1d_threads_decode_the_avif_corpus_identically() {
         if Decoder::parse_with(&bytes, MAX_PIXELS, Codec::Dav1d).is_err() {
             continue;
         }
-        let (_, _, _, _, single_planes) = planes_with(&bytes, Codec::Dav1d, 1);
+        let Ok((_, _, _, _, single_planes)) = try_planes_with(&bytes, Codec::Dav1d, 1) else {
+            for threads in [2, 3, 4, 8] {
+                assert!(
+                    try_planes_with(&bytes, Codec::Dav1d, threads).is_err(),
+                    "{name}: threaded decode accepted what single-thread refused ({threads} threads)"
+                );
+            }
+            continue;
+        };
         let (_, single_rgb) = rgb_with(&bytes, Codec::Dav1d, 1);
         for threads in [2, 3, 4, 8] {
-            let (_, _, _, _, threaded) = planes_with(&bytes, Codec::Dav1d, threads);
+            let (_, _, _, _, threaded) = try_planes_with(&bytes, Codec::Dav1d, threads).unwrap();
             assert!(
                 threaded == single_planes,
                 "{name}: planes differ on {threads} threads"

@@ -13,7 +13,8 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 pub type uint32_t = u32;
 pub const OD_BITRES: core::ffi::c_int = 3 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_tell_frac")]
 pub unsafe extern "C-unwind" fn od_ec_tell_frac(
     mut nbits_total: uint32_t,
     mut rng: uint32_t,

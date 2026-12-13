@@ -197,7 +197,8 @@ unsafe fn quantize_lp_16(
     *eob = _mm256_max_epi16(*eob, nz_iscan);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_lp_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_quantize_lp_avx2(
     coeff_ptr: *const i16,
@@ -296,7 +297,8 @@ unsafe fn quantize_fp_16(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_avx2(
     mut coeff_ptr: *const i32,
@@ -393,7 +395,11 @@ unsafe fn quantize_fp_32x32(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_quantize_fp_32x32_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_avx2(
     mut coeff_ptr: *const i32,
@@ -501,7 +507,11 @@ unsafe fn quantize_fp_64x64(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_quantize_fp_64x64_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_avx2(
     mut coeff_ptr: *const i32,

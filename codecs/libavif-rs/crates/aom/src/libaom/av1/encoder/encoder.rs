@@ -12,23 +12,31 @@
 // Mechanically translated from upstream/aom/av1/encoder/encoder.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_size_in_bytes")]
     fn aom_uleb_size_in_bytes(value: uint64_t) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_decode")]
     fn aom_uleb_decode(
         buffer: *const uint8_t,
         available: size_t,
         value: *mut uint64_t,
         length: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_encode")]
     fn aom_uleb_encode(
         value: uint64_t,
         available: size_t,
         coded_value: *mut uint8_t,
         coded_size: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_alloc_frame_buffer")]
     fn aom_alloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -41,6 +49,7 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_realloc_frame_buffer")]
     fn aom_realloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -56,9 +65,13 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free_frame_buffer")]
     fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_invalidate_pyramid")]
     fn aom_invalidate_pyramid(pyr: *mut ImagePyramid);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_invalidate_corner_list")]
     fn av1_invalidate_corner_list(corners: *mut CornerList);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_scale_factors_for_frame")]
     fn av1_setup_scale_factors_for_frame(
         sf: *mut scale_factors,
         other_w: core::ffi::c_int,
@@ -66,23 +79,32 @@ extern "C-unwind" {
         this_w: core::ffi::c_int,
         this_h: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calculate_segdata")]
     fn av1_calculate_segdata(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_reset_cdf_symbol_counters")]
     fn av1_reset_cdf_symbol_counters(fc: *mut frame_contexts);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_default_coef_probs")]
     fn av1_default_coef_probs(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_qm_init")]
     fn av1_qm_init(quant_params: *mut CommonQuantParams, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_frame_contexts")]
     fn av1_setup_frame_contexts(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_tile_limits")]
     fn av1_get_tile_limits(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calculate_tile_cols")]
     fn av1_calculate_tile_cols(
         seq_params: *const SequenceHeader,
         cm_mi_rows: core::ffi::c_int,
         cm_mi_cols: core::ffi::c_int,
         tiles: *mut CommonTileParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calculate_tile_rows")]
     fn av1_calculate_tile_rows(
         seq_params: *const SequenceHeader,
         cm_mi_rows: core::ffi::c_int,
         tiles: *mut CommonTileParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance128x128_c")]
     fn aom_highbd_10_masked_sub_pixel_variance128x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -96,6 +118,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance128x64_c")]
     fn aom_highbd_10_masked_sub_pixel_variance128x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -109,6 +132,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x16_c")]
     fn aom_highbd_10_masked_sub_pixel_variance16x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -122,6 +146,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x32_c")]
     fn aom_highbd_10_masked_sub_pixel_variance16x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -135,6 +160,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x4_c")]
     fn aom_highbd_10_masked_sub_pixel_variance16x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -148,6 +174,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x64_c")]
     fn aom_highbd_10_masked_sub_pixel_variance16x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -161,6 +188,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x8_c")]
     fn aom_highbd_10_masked_sub_pixel_variance16x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -174,6 +202,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x16_c")]
     fn aom_highbd_10_masked_sub_pixel_variance32x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -187,6 +216,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x32_c")]
     fn aom_highbd_10_masked_sub_pixel_variance32x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -200,6 +230,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x64_c")]
     fn aom_highbd_10_masked_sub_pixel_variance32x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -213,6 +244,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x8_c")]
     fn aom_highbd_10_masked_sub_pixel_variance32x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -226,6 +258,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x16_c")]
     fn aom_highbd_10_masked_sub_pixel_variance4x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -239,6 +272,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x4_c")]
     fn aom_highbd_10_masked_sub_pixel_variance4x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -252,6 +286,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x8_c")]
     fn aom_highbd_10_masked_sub_pixel_variance4x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -265,6 +300,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x128_c")]
     fn aom_highbd_10_masked_sub_pixel_variance64x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -278,6 +314,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x16_c")]
     fn aom_highbd_10_masked_sub_pixel_variance64x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -291,6 +328,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x32_c")]
     fn aom_highbd_10_masked_sub_pixel_variance64x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -304,6 +342,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x64_c")]
     fn aom_highbd_10_masked_sub_pixel_variance64x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -317,6 +356,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x16_c")]
     fn aom_highbd_10_masked_sub_pixel_variance8x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -330,6 +370,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x32_c")]
     fn aom_highbd_10_masked_sub_pixel_variance8x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -343,6 +384,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x4_c")]
     fn aom_highbd_10_masked_sub_pixel_variance8x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -356,6 +398,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x8_c")]
     fn aom_highbd_10_masked_sub_pixel_variance8x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -369,6 +412,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance128x128_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -378,6 +422,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance128x64_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -387,6 +432,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x16_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -396,6 +442,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x32_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -405,6 +452,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x4_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -414,6 +462,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x64_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -423,6 +472,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x8_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -432,6 +482,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x16_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -441,6 +492,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x32_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -450,6 +502,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x64_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -459,6 +512,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x8_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -468,6 +522,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x16_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -477,6 +532,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x4_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -486,6 +542,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x8_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -495,6 +552,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x128_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -504,6 +562,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x16_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -513,6 +572,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x32_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -522,6 +582,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x64_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -531,6 +592,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x16_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -540,6 +602,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x32_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -549,6 +612,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x4_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -558,6 +622,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x8_c")]
     fn aom_highbd_10_obmc_sub_pixel_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -567,6 +632,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance128x128_c")]
     fn aom_highbd_10_obmc_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -574,6 +640,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance128x64_c")]
     fn aom_highbd_10_obmc_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -581,6 +648,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance16x16_c")]
     fn aom_highbd_10_obmc_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -588,6 +656,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance16x32_c")]
     fn aom_highbd_10_obmc_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -595,6 +664,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance16x4_c")]
     fn aom_highbd_10_obmc_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -602,6 +672,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance16x64_c")]
     fn aom_highbd_10_obmc_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -609,6 +680,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance16x8_c")]
     fn aom_highbd_10_obmc_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -616,6 +688,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance32x16_c")]
     fn aom_highbd_10_obmc_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -623,6 +696,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance32x32_c")]
     fn aom_highbd_10_obmc_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -630,6 +704,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance32x64_c")]
     fn aom_highbd_10_obmc_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -637,6 +712,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance32x8_c")]
     fn aom_highbd_10_obmc_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -644,6 +720,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance4x16_c")]
     fn aom_highbd_10_obmc_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -651,6 +728,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance4x4_c")]
     fn aom_highbd_10_obmc_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -658,6 +736,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance4x8_c")]
     fn aom_highbd_10_obmc_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -665,6 +744,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance64x128_c")]
     fn aom_highbd_10_obmc_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -672,6 +752,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance64x16_c")]
     fn aom_highbd_10_obmc_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -679,6 +760,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance64x32_c")]
     fn aom_highbd_10_obmc_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -686,6 +768,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance64x64_c")]
     fn aom_highbd_10_obmc_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -693,6 +776,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance8x16_c")]
     fn aom_highbd_10_obmc_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -700,6 +784,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance8x32_c")]
     fn aom_highbd_10_obmc_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -707,6 +792,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance8x4_c")]
     fn aom_highbd_10_obmc_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -714,6 +800,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_obmc_variance8x8_c")]
     fn aom_highbd_10_obmc_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -721,6 +808,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance128x128_c")]
     fn aom_highbd_10_sub_pixel_avg_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -731,6 +819,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance128x64_c")]
     fn aom_highbd_10_sub_pixel_avg_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -741,6 +830,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x16_c")]
     fn aom_highbd_10_sub_pixel_avg_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -751,6 +841,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x32_c")]
     fn aom_highbd_10_sub_pixel_avg_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -761,6 +852,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x4_c")]
     fn aom_highbd_10_sub_pixel_avg_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -771,6 +863,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x64_c")]
     fn aom_highbd_10_sub_pixel_avg_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -781,6 +874,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x8_c")]
     fn aom_highbd_10_sub_pixel_avg_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -791,6 +885,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x16_c")]
     fn aom_highbd_10_sub_pixel_avg_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -801,6 +896,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x32_c")]
     fn aom_highbd_10_sub_pixel_avg_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -811,6 +907,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x64_c")]
     fn aom_highbd_10_sub_pixel_avg_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -821,6 +918,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x8_c")]
     fn aom_highbd_10_sub_pixel_avg_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -831,6 +929,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x16_c")]
     fn aom_highbd_10_sub_pixel_avg_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -841,6 +940,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x4_c")]
     fn aom_highbd_10_sub_pixel_avg_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -851,6 +951,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x8_c")]
     fn aom_highbd_10_sub_pixel_avg_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -861,6 +962,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x128_c")]
     fn aom_highbd_10_sub_pixel_avg_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -871,6 +973,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x16_c")]
     fn aom_highbd_10_sub_pixel_avg_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -881,6 +984,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x32_c")]
     fn aom_highbd_10_sub_pixel_avg_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -891,6 +995,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x64_c")]
     fn aom_highbd_10_sub_pixel_avg_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -901,6 +1006,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x16_c")]
     fn aom_highbd_10_sub_pixel_avg_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -911,6 +1017,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x32_c")]
     fn aom_highbd_10_sub_pixel_avg_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -921,6 +1028,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x4_c")]
     fn aom_highbd_10_sub_pixel_avg_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -931,6 +1039,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x8_c")]
     fn aom_highbd_10_sub_pixel_avg_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -941,6 +1050,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance128x128_c")]
     fn aom_highbd_10_sub_pixel_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -950,6 +1060,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance128x64_c")]
     fn aom_highbd_10_sub_pixel_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -959,6 +1070,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x16_c")]
     fn aom_highbd_10_sub_pixel_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -968,6 +1080,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x32_c")]
     fn aom_highbd_10_sub_pixel_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -977,6 +1090,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x4_c")]
     fn aom_highbd_10_sub_pixel_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -986,6 +1100,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x64_c")]
     fn aom_highbd_10_sub_pixel_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -995,6 +1110,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x8_c")]
     fn aom_highbd_10_sub_pixel_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1004,6 +1120,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x16_c")]
     fn aom_highbd_10_sub_pixel_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1013,6 +1130,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x32_c")]
     fn aom_highbd_10_sub_pixel_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1022,6 +1140,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x64_c")]
     fn aom_highbd_10_sub_pixel_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1031,6 +1150,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x8_c")]
     fn aom_highbd_10_sub_pixel_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1040,6 +1160,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x16_c")]
     fn aom_highbd_10_sub_pixel_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1049,6 +1170,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x4_c")]
     fn aom_highbd_10_sub_pixel_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1058,6 +1180,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x8_c")]
     fn aom_highbd_10_sub_pixel_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1067,6 +1190,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x128_c")]
     fn aom_highbd_10_sub_pixel_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1076,6 +1200,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x16_c")]
     fn aom_highbd_10_sub_pixel_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1085,6 +1210,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x32_c")]
     fn aom_highbd_10_sub_pixel_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1094,6 +1220,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x64_c")]
     fn aom_highbd_10_sub_pixel_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1103,6 +1230,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x16_c")]
     fn aom_highbd_10_sub_pixel_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1112,6 +1240,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x32_c")]
     fn aom_highbd_10_sub_pixel_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1121,6 +1250,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x4_c")]
     fn aom_highbd_10_sub_pixel_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1130,6 +1260,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x8_c")]
     fn aom_highbd_10_sub_pixel_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1139,6 +1270,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance128x128")]
     static mut aom_highbd_10_variance128x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1148,6 +1280,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance128x64")]
     static mut aom_highbd_10_variance128x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1157,6 +1290,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x16")]
     static mut aom_highbd_10_variance16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1166,6 +1300,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x32")]
     static mut aom_highbd_10_variance16x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1176,6 +1311,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x4")]
     static mut aom_highbd_10_variance16x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1186,6 +1322,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x4_c")]
     fn aom_highbd_10_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1193,6 +1330,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x64")]
     static mut aom_highbd_10_variance16x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1202,6 +1340,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x8")]
     static mut aom_highbd_10_variance16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1211,6 +1350,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance32x16")]
     static mut aom_highbd_10_variance32x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1220,6 +1360,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance32x32")]
     static mut aom_highbd_10_variance32x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1229,6 +1370,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance32x64")]
     static mut aom_highbd_10_variance32x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1238,6 +1380,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance32x8")]
     static mut aom_highbd_10_variance32x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1248,6 +1391,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x16")]
     static mut aom_highbd_10_variance4x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1258,6 +1402,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x16_c")]
     fn aom_highbd_10_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1265,6 +1410,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x4")]
     static mut aom_highbd_10_variance4x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1275,6 +1421,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x8")]
     static mut aom_highbd_10_variance4x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1285,6 +1432,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x8_c")]
     fn aom_highbd_10_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1292,6 +1440,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance64x128")]
     static mut aom_highbd_10_variance64x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1301,6 +1450,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance64x16")]
     static mut aom_highbd_10_variance64x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1310,6 +1460,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance64x32")]
     static mut aom_highbd_10_variance64x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1319,6 +1470,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance64x64")]
     static mut aom_highbd_10_variance64x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1328,6 +1480,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x16")]
     static mut aom_highbd_10_variance8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1337,6 +1490,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x32")]
     static mut aom_highbd_10_variance8x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1347,6 +1501,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x4")]
     static mut aom_highbd_10_variance8x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1357,6 +1512,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x4_c")]
     fn aom_highbd_10_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -1364,6 +1520,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x8")]
     static mut aom_highbd_10_variance8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -1373,6 +1530,7 @@ extern "C-unwind" {
             *mut uint32_t,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance128x128_c")]
     fn aom_highbd_12_masked_sub_pixel_variance128x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1386,6 +1544,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance128x64_c")]
     fn aom_highbd_12_masked_sub_pixel_variance128x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1399,6 +1558,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x16_c")]
     fn aom_highbd_12_masked_sub_pixel_variance16x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1412,6 +1572,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x32_c")]
     fn aom_highbd_12_masked_sub_pixel_variance16x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1425,6 +1586,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x4_c")]
     fn aom_highbd_12_masked_sub_pixel_variance16x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1438,6 +1600,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x64_c")]
     fn aom_highbd_12_masked_sub_pixel_variance16x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1451,6 +1614,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x8_c")]
     fn aom_highbd_12_masked_sub_pixel_variance16x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1464,6 +1628,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x16_c")]
     fn aom_highbd_12_masked_sub_pixel_variance32x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1477,6 +1642,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x32_c")]
     fn aom_highbd_12_masked_sub_pixel_variance32x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1490,6 +1656,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x64_c")]
     fn aom_highbd_12_masked_sub_pixel_variance32x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1503,6 +1670,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x8_c")]
     fn aom_highbd_12_masked_sub_pixel_variance32x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1516,6 +1684,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x16_c")]
     fn aom_highbd_12_masked_sub_pixel_variance4x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1529,6 +1698,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x4_c")]
     fn aom_highbd_12_masked_sub_pixel_variance4x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1542,6 +1712,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x8_c")]
     fn aom_highbd_12_masked_sub_pixel_variance4x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1555,6 +1726,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x128_c")]
     fn aom_highbd_12_masked_sub_pixel_variance64x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1568,6 +1740,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x16_c")]
     fn aom_highbd_12_masked_sub_pixel_variance64x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1581,6 +1754,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x32_c")]
     fn aom_highbd_12_masked_sub_pixel_variance64x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1594,6 +1768,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x64_c")]
     fn aom_highbd_12_masked_sub_pixel_variance64x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1607,6 +1782,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x16_c")]
     fn aom_highbd_12_masked_sub_pixel_variance8x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1620,6 +1796,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x32_c")]
     fn aom_highbd_12_masked_sub_pixel_variance8x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1633,6 +1810,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x4_c")]
     fn aom_highbd_12_masked_sub_pixel_variance8x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1646,6 +1824,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x8_c")]
     fn aom_highbd_12_masked_sub_pixel_variance8x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -1659,6 +1838,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance128x128_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1668,6 +1848,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance128x64_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1677,6 +1858,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x16_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1686,6 +1868,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x32_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1695,6 +1878,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x4_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1704,6 +1888,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x64_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1713,6 +1898,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x8_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1722,6 +1908,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x16_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1731,6 +1918,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x32_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1740,6 +1928,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x64_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1749,6 +1938,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x8_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1758,6 +1948,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x16_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1767,6 +1958,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x4_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1776,6 +1968,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x8_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1785,6 +1978,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x128_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1794,6 +1988,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x16_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1803,6 +1998,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x32_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1812,6 +2008,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x64_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1821,6 +2018,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x16_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1830,6 +2028,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x32_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1839,6 +2038,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x4_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1848,6 +2048,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x8_c")]
     fn aom_highbd_12_obmc_sub_pixel_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1857,6 +2058,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance128x128_c")]
     fn aom_highbd_12_obmc_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1864,6 +2066,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance128x64_c")]
     fn aom_highbd_12_obmc_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1871,6 +2074,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance16x16_c")]
     fn aom_highbd_12_obmc_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1878,6 +2082,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance16x32_c")]
     fn aom_highbd_12_obmc_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1885,6 +2090,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance16x4_c")]
     fn aom_highbd_12_obmc_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1892,6 +2098,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance16x64_c")]
     fn aom_highbd_12_obmc_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1899,6 +2106,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance16x8_c")]
     fn aom_highbd_12_obmc_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1906,6 +2114,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance32x16_c")]
     fn aom_highbd_12_obmc_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1913,6 +2122,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance32x32_c")]
     fn aom_highbd_12_obmc_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1920,6 +2130,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance32x64_c")]
     fn aom_highbd_12_obmc_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1927,6 +2138,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance32x8_c")]
     fn aom_highbd_12_obmc_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1934,6 +2146,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance4x16_c")]
     fn aom_highbd_12_obmc_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1941,6 +2154,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance4x4_c")]
     fn aom_highbd_12_obmc_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1948,6 +2162,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance4x8_c")]
     fn aom_highbd_12_obmc_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1955,6 +2170,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance64x128_c")]
     fn aom_highbd_12_obmc_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1962,6 +2178,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance64x16_c")]
     fn aom_highbd_12_obmc_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1969,6 +2186,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance64x32_c")]
     fn aom_highbd_12_obmc_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1976,6 +2194,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance64x64_c")]
     fn aom_highbd_12_obmc_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1983,6 +2202,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance8x16_c")]
     fn aom_highbd_12_obmc_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1990,6 +2210,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance8x32_c")]
     fn aom_highbd_12_obmc_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -1997,6 +2218,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance8x4_c")]
     fn aom_highbd_12_obmc_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -2004,6 +2226,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_obmc_variance8x8_c")]
     fn aom_highbd_12_obmc_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -2011,6 +2234,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance128x128_c")]
     fn aom_highbd_12_sub_pixel_avg_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2021,6 +2245,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance128x64_c")]
     fn aom_highbd_12_sub_pixel_avg_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2031,6 +2256,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x16_c")]
     fn aom_highbd_12_sub_pixel_avg_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2041,6 +2267,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x32_c")]
     fn aom_highbd_12_sub_pixel_avg_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2051,6 +2278,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x4_c")]
     fn aom_highbd_12_sub_pixel_avg_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2061,6 +2289,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x64_c")]
     fn aom_highbd_12_sub_pixel_avg_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2071,6 +2300,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x8_c")]
     fn aom_highbd_12_sub_pixel_avg_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2081,6 +2311,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x16_c")]
     fn aom_highbd_12_sub_pixel_avg_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2091,6 +2322,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x32_c")]
     fn aom_highbd_12_sub_pixel_avg_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2101,6 +2333,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x64_c")]
     fn aom_highbd_12_sub_pixel_avg_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2111,6 +2344,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x8_c")]
     fn aom_highbd_12_sub_pixel_avg_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2121,6 +2355,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x16_c")]
     fn aom_highbd_12_sub_pixel_avg_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2131,6 +2366,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x4_c")]
     fn aom_highbd_12_sub_pixel_avg_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2141,6 +2377,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x8_c")]
     fn aom_highbd_12_sub_pixel_avg_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2151,6 +2388,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x128_c")]
     fn aom_highbd_12_sub_pixel_avg_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2161,6 +2399,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x16_c")]
     fn aom_highbd_12_sub_pixel_avg_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2171,6 +2410,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x32_c")]
     fn aom_highbd_12_sub_pixel_avg_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2181,6 +2421,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x64_c")]
     fn aom_highbd_12_sub_pixel_avg_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2191,6 +2432,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x16_c")]
     fn aom_highbd_12_sub_pixel_avg_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2201,6 +2443,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x32_c")]
     fn aom_highbd_12_sub_pixel_avg_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2211,6 +2454,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x4_c")]
     fn aom_highbd_12_sub_pixel_avg_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2221,6 +2465,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x8_c")]
     fn aom_highbd_12_sub_pixel_avg_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2231,6 +2476,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance128x128_c")]
     fn aom_highbd_12_sub_pixel_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2240,6 +2486,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance128x64_c")]
     fn aom_highbd_12_sub_pixel_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2249,6 +2496,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x16_c")]
     fn aom_highbd_12_sub_pixel_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2258,6 +2506,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x32_c")]
     fn aom_highbd_12_sub_pixel_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2267,6 +2516,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x4_c")]
     fn aom_highbd_12_sub_pixel_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2276,6 +2526,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x64_c")]
     fn aom_highbd_12_sub_pixel_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2285,6 +2536,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x8_c")]
     fn aom_highbd_12_sub_pixel_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2294,6 +2546,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x16_c")]
     fn aom_highbd_12_sub_pixel_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2303,6 +2556,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x32_c")]
     fn aom_highbd_12_sub_pixel_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2312,6 +2566,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x64_c")]
     fn aom_highbd_12_sub_pixel_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2321,6 +2576,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x8_c")]
     fn aom_highbd_12_sub_pixel_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2330,6 +2586,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x16_c")]
     fn aom_highbd_12_sub_pixel_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2339,6 +2596,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x4_c")]
     fn aom_highbd_12_sub_pixel_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2348,6 +2606,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x8_c")]
     fn aom_highbd_12_sub_pixel_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2357,6 +2616,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x128_c")]
     fn aom_highbd_12_sub_pixel_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2366,6 +2626,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x16_c")]
     fn aom_highbd_12_sub_pixel_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2375,6 +2636,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x32_c")]
     fn aom_highbd_12_sub_pixel_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2384,6 +2646,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x64_c")]
     fn aom_highbd_12_sub_pixel_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2393,6 +2656,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x16_c")]
     fn aom_highbd_12_sub_pixel_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2402,6 +2666,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x32_c")]
     fn aom_highbd_12_sub_pixel_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2411,6 +2676,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x4_c")]
     fn aom_highbd_12_sub_pixel_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2420,6 +2686,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x8_c")]
     fn aom_highbd_12_sub_pixel_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2430,6 +2697,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> uint32_t;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance128x128")]
     static mut aom_highbd_12_variance128x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2440,6 +2708,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance128x64")]
     static mut aom_highbd_12_variance128x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2450,6 +2719,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x16")]
     static mut aom_highbd_12_variance16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2460,6 +2730,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x32")]
     static mut aom_highbd_12_variance16x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2470,6 +2741,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x4")]
     static mut aom_highbd_12_variance16x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2480,6 +2752,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x64")]
     static mut aom_highbd_12_variance16x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2490,6 +2763,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x8")]
     static mut aom_highbd_12_variance16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2500,6 +2774,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x16")]
     static mut aom_highbd_12_variance32x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2510,6 +2785,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x32")]
     static mut aom_highbd_12_variance32x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2520,6 +2796,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x64")]
     static mut aom_highbd_12_variance32x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2530,6 +2807,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x8")]
     static mut aom_highbd_12_variance32x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2540,6 +2818,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x16")]
     static mut aom_highbd_12_variance4x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2550,6 +2829,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance128x128_c")]
     fn aom_highbd_12_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2558,6 +2838,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance128x64_c")]
     fn aom_highbd_12_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2566,6 +2847,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x16_c")]
     fn aom_highbd_12_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2574,6 +2856,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x32_c")]
     fn aom_highbd_12_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2582,6 +2865,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x4_c")]
     fn aom_highbd_12_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2590,6 +2874,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x64_c")]
     fn aom_highbd_12_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2598,6 +2883,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x8_c")]
     fn aom_highbd_12_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2606,6 +2892,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x16_c")]
     fn aom_highbd_12_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2614,6 +2901,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x32_c")]
     fn aom_highbd_12_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2622,6 +2910,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x64_c")]
     fn aom_highbd_12_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2630,6 +2919,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance32x8_c")]
     fn aom_highbd_12_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2638,6 +2928,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x16_c")]
     fn aom_highbd_12_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2645,6 +2936,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x4")]
     static mut aom_highbd_12_variance4x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2655,6 +2947,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x8")]
     static mut aom_highbd_12_variance4x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2665,6 +2958,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x128")]
     static mut aom_highbd_12_variance64x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2675,6 +2969,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x16")]
     static mut aom_highbd_12_variance64x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2685,6 +2980,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x32")]
     static mut aom_highbd_12_variance64x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2695,6 +2991,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x64")]
     static mut aom_highbd_12_variance64x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2705,6 +3002,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x16")]
     static mut aom_highbd_12_variance8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2715,6 +3013,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x32")]
     static mut aom_highbd_12_variance8x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2725,6 +3024,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x4")]
     static mut aom_highbd_12_variance8x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2735,6 +3035,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x8")]
     static mut aom_highbd_12_variance8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -2745,6 +3046,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x8_c")]
     fn aom_highbd_12_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2753,6 +3055,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x128_c")]
     fn aom_highbd_12_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2761,6 +3064,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x16_c")]
     fn aom_highbd_12_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2769,6 +3073,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x32_c")]
     fn aom_highbd_12_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2777,6 +3082,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance64x64_c")]
     fn aom_highbd_12_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2785,6 +3091,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x16_c")]
     fn aom_highbd_12_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2793,6 +3100,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x32_c")]
     fn aom_highbd_12_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2801,6 +3109,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x4_c")]
     fn aom_highbd_12_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2809,6 +3118,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance8x8_c")]
     fn aom_highbd_12_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -2816,6 +3126,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance128x128_c")]
     fn aom_highbd_8_masked_sub_pixel_variance128x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2829,6 +3140,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance128x64_c")]
     fn aom_highbd_8_masked_sub_pixel_variance128x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2842,6 +3154,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x16_c")]
     fn aom_highbd_8_masked_sub_pixel_variance16x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2855,6 +3168,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x32_c")]
     fn aom_highbd_8_masked_sub_pixel_variance16x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2868,6 +3182,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x4_c")]
     fn aom_highbd_8_masked_sub_pixel_variance16x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2881,6 +3196,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x64_c")]
     fn aom_highbd_8_masked_sub_pixel_variance16x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2894,6 +3210,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x8_c")]
     fn aom_highbd_8_masked_sub_pixel_variance16x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2907,6 +3224,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x16_c")]
     fn aom_highbd_8_masked_sub_pixel_variance32x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2920,6 +3238,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x32_c")]
     fn aom_highbd_8_masked_sub_pixel_variance32x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2933,6 +3252,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x64_c")]
     fn aom_highbd_8_masked_sub_pixel_variance32x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2946,6 +3266,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x8_c")]
     fn aom_highbd_8_masked_sub_pixel_variance32x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2959,6 +3280,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x16_c")]
     fn aom_highbd_8_masked_sub_pixel_variance4x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2972,6 +3294,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x4_c")]
     fn aom_highbd_8_masked_sub_pixel_variance4x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2985,6 +3308,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x8_c")]
     fn aom_highbd_8_masked_sub_pixel_variance4x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -2998,6 +3322,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x128_c")]
     fn aom_highbd_8_masked_sub_pixel_variance64x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3011,6 +3336,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x16_c")]
     fn aom_highbd_8_masked_sub_pixel_variance64x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3024,6 +3350,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x32_c")]
     fn aom_highbd_8_masked_sub_pixel_variance64x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3037,6 +3364,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x64_c")]
     fn aom_highbd_8_masked_sub_pixel_variance64x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3050,6 +3378,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x16_c")]
     fn aom_highbd_8_masked_sub_pixel_variance8x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3063,6 +3392,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x32_c")]
     fn aom_highbd_8_masked_sub_pixel_variance8x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3076,6 +3406,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x4_c")]
     fn aom_highbd_8_masked_sub_pixel_variance8x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3089,6 +3420,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x8_c")]
     fn aom_highbd_8_masked_sub_pixel_variance8x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -3102,6 +3434,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance128x128_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3111,6 +3444,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance128x64_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3120,6 +3454,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x16_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3129,6 +3464,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x32_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3138,6 +3474,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x4_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3147,6 +3484,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x64_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3156,6 +3494,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x8_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3165,6 +3504,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x16_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3174,6 +3514,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x32_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3183,6 +3524,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x64_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3192,6 +3534,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x8_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3201,6 +3544,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x16_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3210,6 +3554,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x4_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3219,6 +3564,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x8_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3228,6 +3574,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x128_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3237,6 +3584,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x16_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3246,6 +3594,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x32_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3255,6 +3604,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x64_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3264,6 +3614,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x16_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3273,6 +3624,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x32_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3282,6 +3634,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x4_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3291,6 +3644,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x8_c")]
     fn aom_highbd_8_obmc_sub_pixel_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3300,6 +3654,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance128x128_c")]
     fn aom_highbd_8_obmc_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3307,6 +3662,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance128x64_c")]
     fn aom_highbd_8_obmc_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3314,6 +3670,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance16x16_c")]
     fn aom_highbd_8_obmc_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3321,6 +3678,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance16x32_c")]
     fn aom_highbd_8_obmc_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3328,6 +3686,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance16x4_c")]
     fn aom_highbd_8_obmc_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3335,6 +3694,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance16x64_c")]
     fn aom_highbd_8_obmc_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3342,6 +3702,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance16x8_c")]
     fn aom_highbd_8_obmc_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3349,6 +3710,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance32x16_c")]
     fn aom_highbd_8_obmc_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3356,6 +3718,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance32x32_c")]
     fn aom_highbd_8_obmc_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3363,6 +3726,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance32x64_c")]
     fn aom_highbd_8_obmc_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3370,6 +3734,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance32x8_c")]
     fn aom_highbd_8_obmc_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3377,6 +3742,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance4x16_c")]
     fn aom_highbd_8_obmc_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3384,6 +3750,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance4x4_c")]
     fn aom_highbd_8_obmc_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3391,6 +3758,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance4x8_c")]
     fn aom_highbd_8_obmc_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3398,6 +3766,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance64x128_c")]
     fn aom_highbd_8_obmc_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3405,6 +3774,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance64x16_c")]
     fn aom_highbd_8_obmc_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3412,6 +3782,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance64x32_c")]
     fn aom_highbd_8_obmc_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3419,6 +3790,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance64x64_c")]
     fn aom_highbd_8_obmc_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3426,6 +3798,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance8x16_c")]
     fn aom_highbd_8_obmc_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3433,6 +3806,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance8x32_c")]
     fn aom_highbd_8_obmc_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3440,6 +3814,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance8x4_c")]
     fn aom_highbd_8_obmc_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3447,6 +3822,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_obmc_variance8x8_c")]
     fn aom_highbd_8_obmc_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -3454,6 +3830,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance128x128_c")]
     fn aom_highbd_8_sub_pixel_avg_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3464,6 +3841,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance128x64_c")]
     fn aom_highbd_8_sub_pixel_avg_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3474,6 +3852,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x16_c")]
     fn aom_highbd_8_sub_pixel_avg_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3484,6 +3863,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x32_c")]
     fn aom_highbd_8_sub_pixel_avg_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3494,6 +3874,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x4_c")]
     fn aom_highbd_8_sub_pixel_avg_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3504,6 +3885,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x64_c")]
     fn aom_highbd_8_sub_pixel_avg_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3514,6 +3896,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x8_c")]
     fn aom_highbd_8_sub_pixel_avg_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3524,6 +3907,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x16_c")]
     fn aom_highbd_8_sub_pixel_avg_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3534,6 +3918,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x32_c")]
     fn aom_highbd_8_sub_pixel_avg_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3544,6 +3929,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x64_c")]
     fn aom_highbd_8_sub_pixel_avg_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3554,6 +3940,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x8_c")]
     fn aom_highbd_8_sub_pixel_avg_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3564,6 +3951,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x16_c")]
     fn aom_highbd_8_sub_pixel_avg_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3574,6 +3962,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x4_c")]
     fn aom_highbd_8_sub_pixel_avg_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3584,6 +3973,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x8_c")]
     fn aom_highbd_8_sub_pixel_avg_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3594,6 +3984,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x128_c")]
     fn aom_highbd_8_sub_pixel_avg_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3604,6 +3995,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x16_c")]
     fn aom_highbd_8_sub_pixel_avg_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3614,6 +4006,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x32_c")]
     fn aom_highbd_8_sub_pixel_avg_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3624,6 +4017,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x64_c")]
     fn aom_highbd_8_sub_pixel_avg_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3634,6 +4028,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x16_c")]
     fn aom_highbd_8_sub_pixel_avg_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3644,6 +4039,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x32_c")]
     fn aom_highbd_8_sub_pixel_avg_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3654,6 +4050,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x4_c")]
     fn aom_highbd_8_sub_pixel_avg_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3664,6 +4061,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x8_c")]
     fn aom_highbd_8_sub_pixel_avg_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3674,6 +4072,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance128x128_c")]
     fn aom_highbd_8_sub_pixel_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3683,6 +4082,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance128x64_c")]
     fn aom_highbd_8_sub_pixel_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3692,6 +4092,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x16_c")]
     fn aom_highbd_8_sub_pixel_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3701,6 +4102,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x32_c")]
     fn aom_highbd_8_sub_pixel_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3710,6 +4112,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x4_c")]
     fn aom_highbd_8_sub_pixel_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3719,6 +4122,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x64_c")]
     fn aom_highbd_8_sub_pixel_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3728,6 +4132,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x8_c")]
     fn aom_highbd_8_sub_pixel_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3737,6 +4142,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x16_c")]
     fn aom_highbd_8_sub_pixel_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3746,6 +4152,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x32_c")]
     fn aom_highbd_8_sub_pixel_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3755,6 +4162,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x64_c")]
     fn aom_highbd_8_sub_pixel_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3764,6 +4172,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x8_c")]
     fn aom_highbd_8_sub_pixel_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3773,6 +4182,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x16_c")]
     fn aom_highbd_8_sub_pixel_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3782,6 +4192,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x4_c")]
     fn aom_highbd_8_sub_pixel_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3791,6 +4202,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x8_c")]
     fn aom_highbd_8_sub_pixel_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3800,6 +4212,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x128_c")]
     fn aom_highbd_8_sub_pixel_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3809,6 +4222,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x16_c")]
     fn aom_highbd_8_sub_pixel_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3818,6 +4232,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x32_c")]
     fn aom_highbd_8_sub_pixel_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3827,6 +4242,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x64_c")]
     fn aom_highbd_8_sub_pixel_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3836,6 +4252,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x16_c")]
     fn aom_highbd_8_sub_pixel_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3845,6 +4262,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x32_c")]
     fn aom_highbd_8_sub_pixel_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3854,6 +4272,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x4_c")]
     fn aom_highbd_8_sub_pixel_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3863,6 +4282,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x8_c")]
     fn aom_highbd_8_sub_pixel_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -3873,6 +4293,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> uint32_t;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance128x128")]
     static mut aom_highbd_8_variance128x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3883,6 +4304,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance128x64")]
     static mut aom_highbd_8_variance128x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3893,6 +4315,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x16")]
     static mut aom_highbd_8_variance16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3903,6 +4326,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x32")]
     static mut aom_highbd_8_variance16x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3913,6 +4337,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x4")]
     static mut aom_highbd_8_variance16x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3923,6 +4348,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x64")]
     static mut aom_highbd_8_variance16x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3933,6 +4359,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x8")]
     static mut aom_highbd_8_variance16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3943,6 +4370,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x16")]
     static mut aom_highbd_8_variance32x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3953,6 +4381,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x32")]
     static mut aom_highbd_8_variance32x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3963,6 +4392,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x64")]
     static mut aom_highbd_8_variance32x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3973,6 +4403,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x8")]
     static mut aom_highbd_8_variance32x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3983,6 +4414,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x16")]
     static mut aom_highbd_8_variance4x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -3993,6 +4425,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance128x128_c")]
     fn aom_highbd_8_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4001,6 +4434,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance128x64_c")]
     fn aom_highbd_8_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4009,6 +4443,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x16_c")]
     fn aom_highbd_8_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4017,6 +4452,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x32_c")]
     fn aom_highbd_8_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4025,6 +4461,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x4_c")]
     fn aom_highbd_8_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4033,6 +4470,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x64_c")]
     fn aom_highbd_8_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4041,6 +4479,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x8_c")]
     fn aom_highbd_8_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4049,6 +4488,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x16_c")]
     fn aom_highbd_8_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4057,6 +4497,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x32_c")]
     fn aom_highbd_8_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4065,6 +4506,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x64_c")]
     fn aom_highbd_8_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4073,6 +4515,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance32x8_c")]
     fn aom_highbd_8_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4081,6 +4524,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x16_c")]
     fn aom_highbd_8_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4088,6 +4532,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x4")]
     static mut aom_highbd_8_variance4x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4098,6 +4543,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x8")]
     static mut aom_highbd_8_variance4x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4108,6 +4554,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x128")]
     static mut aom_highbd_8_variance64x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4118,6 +4565,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x16")]
     static mut aom_highbd_8_variance64x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4128,6 +4576,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x32")]
     static mut aom_highbd_8_variance64x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4138,6 +4587,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x64")]
     static mut aom_highbd_8_variance64x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4148,6 +4598,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x16")]
     static mut aom_highbd_8_variance8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4158,6 +4609,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x32")]
     static mut aom_highbd_8_variance8x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4168,6 +4620,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x4")]
     static mut aom_highbd_8_variance8x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4178,6 +4631,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x8")]
     static mut aom_highbd_8_variance8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -4188,6 +4642,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x8_c")]
     fn aom_highbd_8_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4196,6 +4651,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x128_c")]
     fn aom_highbd_8_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4204,6 +4660,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x16_c")]
     fn aom_highbd_8_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4212,6 +4669,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x32_c")]
     fn aom_highbd_8_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4220,6 +4678,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance64x64_c")]
     fn aom_highbd_8_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4228,6 +4687,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x16_c")]
     fn aom_highbd_8_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4236,6 +4696,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x32_c")]
     fn aom_highbd_8_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4244,6 +4705,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x4_c")]
     fn aom_highbd_8_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4252,6 +4714,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance8x8_c")]
     fn aom_highbd_8_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -4259,6 +4722,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad128x128_c")]
     fn aom_highbd_masked_sad128x128_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4269,6 +4733,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad128x64_c")]
     fn aom_highbd_masked_sad128x64_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4279,6 +4744,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad16x16_c")]
     fn aom_highbd_masked_sad16x16_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4289,6 +4755,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad16x32_c")]
     fn aom_highbd_masked_sad16x32_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4299,6 +4766,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad16x4_c")]
     fn aom_highbd_masked_sad16x4_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4309,6 +4777,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad16x64_c")]
     fn aom_highbd_masked_sad16x64_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4319,6 +4788,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad16x8_c")]
     fn aom_highbd_masked_sad16x8_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4329,6 +4799,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad32x16_c")]
     fn aom_highbd_masked_sad32x16_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4339,6 +4810,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad32x32_c")]
     fn aom_highbd_masked_sad32x32_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4349,6 +4821,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad32x64_c")]
     fn aom_highbd_masked_sad32x64_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4359,6 +4832,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad32x8_c")]
     fn aom_highbd_masked_sad32x8_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4369,6 +4843,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad4x16_c")]
     fn aom_highbd_masked_sad4x16_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4379,6 +4854,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad4x4_c")]
     fn aom_highbd_masked_sad4x4_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4389,6 +4865,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad4x8_c")]
     fn aom_highbd_masked_sad4x8_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4399,6 +4876,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad64x128_c")]
     fn aom_highbd_masked_sad64x128_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4409,6 +4887,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad64x16_c")]
     fn aom_highbd_masked_sad64x16_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4419,6 +4898,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad64x32_c")]
     fn aom_highbd_masked_sad64x32_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4429,6 +4909,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad64x64_c")]
     fn aom_highbd_masked_sad64x64_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4439,6 +4920,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad8x16_c")]
     fn aom_highbd_masked_sad8x16_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4449,6 +4931,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad8x32_c")]
     fn aom_highbd_masked_sad8x32_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4459,6 +4942,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad8x4_c")]
     fn aom_highbd_masked_sad8x4_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4469,6 +4953,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_masked_sad8x8_c")]
     fn aom_highbd_masked_sad8x8_c(
         src8: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4479,144 +4964,168 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad128x128_c")]
     fn aom_highbd_obmc_sad128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad128x64_c")]
     fn aom_highbd_obmc_sad128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad16x16_c")]
     fn aom_highbd_obmc_sad16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad16x32_c")]
     fn aom_highbd_obmc_sad16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad16x4_c")]
     fn aom_highbd_obmc_sad16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad16x64_c")]
     fn aom_highbd_obmc_sad16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad16x8_c")]
     fn aom_highbd_obmc_sad16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad32x16_c")]
     fn aom_highbd_obmc_sad32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad32x32_c")]
     fn aom_highbd_obmc_sad32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad32x64_c")]
     fn aom_highbd_obmc_sad32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad32x8_c")]
     fn aom_highbd_obmc_sad32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad4x16_c")]
     fn aom_highbd_obmc_sad4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad4x4_c")]
     fn aom_highbd_obmc_sad4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad4x8_c")]
     fn aom_highbd_obmc_sad4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad64x128_c")]
     fn aom_highbd_obmc_sad64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad64x16_c")]
     fn aom_highbd_obmc_sad64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad64x32_c")]
     fn aom_highbd_obmc_sad64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad64x64_c")]
     fn aom_highbd_obmc_sad64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad8x16_c")]
     fn aom_highbd_obmc_sad8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad8x32_c")]
     fn aom_highbd_obmc_sad8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad8x4_c")]
     fn aom_highbd_obmc_sad8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_obmc_sad8x8_c")]
     fn aom_highbd_obmc_sad8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x128_c")]
     fn aom_highbd_sad128x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x128_avg_c")]
     fn aom_highbd_sad128x128_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4624,6 +5133,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x128x3d_c")]
     fn aom_highbd_sad128x128x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4631,6 +5141,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x128x4d_c")]
     fn aom_highbd_sad128x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4638,12 +5149,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x64_c")]
     fn aom_highbd_sad128x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x64_avg_c")]
     fn aom_highbd_sad128x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4651,6 +5164,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x64x3d_c")]
     fn aom_highbd_sad128x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4658,6 +5172,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad128x64x4d_c")]
     fn aom_highbd_sad128x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4665,12 +5180,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x16_c")]
     fn aom_highbd_sad16x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x16_avg_c")]
     fn aom_highbd_sad16x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4678,6 +5195,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x16x3d_c")]
     fn aom_highbd_sad16x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4685,6 +5203,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x16x4d_c")]
     fn aom_highbd_sad16x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4692,12 +5211,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x32_c")]
     fn aom_highbd_sad16x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x32_avg_c")]
     fn aom_highbd_sad16x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4705,6 +5226,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x32x3d_c")]
     fn aom_highbd_sad16x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4712,6 +5234,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x32x4d_c")]
     fn aom_highbd_sad16x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4719,12 +5242,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x4_c")]
     fn aom_highbd_sad16x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x4x3d_c")]
     fn aom_highbd_sad16x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4732,6 +5257,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x4x4d_c")]
     fn aom_highbd_sad16x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4739,12 +5265,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x64_c")]
     fn aom_highbd_sad16x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x64_avg_c")]
     fn aom_highbd_sad16x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4752,6 +5280,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x64x3d_c")]
     fn aom_highbd_sad16x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4759,6 +5288,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x64x4d_c")]
     fn aom_highbd_sad16x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4766,12 +5296,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x8_c")]
     fn aom_highbd_sad16x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x8_avg_c")]
     fn aom_highbd_sad16x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4779,6 +5311,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x8x3d_c")]
     fn aom_highbd_sad16x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4786,6 +5319,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad16x8x4d_c")]
     fn aom_highbd_sad16x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4793,12 +5327,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x16_c")]
     fn aom_highbd_sad32x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x16_avg_c")]
     fn aom_highbd_sad32x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4806,6 +5342,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x16x3d_c")]
     fn aom_highbd_sad32x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4813,6 +5350,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x16x4d_c")]
     fn aom_highbd_sad32x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4820,12 +5358,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x32_c")]
     fn aom_highbd_sad32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x32_avg_c")]
     fn aom_highbd_sad32x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4833,6 +5373,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x32x3d_c")]
     fn aom_highbd_sad32x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4840,6 +5381,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x32x4d_c")]
     fn aom_highbd_sad32x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4847,12 +5389,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x64_c")]
     fn aom_highbd_sad32x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x64_avg_c")]
     fn aom_highbd_sad32x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4860,6 +5404,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x64x3d_c")]
     fn aom_highbd_sad32x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4867,6 +5412,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x64x4d_c")]
     fn aom_highbd_sad32x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4874,12 +5420,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x8_c")]
     fn aom_highbd_sad32x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x8_avg_c")]
     fn aom_highbd_sad32x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4887,6 +5435,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x8x3d_c")]
     fn aom_highbd_sad32x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4894,6 +5443,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x8x4d_c")]
     fn aom_highbd_sad32x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4901,12 +5451,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x16_c")]
     fn aom_highbd_sad4x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x16x3d_c")]
     fn aom_highbd_sad4x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4914,6 +5466,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x16x4d_c")]
     fn aom_highbd_sad4x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4921,12 +5474,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x4_c")]
     fn aom_highbd_sad4x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x4x3d_c")]
     fn aom_highbd_sad4x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4934,6 +5489,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x4x4d_c")]
     fn aom_highbd_sad4x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4941,12 +5497,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x8_c")]
     fn aom_highbd_sad4x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x8x3d_c")]
     fn aom_highbd_sad4x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4954,6 +5512,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad4x8x4d_c")]
     fn aom_highbd_sad4x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4961,12 +5520,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x128_c")]
     fn aom_highbd_sad64x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x128_avg_c")]
     fn aom_highbd_sad64x128_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4974,6 +5535,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x128x3d_c")]
     fn aom_highbd_sad64x128x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4981,6 +5543,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x128x4d_c")]
     fn aom_highbd_sad64x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -4988,12 +5551,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x16_c")]
     fn aom_highbd_sad64x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x16_avg_c")]
     fn aom_highbd_sad64x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5001,6 +5566,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x16x3d_c")]
     fn aom_highbd_sad64x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5008,6 +5574,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x16x4d_c")]
     fn aom_highbd_sad64x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5015,12 +5582,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x32_c")]
     fn aom_highbd_sad64x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x32_avg_c")]
     fn aom_highbd_sad64x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5028,6 +5597,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x32x3d_c")]
     fn aom_highbd_sad64x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5035,6 +5605,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x32x4d_c")]
     fn aom_highbd_sad64x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5042,12 +5613,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x64_c")]
     fn aom_highbd_sad64x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x64_avg_c")]
     fn aom_highbd_sad64x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5055,6 +5628,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x64x3d_c")]
     fn aom_highbd_sad64x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5062,6 +5636,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad64x64x4d_c")]
     fn aom_highbd_sad64x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5069,12 +5644,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x16_c")]
     fn aom_highbd_sad8x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x16_avg_c")]
     fn aom_highbd_sad8x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5082,6 +5659,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x16x3d_c")]
     fn aom_highbd_sad8x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5089,6 +5667,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x16x4d_c")]
     fn aom_highbd_sad8x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5096,12 +5675,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x32_c")]
     fn aom_highbd_sad8x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x32_avg_c")]
     fn aom_highbd_sad8x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5109,6 +5690,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x32x3d_c")]
     fn aom_highbd_sad8x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5116,6 +5698,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x32x4d_c")]
     fn aom_highbd_sad8x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5123,12 +5706,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x4_c")]
     fn aom_highbd_sad8x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x4x3d_c")]
     fn aom_highbd_sad8x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5136,6 +5721,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x4x4d_c")]
     fn aom_highbd_sad8x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5143,12 +5729,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x8_c")]
     fn aom_highbd_sad8x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x8_avg_c")]
     fn aom_highbd_sad8x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5156,6 +5744,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x8x3d_c")]
     fn aom_highbd_sad8x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5163,6 +5752,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad8x8x4d_c")]
     fn aom_highbd_sad8x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5170,12 +5760,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_128x128_c")]
     fn aom_highbd_sad_skip_128x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_128x128x4d_c")]
     fn aom_highbd_sad_skip_128x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5183,12 +5775,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_128x64_c")]
     fn aom_highbd_sad_skip_128x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_128x64x4d_c")]
     fn aom_highbd_sad_skip_128x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5196,12 +5790,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x16_c")]
     fn aom_highbd_sad_skip_16x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x16x4d_c")]
     fn aom_highbd_sad_skip_16x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5209,12 +5805,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x32_c")]
     fn aom_highbd_sad_skip_16x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x32x4d_c")]
     fn aom_highbd_sad_skip_16x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5222,12 +5820,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x64_c")]
     fn aom_highbd_sad_skip_16x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_16x64x4d_c")]
     fn aom_highbd_sad_skip_16x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5235,12 +5835,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x16_c")]
     fn aom_highbd_sad_skip_32x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x16x4d_c")]
     fn aom_highbd_sad_skip_32x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5248,12 +5850,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x32_c")]
     fn aom_highbd_sad_skip_32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x32x4d_c")]
     fn aom_highbd_sad_skip_32x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5261,12 +5865,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x64_c")]
     fn aom_highbd_sad_skip_32x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_32x64x4d_c")]
     fn aom_highbd_sad_skip_32x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5274,12 +5880,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_4x16_c")]
     fn aom_highbd_sad_skip_4x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_4x16x4d_c")]
     fn aom_highbd_sad_skip_4x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5287,12 +5895,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x128_c")]
     fn aom_highbd_sad_skip_64x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x128x4d_c")]
     fn aom_highbd_sad_skip_64x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5300,12 +5910,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x16_c")]
     fn aom_highbd_sad_skip_64x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x16x4d_c")]
     fn aom_highbd_sad_skip_64x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5313,12 +5925,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x32_c")]
     fn aom_highbd_sad_skip_64x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x32x4d_c")]
     fn aom_highbd_sad_skip_64x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5326,12 +5940,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x64_c")]
     fn aom_highbd_sad_skip_64x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_64x64x4d_c")]
     fn aom_highbd_sad_skip_64x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5339,12 +5955,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_8x16_c")]
     fn aom_highbd_sad_skip_8x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_8x16x4d_c")]
     fn aom_highbd_sad_skip_8x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5352,12 +5970,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_8x32_c")]
     fn aom_highbd_sad_skip_8x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad_skip_8x32x4d_c")]
     fn aom_highbd_sad_skip_8x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5365,6 +5985,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad128x128_c")]
     fn aom_masked_sad128x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5375,6 +5996,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad128x64_c")]
     fn aom_masked_sad128x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5385,6 +6007,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad16x16_c")]
     fn aom_masked_sad16x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5395,6 +6018,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad16x32_c")]
     fn aom_masked_sad16x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5405,6 +6029,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad16x4_c")]
     fn aom_masked_sad16x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5415,6 +6040,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad16x64_c")]
     fn aom_masked_sad16x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5425,6 +6051,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad16x8_c")]
     fn aom_masked_sad16x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5435,6 +6062,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad32x16_c")]
     fn aom_masked_sad32x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5445,6 +6073,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad32x32_c")]
     fn aom_masked_sad32x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5455,6 +6084,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad32x64_c")]
     fn aom_masked_sad32x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5465,6 +6095,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad32x8_c")]
     fn aom_masked_sad32x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5475,6 +6106,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad4x16_c")]
     fn aom_masked_sad4x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5485,6 +6117,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad4x4_c")]
     fn aom_masked_sad4x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5495,6 +6128,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad4x8_c")]
     fn aom_masked_sad4x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5505,6 +6139,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad64x128_c")]
     fn aom_masked_sad64x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5515,6 +6150,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad64x16_c")]
     fn aom_masked_sad64x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5525,6 +6161,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad64x32_c")]
     fn aom_masked_sad64x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5535,6 +6172,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad64x64_c")]
     fn aom_masked_sad64x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5545,6 +6183,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad8x16_c")]
     fn aom_masked_sad8x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5555,6 +6194,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad8x32_c")]
     fn aom_masked_sad8x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5565,6 +6205,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad8x4_c")]
     fn aom_masked_sad8x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5575,6 +6216,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sad8x8_c")]
     fn aom_masked_sad8x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5585,6 +6227,7 @@ extern "C-unwind" {
         msk_stride: core::ffi::c_int,
         invert_mask: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance128x128_c")]
     fn aom_masked_sub_pixel_variance128x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5598,6 +6241,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance128x64_c")]
     fn aom_masked_sub_pixel_variance128x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5611,6 +6255,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance16x16_c")]
     fn aom_masked_sub_pixel_variance16x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5624,6 +6269,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance16x32_c")]
     fn aom_masked_sub_pixel_variance16x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5637,6 +6283,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance16x4_c")]
     fn aom_masked_sub_pixel_variance16x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5650,6 +6297,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance16x64_c")]
     fn aom_masked_sub_pixel_variance16x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5663,6 +6311,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance16x8_c")]
     fn aom_masked_sub_pixel_variance16x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5676,6 +6325,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance32x16_c")]
     fn aom_masked_sub_pixel_variance32x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5689,6 +6339,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance32x32_c")]
     fn aom_masked_sub_pixel_variance32x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5702,6 +6353,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance32x64_c")]
     fn aom_masked_sub_pixel_variance32x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5715,6 +6367,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance32x8_c")]
     fn aom_masked_sub_pixel_variance32x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5728,6 +6381,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance4x16_c")]
     fn aom_masked_sub_pixel_variance4x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5741,6 +6395,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance4x4_c")]
     fn aom_masked_sub_pixel_variance4x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5754,6 +6409,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance4x8_c")]
     fn aom_masked_sub_pixel_variance4x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5767,6 +6423,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance64x128_c")]
     fn aom_masked_sub_pixel_variance64x128_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5780,6 +6437,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance64x16_c")]
     fn aom_masked_sub_pixel_variance64x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5793,6 +6451,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance64x32_c")]
     fn aom_masked_sub_pixel_variance64x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5806,6 +6465,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance64x64_c")]
     fn aom_masked_sub_pixel_variance64x64_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5819,6 +6479,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance8x16_c")]
     fn aom_masked_sub_pixel_variance8x16_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5832,6 +6493,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance8x32_c")]
     fn aom_masked_sub_pixel_variance8x32_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5845,6 +6507,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance8x4_c")]
     fn aom_masked_sub_pixel_variance8x4_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5858,6 +6521,7 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_masked_sub_pixel_variance8x8_c")]
     fn aom_masked_sub_pixel_variance8x8_c(
         src: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -5871,138 +6535,161 @@ extern "C-unwind" {
         invert_mask: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad128x128_c")]
     fn aom_obmc_sad128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad128x64_c")]
     fn aom_obmc_sad128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad16x16_c")]
     fn aom_obmc_sad16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad16x32_c")]
     fn aom_obmc_sad16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad16x4_c")]
     fn aom_obmc_sad16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad16x64_c")]
     fn aom_obmc_sad16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad16x8_c")]
     fn aom_obmc_sad16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad32x16_c")]
     fn aom_obmc_sad32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad32x32_c")]
     fn aom_obmc_sad32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad32x64_c")]
     fn aom_obmc_sad32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad32x8_c")]
     fn aom_obmc_sad32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad4x16_c")]
     fn aom_obmc_sad4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad4x4_c")]
     fn aom_obmc_sad4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad4x8_c")]
     fn aom_obmc_sad4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad64x128_c")]
     fn aom_obmc_sad64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad64x16_c")]
     fn aom_obmc_sad64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad64x32_c")]
     fn aom_obmc_sad64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad64x64_c")]
     fn aom_obmc_sad64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad8x16_c")]
     fn aom_obmc_sad8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad8x32_c")]
     fn aom_obmc_sad8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad8x4_c")]
     fn aom_obmc_sad8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sad8x8_c")]
     fn aom_obmc_sad8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
         wsrc: *const int32_t,
         mask: *const int32_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance128x128_c")]
     fn aom_obmc_sub_pixel_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6012,6 +6699,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance128x64_c")]
     fn aom_obmc_sub_pixel_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6021,6 +6709,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance16x16_c")]
     fn aom_obmc_sub_pixel_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6030,6 +6719,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance16x32_c")]
     fn aom_obmc_sub_pixel_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6039,6 +6729,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance16x4_c")]
     fn aom_obmc_sub_pixel_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6048,6 +6739,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance16x64_c")]
     fn aom_obmc_sub_pixel_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6057,6 +6749,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance16x8_c")]
     fn aom_obmc_sub_pixel_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6066,6 +6759,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance32x16_c")]
     fn aom_obmc_sub_pixel_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6075,6 +6769,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance32x32_c")]
     fn aom_obmc_sub_pixel_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6084,6 +6779,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance32x64_c")]
     fn aom_obmc_sub_pixel_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6093,6 +6789,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance32x8_c")]
     fn aom_obmc_sub_pixel_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6102,6 +6799,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance4x16_c")]
     fn aom_obmc_sub_pixel_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6111,6 +6809,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance4x4_c")]
     fn aom_obmc_sub_pixel_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6120,6 +6819,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance4x8_c")]
     fn aom_obmc_sub_pixel_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6129,6 +6829,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance64x128_c")]
     fn aom_obmc_sub_pixel_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6138,6 +6839,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance64x16_c")]
     fn aom_obmc_sub_pixel_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6147,6 +6849,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance64x32_c")]
     fn aom_obmc_sub_pixel_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6156,6 +6859,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance64x64_c")]
     fn aom_obmc_sub_pixel_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6165,6 +6869,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance8x16_c")]
     fn aom_obmc_sub_pixel_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6174,6 +6879,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance8x32_c")]
     fn aom_obmc_sub_pixel_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6183,6 +6889,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance8x4_c")]
     fn aom_obmc_sub_pixel_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6192,6 +6899,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_sub_pixel_variance8x8_c")]
     fn aom_obmc_sub_pixel_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6201,6 +6909,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance128x128_c")]
     fn aom_obmc_variance128x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6208,6 +6917,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance128x64_c")]
     fn aom_obmc_variance128x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6215,6 +6925,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance16x16_c")]
     fn aom_obmc_variance16x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6222,6 +6933,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance16x32_c")]
     fn aom_obmc_variance16x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6229,6 +6941,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance16x4_c")]
     fn aom_obmc_variance16x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6236,6 +6949,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance16x64_c")]
     fn aom_obmc_variance16x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6243,6 +6957,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance16x8_c")]
     fn aom_obmc_variance16x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6250,6 +6965,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance32x16_c")]
     fn aom_obmc_variance32x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6257,6 +6973,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance32x32_c")]
     fn aom_obmc_variance32x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6264,6 +6981,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance32x64_c")]
     fn aom_obmc_variance32x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6271,6 +6989,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance32x8_c")]
     fn aom_obmc_variance32x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6278,6 +6997,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance4x16_c")]
     fn aom_obmc_variance4x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6285,6 +7005,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance4x4_c")]
     fn aom_obmc_variance4x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6292,6 +7013,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance4x8_c")]
     fn aom_obmc_variance4x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6299,6 +7021,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance64x128_c")]
     fn aom_obmc_variance64x128_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6306,6 +7029,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance64x16_c")]
     fn aom_obmc_variance64x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6313,6 +7037,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance64x32_c")]
     fn aom_obmc_variance64x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6320,6 +7045,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance64x64_c")]
     fn aom_obmc_variance64x64_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6327,6 +7053,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance8x16_c")]
     fn aom_obmc_variance8x16_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6334,6 +7061,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance8x32_c")]
     fn aom_obmc_variance8x32_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6341,6 +7069,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance8x4_c")]
     fn aom_obmc_variance8x4_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6348,6 +7077,7 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_obmc_variance8x8_c")]
     fn aom_obmc_variance8x8_c(
         pre: *const uint8_t,
         pre_stride: core::ffi::c_int,
@@ -6355,12 +7085,14 @@ extern "C-unwind" {
         mask: *const int32_t,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x128_c")]
     fn aom_sad128x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x128_avg_c")]
     fn aom_sad128x128_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6368,6 +7100,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x128x3d_c")]
     fn aom_sad128x128x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6375,6 +7108,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x128x4d_c")]
     fn aom_sad128x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6382,12 +7116,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x64_c")]
     fn aom_sad128x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x64_avg_c")]
     fn aom_sad128x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6395,6 +7131,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x64x3d_c")]
     fn aom_sad128x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6402,6 +7139,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad128x64x4d_c")]
     fn aom_sad128x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6409,12 +7147,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x16_c")]
     fn aom_sad16x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x16_avg_c")]
     fn aom_sad16x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6422,6 +7162,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x16x3d_c")]
     fn aom_sad16x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6429,6 +7170,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x16x4d_c")]
     fn aom_sad16x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6436,12 +7178,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x32_c")]
     fn aom_sad16x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x32_avg_c")]
     fn aom_sad16x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6449,6 +7193,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x32x3d_c")]
     fn aom_sad16x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6456,6 +7201,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x32x4d_c")]
     fn aom_sad16x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6463,12 +7209,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x4_c")]
     fn aom_sad16x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x4x3d_c")]
     fn aom_sad16x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6476,6 +7224,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x4x4d_c")]
     fn aom_sad16x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6483,12 +7232,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x64_c")]
     fn aom_sad16x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x64_avg_c")]
     fn aom_sad16x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6496,6 +7247,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x64x3d_c")]
     fn aom_sad16x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6503,6 +7255,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x64x4d_c")]
     fn aom_sad16x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6510,12 +7263,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x8_c")]
     fn aom_sad16x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x8_avg_c")]
     fn aom_sad16x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6523,6 +7278,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x8x3d_c")]
     fn aom_sad16x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6530,6 +7286,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad16x8x4d_c")]
     fn aom_sad16x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6537,12 +7294,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x16_c")]
     fn aom_sad32x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x16_avg_c")]
     fn aom_sad32x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6550,6 +7309,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x16x3d_c")]
     fn aom_sad32x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6557,6 +7317,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x16x4d_c")]
     fn aom_sad32x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6564,12 +7325,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x32_c")]
     fn aom_sad32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x32_avg_c")]
     fn aom_sad32x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6577,6 +7340,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x32x3d_c")]
     fn aom_sad32x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6584,6 +7348,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x32x4d_c")]
     fn aom_sad32x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6591,12 +7356,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x64_c")]
     fn aom_sad32x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x64_avg_c")]
     fn aom_sad32x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6604,6 +7371,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x64x3d_c")]
     fn aom_sad32x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6611,6 +7379,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x64x4d_c")]
     fn aom_sad32x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6618,12 +7387,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x8_c")]
     fn aom_sad32x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x8_avg_c")]
     fn aom_sad32x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6631,6 +7402,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x8x3d_c")]
     fn aom_sad32x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6638,6 +7410,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x8x4d_c")]
     fn aom_sad32x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6645,12 +7418,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x16_c")]
     fn aom_sad4x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x16x3d_c")]
     fn aom_sad4x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6658,6 +7433,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x16x4d_c")]
     fn aom_sad4x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6665,12 +7441,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x4_c")]
     fn aom_sad4x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x4x3d_c")]
     fn aom_sad4x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6678,6 +7456,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x4x4d_c")]
     fn aom_sad4x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6685,12 +7464,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x8_c")]
     fn aom_sad4x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x8x3d_c")]
     fn aom_sad4x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6698,6 +7479,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad4x8x4d_c")]
     fn aom_sad4x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6705,12 +7487,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x128_c")]
     fn aom_sad64x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x128_avg_c")]
     fn aom_sad64x128_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6718,6 +7502,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x128x3d_c")]
     fn aom_sad64x128x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6725,6 +7510,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x128x4d_c")]
     fn aom_sad64x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6732,12 +7518,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x16_c")]
     fn aom_sad64x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x16_avg_c")]
     fn aom_sad64x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6745,6 +7533,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x16x3d_c")]
     fn aom_sad64x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6752,6 +7541,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x16x4d_c")]
     fn aom_sad64x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6759,12 +7549,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x32_c")]
     fn aom_sad64x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x32_avg_c")]
     fn aom_sad64x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6772,6 +7564,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x32x3d_c")]
     fn aom_sad64x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6779,6 +7572,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x32x4d_c")]
     fn aom_sad64x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6786,12 +7580,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x64_c")]
     fn aom_sad64x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x64_avg_c")]
     fn aom_sad64x64_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6799,6 +7595,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x64x3d_c")]
     fn aom_sad64x64x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6806,6 +7603,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad64x64x4d_c")]
     fn aom_sad64x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6813,12 +7611,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x16_c")]
     fn aom_sad8x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x16_avg_c")]
     fn aom_sad8x16_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6826,6 +7626,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x16x3d_c")]
     fn aom_sad8x16x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6833,6 +7634,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x16x4d_c")]
     fn aom_sad8x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6840,12 +7642,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x32_c")]
     fn aom_sad8x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x32_avg_c")]
     fn aom_sad8x32_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6853,6 +7657,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x32x3d_c")]
     fn aom_sad8x32x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6860,6 +7665,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x32x4d_c")]
     fn aom_sad8x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6867,12 +7673,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x4_c")]
     fn aom_sad8x4_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x4x3d_c")]
     fn aom_sad8x4x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6880,6 +7688,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x4x4d_c")]
     fn aom_sad8x4x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6887,12 +7696,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x8_c")]
     fn aom_sad8x8_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x8_avg_c")]
     fn aom_sad8x8_avg_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6900,6 +7711,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         second_pred: *const uint8_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x8x3d_c")]
     fn aom_sad8x8x3d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6907,6 +7719,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad8x8x4d_c")]
     fn aom_sad8x8x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6914,12 +7727,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_128x128_c")]
     fn aom_sad_skip_128x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_128x128x4d_c")]
     fn aom_sad_skip_128x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6927,12 +7742,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_128x64_c")]
     fn aom_sad_skip_128x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_128x64x4d_c")]
     fn aom_sad_skip_128x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6940,12 +7757,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x16_c")]
     fn aom_sad_skip_16x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x16x4d_c")]
     fn aom_sad_skip_16x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6953,12 +7772,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x32_c")]
     fn aom_sad_skip_16x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x32x4d_c")]
     fn aom_sad_skip_16x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6966,12 +7787,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x64_c")]
     fn aom_sad_skip_16x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_16x64x4d_c")]
     fn aom_sad_skip_16x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6979,12 +7802,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x16_c")]
     fn aom_sad_skip_32x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x16x4d_c")]
     fn aom_sad_skip_32x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -6992,12 +7817,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x32_c")]
     fn aom_sad_skip_32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x32x4d_c")]
     fn aom_sad_skip_32x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7005,12 +7832,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x64_c")]
     fn aom_sad_skip_32x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_32x64x4d_c")]
     fn aom_sad_skip_32x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7018,12 +7847,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_4x16_c")]
     fn aom_sad_skip_4x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_4x16x4d_c")]
     fn aom_sad_skip_4x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7031,12 +7862,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x128_c")]
     fn aom_sad_skip_64x128_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x128x4d_c")]
     fn aom_sad_skip_64x128x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7044,12 +7877,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x16_c")]
     fn aom_sad_skip_64x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x16x4d_c")]
     fn aom_sad_skip_64x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7057,12 +7892,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x32_c")]
     fn aom_sad_skip_64x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x32x4d_c")]
     fn aom_sad_skip_64x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7070,12 +7907,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x64_c")]
     fn aom_sad_skip_64x64_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_64x64x4d_c")]
     fn aom_sad_skip_64x64x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7083,12 +7922,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_8x16_c")]
     fn aom_sad_skip_8x16_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_8x16x4d_c")]
     fn aom_sad_skip_8x16x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7096,12 +7937,14 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_8x32_c")]
     fn aom_sad_skip_8x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad_skip_8x32x4d_c")]
     fn aom_sad_skip_8x32x4d_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
@@ -7109,6 +7952,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sad_array: *mut uint32_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance128x128_c")]
     fn aom_sub_pixel_avg_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7119,6 +7963,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance128x64_c")]
     fn aom_sub_pixel_avg_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7129,6 +7974,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance16x16_c")]
     fn aom_sub_pixel_avg_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7139,6 +7985,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance16x32_c")]
     fn aom_sub_pixel_avg_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7149,6 +7996,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance16x4_c")]
     fn aom_sub_pixel_avg_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7159,6 +8007,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance16x64_c")]
     fn aom_sub_pixel_avg_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7169,6 +8018,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance16x8_c")]
     fn aom_sub_pixel_avg_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7179,6 +8029,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance32x16_c")]
     fn aom_sub_pixel_avg_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7189,6 +8040,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance32x32_c")]
     fn aom_sub_pixel_avg_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7199,6 +8051,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance32x64_c")]
     fn aom_sub_pixel_avg_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7209,6 +8062,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance32x8_c")]
     fn aom_sub_pixel_avg_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7219,6 +8073,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance4x16_c")]
     fn aom_sub_pixel_avg_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7229,6 +8084,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance4x4_c")]
     fn aom_sub_pixel_avg_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7239,6 +8095,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance4x8_c")]
     fn aom_sub_pixel_avg_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7249,6 +8106,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance64x128_c")]
     fn aom_sub_pixel_avg_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7259,6 +8117,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance64x16_c")]
     fn aom_sub_pixel_avg_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7269,6 +8128,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance64x32_c")]
     fn aom_sub_pixel_avg_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7279,6 +8139,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance64x64_c")]
     fn aom_sub_pixel_avg_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7289,6 +8150,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance8x16_c")]
     fn aom_sub_pixel_avg_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7299,6 +8161,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance8x32_c")]
     fn aom_sub_pixel_avg_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7309,6 +8172,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance8x4_c")]
     fn aom_sub_pixel_avg_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7319,6 +8183,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_avg_variance8x8_c")]
     fn aom_sub_pixel_avg_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7329,6 +8194,7 @@ extern "C-unwind" {
         sse: *mut uint32_t,
         second_pred: *const uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance128x128_c")]
     fn aom_sub_pixel_variance128x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7338,6 +8204,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance128x64_c")]
     fn aom_sub_pixel_variance128x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7347,6 +8214,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance16x16_c")]
     fn aom_sub_pixel_variance16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7356,6 +8224,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance16x32_c")]
     fn aom_sub_pixel_variance16x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7365,6 +8234,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance16x4_c")]
     fn aom_sub_pixel_variance16x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7374,6 +8244,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance16x64_c")]
     fn aom_sub_pixel_variance16x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7383,6 +8254,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance16x8_c")]
     fn aom_sub_pixel_variance16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7392,6 +8264,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance32x16_c")]
     fn aom_sub_pixel_variance32x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7401,6 +8274,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance32x32_c")]
     fn aom_sub_pixel_variance32x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7410,6 +8284,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance32x64_c")]
     fn aom_sub_pixel_variance32x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7419,6 +8294,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance32x8_c")]
     fn aom_sub_pixel_variance32x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7428,6 +8304,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance4x16_c")]
     fn aom_sub_pixel_variance4x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7437,6 +8314,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance4x4_c")]
     fn aom_sub_pixel_variance4x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7446,6 +8324,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance4x8_c")]
     fn aom_sub_pixel_variance4x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7455,6 +8334,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance64x128_c")]
     fn aom_sub_pixel_variance64x128_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7464,6 +8344,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance64x16_c")]
     fn aom_sub_pixel_variance64x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7473,6 +8354,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance64x32_c")]
     fn aom_sub_pixel_variance64x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7482,6 +8364,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance64x64_c")]
     fn aom_sub_pixel_variance64x64_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7491,6 +8374,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance8x16_c")]
     fn aom_sub_pixel_variance8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7500,6 +8384,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance8x32_c")]
     fn aom_sub_pixel_variance8x32_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7509,6 +8394,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance8x4_c")]
     fn aom_sub_pixel_variance8x4_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7518,6 +8404,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sub_pixel_variance8x8_c")]
     fn aom_sub_pixel_variance8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -7527,6 +8414,7 @@ extern "C-unwind" {
         ref_stride: core::ffi::c_int,
         sse: *mut uint32_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance128x128")]
     static mut aom_variance128x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7536,6 +8424,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance128x64")]
     static mut aom_variance128x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7545,6 +8434,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x16")]
     static mut aom_variance16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7554,6 +8444,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x32")]
     static mut aom_variance16x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7563,6 +8454,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x4")]
     static mut aom_variance16x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7572,6 +8464,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x64")]
     static mut aom_variance16x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7581,6 +8474,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x8")]
     static mut aom_variance16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7590,6 +8484,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance32x16")]
     static mut aom_variance32x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7599,6 +8494,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance32x32")]
     static mut aom_variance32x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7608,6 +8504,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance32x64")]
     static mut aom_variance32x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7617,6 +8514,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance32x8")]
     static mut aom_variance32x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7626,6 +8524,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance4x16")]
     static mut aom_variance4x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7635,6 +8534,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance4x4")]
     static mut aom_variance4x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7644,6 +8544,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance4x8")]
     static mut aom_variance4x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7653,6 +8554,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance64x128")]
     static mut aom_variance64x128: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7662,6 +8564,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance64x16")]
     static mut aom_variance64x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7671,6 +8574,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance64x32")]
     static mut aom_variance64x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7680,6 +8584,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance64x64")]
     static mut aom_variance64x64: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7689,6 +8594,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance8x16")]
     static mut aom_variance8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7698,6 +8604,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance8x32")]
     static mut aom_variance8x32: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7707,6 +8614,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance8x4")]
     static mut aom_variance8x4: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7716,6 +8624,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance8x8")]
     static mut aom_variance8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -7725,50 +8634,62 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dsp_rtcd")]
     fn aom_dsp_rtcd();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_pkt_list_add")]
     fn aom_codec_pkt_list_add(
         _: *mut aom_codec_pkt_list,
         _: *const aom_codec_cx_pkt,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_set_error")]
     fn aom_set_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_film_grain_table_append")]
     fn aom_film_grain_table_append(
         table: *mut aom_film_grain_table_t,
         time_stamp: int64_t,
         end_time: int64_t,
         grain: *const aom_film_grain_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_film_grain_table_free")]
     fn aom_film_grain_table_free(t: *mut aom_film_grain_table_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_denoise_and_model_run")]
     fn aom_denoise_and_model_run(
         ctx: *mut aom_denoise_and_model_t,
         sd: *const YV12_BUFFER_CONFIG,
         grain: *mut aom_film_grain_t,
         apply_denoise: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_denoise_and_model_alloc")]
     fn aom_denoise_and_model_alloc(
         bit_depth: core::ffi::c_int,
         block_size: core::ffi::c_int,
         noise_level: core::ffi::c_float,
     ) -> *mut aom_denoise_and_model_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_denoise_and_model_free")]
     fn aom_denoise_and_model_free(denoise_model: *mut aom_denoise_and_model_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_y_sse")]
     fn aom_get_y_sse(
         a: *const YV12_BUFFER_CONFIG,
         b: *const YV12_BUFFER_CONFIG,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_get_y_sse")]
     fn aom_highbd_get_y_sse(
         a: *const YV12_BUFFER_CONFIG,
         b: *const YV12_BUFFER_CONFIG,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calc_highbd_psnr")]
     fn aom_calc_highbd_psnr(
         a: *const YV12_BUFFER_CONFIG,
         b: *const YV12_BUFFER_CONFIG,
@@ -7776,64 +8697,87 @@ extern "C-unwind" {
         bit_depth: core::ffi::c_uint,
         in_bit_depth: core::ffi::c_uint,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calc_psnr")]
     fn aom_calc_psnr(
         a: *const YV12_BUFFER_CONFIG,
         b: *const YV12_BUFFER_CONFIG,
         psnr: *mut PSNR_STATS,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_remove_common")]
     fn av1_remove_common(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_above_context_buffers")]
     fn av1_alloc_above_context_buffers(
         above_contexts: *mut CommonContexts,
         num_tile_rows: core::ffi::c_int,
         num_mi_cols: core::ffi::c_int,
         num_planes: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_above_context_buffers")]
     fn av1_free_above_context_buffers(above_contexts: *mut CommonContexts);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_context_buffers")]
     fn av1_alloc_context_buffers(
         cm: *mut AV1Common,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         min_partition_size: BLOCK_SIZE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_context_buffers")]
     fn av1_free_context_buffers(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_cdef_buffers")]
     fn av1_free_cdef_buffers(
         cm: *mut AV1Common,
         cdef_worker: *mut *mut AV1CdefWorker,
         cdef_sync: *mut AV1CdefSyncData,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_restoration_buffers")]
     fn av1_alloc_restoration_buffers(cm: *mut AV1Common, is_sgr_enabled: bool);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_restoration_buffers")]
     fn av1_free_restoration_buffers(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_filter_frame")]
     fn av1_loop_restoration_filter_frame(
         frame: *mut YV12_BUFFER_CONFIG,
         cm: *mut AV1Common,
         optimized_lr: core::ffi::c_int,
         lr_ctxt: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_precal")]
     fn av1_loop_restoration_precal();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_save_boundary_lines")]
     fn av1_loop_restoration_save_boundary_lines(
         frame: *const YV12_BUFFER_CONFIG,
         cm: *mut AV1Common,
         after_cdef: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rtcd")]
     fn av1_rtcd();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_filter_init")]
     fn av1_loop_filter_init(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_aom_dec_model_info")]
     fn av1_set_aom_dec_model_info(decoder_model: *mut aom_dec_model_info_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_dec_model_op_parameters")]
     fn av1_set_dec_model_op_parameters(op_params: *mut aom_dec_model_op_parameters_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_resource_availability_parameters")]
     fn av1_set_resource_availability_parameters(
         op_params: *mut aom_dec_model_op_parameters_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_max_level_bitrate")]
     fn av1_max_level_bitrate(
         seq_profile: BITSTREAM_PROFILE,
         seq_level_idx: core::ffi::c_int,
         seq_tier: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_init")]
     fn cfl_init(cfl: *mut CFL_CTX, seq_params: *const SequenceHeader);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_print_frame_contexts")]
     fn av1_print_frame_contexts(
         fc: *const FRAME_CONTEXT,
         filename: *const core::ffi::c_char,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_wedge_masks")]
     fn av1_init_wedge_masks();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_intra_predictors")]
     fn av1_init_intra_predictors();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_realloc_and_scale_if_required")]
     fn av1_realloc_and_scale_if_required(
         cm: *mut AV1_COMMON,
         unscaled: *mut YV12_BUFFER_CONFIG,
@@ -7845,19 +8789,23 @@ extern "C-unwind" {
         border_in_pixels: core::ffi::c_int,
         alloc_pyramid: bool,
     ) -> *mut YV12_BUFFER_CONFIG;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_and_extend_frame_nonnormative")]
     fn av1_resize_and_extend_frame_nonnormative(
         src: *const YV12_BUFFER_CONFIG,
         dst: *mut YV12_BUFFER_CONFIG,
         bd: core::ffi::c_int,
         num_planes: core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_hash_table_destroy")]
     fn av1_hash_table_destroy(p_hash_table: *mut hash_table);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_frame")]
     fn av1_cdef_frame(
         frame: *mut YV12_BUFFER_CONFIG,
         cm: *mut AV1_COMMON,
         xd: *mut MACROBLOCKD,
         cdef_init_fb_row_fn: cdef_init_fb_row_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_init_fb_row")]
     fn av1_cdef_init_fb_row(
         cm: *const AV1_COMMON,
         xd: *const MACROBLOCKD,
@@ -7867,6 +8815,7 @@ extern "C-unwind" {
         cdef_sync: *mut AV1CdefSyncData,
         fbr: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_frame_mt")]
     fn av1_cdef_frame_mt(
         cm: *mut AV1_COMMON,
         xd: *mut MACROBLOCKD,
@@ -7877,6 +8826,7 @@ extern "C-unwind" {
         cdef_init_fb_row_fn: cdef_init_fb_row_t,
         do_extend_border: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_init_fb_row_mt")]
     fn av1_cdef_init_fb_row_mt(
         cm: *const AV1_COMMON,
         xd: *const MACROBLOCKD,
@@ -7886,7 +8836,9 @@ extern "C-unwind" {
         cdef_sync: *mut AV1CdefSyncData,
         fbr: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_filter_dealloc")]
     fn av1_loop_filter_dealloc(lf_sync: *mut AV1LfSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_filter_frame_mt")]
     fn av1_loop_filter_frame_mt(
         frame: *mut YV12_BUFFER_CONFIG,
         cm: *mut AV1Common,
@@ -7899,6 +8851,7 @@ extern "C-unwind" {
         lf_sync: *mut AV1LfSync,
         lpf_opt_level: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_filter_frame_mt")]
     fn av1_loop_restoration_filter_frame_mt(
         frame: *mut YV12_BUFFER_CONFIG,
         cm: *mut AV1Common,
@@ -7909,14 +8862,20 @@ extern "C-unwind" {
         lr_ctxt: *mut core::ffi::c_void,
         do_extend_border: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_dealloc")]
     fn av1_loop_restoration_dealloc(lr_sync: *mut AV1LrSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cyclic_refresh_alloc")]
     fn av1_cyclic_refresh_alloc(
         mi_rows: core::ffi::c_int,
         mi_cols: core::ffi::c_int,
     ) -> *mut CYCLIC_REFRESH;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cyclic_refresh_free")]
     fn av1_cyclic_refresh_free(cr: *mut CYCLIC_REFRESH);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cyclic_refresh_setup")]
     fn av1_cyclic_refresh_setup(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lookahead_destroy")]
     fn av1_lookahead_destroy(ctx: *mut lookahead_ctx);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lookahead_push")]
     fn av1_lookahead_push(
         ctx: *mut lookahead_ctx,
         src: *const YV12_BUFFER_CONFIG,
@@ -7926,41 +8885,53 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         flags: aom_enc_frame_flags_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lookahead_pop")]
     fn av1_lookahead_pop(
         ctx: *mut lookahead_ctx,
         drain: core::ffi::c_int,
         stage: COMPRESSOR_STAGE,
     ) -> *mut lookahead_entry;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lookahead_peek")]
     fn av1_lookahead_peek(
         ctx: *mut lookahead_ctx,
         index: core::ffi::c_int,
         stage: COMPRESSOR_STAGE,
     ) -> *mut lookahead_entry;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_primary_rc_init")]
     fn av1_primary_rc_init(
         oxcf: *const AV1EncoderConfig,
         p_rc: *mut PRIMARY_RATE_CONTROL,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_init")]
     fn av1_rc_init(oxcf: *const AV1EncoderConfig, rc: *mut RATE_CONTROL);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convert_qindex_to_q")]
     fn av1_convert_qindex_to_q(
         qindex: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> core::ffi::c_double;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_init_minq_luts")]
     fn av1_rc_init_minq_luts();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_postencode_update")]
     fn av1_rc_postencode_update(cpi: *mut AV1_COMP, bytes_used: uint64_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_postencode_update_drop_frame")]
     fn av1_rc_postencode_update_drop_frame(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_update_rate_correction_factors")]
     fn av1_rc_update_rate_correction_factors(
         cpi: *mut AV1_COMP,
         is_encode_stage: core::ffi::c_int,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_drop_frame")]
     fn av1_rc_drop_frame(cpi: *mut AV1_COMP) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_compute_frame_size_bounds")]
     fn av1_rc_compute_frame_size_bounds(
         cpi: *const AV1_COMP,
         this_frame_target: core::ffi::c_int,
         frame_under_shoot_limit: *mut core::ffi::c_int,
         frame_over_shoot_limit: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_regulate_q")]
     fn av1_rc_regulate_q(
         cpi: *const AV1_COMP,
         target_bits_per_frame: core::ffi::c_int,
@@ -7969,61 +8940,77 @@ extern "C-unwind" {
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_qindex")]
     fn av1_find_qindex(
         desired_q: core::ffi::c_double,
         bit_depth: aom_bit_depth_t,
         best_qindex: core::ffi::c_int,
         worst_qindex: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_rc_update_framerate")]
     fn av1_rc_update_framerate(
         cpi: *mut AV1_COMP,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_target_rate")]
     fn av1_set_target_rate(
         cpi: *mut AV1_COMP,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_adjust_gf_refresh_qp_one_pass_rt")]
     fn av1_adjust_gf_refresh_qp_one_pass_rt(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_encodedframe_overshoot_cbr")]
     fn av1_encodedframe_overshoot_cbr(
         cpi: *mut AV1_COMP,
         q: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_postencode_drop_cbr")]
     fn av1_postencode_drop_cbr(
         cpi: *mut AV1_COMP,
         size: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_firstpass_info_init")]
     fn av1_firstpass_info_init(
         firstpass_info: *mut FIRSTPASS_INFO,
         ext_stats_buf: *mut FIRSTPASS_STATS,
         ext_stats_buf_size: core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_firstpass_info_move_cur_index")]
     fn av1_firstpass_info_move_cur_index(
         firstpass_info: *mut FIRSTPASS_INFO,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_firstpass_info_move_cur_index_and_pop")]
     fn av1_firstpass_info_move_cur_index_and_pop(
         firstpass_info: *mut FIRSTPASS_INFO,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_firstpass_data")]
     fn av1_free_firstpass_data(firstpass_data: *mut FirstPassData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_first_pass")]
     fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: int64_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_noop_first_pass_frame")]
     fn av1_noop_first_pass_frame(cpi: *mut AV1_COMP, ts_duration: int64_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_extrc_get_encodeframe_decision")]
     fn av1_extrc_get_encodeframe_decision(
         ext_ratectrl: *mut AOM_EXT_RATECTRL,
         gop_index: core::ffi::c_int,
         encode_frame_decision: *mut aom_rc_encodeframe_decision_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_extrc_update_encodeframe_result")]
     fn av1_extrc_update_encodeframe_result(
         ext_ratectrl: *mut AOM_EXT_RATECTRL,
         bit_count: int64_t,
         actual_encoding_qindex: core::ffi::c_int,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_quantizer")]
     fn av1_init_quantizer(
         enc_quant_dequant_params: *mut EncQuantDequantParams,
         quant_params: *mut CommonQuantParams,
         bit_depth: aom_bit_depth_t,
         sharpness: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_quantizer")]
     fn av1_set_quantizer(
         cm: *mut AV1Common,
         min_qmlevel: core::ffi::c_int,
@@ -8034,6 +9021,7 @@ extern "C-unwind" {
         is_allintra: bool,
         tuning: aom_tune_metric,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_rd_mult_based_on_qindex")]
     fn av1_compute_rd_mult_based_on_qindex(
         bit_depth: aom_bit_depth_t,
         update_type: FRAME_UPDATE_TYPE,
@@ -8041,29 +9029,40 @@ extern "C-unwind" {
         tuning: aom_tune_metric,
         mode: MODE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_me_luts")]
     fn av1_init_me_luts();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_rd_speed_thresholds")]
     fn av1_set_rd_speed_thresholds(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_motion_fpf")]
     fn av1_init_motion_fpf(cfg: *mut search_site_config, stride: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_motion_compensation")]
     static av1_init_motion_compensation: [av1_init_search_site_config; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_search_range")]
     fn av1_init_search_range(size: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_speed_features_framesize_independent")]
     fn av1_set_speed_features_framesize_independent(
         cpi: *mut AV1_COMP,
         speed: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_speed_features_framesize_dependent")]
     fn av1_set_speed_features_framesize_dependent(
         cpi: *mut AV1_COMP,
         speed: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_speed_features_qindex_dependent")]
     fn av1_set_speed_features_qindex_dependent(
         cpi: *mut AV1_COMP,
         speed: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_shared_coeff_buffer")]
     fn av1_setup_shared_coeff_buffer(
         seq_params: *const SequenceHeader,
         shared_bufs: *mut PC_TREE_SHARED_BUFFERS,
         error: *mut aom_internal_error_info,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_shared_coeff_buffer")]
     fn av1_free_shared_coeff_buffer(shared_bufs: *mut PC_TREE_SHARED_BUFFERS);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_pc_tree_recursive")]
     fn av1_free_pc_tree_recursive(
         tree: *mut PC_TREE,
         num_planes: core::ffi::c_int,
@@ -8071,61 +9070,84 @@ extern "C-unwind" {
         keep_none: core::ffi::c_int,
         partition_search_type: PARTITION_SEARCH_TYPE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_pmc")]
     fn av1_alloc_pmc(
         cpi: *const AV1_COMP,
         bsize: BLOCK_SIZE,
         shared_bufs: *mut PC_TREE_SHARED_BUFFERS,
     ) -> *mut PICK_MODE_CONTEXT;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_pmc")]
     fn av1_free_pmc(ctx: *mut PICK_MODE_CONTEXT, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_sms_tree")]
     fn av1_setup_sms_tree(cpi: *mut AV1_COMP, td: *mut ThreadData) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_sms_tree")]
     fn av1_free_sms_tree(td: *mut ThreadData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ext_part_delete")]
     fn av1_ext_part_delete(
         ext_part_controller: *mut ExtPartController,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_level_info")]
     fn av1_init_level_info(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_level_info")]
     fn av1_update_level_info(
         cpi: *mut AV1_COMP,
         size: size_t,
         ts_start: int64_t,
         ts_end: int64_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_decoder_model_try_smooth_buf")]
     fn av1_decoder_model_try_smooth_buf(
         cpi: *const AV1_COMP,
         coded_bits: size_t,
         decoder_model: *const DECODER_MODEL,
     ) -> DECODER_MODEL_STATUS;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_max_bitrate_for_level")]
     fn av1_get_max_bitrate_for_level(
         level_index: AV1_LEVEL,
         tier: core::ffi::c_int,
         profile: BITSTREAM_PROFILE,
     ) -> core::ffi::c_double;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_max_tiles_for_level")]
     fn av1_get_max_tiles_for_level(
         level_index: AV1_LEVEL,
         max_tiles: *mut core::ffi::c_int,
         max_tile_cols: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_min_cr_for_level")]
     fn av1_get_min_cr_for_level(
         level_index: AV1_LEVEL,
         tier: core::ffi::c_int,
         is_still_picture: core::ffi::c_int,
     ) -> core::ffi::c_double;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_dealloc_data")]
     fn av1_cdef_dealloc_data(cdef_search_ctx: *mut CdefSearchCtx);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_search")]
     fn av1_cdef_search(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_layer_context_change_config")]
     fn av1_update_layer_context_change_config(
         cpi: *mut AV1_COMP,
         target_bandwidth: int64_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_save_layer_context")]
     fn av1_save_layer_context(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_svc_cyclic_refresh")]
     fn av1_free_svc_cyclic_refresh(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_one_pass_cbr_svc_start_layer")]
     fn av1_one_pass_cbr_svc_start_layer(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_svc_check_reset_layer_rc_flag")]
     fn av1_svc_check_reset_layer_rc_flag(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_svc_update_buffer_slot_refreshed")]
     fn av1_svc_update_buffer_slot_refreshed(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_svc_set_reference_was_previous")]
     fn av1_svc_set_reference_was_previous(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tf_info_alloc")]
     fn av1_tf_info_alloc(
         tf_info: *mut TEMPORAL_FILTER_INFO,
         cpi: *const AV1_COMP,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tf_info_free")]
     fn av1_tf_info_free(tf_info: *mut TEMPORAL_FILTER_INFO);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_estimate_noise_level")]
     fn av1_estimate_noise_level(
         frame: *const YV12_BUFFER_CONFIG,
         noise_level: *mut core::ffi::c_double,
@@ -8134,22 +9156,28 @@ extern "C-unwind" {
         bit_depth: core::ffi::c_int,
         edge_thresh: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tpl_stats_ready")]
     fn av1_tpl_stats_ready(
         tpl_data: *const TplParams,
         gf_frame_index: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_tpl_gop_stats")]
     fn av1_free_tpl_gop_stats(extrc_tpl_gop_stats: *mut AomTplGopStats);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_noise_estimate_init")]
     fn av1_noise_estimate_init(
         ne: *mut NOISE_ESTIMATE,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_noise_estimate")]
     fn av1_update_noise_estimate(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_write_sequence_header_obu")]
     fn av1_write_sequence_header_obu(
         seq_params: *const SequenceHeader,
         dst: *mut uint8_t,
         dst_size: size_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_write_obu_header")]
     fn av1_write_obu_header(
         level_params: *mut AV1LevelParams,
         frame_header_count: *mut core::ffi::c_int,
@@ -8159,6 +9187,7 @@ extern "C-unwind" {
         obu_extension: core::ffi::c_int,
         dst: *mut uint8_t,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_pack_bitstream")]
     fn av1_pack_bitstream(
         cpi: *mut AV1_COMP,
         dst: *mut uint8_t,
@@ -8166,14 +9195,23 @@ extern "C-unwind" {
         size: *mut size_t,
         largest_tile_id: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dealloc_mb_wiener_var_pred_buf")]
     fn av1_dealloc_mb_wiener_var_pred_buf(td: *mut ThreadData);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_frame_size")]
     fn av1_setup_frame_size(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mb_wiener_var_buffer")]
     fn av1_init_mb_wiener_var_buffer(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_mb_wiener_variance")]
     fn av1_set_mb_wiener_variance(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mb_ur_var_buffer")]
     fn av1_init_mb_ur_var_buffer(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_mb_ur_variance")]
     fn av1_set_mb_ur_variance(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_in_frame_q_adj")]
     fn av1_setup_in_frame_q_adj(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_vaq_frame_setup")]
     fn av1_vaq_frame_setup(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_haar_ac_sad_mxn_uint8_input")]
     fn av1_haar_ac_sad_mxn_uint8_input(
         input: *const uint8_t,
         stride: core::ffi::c_int,
@@ -8181,7 +9219,9 @@ extern "C-unwind" {
         num_8x8_rows: core::ffi::c_int,
         num_8x8_cols: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_encode_frame")]
     fn av1_encode_frame(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_encode_strategy")]
     fn av1_encode_strategy(
         cpi: *mut AV1_COMP,
         size: *mut size_t,
@@ -8194,6 +9234,7 @@ extern "C-unwind" {
         pop_lookahead: *mut core::ffi::c_int,
         flush: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_ref_frames")]
     fn av1_get_ref_frames(
         ref_frame_map_pairs: *mut RefFrameMapPair,
         cur_frame_disp: core::ffi::c_int,
@@ -8202,13 +9243,17 @@ extern "C-unwind" {
         is_parallel_encode: core::ffi::c_int,
         remapped_ref_idx: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_refresh_idx_for_intnl_arf")]
     fn av1_calc_refresh_idx_for_intnl_arf(
         cpi: *mut AV1_COMP,
         ref_frame_map_pairs: *mut RefFrameMapPair,
         gf_index: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_txb_buf")]
     fn av1_alloc_txb_buf(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_txb_buf")]
     fn av1_free_txb_buf(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_perpixel_variance")]
     fn av1_get_perpixel_variance(
         cpi: *const AV1_COMP,
         xd: *const MACROBLOCKD,
@@ -8217,92 +9262,127 @@ extern "C-unwind" {
         plane: core::ffi::c_int,
         use_hbd: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dealloc_src_diff_buf")]
     fn av1_dealloc_src_diff_buf(mb: *mut macroblock, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_extend_frame_borders_c")]
     fn aom_extend_frame_borders_c(
         ybf: *mut yv12_buffer_config,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_extend_frame_borders_plane_row_c")]
     fn aom_extend_frame_borders_plane_row_c(
         ybf: *const yv12_buffer_config,
         plane: core::ffi::c_int,
         v_start: core::ffi::c_int,
         v_end: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_frame_c")]
     fn aom_yv12_copy_frame_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_u_c")]
     fn aom_yv12_copy_u_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_v_c")]
     fn aom_yv12_copy_v_c(
         src_bc: *const yv12_buffer_config,
         dst_bc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_copy_y_c")]
     fn aom_yv12_copy_y_c(
         src_ybc: *const yv12_buffer_config,
         dst_ybc: *mut yv12_buffer_config,
         use_crop: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_scale_rtcd")]
     fn aom_scale_rtcd();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_default_tx_type_probs")]
     static default_tx_type_probs: [[[core::ffi::c_int; 16]; 19]; 7];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_default_obmc_probs")]
     static default_obmc_probs: [[core::ffi::c_int; 22]; 7];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_default_warped_probs")]
     static default_warped_probs: [core::ffi::c_int; 7];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_default_switchable_interp_probs")]
     static default_switchable_interp_probs: [[[core::ffi::c_int; 3]; 16]; 7];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_film_grain_parameters_seq")]
     fn av1_update_film_grain_parameters_seq(
         ppi: *mut AV1_PRIMARY,
         oxcf: *const AV1EncoderConfig,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_film_grain_parameters")]
     fn av1_update_film_grain_parameters(
         cpi: *mut AV1_COMP,
         oxcf: *const AV1EncoderConfig,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scale_references")]
     fn av1_scale_references(
         cpi: *mut AV1_COMP,
         filter: InterpFilter,
         phase: core::ffi::c_int,
         use_optimized_scaler: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_frame")]
     fn av1_setup_frame(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_select_sb_size")]
     fn av1_select_sb_size(
         oxcf: *const AV1EncoderConfig,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         number_spatial_layers: core::ffi::c_int,
     ) -> BLOCK_SIZE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_roi_map")]
     fn av1_apply_roi_map(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_active_map")]
     fn av1_apply_active_map(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_interp_filter_search_mask")]
     fn av1_setup_interp_filter_search_mask(cpi: *mut AV1_COMP) -> uint16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_determine_sc_tools_with_encoding")]
     fn av1_determine_sc_tools_with_encoding(
         cpi: *mut AV1_COMP,
         q_orig: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_size_dependent_vars")]
     fn av1_set_size_dependent_vars(
         cpi: *mut AV1_COMP,
         q: *mut core::ffi::c_int,
         bottom_index: *mut core::ffi::c_int,
         top_index: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_finalize_encoded_frame")]
     fn av1_finalize_encoded_frame(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_is_integer_mv")]
     fn av1_is_integer_mv(
         cur_picture: *const YV12_BUFFER_CONFIG,
         last_picture: *const YV12_BUFFER_CONFIG,
         force_intpel_info: *mut ForceIntegerMVInfo,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_mb_ssim_rdmult_scaling")]
     fn av1_set_mb_ssim_rdmult_scaling(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_save_all_coding_context")]
     fn av1_save_all_coding_context(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_mem_dealloc")]
     fn av1_row_mt_mem_dealloc(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_sync_mem_dealloc")]
     fn av1_row_mt_sync_mem_dealloc(row_mt_sync: *mut AV1EncRowMultiThreadSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tpl_dealloc")]
     fn av1_tpl_dealloc(tpl_sync: *mut AV1TplRowMultiThreadSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_tf_mt_dealloc")]
     fn av1_tf_mt_dealloc(tf_sync: *mut AV1TemporalFilterSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_terminate_workers")]
     fn av1_terminate_workers(ppi: *mut AV1_PRIMARY);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_cdef_worker")]
     fn av1_init_cdef_worker(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_lr_mt_buffers")]
     fn av1_init_lr_mt_buffers(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cdef_mt_dealloc")]
     fn av1_cdef_mt_dealloc(cdef_sync: *mut AV1CdefSync);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_colors")]
     fn av1_count_colors(
         src: *const uint8_t,
         stride: core::ffi::c_int,
@@ -8311,6 +9391,7 @@ extern "C-unwind" {
         val_count: *mut core::ffi::c_int,
         num_colors: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_colors_highbd")]
     fn av1_count_colors_highbd(
         src8: *const uint8_t,
         stride: core::ffi::c_int,
@@ -8322,6 +9403,7 @@ extern "C-unwind" {
         num_color_bins: *mut core::ffi::c_int,
         num_colors: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_colors_with_threshold")]
     fn av1_count_colors_with_threshold(
         src: *const uint8_t,
         stride: core::ffi::c_int,
@@ -8330,21 +9412,33 @@ extern "C-unwind" {
         num_colors_threshold: core::ffi::c_int,
         num_colors: *mut core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_collect_mv_stats")]
     fn av1_collect_mv_stats(cpi: *mut AV1_COMP, current_q: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_pick_and_set_high_precision_mv")]
     fn av1_pick_and_set_high_precision_mv(cpi: *mut AV1_COMP, qindex: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_second_pass")]
     fn av1_init_second_pass(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_single_pass_lap")]
     fn av1_init_single_pass_lap(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_twopass_postencode_update")]
     fn av1_twopass_postencode_update(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_pick_filter_level")]
     fn av1_pick_filter_level(
         sd: *const yv12_buffer_config,
         cpi: *mut AV1_COMP,
         method: LPF_PICK_METHOD,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_pick_filter_restoration")]
     fn av1_pick_filter_restoration(sd: *const YV12_BUFFER_CONFIG, cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_disable_segmentation")]
     fn av1_disable_segmentation(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_reset_segment_features")]
     fn av1_reset_segment_features(cm: *mut AV1_COMMON);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_superres_in_recode_allowed")]
     fn av1_superres_in_recode_allowed(cpi: *const AV1_COMP) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_superres_post_encode")]
     fn av1_superres_post_encode(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_variance_partition_thresholds")]
     fn av1_set_variance_partition_thresholds(
         cpi: *mut AV1_COMP,
         q: core::ffi::c_int,
@@ -43112,7 +44206,8 @@ unsafe extern "C-unwind" fn check_seg_range(
     }
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_roi_map")]
 pub unsafe extern "C-unwind" fn av1_set_roi_map(
     mut cpi: *mut AV1_COMP,
     mut map: *mut core::ffi::c_uchar,
@@ -43229,7 +44324,8 @@ pub unsafe extern "C-unwind" fn av1_set_roi_map(
     (*roi).cols = cols;
     return AOM_CODEC_OK as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_active_map")]
 pub unsafe extern "C-unwind" fn av1_set_active_map(
     mut cpi: *mut AV1_COMP,
     mut new_map_16x16: *mut core::ffi::c_uchar,
@@ -43349,7 +44445,8 @@ pub unsafe extern "C-unwind" fn av1_set_active_map(
     }
     return -(1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_active_map")]
 pub unsafe extern "C-unwind" fn av1_get_active_map(
     mut cpi: *mut AV1_COMP,
     mut new_map_16x16: *mut core::ffi::c_uchar,
@@ -43457,7 +44554,8 @@ pub unsafe extern "C-unwind" fn av1_get_active_map(
     }
     return -(1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_initialize_enc")]
 pub unsafe extern "C-unwind" fn av1_initialize_enc(
     mut usage: core::ffi::c_uint,
     mut end_usage: aom_rc_mode,
@@ -43479,7 +44577,8 @@ pub unsafe extern "C-unwind" fn av1_initialize_enc(
         av1_rc_init_minq_luts();
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_new_framerate")]
 pub unsafe extern "C-unwind" fn av1_new_framerate(
     mut cpi: *mut AV1_COMP,
     mut framerate: core::ffi::c_double,
@@ -43495,7 +44594,8 @@ pub unsafe extern "C-unwind" fn av1_new_framerate(
         (*cpi).common.height,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_compression_ratio")]
 pub unsafe extern "C-unwind" fn av1_get_compression_ratio(
     cm: *const AV1_COMMON,
     mut encoded_frame_size: size_t,
@@ -43695,7 +44795,8 @@ unsafe extern "C-unwind" fn set_tile_info(cm: *mut AV1_COMMON, tile_cfg: *const 
         tiles as *mut CommonTileParams,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_frame_size")]
 pub unsafe extern "C-unwind" fn av1_update_frame_size(mut cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*cpi).td.mb.e_mbd;
@@ -43935,7 +45036,8 @@ unsafe extern "C-unwind" fn set_bitstream_level_tier(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_svc_seq_params")]
 pub unsafe extern "C-unwind" fn av1_set_svc_seq_params(ppi: *mut AV1_PRIMARY) {
     let seq: *mut SequenceHeader = &raw mut (*ppi).seq_params;
     if (*seq).operating_points_cnt_minus_1 == 0 as core::ffi::c_int {
@@ -44267,7 +45369,8 @@ unsafe extern "C-unwind" fn init_config(
     );
     av1_noise_estimate_init(&raw mut (*cpi).noise_estimate, (*cm).width, (*cm).height);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_change_config_seq")]
 pub unsafe extern "C-unwind" fn av1_change_config_seq(
     mut ppi: *mut AV1_PRIMARY,
     mut oxcf: *const AV1EncoderConfig,
@@ -44392,7 +45495,8 @@ pub unsafe extern "C-unwind" fn av1_change_config_seq(
     highbd_set_var_fns(ppi as *mut AV1_PRIMARY);
     set_primary_rc_buffer_sizes(oxcf, ppi as *mut AV1_PRIMARY);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_change_config")]
 pub unsafe extern "C-unwind" fn av1_change_config(
     mut cpi: *mut AV1_COMP,
     mut oxcf: *const AV1EncoderConfig,
@@ -44948,7 +46052,8 @@ unsafe extern "C-unwind" fn update_counters_for_show_frame(cpi: *mut AV1_COMP) {
     (*cpi).common.current_frame.frame_number = ((*cpi).common.current_frame.frame_number)
         .wrapping_add(1);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_create_primary_compressor")]
 pub unsafe extern "C-unwind" fn av1_create_primary_compressor(
     mut pkt_list_head: *mut aom_codec_pkt_list,
     mut num_lap_buffers: core::ffi::c_int,
@@ -48077,7 +49182,8 @@ None => {
         return 0 as *mut AV1_PRIMARY;}
 }
 }}
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_create_compressor")]
 pub unsafe extern "C-unwind" fn av1_create_compressor(
     mut ppi: *mut AV1_PRIMARY,
     mut oxcf: *const AV1EncoderConfig,
@@ -48501,7 +49607,8 @@ None => {
         return 0 as *mut AV1_COMP;}
 }
 }}
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_remove_primary_compressor")]
 pub unsafe extern "C-unwind" fn av1_remove_primary_compressor(mut ppi: *mut AV1_PRIMARY) {
     if ppi.is_null() {
         return;
@@ -48539,7 +49646,8 @@ pub unsafe extern "C-unwind" fn av1_remove_primary_compressor(mut ppi: *mut AV1_
     (*ppi).p_mt_info.num_workers = 0 as core::ffi::c_int;
     aom_free(ppi as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_remove_compressor")]
 pub unsafe extern "C-unwind" fn av1_remove_compressor(mut cpi: *mut AV1_COMP) {
     if cpi.is_null() {
         return;
@@ -48652,7 +49760,8 @@ unsafe extern "C-unwind" fn generate_psnr_packet(mut cpi: *mut AV1_COMP) {
     pkt.kind = AOM_CODEC_PSNR_PKT;
     aom_codec_pkt_list_add((*(*cpi).ppi).output_pkt_list, &raw mut pkt);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_use_as_reference")]
 pub unsafe extern "C-unwind" fn av1_use_as_reference(
     mut ext_ref_frame_flags: *mut core::ffi::c_int,
     mut ref_frame_flags: core::ffi::c_int,
@@ -48666,7 +49775,8 @@ pub unsafe extern "C-unwind" fn av1_use_as_reference(
     *ext_ref_frame_flags = ref_frame_flags;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_copy_reference_enc")]
 pub unsafe extern "C-unwind" fn av1_copy_reference_enc(
     mut cpi: *mut AV1_COMP,
     mut idx: core::ffi::c_int,
@@ -48682,7 +49792,8 @@ pub unsafe extern "C-unwind" fn av1_copy_reference_enc(
         return -(1 as core::ffi::c_int)
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_reference_enc")]
 pub unsafe extern "C-unwind" fn av1_set_reference_enc(
     mut cpi: *mut AV1_COMP,
     mut idx: core::ffi::c_int,
@@ -48698,7 +49809,8 @@ pub unsafe extern "C-unwind" fn av1_set_reference_enc(
         return -(1 as core::ffi::c_int)
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_mv_search_params")]
 pub unsafe extern "C-unwind" fn av1_set_mv_search_params(mut cpi: *mut AV1_COMP) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let mv_search_params: *mut MotionVectorSearchParams = &raw mut (*cpi).mv_search_params;
@@ -48854,7 +49966,8 @@ unsafe extern "C-unwind" fn estimate_screen_content(
             && counts_2 * kBlockArea_0 as int64_t * 30 as int64_t > area)
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_dominant_value")]
 pub unsafe extern "C-unwind" fn av1_find_dominant_value(
     mut src: *const uint8_t,
     mut stride: core::ffi::c_int,
@@ -49140,7 +50253,8 @@ pub unsafe extern "C-unwind" fn av1_find_dominant_value(
     }
     return dominant_value;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dilate_block")]
 pub unsafe extern "C-unwind" fn av1_dilate_block(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -49453,7 +50567,8 @@ unsafe extern "C-unwind" fn estimate_screen_content_antialiasing_aware(
             && count_intrabc * kBlockArea as core::ffi::c_int as int64_t * 30 as int64_t
                 > area) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_screen_content_options")]
 pub unsafe extern "C-unwind" fn av1_set_screen_content_options(
     mut cpi: *mut AV1_COMP,
     mut features: *mut FeatureFlags,
@@ -49667,7 +50782,8 @@ unsafe extern "C-unwind" fn init_ref_frame_bufs(mut cpi: *mut AV1_COMP) {
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_check_initial_width")]
 pub unsafe extern "C-unwind" fn av1_check_initial_width(
     mut cpi: *mut AV1_COMP,
     mut use_highbitdepth: core::ffi::c_int,
@@ -49757,7 +50873,8 @@ unsafe extern "C-unwind" fn set_size_literal(
     av1_update_frame_size(cpi);
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_frame_size")]
 pub unsafe extern "C-unwind" fn av1_set_frame_size(
     mut cpi: *mut AV1_COMP,
     mut width: core::ffi::c_int,
@@ -52112,7 +53229,8 @@ unsafe extern "C-unwind" fn encode_frame_to_data_rate(
     }
     return AOM_CODEC_OK as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode")]
 pub unsafe extern "C-unwind" fn av1_encode(
     cpi: *mut AV1_COMP,
     dest: *mut uint8_t,
@@ -52438,7 +53556,8 @@ unsafe extern "C-unwind" fn apply_denoise_2d(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_receive_raw_frame")]
 pub unsafe extern "C-unwind" fn av1_receive_raw_frame(
     mut cpi: *mut AV1_COMP,
     mut frame_flags: aom_enc_frame_flags_t,
@@ -52696,7 +53815,8 @@ unsafe extern "C-unwind" fn update_gm_stats(mut cpi: *mut AV1_COMP) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_post_encode_updates")]
 pub unsafe extern "C-unwind" fn av1_post_encode_updates(
     cpi: *mut AV1_COMP,
     cpi_data: *const AV1_COMP_DATA,
@@ -52814,7 +53934,8 @@ pub unsafe extern "C-unwind" fn av1_post_encode_updates(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_compressed_data")]
 pub unsafe extern "C-unwind" fn av1_get_compressed_data(
     mut cpi: *mut AV1_COMP,
     cpi_data: *mut AV1_COMP_DATA,
@@ -52956,7 +54077,8 @@ unsafe extern "C-unwind" fn increment_scaled_ref_counts_fpmt(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_release_scaled_references_fpmt")]
 pub unsafe extern "C-unwind" fn av1_release_scaled_references_fpmt(mut cpi: *mut AV1_COMP) {
     let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
     while i < INTER_REFS_PER_FRAME as core::ffi::c_int {
@@ -52967,7 +54089,8 @@ pub unsafe extern "C-unwind" fn av1_release_scaled_references_fpmt(mut cpi: *mut
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decrement_ref_counts_fpmt")]
 pub unsafe extern "C-unwind" fn av1_decrement_ref_counts_fpmt(
     mut buffer_pool: *mut BufferPool,
     mut ref_buffers_used_map: core::ffi::c_int,
@@ -52982,7 +54105,8 @@ pub unsafe extern "C-unwind" fn av1_decrement_ref_counts_fpmt(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_sc_decisions")]
 pub unsafe extern "C-unwind" fn av1_init_sc_decisions(ppi: *mut AV1_PRIMARY) {
     let first_cpi: *mut AV1_COMP = (*ppi).cpi as *mut AV1_COMP;
     let mut i: core::ffi::c_int = 1 as core::ffi::c_int;
@@ -53001,7 +54125,8 @@ pub unsafe extern "C-unwind" fn av1_init_sc_decisions(ppi: *mut AV1_PRIMARY) {
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_parallel_frame_enc_data")]
 pub unsafe extern "C-unwind" fn av1_get_parallel_frame_enc_data(
     ppi: *mut AV1_PRIMARY,
     first_cpi_data: *mut AV1_COMP_DATA,
@@ -53097,7 +54222,8 @@ pub unsafe extern "C-unwind" fn av1_get_parallel_frame_enc_data(
     }
     return (*ppi).cpi as *mut AV1_COMP;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_parallel_frame_context")]
 pub unsafe extern "C-unwind" fn av1_init_parallel_frame_context(
     first_cpi_data: *const AV1_COMP_DATA,
     ppi: *mut AV1_PRIMARY,
@@ -53350,7 +54476,8 @@ pub unsafe extern "C-unwind" fn av1_init_parallel_frame_context(
     );
     return parallel_frame_count;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_preview_raw_frame")]
 pub unsafe extern "C-unwind" fn av1_get_preview_raw_frame(
     mut cpi: *mut AV1_COMP,
     mut dest: *mut YV12_BUFFER_CONFIG,
@@ -53376,7 +54503,8 @@ pub unsafe extern "C-unwind" fn av1_get_preview_raw_frame(
         return ret;
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_last_show_frame")]
 pub unsafe extern "C-unwind" fn av1_get_last_show_frame(
     mut cpi: *mut AV1_COMP,
     mut frame: *mut YV12_BUFFER_CONFIG,
@@ -53389,7 +54517,8 @@ pub unsafe extern "C-unwind" fn av1_get_last_show_frame(
     *frame = (*(*cpi).last_show_frame_buf).buf;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_copy_new_frame_enc")]
 pub unsafe extern "C-unwind" fn av1_copy_new_frame_enc(
     mut cm: *mut AV1_COMMON,
     mut new_frame: *mut YV12_BUFFER_CONFIG,
@@ -53407,7 +54536,8 @@ pub unsafe extern "C-unwind" fn av1_copy_new_frame_enc(
     }
     return (*(*cm).error).error_code;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_internal_size")]
 pub unsafe extern "C-unwind" fn av1_set_internal_size(
     oxcf: *mut AV1EncoderConfig,
     mut resize_pending_params: *mut ResizePendingParams,
@@ -53441,11 +54571,13 @@ pub unsafe extern "C-unwind" fn av1_set_internal_size(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_quantizer")]
 pub unsafe extern "C-unwind" fn av1_get_quantizer(mut cpi: *mut AV1_COMP) -> core::ffi::c_int {
     return (*cpi).common.quant_params.base_qindex;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_convert_sect5obus_to_annexb")]
 pub unsafe extern "C-unwind" fn av1_convert_sect5obus_to_annexb(
     mut buffer: *mut uint8_t,
     mut buffer_size: size_t,
@@ -53577,7 +54709,8 @@ unsafe extern "C-unwind" fn rtc_set_references_external_ref_frame_config(
     }
     return ref_0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_apply_encoding_flags")]
 pub unsafe extern "C-unwind" fn av1_apply_encoding_flags(
     mut cpi: *mut AV1_COMP,
     mut flags: aom_enc_frame_flags_t,
@@ -53680,7 +54813,8 @@ pub unsafe extern "C-unwind" fn av1_apply_encoding_flags(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_global_headers")]
 pub unsafe extern "C-unwind" fn av1_get_global_headers(
     mut ppi: *mut AV1_PRIMARY,
 ) -> *mut aom_fixed_buf_t {

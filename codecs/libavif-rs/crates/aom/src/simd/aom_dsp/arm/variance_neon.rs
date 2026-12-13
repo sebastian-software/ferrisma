@@ -206,7 +206,8 @@ unsafe fn variance_128xh_neon(src: *const u8, src_stride: i32, ref_: *const u8, 
 // #define VARIANCE_WXH_NEON(w, h, shift)
 macro_rules! variance_wxh_neon {
     ($name:ident, $helper:ident, $h:literal, $shift:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src: *const u8, src_stride: i32, ref_: *const u8,
                                               ref_stride: i32, sse: *mut u32) -> u32 {
             let mut sum: i32 = 0;
@@ -249,7 +250,8 @@ variance_wxh_neon!(aom_variance64x16_neon, variance_64xh_neon, 16, 10);
 // TODO(yunqingwang): Perform variance of two/four 8x8 blocks similar to that of
 // AVX2. Also, implement the NEON for variance computation present in this
 // function.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_var_sse_sum_8x8_quad_neon")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_neon(src: *const u8, src_stride: i32,
                                                                   ref_: *const u8, ref_stride: i32,
                                                                   sse8x8: *mut u32, sum8x8: *mut i32,
@@ -269,7 +271,8 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_neon(src: *const u8
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_var_sse_sum_16x16_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_neon(src: *const u8, src_stride: i32,
                                                                     ref_: *const u8, ref_stride: i32,
                                                                     sse16x16: *mut u32,
@@ -397,7 +400,8 @@ unsafe fn mse16xh_neon(mut src: *const u8, src_stride: i32, mut ref_: *const u8,
 // #define MSE_WXH_NEON(w, h)
 macro_rules! mse_wxh_neon {
     ($name:ident, $helper:ident, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src: *const u8, src_stride: i32, ref_: *const u8,
                                               ref_stride: i32, sse: *mut u32) -> u32 {
             $helper(src, src_stride, ref_, ref_stride, sse, $h)
@@ -474,13 +478,15 @@ unsafe fn mse_wxh_16bit(mut dst: *mut u8, dstride: i32, mut src: *const u16, sst
 
 // Computes mse for a given block size. This function gets called for specific
 // block sizes, which are 8x8, 8x4, 4x8 and 4x4.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_wxh_16bit_neon")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_neon(dst: *mut u8, dstride: i32, src: *mut u16,
                                                        sstride: i32, w: i32, h: i32) -> u64 {
     horizontal_add_u64x2(mse_wxh_16bit(dst, dstride, src, sstride, w, h))
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_16xh_16bit_neon")]
 pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_neon(mut dst: *mut u8, dstride: i32,
                                                         mut src: *mut u16, w: i32, h: i32) -> u64 {
     let mut sum: uint64x2_t = vdupq_n_u64(0);

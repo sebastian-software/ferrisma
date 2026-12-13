@@ -12,18 +12,26 @@
 // Mechanically translated from upstream/aom/av1/encoder/firstpass.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_default_coef_probs")]
     fn av1_default_coef_probs(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mode_probs")]
     fn av1_init_mode_probs(fc: *mut frame_contexts);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mv_probs")]
     fn av1_init_mv_probs(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_block_planes")]
     fn av1_setup_block_planes(
         xd: *mut MACROBLOCKD,
         ss_x: core::ffi::c_int,
         ss_y: core::ffi::c_int,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_convolve_copy_c")]
     fn aom_convolve_copy_c(
         src: *const uint8_t,
         src_stride: ptrdiff_t,
@@ -32,7 +40,9 @@ extern "C-unwind" {
         w: core::ffi::c_int,
         h: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_mb_ss_c")]
     fn aom_get_mb_ss_c(_: *const int16_t) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse16x16")]
     static mut aom_highbd_10_mse16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -43,6 +53,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse16x8")]
     static mut aom_highbd_10_mse16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -53,6 +64,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse8x16")]
     static mut aom_highbd_10_mse8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -63,6 +75,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse8x8")]
     static mut aom_highbd_10_mse8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -73,6 +86,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse16x16")]
     static mut aom_highbd_12_mse16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -83,6 +97,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse16x8")]
     static mut aom_highbd_12_mse16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -93,6 +108,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse8x16")]
     static mut aom_highbd_12_mse8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -103,6 +119,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse8x8")]
     static mut aom_highbd_12_mse8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -113,6 +130,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse16x16")]
     static mut aom_highbd_8_mse16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -123,6 +141,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse16x8")]
     static mut aom_highbd_8_mse16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -133,6 +152,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse8x16")]
     static mut aom_highbd_8_mse8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -143,6 +163,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse8x8")]
     static mut aom_highbd_8_mse8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -153,6 +174,7 @@ extern "C-unwind" {
         ) -> core::ffi::c_uint,
     >;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse16x8_c")]
     fn aom_highbd_10_mse16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -161,6 +183,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse8x16_c")]
     fn aom_highbd_10_mse8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -169,6 +192,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse8x8_c")]
     fn aom_highbd_10_mse8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -177,6 +201,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse16x16_c")]
     fn aom_highbd_12_mse16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -185,6 +210,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse16x8_c")]
     fn aom_highbd_12_mse16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -193,6 +219,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse8x16_c")]
     fn aom_highbd_12_mse8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -201,6 +228,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse8x8_c")]
     fn aom_highbd_12_mse8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -209,6 +237,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse16x16_c")]
     fn aom_highbd_8_mse16x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -217,6 +246,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse16x8_c")]
     fn aom_highbd_8_mse16x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -225,6 +255,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse8x16_c")]
     fn aom_highbd_8_mse8x16_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -233,6 +264,7 @@ extern "C-unwind" {
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
     #[cfg(target_arch = "x86_64")]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse8x8_c")]
     fn aom_highbd_8_mse8x8_c(
         src_ptr: *const uint8_t,
         source_stride: core::ffi::c_int,
@@ -240,6 +272,7 @@ extern "C-unwind" {
         recon_stride: core::ffi::c_int,
         sse: *mut core::ffi::c_uint,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_convolve_copy_c")]
     fn aom_highbd_convolve_copy_c(
         src: *const uint16_t,
         src_stride: ptrdiff_t,
@@ -248,6 +281,7 @@ extern "C-unwind" {
         w: core::ffi::c_int,
         h: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse16x16")]
     static mut aom_mse16x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -257,6 +291,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse16x8")]
     static mut aom_mse16x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -266,6 +301,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse8x16")]
     static mut aom_mse8x16: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -275,6 +311,7 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse8x8")]
     static mut aom_mse8x8: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -284,20 +321,24 @@ extern "C-unwind" {
             *mut core::ffi::c_uint,
         ) -> core::ffi::c_uint,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_extend_frame_borders_c")]
     fn aom_extend_frame_borders_c(
         ybf: *mut yv12_buffer_config,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_pkt_list_add")]
     fn aom_codec_pkt_list_add(
         _: *mut aom_codec_pkt_list,
         _: *const aom_codec_cx_pkt,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_dst_planes")]
     fn av1_setup_dst_planes(
         planes: *mut macroblockd_plane,
         bsize: BLOCK_SIZE,
@@ -307,6 +348,7 @@ extern "C-unwind" {
         plane_start: core::ffi::c_int,
         plane_end: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_pre_planes")]
     fn av1_setup_pre_planes(
         xd: *mut MACROBLOCKD,
         idx: core::ffi::c_int,
@@ -316,6 +358,7 @@ extern "C-unwind" {
         sf: *const scale_factors,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_predict_intra_block")]
     fn av1_predict_intra_block(
         xd: *const MACROBLOCKD,
         sb_size: BLOCK_SIZE,
@@ -335,13 +378,16 @@ extern "C-unwind" {
         row_off: core::ffi::c_int,
         plane: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_qindex")]
     fn av1_find_qindex(
         desired_q: core::ffi::c_double,
         bit_depth: aom_bit_depth_t,
         best_qindex: core::ffi::c_int,
         worst_qindex: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_frame_init_quantizer")]
     fn av1_frame_init_quantizer(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_quantizer")]
     fn av1_set_quantizer(
         cm: *mut AV1Common,
         min_qmlevel: core::ffi::c_int,
@@ -352,11 +398,14 @@ extern "C-unwind" {
         is_allintra: bool,
         tuning: aom_tune_metric,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_initialize_rd_consts")]
     fn av1_initialize_rd_consts(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_scaled_ref_frame")]
     fn av1_get_scaled_ref_frame(
         cpi: *const AV1_COMP,
         ref_frame: core::ffi::c_int,
     ) -> *mut YV12_BUFFER_CONFIG;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_mvpred_sse")]
     fn av1_get_mvpred_sse(
         mv_cost_params: *const MV_COST_PARAMS,
         best_mv: FULLPEL_MV,
@@ -364,6 +413,7 @@ extern "C-unwind" {
         src: *const buf_2d,
         pre: *const buf_2d,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_make_default_fullpel_ms_params")]
     fn av1_make_default_fullpel_ms_params(
         ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
         cpi: *const AV1_COMP,
@@ -375,7 +425,9 @@ extern "C-unwind" {
         search_method: SEARCH_METHODS,
         fine_search_interval: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_motion_compensation")]
     static av1_init_motion_compensation: [av1_init_search_site_config; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_full_pixel_search")]
     fn av1_full_pixel_search(
         start_mv: FULLPEL_MV,
         ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -385,6 +437,7 @@ extern "C-unwind" {
         best_mv_stats: *mut FULLPEL_MV_STATS,
         second_best_mv: *mut FULLPEL_MV,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_foreach_transformed_block_in_plane")]
     fn av1_foreach_transformed_block_in_plane(
         xd: *const MACROBLOCKD,
         plane_bsize: BLOCK_SIZE,
@@ -392,7 +445,9 @@ extern "C-unwind" {
         visit: foreach_transformed_block_visitor,
         arg: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_encode_sby_pass1")]
     fn av1_encode_sby_pass1(cpi: *mut AV1_COMP, x: *mut MACROBLOCK, bsize: BLOCK_SIZE);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_subtract_txb")]
     fn av1_subtract_txb(
         x: *mut MACROBLOCK,
         plane: core::ffi::c_int,
@@ -403,6 +458,7 @@ extern "C-unwind" {
         tx_type: TX_TYPE,
         do_border_pad: bool,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_encode_intra_block_plane")]
     fn av1_encode_intra_block_plane(
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
@@ -411,13 +467,18 @@ extern "C-unwind" {
         dry_run: RUN_TYPE,
         enable_optimize_b: TRELLIS_OPT_TYPE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_speed_features_framesize_independent")]
     fn av1_set_speed_features_framesize_independent(
         cpi: *mut AV1_COMP,
         speed: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_mv_search_params")]
     fn av1_set_mv_search_params(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_screen_content_options")]
     fn av1_set_screen_content_options(cpi: *mut AV1_COMP, features: *mut FeatureFlags);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_frame_size")]
     fn av1_setup_frame_size(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_haar_ac_sad_mxn_uint8_input")]
     fn av1_haar_ac_sad_mxn_uint8_input(
         input: *const uint8_t,
         stride: core::ffi::c_int,
@@ -425,6 +486,7 @@ extern "C-unwind" {
         num_8x8_rows: core::ffi::c_int,
         num_8x8_cols: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_src_planes")]
     fn av1_setup_src_planes(
         x: *mut macroblock,
         src: *const yv12_buffer_config,
@@ -433,39 +495,50 @@ extern "C-unwind" {
         num_planes: core::ffi::c_int,
         bsize: BLOCK_SIZE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_tile_data")]
     fn av1_alloc_tile_data(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_tile_data")]
     fn av1_init_tile_data(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dealloc_src_diff_buf")]
     fn av1_dealloc_src_diff_buf(mb: *mut macroblock, num_planes: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_src_diff_buf")]
     fn av1_alloc_src_diff_buf(cm: *const AV1Common, mb: *mut macroblock);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scale_references")]
     fn av1_scale_references(
         cpi: *mut AV1_COMP,
         filter: InterpFilter,
         phase: core::ffi::c_int,
         use_optimized_scaler: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_sync_read")]
     fn av1_row_mt_sync_read(
         row_mt_sync: *mut AV1EncRowMultiThreadSync,
         r: core::ffi::c_int,
         c: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_sync_write")]
     fn av1_row_mt_sync_write(
         row_mt_sync: *mut AV1EncRowMultiThreadSync,
         r: core::ffi::c_int,
         c: core::ffi::c_int,
         cols: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_sync_read_dummy")]
     fn av1_row_mt_sync_read_dummy(
         row_mt_sync: *mut AV1EncRowMultiThreadSync,
         r: core::ffi::c_int,
         c: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_row_mt_sync_write_dummy")]
     fn av1_row_mt_sync_write_dummy(
         row_mt_sync: *mut AV1EncRowMultiThreadSync,
         r: core::ffi::c_int,
         c: core::ffi::c_int,
         cols: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fp_encode_tiles_row_mt")]
     fn av1_fp_encode_tiles_row_mt(cpi: *mut AV1_COMP);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enc_build_inter_predictor")]
     fn av1_enc_build_inter_predictor(
         cm: *const AV1_COMMON,
         xd: *mut MACROBLOCKD,
@@ -6842,7 +6915,8 @@ unsafe extern "C-unwind" fn output_stats(
         aom_codec_pkt_list_add(pktlist, &raw mut pkt);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_twopass_zero_stats")]
 pub unsafe extern "C-unwind" fn av1_twopass_zero_stats(mut section: *mut FIRSTPASS_STATS) {
     (*section).frame = 0.0f64;
     (*section).weight = 0.0f64;
@@ -6874,7 +6948,8 @@ pub unsafe extern "C-unwind" fn av1_twopass_zero_stats(mut section: *mut FIRSTPA
     (*section).noise_var = 0 as core::ffi::c_int as core::ffi::c_double;
     (*section).cor_coeff = 1.0f64;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_accumulate_stats")]
 pub unsafe extern "C-unwind" fn av1_accumulate_stats(
     mut section: *mut FIRSTPASS_STATS,
     mut frame: *const FIRSTPASS_STATS,
@@ -6967,7 +7042,8 @@ unsafe extern "C-unwind" fn get_num_mbs(
     return num_mbs_16X16
         << mb_width_mi_log2 - width_mi_log2 + (mb_height_mi_log2 - height_mi_log2);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_end_first_pass")]
 pub unsafe extern "C-unwind" fn av1_end_first_pass(mut cpi: *mut AV1_COMP) {
     if !((*(*(*cpi).ppi).twopass.stats_buf_ctx).total_stats).is_null()
         && (*(*cpi).ppi).lap_enabled == 0
@@ -8630,7 +8706,8 @@ unsafe extern "C-unwind" fn setup_firstpass_data(
         j += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_firstpass_data")]
 pub unsafe extern "C-unwind" fn av1_free_firstpass_data(
     mut firstpass_data: *mut FirstPassData,
 ) {
@@ -8639,7 +8716,8 @@ pub unsafe extern "C-unwind" fn av1_free_firstpass_data(
     aom_free((*firstpass_data).mb_stats as *mut core::ffi::c_void);
     (*firstpass_data).mb_stats = 0 as *mut FRAME_STATS;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_unit_rows_in_tile")]
 pub unsafe extern "C-unwind" fn av1_get_unit_rows_in_tile(
     mut tile: *const TileInfo,
     fp_block_size: BLOCK_SIZE,
@@ -8652,7 +8730,8 @@ pub unsafe extern "C-unwind" fn av1_get_unit_rows_in_tile(
         >> unit_height_log2;
     return unit_rows;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_unit_cols_in_tile")]
 pub unsafe extern "C-unwind" fn av1_get_unit_cols_in_tile(
     mut tile: *const TileInfo,
     fp_block_size: BLOCK_SIZE,
@@ -8708,7 +8787,8 @@ unsafe extern "C-unwind" fn first_pass_tiles(
         tile_row += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_first_pass_row")]
 pub unsafe extern "C-unwind" fn av1_first_pass_row(
     mut cpi: *mut AV1_COMP,
     mut td: *mut ThreadData,
@@ -8936,7 +9016,8 @@ pub unsafe extern "C-unwind" fn av1_first_pass_row(
         unit_col_in_tile += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_noop_first_pass_frame")]
 pub unsafe extern "C-unwind" fn av1_noop_first_pass_frame(
     mut cpi: *mut AV1_COMP,
     ts_duration: int64_t,
@@ -8979,7 +9060,8 @@ pub unsafe extern "C-unwind" fn av1_noop_first_pass_frame(
         BLOCK_16X16,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_first_pass")]
 pub unsafe extern "C-unwind" fn av1_first_pass(mut cpi: *mut AV1_COMP, ts_duration: int64_t) {
     let x: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
@@ -9459,7 +9541,8 @@ pub unsafe extern "C-unwind" fn av1_first_pass(mut cpi: *mut AV1_COMP, ts_durati
         release_scaled_references(cpi);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_init")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     mut firstpass_info: *mut FIRSTPASS_INFO,
     mut ext_stats_buf: *mut FIRSTPASS_STATS,
@@ -9529,7 +9612,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     }
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_move_cur_index")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
     mut firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -9560,7 +9644,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
         return AOM_CODEC_ERROR
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_pop")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_pop(
     mut firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -9577,7 +9662,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_pop(
         return AOM_CODEC_ERROR
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_move_cur_index_and_pop")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index_and_pop(
     mut firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -9589,7 +9675,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index_and_pop(
     ret = av1_firstpass_info_pop(firstpass_info);
     return ret;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_push")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_push(
     mut firstpass_info: *mut FIRSTPASS_INFO,
     mut input_stats: *const FIRSTPASS_STATS,
@@ -9606,7 +9693,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_push(
         return AOM_CODEC_ERROR
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_peek")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_peek(
     mut firstpass_info: *const FIRSTPASS_INFO,
     mut offset_from_cur: core::ffi::c_int,
@@ -9622,7 +9710,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_peek(
         return 0 as *const FIRSTPASS_STATS
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_firstpass_info_future_count")]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_future_count(
     mut firstpass_info: *const FIRSTPASS_INFO,
     mut offset_from_cur: core::ffi::c_int,

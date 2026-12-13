@@ -12,15 +12,21 @@
 // Mechanically translated from upstream/aom/av1/encoder/encodetxb.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_reset_entropy_context")]
     fn av1_reset_entropy_context(
         xd: *mut MACROBLOCKD,
         bsize: BLOCK_SIZE,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_entropy_contexts")]
     fn av1_set_entropy_contexts(
         xd: *const MACROBLOCKD,
         pd: *mut macroblockd_plane,
@@ -31,6 +37,7 @@ extern "C-unwind" {
         aoff: core::ffi::c_int,
         loff: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_nz_map_contexts")]
     static mut av1_get_nz_map_contexts: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -41,6 +48,7 @@ extern "C-unwind" {
             *mut int8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_txb_init_levels")]
     static mut av1_txb_init_levels: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -49,27 +57,35 @@ extern "C-unwind" {
             *mut uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_eob_group_start")]
     static av1_eob_group_start: [int16_t; 12];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_eob_offset_bits")]
     static av1_eob_offset_bits: [int16_t; 12];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nz_map_ctx_offset")]
     static mut av1_nz_map_ctx_offset: [*const int8_t; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_encode_bool_q15")]
     fn od_ec_encode_bool_q15(
         enc: *mut od_ec_enc,
         val: core::ffi::c_int,
         f_q15: core::ffi::c_uint,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_encode_cdf_q15")]
     fn od_ec_encode_cdf_q15(
         enc: *mut od_ec_enc,
         s: core::ffi::c_int,
         cdf: *const uint16_t,
         nsyms: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scan_orders")]
     static av1_scan_orders: [[SCAN_ORDER; 16]; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_foreach_transformed_block_in_plane")]
     fn av1_foreach_transformed_block_in_plane(
         xd: *const MACROBLOCKD,
         plane_bsize: BLOCK_SIZE,
@@ -77,6 +93,7 @@ extern "C-unwind" {
         visit: foreach_transformed_block_visitor,
         arg: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_write_tx_type")]
     fn av1_write_tx_type(
         cm: *const AV1_COMMON,
         xd: *const MACROBLOCKD,
@@ -8176,7 +8193,8 @@ unsafe extern "C-unwind" fn size_in_mi(mut size: core::ffi::c_int) -> core::ffi:
         & !(((1 as core::ffi::c_int) << 3 as core::ffi::c_int) - 1 as core::ffi::c_int);
     return aligned_size >> MI_SIZE_LOG2;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_txb_buf")]
 pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(mut cpi: *mut AV1_COMP) {
     let mut cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mut coeff_buf_pool: *mut CoeffBufferPool = &raw mut (*cpi).coeff_buffer_pool;
@@ -8432,7 +8450,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(mut cpi: *mut AV1_COMP) {
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_txb_buf")]
 pub unsafe extern "C-unwind" fn av1_free_txb_buf(mut cpi: *mut AV1_COMP) {
     let mut coeff_buf_pool: *mut CoeffBufferPool = &raw mut (*cpi).coeff_buffer_pool;
     aom_free((*cpi).coeff_buffer_base as *mut core::ffi::c_void);
@@ -8532,7 +8551,8 @@ static mut eob_to_pos_large: [int8_t; 17] = [
     10 as core::ffi::c_int as int8_t,
     11 as core::ffi::c_int as int8_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_eob_pos_token")]
 pub unsafe extern "C-unwind" fn av1_get_eob_pos_token(
     eob: core::ffi::c_int,
     extra: *mut core::ffi::c_int,
@@ -8698,7 +8718,8 @@ unsafe extern "C-unwind" fn get_nz_map_ctx(
     ) as core::ffi::c_int;
     return get_nz_map_ctx_from_stats(stats, coeff_idx, bhl, tx_size, tx_class);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txb_init_levels_c")]
 pub unsafe extern "C-unwind" fn av1_txb_init_levels_c(
     coeff: *const tran_low_t,
     width: core::ffi::c_int,
@@ -8736,7 +8757,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_nz_map_contexts_c")]
 pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_c(
     levels: *const uint8_t,
     scan: *const int16_t,
@@ -8763,7 +8785,8 @@ pub unsafe extern "C-unwind" fn av1_get_nz_map_contexts_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_write_coeffs_txb")]
 pub unsafe extern "C-unwind" fn av1_write_coeffs_txb(
     cm: *const AV1_COMMON,
     x: *mut MACROBLOCK,
@@ -9052,7 +9075,8 @@ pub unsafe extern "C-unwind" fn av1_write_coeffs_txb(
         c_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_write_intra_coeffs_mb")]
 pub unsafe extern "C-unwind" fn av1_write_intra_coeffs_mb(
     cm: *const AV1_COMMON,
     mut x: *mut MACROBLOCK,
@@ -9170,7 +9194,8 @@ pub unsafe extern "C-unwind" fn av1_write_intra_coeffs_mb(
         row += mu_blocks_high;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_txb_entropy_context")]
 pub unsafe extern "C-unwind" fn av1_get_txb_entropy_context(
     mut qcoeff: *const tran_low_t,
     mut scan_order: *const SCAN_ORDER,
@@ -9345,7 +9370,8 @@ unsafe extern "C-unwind" fn update_tx_type_count(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_and_record_txb_context")]
 pub unsafe extern "C-unwind" fn av1_update_and_record_txb_context(
     mut plane: core::ffi::c_int,
     mut block: core::ffi::c_int,
@@ -9641,7 +9667,8 @@ pub unsafe extern "C-unwind" fn av1_update_and_record_txb_context(
         blk_row,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_record_txb_context")]
 pub unsafe extern "C-unwind" fn av1_record_txb_context(
     mut plane: core::ffi::c_int,
     mut block: core::ffi::c_int,
@@ -9786,7 +9813,8 @@ pub unsafe extern "C-unwind" fn av1_record_txb_context(
         blk_row,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_intra_mb_txb_context")]
 pub unsafe extern "C-unwind" fn av1_update_intra_mb_txb_context(
     mut cpi: *const AV1_COMP,
     mut td: *mut ThreadData,
@@ -9864,7 +9892,8 @@ pub unsafe extern "C-unwind" fn av1_update_intra_mb_txb_context(
         plane += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_cb_coeff_buffer")]
 pub unsafe extern "C-unwind" fn av1_get_cb_coeff_buffer(
     mut cpi: *const AV1_COMP,
     mut mi_row: core::ffi::c_int,

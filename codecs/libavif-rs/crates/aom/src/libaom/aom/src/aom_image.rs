@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/aom/src/aom_image.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type ptrdiff_t = isize;
@@ -493,7 +495,8 @@ unsafe extern "C-unwind" fn img_alloc_helper(
     aom_img_free(img);
     return 0 as *mut aom_image_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_alloc")]
 pub unsafe extern "C-unwind" fn aom_img_alloc(
     mut img: *mut aom_image_t,
     mut fmt: aom_img_fmt_t,
@@ -515,7 +518,8 @@ pub unsafe extern "C-unwind" fn aom_img_alloc(
         NULL,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_alloc_with_cb")]
 pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
     mut img: *mut aom_image_t,
     mut fmt: aom_img_fmt_t,
@@ -539,7 +543,8 @@ pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
         cb_priv,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_wrap")]
 pub unsafe extern "C-unwind" fn aom_img_wrap(
     mut img: *mut aom_image_t,
     mut fmt: aom_img_fmt_t,
@@ -562,7 +567,8 @@ pub unsafe extern "C-unwind" fn aom_img_wrap(
         NULL,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_alloc_with_border")]
 pub unsafe extern "C-unwind" fn aom_img_alloc_with_border(
     mut img: *mut aom_image_t,
     mut fmt: aom_img_fmt_t,
@@ -586,7 +592,8 @@ pub unsafe extern "C-unwind" fn aom_img_alloc_with_border(
         NULL,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_set_rect")]
 pub unsafe extern "C-unwind" fn aom_img_set_rect(
     mut img: *mut aom_image_t,
     mut x: core::ffi::c_uint,
@@ -729,7 +736,8 @@ pub unsafe extern "C-unwind" fn aom_img_set_rect(
     }
     return -(1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_flip")]
 pub unsafe extern "C-unwind" fn aom_img_flip(mut img: *mut aom_image_t) {
     let chroma_height: core::ffi::c_uint = ((*img).d_h)
         .wrapping_add((*img).y_chroma_shift) >> (*img).y_chroma_shift;
@@ -758,7 +766,8 @@ pub unsafe extern "C-unwind" fn aom_img_flip(mut img: *mut aom_image_t) {
     }
     (*img).stride[AOM_PLANE_V as usize] = -(*img).stride[AOM_PLANE_V as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_free")]
 pub unsafe extern "C-unwind" fn aom_img_free(mut img: *mut aom_image_t) {
     if !img.is_null() {
         aom_img_remove_metadata(img);
@@ -770,7 +779,8 @@ pub unsafe extern "C-unwind" fn aom_img_free(mut img: *mut aom_image_t) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_plane_width")]
 pub unsafe extern "C-unwind" fn aom_img_plane_width(
     mut img: *const aom_image_t,
     mut plane: core::ffi::c_int,
@@ -782,7 +792,8 @@ pub unsafe extern "C-unwind" fn aom_img_plane_width(
         return (*img).d_w as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_plane_height")]
 pub unsafe extern "C-unwind" fn aom_img_plane_height(
     mut img: *const aom_image_t,
     mut plane: core::ffi::c_int,
@@ -794,7 +805,8 @@ pub unsafe extern "C-unwind" fn aom_img_plane_height(
         return (*img).d_h as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_metadata_alloc")]
 pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     mut type_0: uint32_t,
     mut data: *const uint8_t,
@@ -825,7 +837,8 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     (*metadata).insert_flag = insert_flag;
     return metadata;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_metadata_free")]
 pub unsafe extern "C-unwind" fn aom_img_metadata_free(mut metadata: *mut aom_metadata_t) {
     if !metadata.is_null() {
         if !((*metadata).payload).is_null() {
@@ -834,7 +847,8 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_free(mut metadata: *mut aom_met
         free(metadata as *mut core::ffi::c_void);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_metadata_array_alloc")]
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
     mut sz: size_t,
 ) -> *mut aom_metadata_array_t {
@@ -858,7 +872,8 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
     }
     return arr;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_metadata_array_free")]
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_free(
     mut arr: *mut aom_metadata_array_t,
 ) {
@@ -874,7 +889,8 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_array_free(
         free(arr as *mut core::ffi::c_void);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_add_metadata")]
 pub unsafe extern "C-unwind" fn aom_img_add_metadata(
     mut img: *mut aom_image_t,
     mut type_0: uint32_t,
@@ -924,14 +940,16 @@ pub unsafe extern "C-unwind" fn aom_img_add_metadata(
     (*(*img).metadata).sz = ((*(*img).metadata).sz).wrapping_add(1);
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_remove_metadata")]
 pub unsafe extern "C-unwind" fn aom_img_remove_metadata(mut img: *mut aom_image_t) {
     if !img.is_null() && !((*img).metadata).is_null() {
         aom_img_metadata_array_free((*img).metadata);
         (*img).metadata = 0 as *mut aom_metadata_array_t;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_get_metadata")]
 pub unsafe extern "C-unwind" fn aom_img_get_metadata(
     mut img: *const aom_image_t,
     mut index: size_t,
@@ -945,7 +963,8 @@ pub unsafe extern "C-unwind" fn aom_img_get_metadata(
     }
     return 0 as *const aom_metadata_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_num_metadata")]
 pub unsafe extern "C-unwind" fn aom_img_num_metadata(mut img: *const aom_image_t) -> size_t {
     if img.is_null() || ((*img).metadata).is_null() {
         return 0 as size_t;

@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/aom_dsp/binary_codes_writer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_encode_bool_q15")]
     fn od_ec_encode_bool_q15(
         enc: *mut od_ec_enc,
         val: core::ffi::c_int,
@@ -224,7 +225,8 @@ unsafe extern "C-unwind" fn count_primitive_subexpfin(
     }
     return count;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_write_primitive_refsubexpfin")]
 pub unsafe extern "C-unwind" fn aom_write_primitive_refsubexpfin(
     mut w: *mut aom_writer,
     mut n: uint16_t,
@@ -234,7 +236,8 @@ pub unsafe extern "C-unwind" fn aom_write_primitive_refsubexpfin(
 ) {
     write_primitive_subexpfin(w, n, k, recenter_finite_nonneg(n, ref_0, v));
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_count_primitive_refsubexpfin")]
 pub unsafe extern "C-unwind" fn aom_count_primitive_refsubexpfin(
     mut n: uint16_t,
     mut k: uint16_t,
@@ -243,7 +246,8 @@ pub unsafe extern "C-unwind" fn aom_count_primitive_refsubexpfin(
 ) -> core::ffi::c_int {
     return count_primitive_subexpfin(n, k, recenter_finite_nonneg(n, ref_0, v));
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_count_signed_primitive_refsubexpfin")]
 pub unsafe extern "C-unwind" fn aom_count_signed_primitive_refsubexpfin(
     mut n: uint16_t,
     mut k: uint16_t,
@@ -266,7 +270,8 @@ pub unsafe extern "C-unwind" fn aom_count_signed_primitive_refsubexpfin(
 
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_write")]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_write(
     w: *mut aom_writer,
     bit: core::ffi::c_int,

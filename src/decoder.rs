@@ -240,6 +240,7 @@ pub(crate) trait RowConversion: Send + Sync {
         &self,
         _row: DecodedRow<'_>,
         _linear: &mut [f32],
+        _kernels: &ferrisma_kernels::Kernels,
     ) -> Result<bool, Error> {
         Ok(false)
     }

@@ -4,31 +4,41 @@
 // Mechanically translated from upstream/libavif/src/sampletransform.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
     fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageUsesU16")]
     fn avifImageUsesU16(image: *const avifImage) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlane")]
     fn avifImagePlane(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> *mut uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneRowBytes")]
     fn avifImagePlaneRowBytes(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneWidth")]
     fn avifImagePlaneWidth(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneHeight")]
     fn avifImagePlaneHeight(
         image: *const avifImage,
         channel: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayCreate")]
     fn avifArrayCreate(
         arrayStruct: *mut core::ffi::c_void,
         elementSize: uint32_t,
         initialCapacity: uint32_t,
     ) -> avifBool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayPush")]
     fn avifArrayPush(arrayStruct: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayDestroy")]
     fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void);
     fn __assert_fail(
         __assertion: *const core::ffi::c_char,
@@ -282,7 +292,8 @@ pub const INT32_MIN: core::ffi::c_int = -(2147483647 as core::ffi::c_int)
 pub const INT32_MAX: core::ffi::c_int = 2147483647 as core::ffi::c_int;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionIsValid")]
 pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     mut tokens: *const avifSampleTransformExpression,
     mut numInputImageItems: uint32_t,
@@ -335,7 +346,8 @@ pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionIsEquivalentTo")]
 pub unsafe extern "C" fn avifSampleTransformExpressionIsEquivalentTo(
     mut a: *const avifSampleTransformExpression,
     mut b: *const avifSampleTransformExpression,
@@ -401,7 +413,8 @@ unsafe extern "C" fn avifPushOperator(
     (*token).type_0 = operator as uint8_t as avifSampleTransformTokenType;
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformRecipeToExpression")]
 pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
     mut recipe: avifSampleTransformRecipe,
     mut expression: *mut avifSampleTransformExpression,
@@ -794,7 +807,8 @@ pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
     }
     return AVIF_RESULT_INVALID_ARGUMENT;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionToRecipe")]
 pub unsafe extern "C" fn avifSampleTransformExpressionToRecipe(
     mut expression: *const avifSampleTransformExpression,
     mut recipe: *mut avifSampleTransformRecipe,
@@ -1248,7 +1262,8 @@ unsafe extern "C" fn avifImageApplyExpression32b(
     }
     return AVIF_RESULT_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageApplyExpression")]
 pub unsafe extern "C" fn avifImageApplyExpression(
     mut dstImage: *mut avifImage,
     mut bitDepth: avifSampleTransformBitDepth,
@@ -1333,7 +1348,8 @@ pub unsafe extern "C" fn avifImageApplyExpression(
     }
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageApplyOperations")]
 pub unsafe extern "C" fn avifImageApplyOperations(
     mut dstImage: *mut avifImage,
     mut bitDepth: avifSampleTransformBitDepth,

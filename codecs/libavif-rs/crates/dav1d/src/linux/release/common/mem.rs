@@ -115,7 +115,8 @@ unsafe extern "C" fn mem_pool_destroy(pool: *mut Dav1dMemPool) {
     pthread_mutex_destroy(&raw mut (*pool).lock);
     free(pool as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_push")]
 pub unsafe extern "C" fn dav1d_mem_pool_push(
     pool: *mut Dav1dMemPool,
     ptr: *mut core::ffi::c_void,
@@ -140,7 +141,8 @@ pub unsafe extern "C" fn dav1d_mem_pool_push(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_pop")]
 pub unsafe extern "C" fn dav1d_mem_pool_pop(
     pool: *mut Dav1dMemPool,
     size: size_t,
@@ -184,7 +186,8 @@ pub unsafe extern "C" fn dav1d_mem_pool_pop(
     }
     return (buf as uintptr_t).wrapping_add(64 as uintptr_t) as *mut core::ffi::c_void;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_init")]
 #[cold]
 pub unsafe extern "C" fn dav1d_mem_pool_init(
     ppool: *mut *mut Dav1dMemPool,
@@ -205,7 +208,8 @@ pub unsafe extern "C" fn dav1d_mem_pool_init(
     *ppool = 0 as *mut Dav1dMemPool;
     return -(12 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_end")]
 #[cold]
 pub unsafe extern "C" fn dav1d_mem_pool_end(pool: *mut Dav1dMemPool) {
     if !pool.is_null() {

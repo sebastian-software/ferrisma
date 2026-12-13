@@ -248,7 +248,8 @@ unsafe fn nn_propagate_8to4(num_inputs: i32, inputs: *const f32, weights: *const
 // Calculate prediction based on the given input features and neural net config.
 // Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
 // layer.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict_neon")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_neon(mut input_nodes: *const f32,
                                                     nn_config: *const NN_CONFIG, reduce_prec: i32,
                                                     output: *mut f32) {

@@ -2428,7 +2428,8 @@ static mut ac_qlookup_12_QTX: [int16_t; 256] = [
     28687 as core::ffi::c_int as int16_t,
     29247 as core::ffi::c_int as int16_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dc_quant_QTX")]
 pub unsafe extern "C-unwind" fn av1_dc_quant_QTX(
     mut qindex: core::ffi::c_int,
     mut delta: core::ffi::c_int,
@@ -2464,7 +2465,8 @@ pub unsafe extern "C-unwind" fn av1_dc_quant_QTX(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ac_quant_QTX")]
 pub unsafe extern "C-unwind" fn av1_ac_quant_QTX(
     mut qindex: core::ffi::c_int,
     mut delta: core::ffi::c_int,
@@ -2500,7 +2502,8 @@ pub unsafe extern "C-unwind" fn av1_ac_quant_QTX(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_qindex")]
 pub unsafe extern "C-unwind" fn av1_get_qindex(
     mut seg: *const segmentation,
     mut segment_id: core::ffi::c_int,
@@ -2523,7 +2526,8 @@ pub unsafe extern "C-unwind" fn av1_get_qindex(
         return base_qindex
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_use_qmatrix")]
 pub unsafe extern "C-unwind" fn av1_use_qmatrix(
     mut quant_params: *const CommonQuantParams,
     mut xd: *const macroblockd,
@@ -2536,7 +2540,8 @@ pub unsafe extern "C-unwind" fn av1_use_qmatrix(
 unsafe extern "C-unwind" fn is_2d_transform(mut tx_type: TX_TYPE) -> bool {
     return (tx_type as core::ffi::c_int) < IDTX as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_iqmatrix")]
 pub unsafe extern "C-unwind" fn av1_get_iqmatrix(
     mut quant_params: *const CommonQuantParams,
     mut xd: *const MACROBLOCKD,
@@ -2557,7 +2562,8 @@ pub unsafe extern "C-unwind" fn av1_get_iqmatrix(
             as usize][0 as core::ffi::c_int as usize][qm_tx_size as usize]
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_qmatrix")]
 pub unsafe extern "C-unwind" fn av1_get_qmatrix(
     mut quant_params: *const CommonQuantParams,
     mut xd: *const MACROBLOCKD,
@@ -2578,7 +2584,8 @@ pub unsafe extern "C-unwind" fn av1_get_qmatrix(
             as usize][0 as core::ffi::c_int as usize][qm_tx_size as usize]
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_qm_init")]
 pub unsafe extern "C-unwind" fn av1_qm_init(
     mut quant_params: *mut CommonQuantParams,
     mut num_planes: core::ffi::c_int,

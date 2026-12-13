@@ -582,19 +582,23 @@ unsafe extern "C-unwind" fn at_ctrl_map_end(
     return ((*e).ctrl_id == 0 as core::ffi::c_int && ((*e).fn_0).is_none())
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_version")]
 pub unsafe extern "C-unwind" fn aom_codec_version() -> core::ffi::c_int {
     return VERSION_PACKED;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_version_str")]
 pub unsafe extern "C-unwind" fn aom_codec_version_str() -> *const core::ffi::c_char {
     return VERSION_STRING_NOSP.as_ptr();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_version_extra_str")]
 pub unsafe extern "C-unwind" fn aom_codec_version_extra_str() -> *const core::ffi::c_char {
     return VERSION_EXTRA.as_ptr();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_iface_name")]
 pub unsafe extern "C-unwind" fn aom_codec_iface_name(
     mut iface: *const aom_codec_iface_t,
 ) -> *const core::ffi::c_char {
@@ -604,7 +608,8 @@ pub unsafe extern "C-unwind" fn aom_codec_iface_name(
         b"<invalid interface>\0" as *const u8 as *const core::ffi::c_char
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_err_to_string")]
 pub unsafe extern "C-unwind" fn aom_codec_err_to_string(
     mut err: aom_codec_err_t,
 ) -> *const core::ffi::c_char {
@@ -635,7 +640,8 @@ pub unsafe extern "C-unwind" fn aom_codec_err_to_string(
     }
     return b"Unrecognized error code\0" as *const u8 as *const core::ffi::c_char;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_error")]
 pub unsafe extern "C-unwind" fn aom_codec_error(
     mut ctx: *const aom_codec_ctx_t,
 ) -> *const core::ffi::c_char {
@@ -645,7 +651,8 @@ pub unsafe extern "C-unwind" fn aom_codec_error(
         aom_codec_err_to_string(AOM_CODEC_INVALID_PARAM)
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_error_detail")]
 pub unsafe extern "C-unwind" fn aom_codec_error_detail(
     mut ctx: *const aom_codec_ctx_t,
 ) -> *const core::ffi::c_char {
@@ -658,7 +665,8 @@ pub unsafe extern "C-unwind" fn aom_codec_error_detail(
     }
     return 0 as *const core::ffi::c_char;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_destroy")]
 pub unsafe extern "C-unwind" fn aom_codec_destroy(
     mut ctx: *mut aom_codec_ctx_t,
 ) -> aom_codec_err_t {
@@ -677,13 +685,15 @@ pub unsafe extern "C-unwind" fn aom_codec_destroy(
     (*ctx).err = AOM_CODEC_OK;
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_caps")]
 pub unsafe extern "C-unwind" fn aom_codec_get_caps(
     mut iface: *const aom_codec_iface_t,
 ) -> aom_codec_caps_t {
     return if !iface.is_null() { (*iface).caps } else { 0 as aom_codec_caps_t };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_control")]
 pub unsafe extern "C-unwind" fn aom_codec_control(
     mut ctx: *mut aom_codec_ctx_t,
     mut ctrl_id: core::ffi::c_int,
@@ -719,7 +729,8 @@ pub unsafe extern "C-unwind" fn aom_codec_control(
         as *const core::ffi::c_char;
     return AOM_CODEC_ERROR;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_set_option")]
 pub unsafe extern "C-unwind" fn aom_codec_set_option(
     mut ctx: *mut aom_codec_ctx_t,
     mut name: *const core::ffi::c_char,
@@ -757,7 +768,8 @@ unsafe extern "C-unwind" fn set_error(
             as core::ffi::c_char;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_set_error")]
 pub unsafe extern "C-unwind" fn aom_set_error(
     mut info: *mut aom_internal_error_info,
     mut error: aom_codec_err_t,
@@ -780,7 +792,8 @@ pub unsafe extern "C-unwind" fn aom_set_error(
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_internal_error")]
 pub unsafe extern "C-unwind" fn aom_internal_error(
     mut info: *mut aom_internal_error_info,
     mut error: aom_codec_err_t,
@@ -793,7 +806,8 @@ pub unsafe extern "C-unwind" fn aom_internal_error(
         crate::jump::raise(((*info).jmp).as_mut_ptr(), (*info).error_code as core::ffi::c_int);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_internal_error_copy")]
 pub unsafe extern "C-unwind" fn aom_internal_error_copy(
     mut info: *mut aom_internal_error_info,
     mut src: *const aom_internal_error_info,
@@ -837,14 +851,16 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
         );
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_merge_corrupted_flag")]
 pub unsafe extern "C-unwind" fn aom_merge_corrupted_flag(
     mut corrupted: *mut core::ffi::c_int,
     mut value: core::ffi::c_int,
 ) {
     *corrupted |= value;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obu_type_to_string")]
 pub unsafe extern "C-unwind" fn aom_obu_type_to_string(
     mut type_0: OBU_TYPE,
 ) -> *const core::ffi::c_char {

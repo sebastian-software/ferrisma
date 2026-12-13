@@ -1,5 +1,8 @@
 # Rust sanitizers (ASan, LSan, TSan, UBSan), Miri, direct decoder fuzz smoke,
 # and cross-target Decoder C ABI verification for ferrisma-libjxl (issue #94).
+# Scheduled weekly and before releases through deep.yml -> nightly.yml ->
+# nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
+# D5 failure reporting and the release validation gate cover every run.
 name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
 'on':
   workflow_dispatch:
@@ -30,8 +33,24 @@ name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
         description: Run bounded direct jxl_decode libFuzzer smoke and port fuzz tests
         type: boolean
         default: true
-  schedule:
-    - cron: '30 6 * * 0'
+  workflow_call:
+    inputs:
+      sanitizer:
+        description: Sanitizer/Miri lane to run (all, address, leak, thread, undefined, or miri)
+        type: string
+        default: all
+      mode:
+        description: Test matrix breadth (smoke or full)
+        type: string
+        default: full
+      run_c_abi_targets:
+        description: Run cross-target Decoder C ABI compilation matrix
+        type: boolean
+        default: true
+      run_fuzz_smoke:
+        description: Run bounded direct jxl_decode libFuzzer smoke and port fuzz tests
+        type: boolean
+        default: true
   pull_request:
     paths:
       - codecs/libjxl-rs/**
@@ -40,7 +59,7 @@ name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
 permissions:
   contents: read
 concurrency:
-  group: jxl-sanitizers-${{ github.ref }}-${{ github.event_name }}
+  group: jxl-sanitizers-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   unit-tests:
@@ -75,16 +94,16 @@ jobs:
     needs: unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    if: github.event_name != 'workflow_dispatch' || inputs.sanitizer != 'miri'
+    if: inputs.sanitizer != 'miri'
     strategy:
       fail-fast: false
       matrix:
         sanitizer: >-
           ${{ fromJSON(
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'address' && '["address"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'leak' && '["leak"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'thread' && '["thread"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'undefined' && '["undefined"]' ||
+            inputs.sanitizer == 'address' && '["address"]' ||
+            inputs.sanitizer == 'leak' && '["leak"]' ||
+            inputs.sanitizer == 'thread' && '["thread"]' ||
+            inputs.sanitizer == 'undefined' && '["undefined"]' ||
             '["address","leak","thread","undefined"]'
           ) }}
     env:
@@ -128,7 +147,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     if: >-
-      github.event_name != 'workflow_dispatch' ||
+      inputs.sanitizer == '' ||
       inputs.sanitizer == 'all' ||
       inputs.sanitizer == 'miri'
     env:
@@ -167,7 +186,7 @@ jobs:
     needs: unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    if: github.event_name != 'workflow_dispatch' || inputs.run_c_abi_targets == true
+    if: github.event_name == 'pull_request' || inputs.run_c_abi_targets == true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -211,7 +230,7 @@ jobs:
     needs: unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: github.event_name != 'workflow_dispatch' || inputs.run_fuzz_smoke == true
+    if: github.event_name == 'pull_request' || inputs.run_fuzz_smoke == true
     env:
       REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
     steps:

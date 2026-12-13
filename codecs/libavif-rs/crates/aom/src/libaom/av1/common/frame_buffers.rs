@@ -12,7 +12,9 @@
 // Mechanically translated from upstream/aom/av1/common/frame_buffers.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -41,7 +43,8 @@ pub struct InternalFrameBufferList {
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const AOM_MAXIMUM_WORK_BUFFERS: core::ffi::c_int = 8 as core::ffi::c_int;
 pub const AOM_MAXIMUM_REF_BUFFERS: core::ffi::c_int = 8 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_internal_frame_buffers")]
 pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     mut list: *mut InternalFrameBufferList,
 ) -> core::ffi::c_int {
@@ -71,7 +74,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_internal_frame_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     mut list: *mut InternalFrameBufferList,
 ) {
@@ -100,7 +104,8 @@ pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     (*list).int_fb = 0 as *mut InternalFrameBuffer;
     (*list).num_internal_frame_buffers = 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_zero_unused_internal_frame_buffers")]
 pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
     mut list: *mut InternalFrameBufferList,
 ) {
@@ -132,7 +137,8 @@ pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_frame_buffer")]
 pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
     mut cb_priv: *mut core::ffi::c_void,
     mut min_size: size_t,
@@ -173,7 +179,8 @@ pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
         as *mut InternalFrameBuffer as *mut core::ffi::c_void;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_release_frame_buffer")]
 pub unsafe extern "C-unwind" fn av1_release_frame_buffer(
     mut cb_priv: *mut core::ffi::c_void,
     mut fb: *mut aom_codec_frame_buffer_t,

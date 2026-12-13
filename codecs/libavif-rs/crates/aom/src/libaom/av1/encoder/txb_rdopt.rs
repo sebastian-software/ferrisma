@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/txb_rdopt.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_iqmatrix")]
     fn av1_get_iqmatrix(
         quant_params: *const CommonQuantParams,
         xd: *const macroblockd,
@@ -19,6 +20,7 @@ extern "C-unwind" {
         tx_size: TX_SIZE,
         tx_type: TX_TYPE,
     ) -> *const qm_val_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_qmatrix")]
     fn av1_get_qmatrix(
         quant_params: *const CommonQuantParams,
         xd: *const macroblockd,
@@ -26,6 +28,7 @@ extern "C-unwind" {
         tx_size: TX_SIZE,
         tx_type: TX_TYPE,
     ) -> *const qm_val_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_nz_map_contexts")]
     static mut av1_get_nz_map_contexts: Option<
         unsafe extern "C-unwind" fn(
             *const uint8_t,
@@ -36,6 +39,7 @@ extern "C-unwind" {
             *mut int8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_txb_init_levels")]
     static mut av1_txb_init_levels: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -44,18 +48,24 @@ extern "C-unwind" {
             *mut uint8_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_eob_offset_bits")]
     static av1_eob_offset_bits: [int16_t; 12];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nz_map_ctx_offset")]
     static mut av1_nz_map_ctx_offset: [*const int8_t; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_scan_orders")]
     static av1_scan_orders: [[SCAN_ORDER; 16]; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_eob_pos_token")]
     fn av1_get_eob_pos_token(
         eob: core::ffi::c_int,
         extra: *mut core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_txb_entropy_context")]
     fn av1_get_txb_entropy_context(
         qcoeff: *const tran_low_t,
         scan_order: *const SCAN_ORDER,
         eob: core::ffi::c_int,
     ) -> uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_tx_scale")]
     fn av1_get_tx_scale(tx_size: TX_SIZE) -> core::ffi::c_int;
 }
 #[repr(C)]
@@ -7566,7 +7576,8 @@ unsafe extern "C-unwind" fn update_coeff_simple_facade(
         *si -= 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_txb")]
 pub unsafe extern "C-unwind" fn av1_optimize_txb(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -8277,7 +8288,8 @@ unsafe extern "C-unwind" fn warehouse_efficients_txb_laplacian(
     cost += av1_cost_coeffs_txb_estimate(x, plane, block, tx_size, tx_type);
     return cost;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_coeffs_txb")]
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
     mut x: *const MACROBLOCK,
     plane: core::ffi::c_int,
@@ -8379,7 +8391,8 @@ pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_coeffs_txb_laplacian")]
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb_laplacian(
     mut x: *const MACROBLOCK,
     plane: core::ffi::c_int,

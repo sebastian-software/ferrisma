@@ -102,6 +102,9 @@ pub mod x86 {
     pub mod msac;
 }
 
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod loopfilter_tests;
+
 /// Test support for the edge contract of the intra prediction kernels (`copy_edge`): the slots run with the edge
 /// array placed against memory that faults on access.
 #[cfg(test)]

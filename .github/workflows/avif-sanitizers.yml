@@ -1,4 +1,7 @@
 # TSan, LSan, MSan, and UBSan coverage for aom, dav1d, and SharpYUV plus VMAF planning (issue #149).
+# Scheduled weekly and before releases through deep.yml -> nightly.yml ->
+# nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
+# D5 failure reporting and the release validation gate cover every run.
 name: 'AVIF: Extended Sanitizers'
 'on':
   workflow_dispatch:
@@ -33,23 +36,47 @@ name: 'AVIF: Extended Sanitizers'
         description: Include ADR 0057 native libvmaf instrumentation plan in summary JSON
         type: boolean
         default: true
-  schedule:
-    - cron: '30 5 * * 0'
+  workflow_call:
+    inputs:
+      sanitizer:
+        description: Sanitizer to run (all, thread, leak, memory, or undefined)
+        type: string
+        default: all
+      crate:
+        description: Target codec crate subset (all, aom, dav1d, or sharpyuv)
+        type: string
+        default: all
+      mode:
+        description: Test matrix breadth (smoke or full)
+        type: string
+        default: full
+      include_vmaf:
+        description: Include ADR 0057 native libvmaf instrumentation plan in summary JSON
+        type: boolean
+        default: true
   pull_request:
     paths:
-      - codecs/libavif-rs/tools/run_sanitizers.py
-      - codecs/libavif-rs/tests/ports/sanitizers_test.py
-      - codecs/libavif-rs/docs/sanitizers.md
-      - codecs/libavif-rs/crates/aom/tests/**
-      - codecs/libavif-rs/crates/sharpyuv/tests/**
+      - codecs/libavif-rs/Cargo.toml
+      - codecs/libavif-rs/build.rs
+      - codecs/libavif-rs/src/**
+      - codecs/libavif-rs/crates/aom/**
+      - codecs/libavif-rs/crates/dav1d/**
+      - codecs/libavif-rs/crates/dav1d-kernels/**
+      - codecs/libavif-rs/crates/sharpyuv/**
+      - codecs/libavif-rs/tests/safe_api.rs
+      - codecs/libavif-rs/tests/aom_feature_configs.rs
       - codecs/libavif-rs/tests/ports/aom_roundtrip.c
       - codecs/libavif-rs/tests/ports/dav1d_api.c
+      - codecs/libavif-rs/tests/ports/sanitizers_test.py
       - codecs/libavif-rs/tests/sharpyuv/extraction_boundaries.c
+      - codecs/libavif-rs/tools/run_sanitizers.py
+      - codecs/libavif-rs/docs/sanitizers.md
+      - crates/libsharpyuv-core/**
       - .github/workflows/avif-sanitizers.yml
 permissions:
   contents: read
 concurrency:
-  group: avif-sanitizers-${{ github.ref }}-${{ github.event_name }}
+  group: avif-sanitizers-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   unit-tests:
@@ -84,15 +111,15 @@ jobs:
     needs: unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    if: github.event_name != 'workflow_dispatch' || inputs.sanitizer != 'memory'
+    if: inputs.sanitizer != 'memory'
     strategy:
       fail-fast: false
       matrix:
         sanitizer: >-
           ${{ fromJSON(
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'undefined' && '["undefined"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'thread' && '["thread"]' ||
-            github.event_name == 'workflow_dispatch' && inputs.sanitizer == 'leak' && '["leak"]' ||
+            inputs.sanitizer == 'undefined' && '["undefined"]' ||
+            inputs.sanitizer == 'thread' && '["thread"]' ||
+            inputs.sanitizer == 'leak' && '["leak"]' ||
             '["undefined","thread","leak"]'
           ) }}
     env:
@@ -100,7 +127,7 @@ jobs:
       REQUESTED_SANITIZER: ${{ matrix.sanitizer }}
       REQUESTED_CRATE: ${{ inputs.crate || 'all' }}
       REQUESTED_MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'full' || 'smoke') }}
-      INCLUDE_VMAF: ${{ github.event_name == 'workflow_dispatch' && inputs.include_vmaf || true }}
+      INCLUDE_VMAF: ${{ github.event_name == 'pull_request' || inputs.include_vmaf == true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,8 +175,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && (inputs.sanitizer == 'all' || inputs.sanitizer == 'memory'))
+      github.event_name != 'pull_request' &&
+      (inputs.sanitizer == '' || inputs.sanitizer == 'all' || inputs.sanitizer == 'memory')
     env:
       CARGO_BUILD_JOBS: '2'
       REQUESTED_CRATE: ${{ inputs.crate || 'all' }}

@@ -7,10 +7,13 @@ use super::acm_random::ACMRandom;
 type ErrorBlockFunc = unsafe fn(*const i32, *const i32, isize, *mut i64, i32) -> i64;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_block_error_c")]
     fn av1_highbd_block_error_c(coeff: *const i32, dqcoeff: *const i32, block_size: isize,
                                 ssz: *mut i64, bd: i32) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error_c")]
     fn av1_block_error_c(coeff: *const i32, dqcoeff: *const i32, block_size: isize,
                          ssz: *mut i64) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error_lp_c")]
     fn av1_block_error_lp_c(coeff: *const i16, dqcoeff: *const i16, block_size: isize) -> i64;
 }
 

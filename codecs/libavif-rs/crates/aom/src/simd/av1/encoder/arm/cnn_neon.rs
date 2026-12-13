@@ -1166,7 +1166,8 @@ unsafe fn av1_cnn_convolve_no_maxpool_padding_valid_5x5_neon(
 // Here,
 // filter_wd = filter_width and filter_ht = filter_height,
 // skip_wd = skip_width and skip_ht = skip_height.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid_neon")]
 pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_neon(
     input: *mut *const f32,
     in_width: i32,

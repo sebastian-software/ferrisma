@@ -12,12 +12,14 @@
 // Mechanically translated from upstream/aom/av1/encoder/global_motion_facade.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_count_signed_primitive_refsubexpfin")]
     fn aom_count_signed_primitive_refsubexpfin(
         n: uint16_t,
         k: uint16_t,
         ref_0: int16_t,
         v: int16_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_global_motion")]
     fn aom_compute_global_motion(
         type_0: TransformationType,
         src: *mut YV12_BUFFER_CONFIG,
@@ -29,24 +31,31 @@ extern "C-unwind" {
         num_motion_models: core::ffi::c_int,
         mem_alloc_failed: *mut bool,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_shear_params")]
     fn av1_get_shear_params(wm: *mut WarpedMotionParams) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_convert_model_to_params")]
     fn av1_convert_model_to_params(
         params: *const core::ffi::c_double,
         model: *mut WarpedMotionParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_is_enough_erroradvantage")]
     fn av1_is_enough_erroradvantage(
         best_erroradvantage: core::ffi::c_double,
         params_cost: core::ffi::c_int,
         gm_erroradv_tr: core::ffi::c_double,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_feature_segmentation_map")]
     fn av1_compute_feature_segmentation_map(
         segment_map: *mut uint8_t,
         width: core::ffi::c_int,
@@ -54,6 +63,7 @@ extern "C-unwind" {
         inliers: *mut core::ffi::c_int,
         num_inliers: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_segmented_frame_error")]
     fn av1_segmented_frame_error(
         use_hbd: core::ffi::c_int,
         bd: core::ffi::c_int,
@@ -66,6 +76,7 @@ extern "C-unwind" {
         segment_map: *mut uint8_t,
         segment_map_stride: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_refine_integerized_param")]
     fn av1_refine_integerized_param(
         wm: *mut WarpedMotionParams,
         wmtype: TransformationType,
@@ -85,6 +96,7 @@ extern "C-unwind" {
         segment_map_stride: core::ffi::c_int,
         gm_erroradv_tr: core::ffi::c_double,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_global_motion_estimation_mt")]
     fn av1_global_motion_estimation_mt(cpi: *mut AV1_COMP);
 }
 #[repr(C)]
@@ -6192,7 +6204,8 @@ unsafe extern "C-unwind" fn compute_global_motion_for_ref_frame(
         model = model.wrapping_add(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_gm_for_valid_ref_frames")]
 pub unsafe extern "C-unwind" fn av1_compute_gm_for_valid_ref_frames(
     mut cpi: *mut AV1_COMP,
     mut error_info: *mut aom_internal_error_info,
@@ -6555,7 +6568,8 @@ unsafe extern "C-unwind" fn global_motion_estimation(mut cpi: *mut AV1_COMP) {
         dir += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_global_motion_facade")]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(mut cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let gm_info: *mut GlobalMotionInfo = &raw mut (*cpi).gm_info;

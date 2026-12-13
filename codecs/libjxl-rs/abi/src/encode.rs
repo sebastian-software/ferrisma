@@ -4,7 +4,7 @@
 //! The exported C ABI of `lib/include/jxl/encode.h` and `lib/include/jxl/stats.h`:
 //! every `JXL_EXPORT` function that `lib/jxl/encode.cc` defines (49 functions
 //! from `encode.h` and 4 functions from `stats.h`), under its original unmangled
-//! name, forwarding to the Rust port in [`super::encode`].
+//! name, forwarding to the Rust port in `jxl::jxl::encode`.
 //!
 //! The wrappers translate only representation: raw C pointers become the Rust
 //! references and slices of the ported functions, which perform all of the
@@ -30,22 +30,23 @@
 //!
 //! The runner functions of `thread_parallel_runner.h` and
 //! `resizable_parallel_runner.h`, which the original exports from its separate
-//! `jxl_threads` library, are exported by `crate::threads::abi`. The decoder
-//! functions of `decode.h` are exported by [`super::decode_abi`].
+//! `jxl_threads` library, are exported by [`crate::threads`]. The decoder
+//! functions of `decode.h` are exported by [`crate::decode`].
 
-use super::base::data_parallel::JxlParallelRunner;
-use super::cms_interface::JxlCmsInterface;
-use super::codestream_header::{
+use jxl::abi_internals::frame_settings_encoder;
+use jxl::jxl::base::data_parallel::JxlParallelRunner;
+use jxl::jxl::cms_interface::JxlCmsInterface;
+use jxl::jxl::codestream_header::{
     JxlBasicInfo, JxlBlendInfo, JxlExtraChannelInfo, JxlExtraChannelType, JxlFrameHeader,
 };
-use super::color_encoding::JxlColorEncoding;
-use super::encode::{
+use jxl::jxl::color_encoding::JxlColorEncoding;
+use jxl::jxl::encode::{
     self, JxlChunkedFrameInputSource, JxlDebugImageCallback, JxlEncoder, JxlEncoderError,
     JxlEncoderFrameSettingId, JxlEncoderFrameSettings, JxlEncoderOutputProcessor, JxlEncoderStats,
     JxlEncoderStatsKey, JxlEncoderStatus,
 };
-use super::memory_manager::JxlMemoryManager;
-use super::types::{JxlBitDepth, JxlPixelFormat};
+use jxl::jxl::memory_manager::JxlMemoryManager;
+use jxl::jxl::types::{JxlBitDepth, JxlPixelFormat};
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
@@ -208,7 +209,7 @@ unsafe fn with_settings<R>(
         "the source dereferences frame_settings"
     );
     // SAFETY: `frame_settings` is non-null and live per caller contract.
-    let enc = unsafe { encode::frame_settings_encoder(frame_settings) };
+    let enc = unsafe { frame_settings_encoder(frame_settings) };
     let _active = ActiveEncoder::enter(enc);
     f()
 }

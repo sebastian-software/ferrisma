@@ -18,13 +18,26 @@
 //! `w8` (bitdepth_max) and `w9` (bitdepth_min_8), which the entry point
 //! sets for the core, are parameters of the core.
 //!
+//! Deviations from the assembly:
+//! - Level loads read only byte `+0` of each `[u8; 4]` entry at stride 4,
+//!   and only for groups with a non-zero mask (instead of the assembly's
+//!   unconditional 8-byte `ld1 {vN.8b}` or `ld2 {v0.s, v1.s}[i]` loads
+//!   across all four channels followed by masking with `0xff`). In 4:2:0
+//!   multi-threaded decoding, `dav1d_create_lf_mask_{intra,inter}` writes
+//!   chroma levels (`[2]` and `[3]`) concurrently with luma loopfiltering
+//!   reading `[0]` or `[1]` of the same `lf.level` row; byte-granular
+//!   reads match the scalar C path and prevent cross-channel data races
+//!   while producing bit-identical `L`/`E`/`I`/`H` vectors.
+//!
 //! Safety (argued once for the family): as for 8 bpc (`loopfilter.rs`),
 //! with 16-bit pixels: the caller `lf_apply_tmpl` passes a plane pointer
-//! and its stride in bytes, the masks, the levels and the LUT; the
-//! assembly, and this rebuild, read and write the pixels the C
-//! equivalent filters for each pair of 4-pixel units with a set bit, and
-//! the level entries of the row (and the row above or the column to the
-//! left).
+//! and its stride in bytes, the masks, the levels (pointing at the active
+//! channel byte of each `[u8; 4]` entry) and the LUT; the assembly, and
+//! this rebuild, read and write the pixels the C equivalent filters for
+//! each pair of 4-pixel units with a set bit, and this rebuild reads only
+//! byte `+0` of each `l` entry in active groups (never touching neighbor
+//! channel bytes `+1..+3`) of the row (and the row above or the column to
+//! the left).
 #![allow(clippy::all, non_snake_case)]
 
 use core::arch::aarch64::*;
@@ -720,9 +733,9 @@ unsafe fn lpf_func<const VD: bool, const Y: bool>(
     let mut x4: *const u8 = core::ptr::null();
     let x4s = b4_stride * 4;
     if VD {
-        x4 = x3.offset(-x4s);
+        x4 = x3.wrapping_offset(-x4s);
     } else {
-        x3 = x3.offset(-4);
+        x3 = x3.wrapping_offset(-4);
     }
     w6 |= w7; // vmask[0] |= vmask[1]
 
@@ -734,29 +747,24 @@ unsafe fn lpf_func<const VD: bool, const Y: bool>(
     loop {
         // 1:
         let skip = w6 & 0x03 == 0;
-        if VD {
-            // ld1 {v0.8b}, [x4], #8 ; ld1 {v1.8b}, [x3], #8
-            v[0] = d8(vld1_u8(x4));
-            x4 = x4.add(8);
-            v[1] = d8(vld1_u8(x3));
-            x3 = x3.add(8);
-        } else {
-            // ld2 {v0.s, v1.s}[i], [x3], x4
-            let mut a = vreinterpretq_u32_s16(v[0]);
-            let mut c = vreinterpretq_u32_s16(v[1]);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<0>(p[0], a);
-            c = vsetq_lane_u32::<0>(p[1], c);
-            x3 = x3.offset(x4s);
-            let p = core::ptr::read_unaligned(x3.cast::<[u32; 2]>());
-            a = vsetq_lane_u32::<1>(p[0], a);
-            c = vsetq_lane_u32::<1>(p[1], c);
-            x3 = x3.offset(x4s);
-            v[0] = vreinterpretq_s16_u32(a);
-            v[1] = vreinterpretq_s16_u32(c);
-        }
         // b.eq 7f  // if (!(vm & bits)) continue;
         if !skip {
+            // Read only byte +0 of each [u8; 4] entry (stride 4) so luma
+            // loopfiltering never touches adjacent chroma level bytes written
+            // concurrently in 4:2:0 multi-threaded decoding.
+            if VD {
+                let a = [*x4 as u32, *x4.wrapping_add(4) as u32];
+                let c = [*x3 as u32, *x3.wrapping_add(4) as u32];
+                v[0] = d32(vld1_u32(a.as_ptr()));
+                v[1] = d32(vld1_u32(c.as_ptr()));
+            } else {
+                let r0 = x3;
+                let r1 = x3.wrapping_offset(x4s);
+                let a = [*r0 as u32, *r1 as u32];
+                let c = [*r0.wrapping_add(4) as u32, *r1.wrapping_add(4) as u32];
+                v[0] = d32(vld1_u32(a.as_ptr()));
+                v[1] = d32(vld1_u32(c.as_ptr()));
+            }
             v[5] = d8(vld1_dup_u8(x5)); // sharp[0]
             v[2] = d32(vdup_n_u32(0xff));
             v[13] = d32(vdup_n_u32(w6)); // vmask[0]
@@ -823,7 +831,11 @@ unsafe fn lpf_func<const VD: bool, const Y: bool>(
         }
         // 7: for dir h, the column filters advance x0 by 8 rows; if the
         // whole function is skipped, it is advanced here instead.
-        if !VD {
+        if VD {
+            x4 = x4.wrapping_add(8);
+            x3 = x3.wrapping_add(8);
+        } else {
+            x3 = x3.wrapping_offset(x4s * 2);
             x0 = row(x0, x1, 8);
         }
         // 8:

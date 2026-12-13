@@ -29,7 +29,8 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 pub type __uint16_t = u16;
 pub type uint16_t = __uint16_t;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_dq_tbl")]
 pub static mut dav1d_dq_tbl: [[[uint16_t; 2]; 256]; 3] = [
     [
         [4 as core::ffi::c_int as uint16_t, 4 as core::ffi::c_int as uint16_t],

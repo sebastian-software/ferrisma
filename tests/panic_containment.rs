@@ -195,3 +195,89 @@ fn a_panicking_batch_item_fails_alone() {
         assert!(again.iter().all(Result::is_ok), "{stage:?}");
     }
 }
+
+#[test]
+fn parallel_transcode_panic_returns_internal_within_bounded_time() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    const PARIS_JPEG: &[u8] = include_bytes!("fixtures/decoder-work/paris-420.jpg");
+
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        // 403x302 -> 128x96 needs > 64 source rows, so `transform_threads = 4`
+        // spawns the parallel row worker pool.
+        let opts = TransformOptions::new(OutputGeometry::Exact {
+            width: 128,
+            height: 96,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::WebP))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::Count(std::num::NonZeroUsize::new(4).unwrap()))
+        .with_max_managed_bytes(16 << 20);
+        let err = transcode_with(
+            PARIS_JPEG,
+            ImageFormat::Jpeg,
+            &opts,
+            &Backend(Stage::WriteRow),
+        )
+        .expect_err("panic in parallel transcode must become Internal");
+        let after = transcode_with(PARIS_JPEG, ImageFormat::Jpeg, &opts, &Backend(Stage::Never))
+            .expect("subsequent parallel transcode must succeed");
+        let _ = tx.send((err, after.width, after.height));
+    });
+    let (err, width, height) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("parallel transcode panic hung instead of returning promptly");
+    handle.join().expect("test runner thread panicked");
+    assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+    assert!(err.to_string().contains("WriteRow"), "{err}");
+    assert_eq!((width, height), (128, 96));
+}
+
+#[cfg(feature = "webp-read")]
+#[test]
+fn parallel_transposing_orientation_panic_returns_internal_within_bounded_time() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    // 96x72 stored with EXIF orientation 5 -> 72x96 display (>= 64 rows), so
+    // `transform_threads = 6` runs both parallel orientation gather and row workers.
+    const PARIS_O5_WEBP: &[u8] = include_bytes!("fixtures/decoder-work/paris-o5-lossy.webp");
+
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let opts = TransformOptions::new(OutputGeometry::Exact {
+            width: 48,
+            height: 64,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::WebP))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::Count(std::num::NonZeroUsize::new(6).unwrap()))
+        .with_max_managed_bytes(16 << 20);
+        let err = transcode_with(
+            PARIS_O5_WEBP,
+            ImageFormat::WebP,
+            &opts,
+            &Backend(Stage::WriteRow),
+        )
+        .expect_err("panic with parallel orientation gather must become Internal");
+        let after = transcode_with(
+            PARIS_O5_WEBP,
+            ImageFormat::WebP,
+            &opts,
+            &Backend(Stage::Never),
+        )
+        .expect("subsequent transcode must succeed");
+        let _ = tx.send((err, after.width, after.height));
+    });
+    let (err, width, height) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("parallel orientation panic hung instead of returning promptly");
+    handle.join().expect("test runner thread panicked");
+    assert_eq!(err.kind(), ProcessingErrorKind::Internal, "{err}");
+    assert!(err.to_string().contains("WriteRow"), "{err}");
+    assert_eq!((width, height), (48, 64));
+}

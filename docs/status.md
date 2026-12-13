@@ -5,8 +5,11 @@ and codec workspace. This page summarizes the components and how they fit
 together. The [release gates guide](release-gates.md) links the decisions and
 checks for publishing a candidate.
 
-**Distribution update, 2026-11-30.** The [0.1.0 Rust preview](https://crates.io/crates/ferrisma/0.1.0)
-ships the engine and CLI. The [npm package](https://www.npmjs.com/package/ferrisma)
+**Distribution update, 2026-12-08.** The
+[0.2.0 Rust preview on crates.io](https://crates.io/crates/ferrisma)
+([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0))
+ships the engine and CLI (following the initial 0.1.0 preview on 2026-11-27).
+The [npm package](https://www.npmjs.com/package/ferrisma)
 at 0.0.0 remains a name reservation. The name and domain are recorded in
 [ADR-0038](adr/0038-ferrisma-project-name.md). The domain `ferrisma.dev` has
 served this project's homepage since 2026-11-20. Before that, on 2026-11-13, it
@@ -19,7 +22,7 @@ its integration into the engine, and release acceptance are separate questions.
 
 ## What works through the engine
 
-The optional Rust facade and CLI run this supported SDR path:
+The optional Rust facade and CLI run this supported SDR path by default (with opt-in BT.2100 PQ/HLG HDR handling and opt-in AVIF-to-AVIF native planar YUV):
 
 ```mermaid
 flowchart TD
@@ -46,7 +49,12 @@ Current behavior and boundaries:
 - **Color and geometry:** SDR sRGB/Display P3 reference math, Area and Lanczos3
   resizing, and opt-in RGB ICC conversion through `moxcms`. Input color must be
   explicit. The rendered-ICC path accepts opaque RGB and RGBA with straight
-  alpha, which bypasses the transform (#222); HDR, contradictory metadata,
+  alpha, which bypasses the transform (#222). BT.2100 PQ and HLG inputs fail
+  closed by default (`HdrPolicy::Refuse`), with opt-in HDR-to-HDR pass-through
+  (`HdrPolicy::Preserve` for 10/12-bit AVIF and 10–16-bit JPEG XL) and
+  HDR-to-SDR tone mapping (`HdrPolicy::ToneMapToSdr` with ITU-R BT.2408
+  reference white and display/scene HLG modes; [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md)).
+  Unsupported HDR primaries, embedded HDR ICC profiles, contradictory metadata,
   premultiplied or unspecified alpha under ICC, and other unsupported alpha
   cases fail closed. The JPEG input adapter emits RGB8 and rejects CMYK/YCCK files;
   supported JPEG, WebP, JPEG XL, and AVIF orientation is applied before crop;
@@ -90,9 +98,19 @@ Current behavior and boundaries:
   identical for every count; 12 and 24 MP decode 2–3.5× faster on ten
   threads for a few percent more memory, [record](benchmarks/v1.0-avif-dav1d-threads-2026-11-23.md));
   the libaom reference keeps one decode thread.
-- **Planar experiments:** borrowed YUV420P10 supports even-origin crop-only
-  views. It is not a general high-bit-depth pipeline, and has no planar resize
-  or HDR tone-mapping policy.
+- **Native planar YUV and HDR (opt-in):** the standalone borrowed YUV420P10
+  experiment ([ADR-0011](adr/0011-borrowed-planar-surface-contract.md)) stays
+  even-origin crop-only, while [ADR-0046](adr/0046-chroma-aware-native-avif-yuv-pipeline.md)
+  adds an opt-in AVIF-to-AVIF native planar YUV path
+  (`NativeYuvPolicy::GammaDomainStrict` / `GammaDomainOrFallback`, CLI
+  `--native-yuv=strict|fallback`) supporting aligned crop passthrough
+  (`ExecutionPath::NativeYuvCropPassthrough`) and chroma-siting-aligned
+  gamma-domain planar resize (`ExecutionPath::NativeYuvPlanarResize`) across
+  8/10/12-bit 4:2:0, 4:2:2, and 4:4:4 SDR AVIFs. Opt-in BT.2100 PQ and HLG
+  pass-through (`HdrPolicy::Preserve`) and SDR tone mapping
+  (`HdrPolicy::ToneMapToSdr`) are implemented under
+  [ADR-0047](adr/0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), keeping
+  `HdrPolicy::Refuse` as the fail-closed default.
 
 See [architecture](architecture.md), [release gates](release-gates.md),
 and [the color contract](design/color-management-contract.md) for the tested

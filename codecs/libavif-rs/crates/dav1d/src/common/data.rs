@@ -37,7 +37,9 @@ extern "C" {
     ) -> *mut core::ffi::c_void;
     static mut __stderrp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create")]
     fn dav1d_ref_create(size: size_t) -> *mut Dav1dRef;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_dec")]
     fn dav1d_ref_dec(ref_0: *mut *mut Dav1dRef);
 }
 #[repr(C)]
@@ -168,7 +170,8 @@ unsafe extern "C" fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_create_internal")]
 pub unsafe extern "C" fn dav1d_data_create_internal(
     buf: *mut Dav1dData,
     sz: size_t,
@@ -200,7 +203,8 @@ pub unsafe extern "C" fn dav1d_data_create_internal(
     (*buf).m.size = sz;
     return (*(*buf).ref_0).data as *mut uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_wrap_internal")]
 pub unsafe extern "C" fn dav1d_data_wrap_internal(
     buf: *mut Dav1dData,
     ptr: *const uint8_t,
@@ -273,7 +277,8 @@ pub unsafe extern "C" fn dav1d_data_wrap_internal(
     (*buf).m.size = sz;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_wrap_user_data_internal")]
 pub unsafe extern "C" fn dav1d_data_wrap_user_data_internal(
     buf: *mut Dav1dData,
     user_data: *const uint8_t,
@@ -325,7 +330,8 @@ pub unsafe extern "C" fn dav1d_data_wrap_user_data_internal(
     (*buf).m.user_data.data = user_data;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_ref")]
 pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dData) {
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -383,7 +389,8 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
     }
     *dst = *src;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_copy")]
 pub unsafe extern "C" fn dav1d_data_props_copy(
     dst: *mut Dav1dDataProps,
     src: *const Dav1dDataProps,
@@ -418,7 +425,8 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
         dav1d_ref_inc((*dst).user_data.ref_0 as *mut Dav1dRef);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_set_defaults")]
 pub unsafe extern "C" fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProps) {
     if props.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -440,7 +448,8 @@ pub unsafe extern "C" fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProp
     (*props).timestamp = INT64_MIN as int64_t;
     (*props).offset = -(1 as core::ffi::c_int) as int64_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_unref_internal")]
 pub unsafe extern "C" fn dav1d_data_props_unref_internal(props: *mut Dav1dDataProps) {
     if props.is_null() {
         fprintf(
@@ -460,7 +469,8 @@ pub unsafe extern "C" fn dav1d_data_props_unref_internal(props: *mut Dav1dDataPr
     dav1d_data_props_set_defaults(props);
     dav1d_ref_dec(&raw mut user_data_ref);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_unref_internal")]
 pub unsafe extern "C" fn dav1d_data_unref_internal(buf: *mut Dav1dData) {
     if buf.is_null() {
         fprintf(

@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/aom_dsp/flow_estimation/flow_estimation.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_global_motion_feature_match")]
     fn av1_compute_global_motion_feature_match(
         type_0: TransformationType,
         src: *mut YV12_BUFFER_CONFIG,
@@ -22,6 +23,7 @@ extern "C-unwind" {
         num_motion_models: core::ffi::c_int,
         mem_alloc_failed: *mut bool,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_global_motion_disflow")]
     fn av1_compute_global_motion_disflow(
         type_0: TransformationType,
         src: *mut YV12_BUFFER_CONFIG,
@@ -277,7 +279,8 @@ pub struct MotionModel {
     pub num_inliers: core::ffi::c_int,
 }
 pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_kIdentityParams")]
 pub static mut kIdentityParams: [core::ffi::c_double; 6] = [
     0.0f64,
     0.0f64,
@@ -286,7 +289,8 @@ pub static mut kIdentityParams: [core::ffi::c_double; 6] = [
     0.0f64,
     1.0f64,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_global_motion")]
 pub unsafe extern "C-unwind" fn aom_compute_global_motion(
     mut type_0: TransformationType,
     mut src: *mut YV12_BUFFER_CONFIG,

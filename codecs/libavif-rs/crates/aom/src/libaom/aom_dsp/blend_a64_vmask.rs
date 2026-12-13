@@ -15,7 +15,8 @@ pub type uint8_t = u8;
 pub type uint16_t = u16;
 pub type uint32_t = u32;
 pub type uintptr_t = usize;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_vmask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_vmask_c(
     mut dst: *mut uint8_t,
     mut dst_stride: uint32_t,
@@ -151,7 +152,8 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_vmask_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_blend_a64_vmask_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_vmask_c(
     mut dst_8: *mut uint8_t,
     mut dst_stride: uint32_t,

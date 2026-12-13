@@ -993,7 +993,7 @@ pub(crate) fn source_row_to_linear<const C: usize>(
 ) -> Result<(), Error> {
     let row = match &plan.conversion {
         Some(conversion) => {
-            if conversion.convert_to_linear_rgba(row, linear)? {
+            if conversion.convert_to_linear_rgba(row, linear, kernels)? {
                 return Ok(());
             }
             conversion.convert(
@@ -1164,6 +1164,7 @@ pub(crate) fn quantize_into<const C: usize>(
                 samples.as_mut_slice(),
                 depth,
                 crate::hdr::HdrTransfer::Pq,
+                kernels,
             ),
             OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
         },
@@ -1173,6 +1174,7 @@ pub(crate) fn quantize_into<const C: usize>(
                 samples.as_mut_slice(),
                 depth,
                 crate::hdr::HdrTransfer::Hlg,
+                kernels,
             ),
             OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
         },

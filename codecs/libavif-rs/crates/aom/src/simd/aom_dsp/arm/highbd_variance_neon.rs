@@ -217,7 +217,8 @@ unsafe fn highbd_variance_128xh_xlarge_neon(src: *const u16, src_stride: i32, re
 // #define HBD_VARIANCE_WXH_8_NEON(w, h)
 macro_rules! hbd_variance_wxh_8_neon {
     ($name:ident, $helper:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                               ref_stride: i32, sse: *mut u32) -> u32 {
             let sum: i32;
@@ -236,7 +237,8 @@ macro_rules! hbd_variance_wxh_8_neon {
 // #define HBD_VARIANCE_WXH_10_NEON(w, h)
 macro_rules! hbd_variance_wxh_10_neon {
     ($name:ident, $helper:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                               ref_stride: i32, sse: *mut u32) -> u32 {
             let sum: i32;
@@ -258,7 +260,8 @@ macro_rules! hbd_variance_wxh_10_neon {
 // which differ only in the helper they call.
 macro_rules! hbd_variance_wxh_12_neon {
     ($name:ident, $helper:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                               ref_stride: i32, sse: *mut u32) -> u32 {
             let sum: i32;
@@ -393,7 +396,8 @@ unsafe fn highbd_mse_wxh_neon(mut src_ptr: *const u16, src_stride: i32, mut ref_
 // #define HIGHBD_MSE_WXH_NEON(w, h): the 8-, 10- and 12-bit functions of one size.
 macro_rules! highbd_mse_wxh_neon {
     ($name8:ident, $name10:ident, $name12:ident, $w:literal, $h:literal) => {
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name8)))]
         pub unsafe extern "C-unwind" fn $name8(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                                ref_stride: i32, sse: *mut u32) -> u32 {
             let src: *mut u16 = CONVERT_TO_SHORTPTR(src_ptr);
@@ -402,7 +406,8 @@ macro_rules! highbd_mse_wxh_neon {
             *sse
         }
 
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name10)))]
         pub unsafe extern "C-unwind" fn $name10(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                                 ref_stride: i32, sse: *mut u32) -> u32 {
             let src: *mut u16 = CONVERT_TO_SHORTPTR(src_ptr);
@@ -412,7 +417,8 @@ macro_rules! highbd_mse_wxh_neon {
             *sse
         }
 
-        #[no_mangle]
+        #[cfg_attr(feature = "c-abi", no_mangle)]
+        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name12)))]
         pub unsafe extern "C-unwind" fn $name12(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8,
                                                 ref_stride: i32, sse: *mut u32) -> u32 {
             let src: *mut u16 = CONVERT_TO_SHORTPTR(src_ptr);
@@ -447,7 +453,8 @@ unsafe fn mse_accumulate_u16_8x2(sum: uint64x2_t, s0: uint16x8_t, s1: uint16x8_t
     vpadalq_u32(sum, mse)
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_wxh_16bit_highbd_neon")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_neon(mut dst: *mut u16, dstride: i32,
                                                               mut src: *mut u16, sstride: i32,
                                                               w: i32, mut h: i32) -> u64 {

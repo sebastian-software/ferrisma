@@ -7,24 +7,47 @@ release candidate needs.
 
 ## Local checks
 
-From the repository root, the default members are the engine and kernels:
+From the repository root, the default members are the engine and kernels
+(`default = []` enables none of the optional codec or ICC features):
 
 ```sh
 cargo fmt --all --check
+cargo xtask assembly
+cargo xtask unsafe-kernels
 cargo test --all-targets
+cargo test --doc
 cargo clippy --all-targets -- -D warnings
+
+# Full engine feature set (codec adapters, ICC, and CLI; requires a supported native target).
+cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
+cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
+cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
+
 cargo xtask codecs --codec webp --stage pr
 ```
 
 The codec example needs the pinned references and toolchains described in the
 [setup guide](codecs.md#setup). Select `jpeg`, `webp`, `jxl`, or `avif` for the
-component under change. The PR stage checks retained fixtures and provenance;
-it does not build a live C/C++ oracle. Do not use workspace-wide `--all-features`:
-the interim AVIF reader and the libavif adapter have conflicting symbols.
+component under change. For `avif`, `--stage static` and `--stage pr` also run
+the owned-sources replay gate (`codecs/libavif-rs/tools/check_owned_sources_replay.py`),
+accepting `--base <rev>` (or `FERRISMA_AVIF_REPLAY_BASE`, defaulting to `HEAD`)
+to verify that translated AVIF sources and manifests replay byte-for-byte from
+committed tools ([libavif-rs ADR 0059](../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+The PR stage checks retained fixtures and provenance;
+it does not build a live C/C++ oracle. Do not run `--all-features` across the
+entire workspace; use scoped package checks for the engine, adapters, and
+[codec components](codecs.md#checks). The workspace AVIF reader and encoder
+share the same port and can link together
+([ADR-0031](adr/0031-workspace-libavif-input-experiment.md)); AVIF input and
+output require a supported native target.
 
 ## Pull requests and deeper evidence
 
-The [PR workflow](../.github/workflows/ci.yml) selects affected components and
+The [PR workflow](../.github/workflows/ci.yml) runs `cargo xtask assembly`
+(ADR-0044) and `cargo xtask unsafe-kernels` (ADR-0020; keeps
+`crates/ferrisma-kernels/README.md` and [unsafe-review.md](unsafe-review.md)
+in sync with `crates/ferrisma-kernels/src/` and checks the engine's
+`#![forbid(unsafe_code)]`) on every event, selects affected components, and
 fails closed when it cannot determine the scope. Common configuration changes
 fan out; root documentation and website changes skip heavy tests. Codec-local
 documentation can still select component checks. Its native Linux checks
@@ -41,12 +64,32 @@ partitions, checked for completeness), and the
 candidate; only what the nightly does not run: JXL's photograph-scale and
 runner gates on Linux plus NEON photograph gates on Linux ARM64 and macOS,
 with the full macOS scalar/sanitized/audit matrices opt-in via `macos_full`,
-AVIF's complete Linux libaom compile run with the independent C oracles, fault
-sweeps and ABI layouts plus extra macOS root feature variants, and the M1 fuzz
-campaign).
+[JXL's Rust sanitizers, Miri, cross-target C ABI matrix, and direct fuzz smoke](../.github/workflows/jxl-sanitizers.yml)
+in `full` mode, AVIF's complete Linux libaom compile run with the independent
+C oracles, fault sweeps and ABI layouts plus extra macOS root feature and ASan
+variants, [AVIF's extended sanitizers including MSan](../.github/workflows/avif-sanitizers.yml)
+in `full` mode, [AVIF's upstream Google FuzzTest suite](../.github/workflows/avif-fuzztest.yml),
+[AVIF's upstream MP4Box golden box-dump suite](../.github/workflows/avif-mp4box-golden.yml),
+[AVIF's ComplianceWarden bitstream-conformance suite](../.github/workflows/avif-compliance-warden.yml),
+and the M1 fuzz campaign).
+The five codec sanitizer, fuzz, golden, and conformance workflows are invoked
+through [`nightly-family.yml`](../.github/workflows/nightly-family.yml) when
+`tier: deep` rather than running on standalone Sunday crons, so both D5 issue
+reporting and the release gate cover them; they also run path-scoped on pull
+requests touching their port sources (with bounded `smoke` mode for sanitizers
+and AVIF's `linux-msan-deep` job reserved for deep and manual dispatch runs)
+and retain `workflow_dispatch` for targeted debugging.
 The nightly and the deep
-tier block a release, not a merge; a scheduled run opens or updates one issue
-per failed job (`Nightly: <job> failed`, `Deep: <job> failed`).
+tier block a release, not an ordinary PR merge; a scheduled run opens or
+updates one issue per failed job (`Nightly: <job> failed`,
+`Deep: <job> failed`). Release enforcement is automated by
+[`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs):
+[CI](../.github/workflows/ci.yml) fails `release-please--*` pull requests and
+[`publish.yml`](../.github/workflows/publish.yml) blocks tagging and crates.io
+publication unless full Nightly and Deep runs both passed on the same commit
+(either the release commit itself or, for metadata-only Release Please bumps,
+its pre-release `main` parent commit) with no newer failing or in-progress
+run.
 The AOM original-consumer and recovery workflows remain
 manual. Changes to oracle pins, goldens, unsafe ABI, SIMD or floating-point
 semantics require the relevant deep branch run or equivalent recorded native

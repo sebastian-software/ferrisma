@@ -12,9 +12,13 @@
 // Mechanically translated from upstream/aom/aom_dsp/pyramid.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_plane")]
     fn av1_resize_plane(
         input: *const uint8_t,
         height: core::ffi::c_int,
@@ -25,6 +29,7 @@ extern "C-unwind" {
         width2: core::ffi::c_int,
         out_stride: core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_resize_plane_to_half")]
     fn av1_resize_plane_to_half(
         input: *const uint8_t,
         height: core::ffi::c_int,
@@ -35,6 +40,7 @@ extern "C-unwind" {
         width2: core::ffi::c_int,
         out_stride: core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_should_resize_by_half")]
     fn should_resize_by_half(
         height: core::ffi::c_int,
         width: core::ffi::c_int,
@@ -296,7 +302,8 @@ unsafe extern "C-unwind" fn get_msb(mut n: core::ffi::c_uint) -> core::ffi::c_in
     } else {};
     return 31 as core::ffi::c_int ^ n.leading_zeros() as i32;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_pyramid_alloc_size")]
 pub unsafe extern "C-unwind" fn aom_get_pyramid_alloc_size(
     mut width: core::ffi::c_int,
     mut height: core::ffi::c_int,
@@ -353,7 +360,8 @@ pub unsafe extern "C-unwind" fn aom_get_pyramid_alloc_size(
     alloc_size = alloc_size.wrapping_add(buffer_size);
     return alloc_size;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_alloc_pyramid")]
 pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     mut width: core::ffi::c_int,
     mut height: core::ffi::c_int,
@@ -712,7 +720,8 @@ unsafe extern "C-unwind" fn fill_pyramid(
     (*frame_pyr).filled_levels = n_levels;
     return n_levels;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_pyramid")]
 pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     mut frame: *const YV12_BUFFER_CONFIG,
     mut bit_depth: core::ffi::c_int,
@@ -755,7 +764,8 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     pthread_mutex_unlock(&raw mut (*pyr).mutex);
     return result;
 }
-#[cfg_attr(debug_assertions, no_mangle)]
+#[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
+#[cfg_attr(all(debug_assertions, not(feature = "c-abi")), export_name = "ferrisma_aom_is_pyramid_valid")]
 pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
     mut pyr: *mut ImagePyramid,
     mut n_levels: core::ffi::c_int,
@@ -777,7 +787,8 @@ pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
     pthread_mutex_unlock(&raw mut (*pyr).mutex);
     return result;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_invalidate_pyramid")]
 pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(mut pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
         pthread_mutex_lock(&raw mut (*pyr).mutex);
@@ -785,7 +796,8 @@ pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(mut pyr: *mut ImagePyrami
         pthread_mutex_unlock(&raw mut (*pyr).mutex);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_pyramid")]
 pub unsafe extern "C-unwind" fn aom_free_pyramid(mut pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
         pthread_mutex_destroy(&raw mut (*pyr).mutex);

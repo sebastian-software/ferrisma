@@ -19,6 +19,7 @@ use aom::simd::aom_dsp__x86__sum_squares_avx2::aom_sum_sse_2d_i16_avx2;
 use aom::simd::aom_dsp__x86__sum_squares_sse2::aom_sum_sse_2d_i16_sse2;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_sse_2d_i16_c")]
     fn aom_sum_sse_2d_i16_c(src: *const i16, src_stride: i32, width: i32, height: i32,
                             sum: *mut i32) -> u64;
 }

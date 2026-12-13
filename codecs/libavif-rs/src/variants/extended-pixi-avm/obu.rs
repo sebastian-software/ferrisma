@@ -973,7 +973,8 @@ unsafe extern "C" fn av2SequenceHeaderParse(
     }
     return sequenceHeaderFound;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSequenceHeaderParse")]
 pub unsafe extern "C" fn avifSequenceHeaderParse(
     mut header: *mut avifSequenceHeader,
     mut sample: *const avifROData,

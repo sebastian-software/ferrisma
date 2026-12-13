@@ -39,9 +39,13 @@ extern "C" {
         __c: core::ffi::c_int,
         __n: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mc_subpel_filters")]
     static dav1d_mc_subpel_filters: [[[int8_t; 8]; 15]; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mc_warp_filter")]
     static dav1d_mc_warp_filter: [[int8_t; 8]; 193];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_resize_filter")]
     static dav1d_resize_filter: [[int8_t; 8]; 64];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_obmc_masks")]
     static dav1d_obmc_masks: [uint8_t; 64];
 }
 pub type size_t = usize;
@@ -3421,7 +3425,8 @@ unsafe extern "C" fn resize_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mc_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_mc_dsp_init_8bpc(c: *mut Dav1dMCDSPContext) {
     (*c).mc[FILTER_2D_8TAP_REGULAR as core::ffi::c_int as usize] = Some(

@@ -16,6 +16,13 @@ pub(crate) struct Table {
     pub vertical_rgba_add: fn(&[&[f32]], &[f32], &mut [f32]),
     pub srgb_to_linear: fn(&[f32], &mut [f64]),
     pub linear_to_srgb_u16: fn(&[f32], u16, &mut [u16]),
+    pub pq_eotf_unit: fn(&[f32], &mut [f64]),
+    pub pq_eotf_unit_f64: fn(&[f64], &mut [f64]),
+    pub pq_oetf_unit_f64: fn(&[f64], &mut [f64]),
+    pub hlg_inverse_oetf: fn(&[f32], &mut [f64]),
+    pub pow_positive_f64: fn(&[f64], f64, &mut [f64]),
+    pub linear_to_pq_u16: fn(&[f32], u16, &mut [u16]),
+    pub linear_to_hlg_u16: fn(&[f32], u16, &mut [u16]),
 }
 
 /// The six x86-64 CPU features enabled on `avx512::*_entry`:
@@ -72,6 +79,13 @@ pub(crate) fn scalar_table() -> Table {
         vertical_rgba_add: body::vertical_rgba_add::<Scalar>,
         srgb_to_linear: body::srgb_to_linear::<Scalar>,
         linear_to_srgb_u16: body::linear_to_srgb_u16::<Scalar>,
+        pq_eotf_unit: body::pq_eotf_unit::<Scalar>,
+        pq_eotf_unit_f64: body::pq_eotf_unit_f64::<Scalar>,
+        pq_oetf_unit_f64: body::pq_oetf_unit_f64::<Scalar>,
+        hlg_inverse_oetf: body::hlg_inverse_oetf::<Scalar>,
+        pow_positive_f64: body::pow_positive_f64::<Scalar>,
+        linear_to_pq_u16: body::linear_to_pq_u16::<Scalar>,
+        linear_to_hlg_u16: body::linear_to_hlg_u16::<Scalar>,
     }
 }
 
@@ -91,6 +105,13 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: neon::vertical_rgba_add,
             srgb_to_linear: neon::srgb_to_linear,
             linear_to_srgb_u16: neon::linear_to_srgb_u16,
+            pq_eotf_unit: neon::pq_eotf_unit,
+            pq_eotf_unit_f64: neon::pq_eotf_unit_f64,
+            pq_oetf_unit_f64: neon::pq_oetf_unit_f64,
+            hlg_inverse_oetf: neon::hlg_inverse_oetf,
+            pow_positive_f64: neon::pow_positive_f64,
+            linear_to_pq_u16: neon::linear_to_pq_u16,
+            linear_to_hlg_u16: neon::linear_to_hlg_u16,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx2 => Some(Table {
@@ -100,6 +121,13 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: avx2::vertical_rgba_add,
             srgb_to_linear: avx2::srgb_to_linear,
             linear_to_srgb_u16: avx2::linear_to_srgb_u16,
+            pq_eotf_unit: avx2::pq_eotf_unit,
+            pq_eotf_unit_f64: avx2::pq_eotf_unit_f64,
+            pq_oetf_unit_f64: avx2::pq_oetf_unit_f64,
+            hlg_inverse_oetf: avx2::hlg_inverse_oetf,
+            pow_positive_f64: avx2::pow_positive_f64,
+            linear_to_pq_u16: avx2::linear_to_pq_u16,
+            linear_to_hlg_u16: avx2::linear_to_hlg_u16,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx512 => Some(Table {
@@ -109,6 +137,13 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: avx512::vertical_rgba_add,
             srgb_to_linear: avx512::srgb_to_linear,
             linear_to_srgb_u16: avx512::linear_to_srgb_u16,
+            pq_eotf_unit: avx512::pq_eotf_unit,
+            pq_eotf_unit_f64: avx512::pq_eotf_unit_f64,
+            pq_oetf_unit_f64: avx512::pq_oetf_unit_f64,
+            hlg_inverse_oetf: avx512::hlg_inverse_oetf,
+            pow_positive_f64: avx512::pow_positive_f64,
+            linear_to_pq_u16: avx512::linear_to_pq_u16,
+            linear_to_hlg_u16: avx512::linear_to_hlg_u16,
         }),
         _ => None,
     }
@@ -149,6 +184,41 @@ mod neon {
         body::linear_to_srgb_u16::<Neon>(linear, max, out);
     }
 
+    #[target_feature(enable = "neon")]
+    fn pq_eotf_unit_entry(src: &[f32], dst: &mut [f64]) {
+        body::pq_eotf_unit::<Neon>(src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn pq_eotf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_eotf_unit_f64::<Neon>(src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn pq_oetf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_oetf_unit_f64::<Neon>(src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn hlg_inverse_oetf_entry(src: &[f32], dst: &mut [f64]) {
+        body::hlg_inverse_oetf::<Neon>(src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn pow_positive_f64_entry(base: &[f64], exp: f64, dst: &mut [f64]) {
+        body::pow_positive_f64::<Neon>(base, exp, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn linear_to_pq_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_pq_u16::<Neon>(linear, max, out);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_hlg_u16::<Neon>(linear, max, out);
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Neon)` returned true.
@@ -178,6 +248,41 @@ mod neon {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_entry(src, dst) }
+    }
+
+    pub(super) fn pq_eotf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn pq_oetf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_oetf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn hlg_inverse_oetf(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { hlg_inverse_oetf_entry(src, dst) }
+    }
+
+    pub(super) fn pow_positive_f64(base: &[f64], exp: f64, dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pow_positive_f64_entry(base, exp, dst) }
+    }
+
+    pub(super) fn linear_to_pq_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_pq_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_to_hlg_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
 }
 
@@ -216,6 +321,41 @@ mod avx2 {
         body::linear_to_srgb_u16::<Avx2>(linear, max, out);
     }
 
+    #[target_feature(enable = "avx2,fma")]
+    fn pq_eotf_unit_entry(src: &[f32], dst: &mut [f64]) {
+        body::pq_eotf_unit::<Avx2>(src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn pq_eotf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_eotf_unit_f64::<Avx2>(src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn pq_oetf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_oetf_unit_f64::<Avx2>(src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn hlg_inverse_oetf_entry(src: &[f32], dst: &mut [f64]) {
+        body::hlg_inverse_oetf::<Avx2>(src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn pow_positive_f64_entry(base: &[f64], exp: f64, dst: &mut [f64]) {
+        body::pow_positive_f64::<Avx2>(base, exp, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn linear_to_pq_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_pq_u16::<Avx2>(linear, max, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_hlg_u16::<Avx2>(linear, max, out);
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Avx2)` confirmed AVX2 and FMA.
@@ -245,6 +385,41 @@ mod avx2 {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_entry(src, dst) }
+    }
+
+    pub(super) fn pq_eotf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn pq_oetf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_oetf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn hlg_inverse_oetf(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { hlg_inverse_oetf_entry(src, dst) }
+    }
+
+    pub(super) fn pow_positive_f64(base: &[f64], exp: f64, dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pow_positive_f64_entry(base, exp, dst) }
+    }
+
+    pub(super) fn linear_to_pq_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_pq_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_to_hlg_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
 }
 
@@ -283,6 +458,41 @@ mod avx512 {
         body::linear_to_srgb_u16::<Avx512>(linear, max, out);
     }
 
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn pq_eotf_unit_entry(src: &[f32], dst: &mut [f64]) {
+        body::pq_eotf_unit::<Avx512>(src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn pq_eotf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_eotf_unit_f64::<Avx512>(src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn pq_oetf_unit_f64_entry(src: &[f64], dst: &mut [f64]) {
+        body::pq_oetf_unit_f64::<Avx512>(src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn hlg_inverse_oetf_entry(src: &[f32], dst: &mut [f64]) {
+        body::hlg_inverse_oetf::<Avx512>(src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn pow_positive_f64_entry(base: &[f64], exp: f64, dst: &mut [f64]) {
+        body::pow_positive_f64::<Avx512>(base, exp, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn linear_to_pq_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_pq_u16::<Avx512>(linear, max, out);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
+        body::linear_to_hlg_u16::<Avx512>(linear, max, out);
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Avx512)` confirmed F, BW, CD, DQ, VL and FMA.
@@ -312,6 +522,41 @@ mod avx512 {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_entry(src, dst) }
+    }
+
+    pub(super) fn pq_eotf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_eotf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn pq_oetf_unit_f64(src: &[f64], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pq_oetf_unit_f64_entry(src, dst) }
+    }
+
+    pub(super) fn hlg_inverse_oetf(src: &[f32], dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { hlg_inverse_oetf_entry(src, dst) }
+    }
+
+    pub(super) fn pow_positive_f64(base: &[f64], exp: f64, dst: &mut [f64]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { pow_positive_f64_entry(base, exp, dst) }
+    }
+
+    pub(super) fn linear_to_pq_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_pq_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_to_hlg_u16(linear: &[f32], max: u16, out: &mut [u16]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
 }
 

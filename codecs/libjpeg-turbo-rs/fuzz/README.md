@@ -12,7 +12,7 @@ dependency besides the library is `libfuzzer-sys`.
 
 | Target | What it calls |
 | --- | --- |
-| `decode` | `jpeg::Decoder` and `jpeg::Scanlines` on the input bytes, in seven cases of output format, scale, IDCT, upsampling, crop with skipped rows and fail-on-warning (`src/lib.rs`) |
+| `decode` | `jpeg::Decoder` and `jpeg::Scanlines` on the input bytes, in eight cases of output format, scale, IDCT, upsampling, crop with skipped rows, fail-on-warning, and multi-threaded (`2..=4` threads) vs. single-threaded byte-exact parity (`src/lib.rs`) |
 
 Run from `codecs/libjpeg-turbo-rs` with the workspace's pinned nightly and
 cargo-fuzz 0.13.2, after initializing the upstream submodule:

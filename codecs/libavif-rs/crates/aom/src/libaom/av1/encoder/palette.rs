@@ -12,11 +12,13 @@
 // Mechanically translated from upstream/aom/av1/encoder/palette.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_palette_cache")]
     fn av1_get_palette_cache(
         xd: *const MACROBLOCKD,
         plane: core::ffi::c_int,
         cache: *mut uint16_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cost_color_map")]
     fn av1_cost_color_map(
         x: *const MACROBLOCK,
         plane: core::ffi::c_int,
@@ -24,6 +26,7 @@ extern "C-unwind" {
         tx_size: TX_SIZE,
         type_0: COLOR_MAP_TYPE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_colors")]
     fn av1_count_colors(
         src: *const uint8_t,
         stride: core::ffi::c_int,
@@ -32,6 +35,7 @@ extern "C-unwind" {
         val_count: *mut core::ffi::c_int,
         num_colors: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_colors_highbd")]
     fn av1_count_colors_highbd(
         src8: *const uint8_t,
         stride: core::ffi::c_int,
@@ -43,6 +47,7 @@ extern "C-unwind" {
         num_color_bins: *mut core::ffi::c_int,
         num_colors: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_pick_uniform_tx_size_type_yrd")]
     fn av1_pick_uniform_tx_size_type_yrd(
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
@@ -50,6 +55,7 @@ extern "C-unwind" {
         bs: BLOCK_SIZE,
         ref_best_rd: int64_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_txfm_uvrd")]
     fn av1_txfm_uvrd(
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
@@ -8622,7 +8628,8 @@ unsafe extern "C-unwind" fn delta_encode_cost(
     }
     return bits_cost;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_index_color_cache")]
 pub unsafe extern "C-unwind" fn av1_index_color_cache(
     mut color_cache: *const uint16_t,
     mut n_cache: core::ffi::c_int,
@@ -8697,7 +8704,8 @@ pub unsafe extern "C-unwind" fn av1_index_color_cache(
     } else {};
     return j_0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_palette_delta_bits_v")]
 pub unsafe extern "C-unwind" fn av1_get_palette_delta_bits_v(
     pmi: *const PALETTE_MODE_INFO,
     mut bit_depth: core::ffi::c_int,
@@ -8734,7 +8742,8 @@ pub unsafe extern "C-unwind" fn av1_get_palette_delta_bits_v(
         *min_bits
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_palette_color_cost_y")]
 pub unsafe extern "C-unwind" fn av1_palette_color_cost_y(
     pmi: *const PALETTE_MODE_INFO,
     mut color_cache: *const uint16_t,
@@ -8762,7 +8771,8 @@ pub unsafe extern "C-unwind" fn av1_palette_color_cost_y(
         ) as core::ffi::c_int;
     return total_bits * ((1 as core::ffi::c_int) << AV1_PROB_COST_SHIFT);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_palette_color_cost_uv")]
 pub unsafe extern "C-unwind" fn av1_palette_color_cost_uv(
     pmi: *const PALETTE_MODE_INFO,
     mut color_cache: *const uint16_t,
@@ -9612,7 +9622,8 @@ unsafe extern "C-unwind" fn find_top_colors(
         i_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rd_pick_palette_intra_sby")]
 pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -10194,7 +10205,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
     }
     *mbmi = *best_mbmi;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rd_pick_palette_intra_sbuv")]
 pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -10592,7 +10604,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_restore_uv_color_map")]
 pub unsafe extern "C-unwind" fn av1_restore_uv_color_map(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -10989,7 +11002,8 @@ unsafe extern "C-unwind" fn calc_dist_dim1(
             - *p2.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calc_indices_dim1_c")]
 pub unsafe extern "C-unwind" fn av1_calc_indices_dim1_c(
     mut data: *const int16_t,
     mut centroids: *const int16_t,
@@ -11114,7 +11128,8 @@ unsafe extern "C-unwind" fn calc_centroids_dim1(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_k_means_dim1")]
 pub unsafe extern "C-unwind" fn av1_k_means_dim1(
     mut data: *const int16_t,
     mut centroids: *mut int16_t,
@@ -11222,7 +11237,8 @@ unsafe extern "C-unwind" fn calc_dist_dim2(
     }
     return dist;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calc_indices_dim2_c")]
 pub unsafe extern "C-unwind" fn av1_calc_indices_dim2_c(
     mut data: *const int16_t,
     mut centroids: *const int16_t,
@@ -11348,7 +11364,8 @@ unsafe extern "C-unwind" fn calc_centroids_dim2(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_k_means_dim2")]
 pub unsafe extern "C-unwind" fn av1_k_means_dim2(
     mut data: *const int16_t,
     mut centroids: *mut int16_t,

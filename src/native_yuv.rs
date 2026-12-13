@@ -734,23 +734,12 @@ fn avoided_decoder_rgb_buffer_bytes(stored_size: Size, has_alpha: bool, depth: u
 
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
 fn map_write_error(error: ferrisma_avif_write::EncodeError) -> ProcessingError {
-    let (kind, message) = error.into_parts();
-    let kind = match kind {
-        ferrisma_avif_write::ErrorKind::InvalidOptions => ProcessingErrorKind::InvalidOptions,
-        ferrisma_avif_write::ErrorKind::ResourceExhausted => ProcessingErrorKind::ResourceExhausted,
-        ferrisma_avif_write::ErrorKind::Failed => ProcessingErrorKind::EncodeFailed,
-    };
-    ProcessingError::new(kind, format!("encoder backend: {message}"))
+    ProcessingError::from(crate::own_avif::map_writer_error(error))
 }
 
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
 fn map_bounded_write_error(error: ferrisma_avif_write::BoundedEncodeError) -> ProcessingError {
-    match error {
-        ferrisma_avif_write::BoundedEncodeError::Encode(err) => map_write_error(err),
-        excess @ ferrisma_avif_write::BoundedEncodeError::OutputLimitExceeded { .. } => {
-            ProcessingError::new(ProcessingErrorKind::OutputLimitExceeded, excess.to_string())
-        }
-    }
+    ProcessingError::from(crate::own_avif::map_bounded_writer_error(error))
 }
 
 /// Forward exact aligned crop sub-rectangles from borrowed decoded YUV(A)

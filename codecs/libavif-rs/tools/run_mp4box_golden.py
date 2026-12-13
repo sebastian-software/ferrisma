@@ -496,11 +496,20 @@ def build_cargo_command(
     features: list[str],
     cargo_target_dir: Path | None = None,
 ) -> list[str]:
-    command = ["cargo", "build", "-p", "ferrisma-libavif", "--locked"]
+    command = [
+        "cargo",
+        "rustc",
+        "-p",
+        "ferrisma-libavif",
+        "--locked",
+        "--lib",
+        "--crate-type",
+        "staticlib",
+    ]
     if profile == "release":
         command.append("--release")
-    if features:
-        command += ["--features", ",".join(features)]
+    all_features = ["c-abi", *(feature for feature in features if feature != "c-abi")]
+    command += ["--features", ",".join(all_features)]
     if cargo_target_dir is not None:
         command += ["--target-dir", str(cargo_target_dir)]
     return command

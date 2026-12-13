@@ -13,12 +13,19 @@
 // Mechanically translated from upstream/aom/av1/common/alloccommon.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free_frame_buffer")]
     fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_restoration_struct")]
     fn av1_free_restoration_struct(rst_info: *mut RestorationInfo);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
@@ -1393,7 +1400,8 @@ pub const CDEF_BSTRIDE: core::ffi::c_int = ((1 as core::ffi::c_int)
 pub const CDEF_INBUF_SIZE: core::ffi::c_int = CDEF_BSTRIDE
     * (((1 as core::ffi::c_int) << MAX_SB_SIZE_LOG2)
         + 2 as core::ffi::c_int * CDEF_VBORDER);
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_MBs")]
 pub unsafe extern "C-unwind" fn av1_get_MBs(
     mut width: core::ffi::c_int,
     mut height: core::ffi::c_int,
@@ -1414,7 +1422,8 @@ pub unsafe extern "C-unwind" fn av1_get_MBs(
         >> 2 as core::ffi::c_int;
     return mb_rows * mb_cols;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_ref_frame_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_ref_frame_buffers(mut pool: *mut BufferPool) {
     let mut i: core::ffi::c_int = 0;
     i = 0 as core::ffi::c_int;
@@ -1545,7 +1554,8 @@ unsafe extern "C-unwind" fn free_cdef_row_sync(
     aom_free(*cdef_row_mt as *mut core::ffi::c_void);
     *cdef_row_mt = 0 as *mut AV1CdefRowSync;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_cdef_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_cdef_buffers(
     cm: *mut AV1_COMMON,
     mut cdef_worker: *mut *mut AV1CdefWorkerData,
@@ -1858,7 +1868,8 @@ unsafe extern "C-unwind" fn alloc_cdef_row_sync(
         row_idx += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_cdef_buffers")]
 pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
     cm: *mut AV1_COMMON,
     mut cdef_worker: *mut *mut AV1CdefWorkerData,
@@ -2039,7 +2050,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
         (*cdef_info).allocated_mi_rows,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_restoration_buffers")]
 pub unsafe extern "C-unwind" fn av1_alloc_restoration_buffers(
     mut cm: *mut AV1_COMMON,
     mut is_sgr_enabled: bool,
@@ -2247,7 +2259,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_restoration_buffers(
         p += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_restoration_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_restoration_buffers(mut cm: *mut AV1_COMMON) {
     let mut p: core::ffi::c_int = 0;
     p = 0 as core::ffi::c_int;
@@ -2275,7 +2288,8 @@ pub unsafe extern "C-unwind" fn av1_free_restoration_buffers(mut cm: *mut AV1_CO
     }
     aom_free_frame_buffer(&raw mut (*cm).rst_frame);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_above_context_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_above_context_buffers(
     mut above_contexts: *mut CommonContexts,
 ) {
@@ -2330,7 +2344,8 @@ pub unsafe extern "C-unwind" fn av1_free_above_context_buffers(
     (*above_contexts).num_mi_cols = 0 as core::ffi::c_int;
     (*above_contexts).num_planes = 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_context_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_context_buffers(mut cm: *mut AV1_COMMON) {
     if ((*cm).mi_params.free_mi).is_some() {
         ((*cm).mi_params.free_mi)
@@ -2338,7 +2353,8 @@ pub unsafe extern "C-unwind" fn av1_free_context_buffers(mut cm: *mut AV1_COMMON
     }
     av1_free_above_context_buffers(&raw mut (*cm).above_contexts);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_above_context_buffers")]
 pub unsafe extern "C-unwind" fn av1_alloc_above_context_buffers(
     mut above_contexts: *mut CommonContexts,
     mut num_tile_rows: core::ffi::c_int,
@@ -2457,7 +2473,8 @@ unsafe extern "C-unwind" fn alloc_mi(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_context_buffers")]
 pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
     mut cm: *mut AV1_COMMON,
     mut width: core::ffi::c_int,
@@ -2485,7 +2502,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
         return 0 as core::ffi::c_int
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_remove_common")]
 pub unsafe extern "C-unwind" fn av1_remove_common(mut cm: *mut AV1_COMMON) {
     av1_free_context_buffers(cm);
     aom_free((*cm).fc as *mut core::ffi::c_void);
@@ -2493,7 +2511,8 @@ pub unsafe extern "C-unwind" fn av1_remove_common(mut cm: *mut AV1_COMMON) {
     aom_free((*cm).default_frame_context as *mut core::ffi::c_void);
     (*cm).default_frame_context = 0 as *mut FRAME_CONTEXT;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mi_buffers")]
 pub unsafe extern "C-unwind" fn av1_init_mi_buffers(mut mi_params: *mut CommonModeInfoParams) {
     ((*mi_params).setup_mi)
         .expect("non-null function pointer")(mi_params as *mut CommonModeInfoParams);

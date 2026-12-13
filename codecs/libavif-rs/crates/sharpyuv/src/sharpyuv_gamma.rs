@@ -51,7 +51,8 @@ static mut kLinearToGammaTabS: [uint32_t; 514] = [0; 514];
 static mut kGammaF: core::ffi::c_double = 1.0f64 / 0.45f64;
 pub const GAMMA_TO_LINEAR_BITS: core::ffi::c_int = 16 as core::ffi::c_int;
 static mut kGammaTablesSOk: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvInitGammaTables")]
 pub unsafe extern "C" fn SharpYuvInitGammaTables() {
     if !(16 as core::ffi::c_int <= 16 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
@@ -436,7 +437,8 @@ unsafe extern "C" fn FromLinearHlg(
     }
     return 0.17883277f32 * logf(12.0f32 * linear - 0.28466892f32) + 0.55991073f32;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGammaToLinear")]
 pub unsafe extern "C" fn SharpYuvGammaToLinear(
     mut v: uint16_t,
     mut bit_depth: core::ffi::c_int,
@@ -510,7 +512,8 @@ pub unsafe extern "C" fn SharpYuvGammaToLinear(
                 - 1 as core::ffi::c_int) as core::ffi::c_float,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvLinearToGamma")]
 pub unsafe extern "C" fn SharpYuvLinearToGamma(
     mut v: uint32_t,
     mut bit_depth: core::ffi::c_int,

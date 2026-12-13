@@ -29,7 +29,8 @@ static mut bilinear_filters_2t: [[uint8_t; 2]; 8] = [
     [32 as core::ffi::c_int as uint8_t, 96 as core::ffi::c_int as uint8_t],
     [16 as core::ffi::c_int as uint8_t, 112 as core::ffi::c_int as uint8_t],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_mb_ss_c")]
 pub unsafe extern "C-unwind" fn aom_get_mb_ss_c(mut a: *const int16_t) -> core::ffi::c_uint {
     let mut i: core::ffi::c_uint = 0;
     let mut sum: core::ffi::c_uint = 0 as core::ffi::c_uint;
@@ -75,7 +76,8 @@ unsafe extern "C-unwind" fn variance(
     *sum = tsum;
     *sse = tsse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_odd_size")]
 pub unsafe extern "C-unwind" fn aom_sse_odd_size(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -149,7 +151,8 @@ unsafe extern "C-unwind" fn var_filter_block2d_bil_second_pass_c(
         i = i.wrapping_add(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_var_sse_sum_8x8_quad_c")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -199,7 +202,8 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_var_sse_sum_16x16_dual_c")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_c(
     mut src_ptr: *const uint8_t,
     mut source_stride: core::ffi::c_int,
@@ -244,7 +248,8 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -282,7 +287,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -308,7 +314,8 @@ pub unsafe extern "C-unwind" fn aom_variance128x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -356,7 +363,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -394,7 +402,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -420,7 +429,8 @@ pub unsafe extern "C-unwind" fn aom_variance128x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -468,7 +478,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -506,7 +517,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -532,7 +544,8 @@ pub unsafe extern "C-unwind" fn aom_variance64x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -580,7 +593,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -628,7 +642,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -654,7 +669,8 @@ pub unsafe extern "C-unwind" fn aom_variance64x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -692,7 +708,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -740,7 +757,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -778,7 +796,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -804,7 +823,8 @@ pub unsafe extern "C-unwind" fn aom_variance64x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -830,7 +850,8 @@ pub unsafe extern "C-unwind" fn aom_variance32x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -878,7 +899,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -916,7 +938,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -964,7 +987,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -990,7 +1014,8 @@ pub unsafe extern "C-unwind" fn aom_variance32x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1028,7 +1053,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1076,7 +1102,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1102,7 +1129,8 @@ pub unsafe extern "C-unwind" fn aom_variance32x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1140,7 +1168,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1188,7 +1217,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1226,7 +1256,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1252,7 +1283,8 @@ pub unsafe extern "C-unwind" fn aom_variance16x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1300,7 +1332,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1338,7 +1371,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1364,7 +1398,8 @@ pub unsafe extern "C-unwind" fn aom_variance16x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1412,7 +1447,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1450,7 +1486,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1476,7 +1513,8 @@ pub unsafe extern "C-unwind" fn aom_variance16x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1502,7 +1540,8 @@ pub unsafe extern "C-unwind" fn aom_variance8x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1540,7 +1579,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1588,7 +1628,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1631,7 +1672,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x8_c(
     return aom_variance8x8_c(temp3.0.as_mut_ptr(), 8 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1657,7 +1699,8 @@ pub unsafe extern "C-unwind" fn aom_variance8x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1690,7 +1733,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x8_c(
     return aom_variance8x8_c(temp2.as_mut_ptr(), 8 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1733,7 +1777,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x4_c(
     return aom_variance8x4_c(temp3.0.as_mut_ptr(), 8 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1759,7 +1804,8 @@ pub unsafe extern "C-unwind" fn aom_variance8x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1792,7 +1838,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x4_c(
     return aom_variance8x4_c(temp2.as_mut_ptr(), 8 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1818,7 +1865,8 @@ pub unsafe extern "C-unwind" fn aom_variance4x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1861,7 +1909,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x8_c(
     return aom_variance4x8_c(temp3.0.as_mut_ptr(), 4 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1894,7 +1943,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x8_c(
     return aom_variance4x8_c(temp2.as_mut_ptr(), 4 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1927,7 +1977,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x4_c(
     return aom_variance4x4_c(temp2.as_mut_ptr(), 4 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1970,7 +2021,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x4_c(
     return aom_variance4x4_c(temp3.0.as_mut_ptr(), 4 as core::ffi::c_int, b, b_stride, sse)
         as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -1996,7 +2048,8 @@ pub unsafe extern "C-unwind" fn aom_variance4x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2034,7 +2087,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2060,7 +2114,8 @@ pub unsafe extern "C-unwind" fn aom_variance4x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2108,7 +2163,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2134,7 +2190,8 @@ pub unsafe extern "C-unwind" fn aom_variance16x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2172,7 +2229,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2220,7 +2278,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2268,7 +2327,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2306,7 +2366,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2332,7 +2393,8 @@ pub unsafe extern "C-unwind" fn aom_variance8x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2380,7 +2442,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2406,7 +2469,8 @@ pub unsafe extern "C-unwind" fn aom_variance32x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2444,7 +2508,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2482,7 +2547,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2508,7 +2574,8 @@ pub unsafe extern "C-unwind" fn aom_variance16x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2556,7 +2623,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_avg_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2604,7 +2672,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_avg_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2630,7 +2699,8 @@ pub unsafe extern "C-unwind" fn aom_variance64x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2668,7 +2738,8 @@ pub unsafe extern "C-unwind" fn aom_sub_pixel_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse16x16_c")]
 pub unsafe extern "C-unwind" fn aom_mse16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2689,7 +2760,8 @@ pub unsafe extern "C-unwind" fn aom_mse16x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse16x8_c")]
 pub unsafe extern "C-unwind" fn aom_mse16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2710,7 +2782,8 @@ pub unsafe extern "C-unwind" fn aom_mse16x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse8x16_c")]
 pub unsafe extern "C-unwind" fn aom_mse8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2731,7 +2804,8 @@ pub unsafe extern "C-unwind" fn aom_mse8x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse8x8_c")]
 pub unsafe extern "C-unwind" fn aom_mse8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2752,7 +2826,8 @@ pub unsafe extern "C-unwind" fn aom_mse8x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_comp_avg_pred_c")]
 pub unsafe extern "C-unwind" fn aom_comp_avg_pred_c(
     mut comp_pred: *mut uint8_t,
     mut pred: *const uint8_t,
@@ -2815,7 +2890,8 @@ unsafe extern "C-unwind" fn highbd_variance64(
     *sum = tsum;
     *sse = tsse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_odd_size")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_odd_size(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2889,7 +2965,8 @@ unsafe extern "C-unwind" fn highbd_12_variance(
         + ((1 as core::ffi::c_int) << 4 as core::ffi::c_int >> 1 as core::ffi::c_int)
             as int64_t >> 4 as core::ffi::c_int) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_var_filter_block2d_bil_first_pass")]
 pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_first_pass(
     mut src_ptr8: *const uint8_t,
     mut output_ptr: *mut uint16_t,
@@ -2923,7 +3000,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_first_pass(
         i = i.wrapping_add(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_var_filter_block2d_bil_second_pass")]
 pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_second_pass(
     mut src_ptr: *const uint16_t,
     mut output_ptr: *mut uint16_t,
@@ -2955,7 +3033,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_var_filter_block2d_bil_second_pass(
         i = i.wrapping_add(1);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -2984,7 +3063,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3013,7 +3093,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3039,7 +3120,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3087,7 +3169,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3125,7 +3208,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3173,7 +3257,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3211,7 +3296,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3259,7 +3345,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3297,7 +3384,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance128x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3335,7 +3423,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3383,7 +3472,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3412,7 +3502,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance128x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3441,7 +3532,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3489,7 +3581,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3527,7 +3620,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3575,7 +3669,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3613,7 +3708,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance128x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3639,7 +3735,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance128x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3687,7 +3784,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3725,7 +3823,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3773,7 +3872,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3802,7 +3902,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3840,7 +3941,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3869,7 +3971,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3907,7 +4010,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -3955,7 +4059,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x128_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x128_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -3981,7 +4086,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4010,7 +4116,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4048,7 +4155,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4096,7 +4204,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4122,7 +4231,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4160,7 +4270,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4208,7 +4319,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4246,7 +4358,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4294,7 +4407,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4323,7 +4437,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4349,7 +4464,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4378,7 +4494,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4416,7 +4533,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4445,7 +4563,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4483,7 +4602,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4531,7 +4651,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4569,7 +4690,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4617,7 +4739,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4665,7 +4788,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4713,7 +4837,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4751,7 +4876,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4780,7 +4906,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4828,7 +4955,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -4854,7 +4982,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4892,7 +5021,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4930,7 +5060,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -4978,7 +5109,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5007,7 +5139,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5055,7 +5188,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5103,7 +5237,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5132,7 +5267,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5180,7 +5316,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5209,7 +5346,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5247,7 +5385,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5273,7 +5412,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5311,7 +5451,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5349,7 +5490,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5387,7 +5529,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5435,7 +5578,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5483,7 +5627,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5512,7 +5657,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5538,7 +5684,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5576,7 +5723,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5614,7 +5762,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5643,7 +5792,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5691,7 +5841,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5720,7 +5871,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5749,7 +5901,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5797,7 +5950,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5845,7 +5999,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5883,7 +6038,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5921,7 +6077,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -5947,7 +6104,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -5985,7 +6143,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6033,7 +6192,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6071,7 +6231,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6109,7 +6270,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6157,7 +6319,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6186,7 +6349,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6212,7 +6376,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6250,7 +6415,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6298,7 +6464,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6346,7 +6513,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6375,7 +6543,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6401,7 +6570,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6439,7 +6609,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6468,7 +6639,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6516,7 +6688,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6564,7 +6737,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6612,7 +6786,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6641,7 +6816,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6679,7 +6855,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6717,7 +6894,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6746,7 +6924,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6784,7 +6963,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6822,7 +7002,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6870,7 +7051,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6908,7 +7090,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -6956,7 +7139,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -6985,7 +7169,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7011,7 +7196,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7059,7 +7245,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7097,7 +7284,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7123,7 +7311,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7171,7 +7360,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7209,7 +7399,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7238,7 +7429,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7286,7 +7478,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7315,7 +7508,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7363,7 +7557,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7401,7 +7596,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7439,7 +7635,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7487,7 +7684,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7516,7 +7714,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7554,7 +7753,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7580,7 +7780,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7618,7 +7819,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7666,7 +7868,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7695,7 +7898,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7743,7 +7947,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7769,7 +7974,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7807,7 +8013,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7845,7 +8052,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7893,7 +8101,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -7922,7 +8131,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -7960,7 +8170,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8008,7 +8219,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8056,7 +8268,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8085,7 +8298,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8114,7 +8328,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8162,7 +8377,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8200,7 +8416,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8238,7 +8455,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8264,7 +8482,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8312,7 +8531,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8341,7 +8561,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8389,7 +8610,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8427,7 +8649,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8456,7 +8679,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance4x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8504,7 +8728,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8533,7 +8758,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance4x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8581,7 +8807,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8607,7 +8834,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance4x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8645,7 +8873,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8693,7 +8922,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8731,7 +8961,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8769,7 +9000,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance4x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8798,7 +9030,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -8824,7 +9057,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8862,7 +9096,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8910,7 +9145,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8958,7 +9194,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -8996,7 +9233,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x4_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9025,7 +9263,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9073,7 +9312,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9111,7 +9351,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x4_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9149,7 +9390,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9187,7 +9429,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9216,7 +9459,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9264,7 +9508,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9312,7 +9557,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9338,7 +9584,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance8x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9376,7 +9623,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x32_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9405,7 +9653,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance8x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9453,7 +9702,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance8x32_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9491,7 +9741,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9539,7 +9790,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9565,7 +9817,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance32x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9613,7 +9866,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9642,7 +9896,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance32x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9671,7 +9926,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9719,7 +9975,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9757,7 +10014,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9795,7 +10053,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance32x8_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9843,7 +10102,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9872,7 +10132,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance16x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -9898,7 +10159,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance16x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9936,7 +10198,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -9984,7 +10247,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10032,7 +10296,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -10061,7 +10326,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10099,7 +10365,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10137,7 +10404,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance16x64_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10175,7 +10443,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_avg_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10223,7 +10492,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_avg_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_sub_pixel_avg_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10271,7 +10541,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_sub_pixel_avg_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10309,7 +10580,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -10338,7 +10610,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_variance64x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_sub_pixel_avg_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10386,7 +10659,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_sub_pixel_avg_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -10415,7 +10689,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10453,7 +10728,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_sub_pixel_variance64x16_c(
         sse,
     ) as uint32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x16_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -10479,7 +10755,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_variance64x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_mse16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10500,7 +10777,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_mse16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10521,7 +10799,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_mse16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10542,7 +10821,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_mse16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10563,7 +10843,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_mse16x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_mse16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10584,7 +10865,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_mse16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10605,7 +10887,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_mse16x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_mse8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10626,7 +10909,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_mse8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10647,7 +10931,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_mse8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10668,7 +10953,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x16_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_mse8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10689,7 +10975,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_mse8x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_mse8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10710,7 +10997,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_mse8x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_mse8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10731,7 +11019,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_mse8x8_c(
     );
     return *sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_comp_avg_pred_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_comp_avg_pred_c(
     mut comp_pred8: *mut uint8_t,
     mut pred8: *const uint8_t,
@@ -10765,7 +11054,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_comp_avg_pred_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_comp_mask_pred_c")]
 pub unsafe extern "C-unwind" fn aom_comp_mask_pred_c(
     mut comp_pred: *mut uint8_t,
     mut pred: *const uint8_t,
@@ -10803,7 +11093,8 @@ pub unsafe extern "C-unwind" fn aom_comp_mask_pred_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10857,7 +11148,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10911,7 +11203,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -10965,7 +11258,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11019,7 +11313,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11073,7 +11368,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11127,7 +11423,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11181,7 +11478,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11235,7 +11533,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11289,7 +11588,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11343,7 +11643,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11397,7 +11698,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11451,7 +11753,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11505,7 +11808,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11559,7 +11863,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11613,7 +11918,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance128x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11667,7 +11973,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance128x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11721,7 +12028,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance4x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11775,7 +12083,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11829,7 +12138,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance8x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11883,7 +12193,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance32x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11937,7 +12248,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance16x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_masked_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -11991,7 +12303,8 @@ pub unsafe extern "C-unwind" fn aom_masked_sub_pixel_variance64x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_comp_mask_pred_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_comp_mask_pred_c(
     mut comp_pred8: *mut uint8_t,
     mut pred8: *const uint8_t,
@@ -12041,7 +12354,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_comp_mask_pred_c(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12095,7 +12409,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12149,7 +12464,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12203,7 +12519,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12257,7 +12574,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12311,7 +12629,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12365,7 +12684,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12419,7 +12739,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12473,7 +12794,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12527,7 +12849,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12581,7 +12904,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12635,7 +12959,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12689,7 +13014,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12743,7 +13069,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12797,7 +13124,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12851,7 +13179,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12905,7 +13234,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -12959,7 +13289,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13013,7 +13344,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13067,7 +13399,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13121,7 +13454,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13175,7 +13509,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13229,7 +13564,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13283,7 +13619,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13337,7 +13674,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13391,7 +13729,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13445,7 +13784,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13499,7 +13839,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13553,7 +13894,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13607,7 +13949,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13661,7 +14004,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13715,7 +14059,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13769,7 +14114,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13823,7 +14169,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13877,7 +14224,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13931,7 +14279,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -13985,7 +14334,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14039,7 +14389,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14093,7 +14444,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14147,7 +14499,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14201,7 +14554,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14255,7 +14609,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14309,7 +14664,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14363,7 +14719,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance128x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14417,7 +14774,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance128x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance128x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14471,7 +14829,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance128x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14525,7 +14884,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance128x128_c
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14579,7 +14939,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance128x128_c
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance128x128_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14633,7 +14994,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance128x128_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14687,7 +15049,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance4x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14741,7 +15104,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance4x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14795,7 +15159,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance4x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14849,7 +15214,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14903,7 +15269,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x4_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -14957,7 +15324,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x4_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15011,7 +15379,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance8x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15065,7 +15434,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance8x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x32_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15119,7 +15489,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance8x32_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15173,7 +15544,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance32x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15227,7 +15599,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance32x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x8_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15281,7 +15654,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance32x8_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15335,7 +15709,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance16x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15389,7 +15764,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance16x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x64_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15443,7 +15819,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance16x64_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_masked_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15497,7 +15874,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_masked_sub_pixel_variance64x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_masked_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15551,7 +15929,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_masked_sub_pixel_variance64x16_c(
         sse as *mut uint32_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_masked_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_masked_sub_pixel_variance64x16_c(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -15652,7 +16031,8 @@ unsafe extern "C-unwind" fn obmc_variance(
     *sse = tsse;
     *sum = tsum;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15678,7 +16058,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance4x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15716,7 +16097,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15742,7 +16124,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance4x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15780,7 +16163,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15806,7 +16190,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance8x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15844,7 +16229,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15870,7 +16256,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance8x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15908,7 +16295,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15934,7 +16322,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance8x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15972,7 +16361,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -15998,7 +16388,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance16x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16036,7 +16427,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16062,7 +16454,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance16x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16100,7 +16493,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16126,7 +16520,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance16x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16164,7 +16559,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16190,7 +16586,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance32x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16228,7 +16625,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16254,7 +16652,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance32x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16292,7 +16691,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16318,7 +16718,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance32x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16356,7 +16757,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16382,7 +16784,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance64x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16420,7 +16823,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16446,7 +16850,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance64x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16484,7 +16889,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16510,7 +16916,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance64x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16548,7 +16955,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16574,7 +16982,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance128x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16612,7 +17021,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance128x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16638,7 +17048,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance128x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16676,7 +17087,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance128x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16702,7 +17114,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance4x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16740,7 +17153,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance4x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16766,7 +17180,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance16x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16804,7 +17219,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16830,7 +17246,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance8x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16868,7 +17285,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance8x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16894,7 +17312,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance32x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16932,7 +17351,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance32x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16958,7 +17378,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance16x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -16996,7 +17417,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance16x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17022,7 +17444,8 @@ pub unsafe extern "C-unwind" fn aom_obmc_variance64x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_obmc_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_obmc_sub_pixel_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17172,7 +17595,8 @@ unsafe extern "C-unwind" fn highbd_12_obmc_variance(
                 as uint64_t,
         ) >> 8 as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17198,7 +17622,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17227,7 +17652,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17256,7 +17682,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17294,7 +17721,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17332,7 +17760,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17370,7 +17799,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17396,7 +17826,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17425,7 +17856,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17454,7 +17886,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17492,7 +17925,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17530,7 +17964,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17568,7 +18003,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17597,7 +18033,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17623,7 +18060,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17652,7 +18090,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17690,7 +18129,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17728,7 +18168,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17766,7 +18207,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17795,7 +18237,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17824,7 +18267,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17850,7 +18294,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17888,7 +18333,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17926,7 +18372,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17964,7 +18411,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -17993,7 +18441,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18019,7 +18468,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18048,7 +18498,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18086,7 +18537,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18124,7 +18576,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18162,7 +18615,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18191,7 +18645,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18220,7 +18675,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18246,7 +18702,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18284,7 +18741,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18322,7 +18780,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18360,7 +18819,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18389,7 +18849,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18418,7 +18879,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18444,7 +18906,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18482,7 +18945,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18520,7 +18984,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18558,7 +19023,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18587,7 +19053,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18616,7 +19083,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18642,7 +19110,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18680,7 +19149,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18718,7 +19188,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18756,7 +19227,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18785,7 +19257,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18811,7 +19284,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18840,7 +19314,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18878,7 +19353,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18916,7 +19392,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18954,7 +19431,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -18980,7 +19458,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19009,7 +19488,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19038,7 +19518,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19076,7 +19557,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19114,7 +19596,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19152,7 +19635,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19181,7 +19665,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19210,7 +19695,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19236,7 +19722,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19274,7 +19761,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19312,7 +19800,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19350,7 +19839,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19379,7 +19869,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19408,7 +19899,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19434,7 +19926,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19472,7 +19965,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19510,7 +20004,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19548,7 +20043,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19574,7 +20070,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19603,7 +20100,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19632,7 +20130,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19670,7 +20169,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19708,7 +20208,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19746,7 +20247,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19772,7 +20274,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19801,7 +20304,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19830,7 +20334,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19868,7 +20373,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19906,7 +20412,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19944,7 +20451,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19973,7 +20481,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance128x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -19999,7 +20508,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance128x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20028,7 +20538,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance128x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20066,7 +20577,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance128x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20104,7 +20616,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance128x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance128x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance128x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20142,7 +20655,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance128x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20168,7 +20682,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance128x128_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20197,7 +20712,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance128x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20226,7 +20742,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance128x128_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20264,7 +20781,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance128x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20302,7 +20820,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance128x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance128x128_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance128x128_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20340,7 +20859,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance128x128_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20366,7 +20886,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance4x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20395,7 +20916,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance4x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20424,7 +20946,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance4x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20462,7 +20985,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance4x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20500,7 +21024,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance4x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance4x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20538,7 +21063,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance4x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20564,7 +21090,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x4_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20593,7 +21120,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20622,7 +21150,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x4_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20660,7 +21189,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20698,7 +21228,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x4_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x4_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20736,7 +21267,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x4_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20762,7 +21294,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance8x32_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20791,7 +21324,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance8x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20820,7 +21354,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance8x32_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20858,7 +21393,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance8x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20896,7 +21432,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance8x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance8x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x32_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20934,7 +21471,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance8x32_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20960,7 +21498,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance32x8_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -20989,7 +21528,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance32x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21018,7 +21558,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance32x8_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21056,7 +21597,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance32x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21094,7 +21636,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance32x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance32x8_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x8_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21132,7 +21675,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance32x8_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21158,7 +21702,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance16x64_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21187,7 +21732,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance16x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21216,7 +21762,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance16x64_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21254,7 +21801,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance16x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21292,7 +21840,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance16x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance16x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x64_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21330,7 +21879,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance16x64_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21359,7 +21909,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_variance64x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21385,7 +21936,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_variance64x16_c(
                 as core::ffi::c_uint,
         );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21414,7 +21966,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_variance64x16_c(
         0 as core::ffi::c_uint
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_8_obmc_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21452,7 +22005,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_8_obmc_sub_pixel_variance64x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_10_obmc_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21490,7 +22044,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_obmc_sub_pixel_variance64x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_12_obmc_sub_pixel_variance64x16_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x16_c(
     mut pre: *const uint8_t,
     mut pre_stride: core::ffi::c_int,
@@ -21528,7 +22083,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_12_obmc_sub_pixel_variance64x16_c(
         sse,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_wxh_16bit_c")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_c(
     mut dst: *mut uint8_t,
     mut dstride: core::ffi::c_int,
@@ -21552,7 +22108,8 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_c(
     }
     return sum;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_16xh_16bit_c")]
 pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_c(
     mut dst: *mut uint8_t,
     mut dstride: core::ffi::c_int,
@@ -21575,7 +22132,8 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_c(
     }
     return sum as uint64_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_calc_variance_stat_c")]
 pub unsafe extern "C-unwind" fn aom_calc_variance_stat_c(
     mut src: *const uint8_t,
     mut stride: core::ffi::c_int,
@@ -21648,7 +22206,8 @@ pub unsafe extern "C-unwind" fn aom_calc_variance_stat_c(
     var_stats <<= 4 as core::ffi::c_int;
     return var_stats;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_calc_variance_stat_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_calc_variance_stat_c(
     mut src: *const uint16_t,
     mut stride: core::ffi::c_int,
@@ -21721,7 +22280,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_calc_variance_stat_c(
     var_stats <<= 4 as core::ffi::c_int;
     return var_stats;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse_wxh_16bit_highbd_c")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_c(
     mut dst: *mut uint16_t,
     mut dstride: core::ffi::c_int,

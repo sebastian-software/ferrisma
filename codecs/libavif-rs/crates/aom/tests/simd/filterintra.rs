@@ -14,6 +14,7 @@ use super::acm_random::ACMRandom;
 type Predictor = unsafe extern "C-unwind" fn(*mut u8, isize, u8, *const u8, *const u8, i32);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_predictor_c")]
     fn av1_filter_intra_predictor_c(dst: *mut u8, stride: isize, tx_size: u8, above: *const u8, left: *const u8,
                                     mode: i32);
 }

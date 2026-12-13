@@ -360,7 +360,8 @@ unsafe fn filter_intra_predictor_sse4_1(dest: *mut c_void, stride: isize, top_ro
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_predictor_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_sse4_1(dst: *mut u8, stride: isize, tx_size: TX_SIZE,
                                                                   above: *const u8, left: *const u8, mode: i32) {

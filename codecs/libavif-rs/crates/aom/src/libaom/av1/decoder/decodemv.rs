@@ -12,19 +12,25 @@
 // Mechanically translated from upstream/aom/av1/decoder/decodemv.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_left_block_mode")]
     fn av1_left_block_mode(left_mi: *const MB_MODE_INFO) -> PREDICTION_MODE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_above_block_mode")]
     fn av1_above_block_mode(above_mi: *const MB_MODE_INFO) -> PREDICTION_MODE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_merge_corrupted_flag")]
     fn aom_merge_corrupted_flag(
         corrupted: *mut core::ffi::c_int,
         value: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_copy_frame_mvs")]
     fn av1_copy_frame_mvs(
         cm: *const AV1_COMMON,
         mi: *const MB_MODE_INFO,
@@ -33,6 +39,7 @@ extern "C-unwind" {
         x_mis: core::ffi::c_int,
         y_mis: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_mv_refs")]
     fn av1_find_mv_refs(
         cm: *const AV1_COMMON,
         xd: *const MACROBLOCKD,
@@ -45,6 +52,7 @@ extern "C-unwind" {
         global_mvs: *mut int_mv,
         mode_context: *mut int16_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_best_ref_mvs")]
     fn av1_find_best_ref_mvs(
         allow_hp: core::ffi::c_int,
         mvlist: *mut int_mv,
@@ -52,6 +60,7 @@ extern "C-unwind" {
         near_mv: *mut int_mv,
         is_integer: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_selectSamples")]
     fn av1_selectSamples(
         mv: *mut MV,
         pts: *mut core::ffi::c_int,
@@ -59,38 +68,59 @@ extern "C-unwind" {
         len: core::ffi::c_int,
         bsize: BLOCK_SIZE,
     ) -> uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_findSamples")]
     fn av1_findSamples(
         cm: *const AV1_COMMON,
         xd: *mut MACROBLOCKD,
         pts: *mut core::ffi::c_int,
         pts_inref: *mut core::ffi::c_int,
     ) -> uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_switchable_interp")]
     fn av1_get_pred_context_switchable_interp(
         xd: *const MACROBLOCKD,
         dir: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_palette_cache")]
     fn av1_get_palette_cache(
         xd: *const MACROBLOCKD,
         plane: core::ffi::c_int,
         cache: *mut uint16_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_intra_inter_context")]
     fn av1_get_intra_inter_context(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_reference_mode_context")]
     fn av1_get_reference_mode_context(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_comp_reference_type_context")]
     fn av1_get_comp_reference_type_context(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p")]
     fn av1_get_pred_context_uni_comp_ref_p(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p1")]
     fn av1_get_pred_context_uni_comp_ref_p1(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p2")]
     fn av1_get_pred_context_uni_comp_ref_p2(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_comp_ref_p")]
     fn av1_get_pred_context_comp_ref_p(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_comp_ref_p1")]
     fn av1_get_pred_context_comp_ref_p1(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_comp_ref_p2")]
     fn av1_get_pred_context_comp_ref_p2(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_comp_bwdref_p")]
     fn av1_get_pred_context_comp_bwdref_p(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_comp_bwdref_p1")]
     fn av1_get_pred_context_comp_bwdref_p1(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p1")]
     fn av1_get_pred_context_single_ref_p1(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p2")]
     fn av1_get_pred_context_single_ref_p2(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p3")]
     fn av1_get_pred_context_single_ref_p3(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p4")]
     fn av1_get_pred_context_single_ref_p4(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p5")]
     fn av1_get_pred_context_single_ref_p5(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_pred_context_single_ref_p6")]
     fn av1_get_pred_context_single_ref_p6(xd: *const MACROBLOCKD) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_projection")]
     fn av1_find_projection(
         np: core::ffi::c_int,
         pts1: *const core::ffi::c_int,
@@ -102,12 +132,16 @@ extern "C-unwind" {
         mi_row: core::ffi::c_int,
         mi_col: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_wedge_params_lookup")]
     static av1_wedge_params_lookup: [wedge_params_type; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_count_overlappable_neighbors")]
     fn av1_count_overlappable_neighbors(cm: *const AV1_COMMON, xd: *mut MACROBLOCKD);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_bool_q15")]
     fn od_ec_decode_bool_q15(
         dec: *mut od_ec_dec,
         f: core::ffi::c_uint,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_decode_cdf_q15")]
     fn od_ec_decode_cdf_q15(
         dec: *mut od_ec_dec,
         cdf: *const uint16_t,
@@ -5065,7 +5099,8 @@ unsafe extern "C-unwind" fn read_inter_compound_mode(
     } else {};
     return (NEAREST_NEARESTMV as core::ffi::c_int + mode) as PREDICTION_MODE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_neg_deinterleave")]
 pub unsafe extern "C-unwind" fn av1_neg_deinterleave(
     mut diff: core::ffi::c_int,
     mut ref_0: core::ffi::c_int,
@@ -5835,7 +5870,8 @@ unsafe extern "C-unwind" fn read_filter_intra_mode_info(
         (*filter_intra_mode_info).use_filter_intra = 0 as uint8_t;
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_tx_type")]
 pub unsafe extern "C-unwind" fn av1_read_tx_type(
     cm: *const AV1_COMMON,
     mut xd: *mut MACROBLOCKD,
@@ -7766,7 +7802,8 @@ unsafe extern "C-unwind" fn intra_copy_frame_mvs(
         h += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_mode_info")]
 pub unsafe extern "C-unwind" fn av1_read_mode_info(
     pbi: *mut AV1Decoder,
     mut dcb: *mut DecoderCodingBlock,
@@ -7807,13 +7844,15 @@ extern "C" {
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_ceil_log2")]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_ceil_log2(n: core::ffi::c_int) -> core::ffi::c_int {
     aom_ceil_log2(n)
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_av1_is_dv_valid")]
 pub unsafe extern "C-unwind" fn port_aom_inline_av1_is_dv_valid(
     dv: MV,
     cm: *const AV1_COMMON,

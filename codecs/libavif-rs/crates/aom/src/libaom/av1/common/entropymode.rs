@@ -12,8 +12,11 @@
 // Mechanically translated from upstream/aom/av1/common/entropymode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_clearall_segfeatures")]
     fn av1_clearall_segfeatures(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_default_coef_probs")]
     fn av1_default_coef_probs(cm: *mut AV1Common);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_mv_probs")]
     fn av1_init_mv_probs(cm: *mut AV1Common);
 }
 pub type size_t = usize;
@@ -9642,7 +9645,8 @@ static mut default_tx_size_cdf: [[[aom_cdf_prob; 4]; 3]; 4] = [
         ],
     ],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_palette_color_index_context_lookup")]
 pub static mut av1_palette_color_index_context_lookup: [core::ffi::c_int; 9] = [
     -(1 as core::ffi::c_int),
     -(1 as core::ffi::c_int),
@@ -9654,7 +9658,8 @@ pub static mut av1_palette_color_index_context_lookup: [core::ffi::c_int; 9] = [
     2 as core::ffi::c_int,
     1 as core::ffi::c_int,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_palette_color_index_context")]
 pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
     mut color_map: *const uint8_t,
     mut stride: core::ffi::c_int,
@@ -9854,7 +9859,8 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
     } else {};
     return color_index_ctx;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mode_probs")]
 pub unsafe extern "C-unwind" fn av1_init_mode_probs(mut fc: *mut FRAME_CONTEXT) {
     memcpy(
         ((*fc).palette_y_size_cdf).as_mut_ptr() as *mut core::ffi::c_void,
@@ -10123,7 +10129,8 @@ pub unsafe extern "C-unwind" fn av1_init_mode_probs(mut fc: *mut FRAME_CONTEXT) 
         ::core::mem::size_of::<[aom_cdf_prob; 3]>() as size_t,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_default_ref_deltas")]
 pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(mut ref_deltas: *mut int8_t) {
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && ref_deltas.is_null() {
         crate::platform::ferrisma_assert_fail(
@@ -10153,7 +10160,8 @@ pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(mut ref_deltas: *mut 
     *ref_deltas.offset(ALTREF_FRAME as core::ffi::c_int as isize) = -(1
         as core::ffi::c_int) as int8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_default_mode_deltas")]
 pub unsafe extern "C-unwind" fn av1_set_default_mode_deltas(mut mode_deltas: *mut int8_t) {
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && mode_deltas.is_null() {
         crate::platform::ferrisma_assert_fail(
@@ -10177,7 +10185,8 @@ unsafe extern "C-unwind" fn set_default_lf_deltas(mut lf: *mut loopfilter) {
     av1_set_default_ref_deltas(((*lf).ref_deltas).as_mut_ptr());
     av1_set_default_mode_deltas(((*lf).mode_deltas).as_mut_ptr());
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_frame_contexts")]
 pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(mut cm: *mut AV1_COMMON) {
     *(*cm).default_frame_context = *(*cm).fc;
     if (*cm).tiles.large_scale != 0 {
@@ -10198,7 +10207,8 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(mut cm: *mut AV1_COMMON
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_past_independence")]
 pub unsafe extern "C-unwind" fn av1_setup_past_independence(mut cm: *mut AV1_COMMON) {
     av1_clearall_segfeatures(&raw mut (*cm).seg);
     if !((*(*cm).cur_frame).seg_map).is_null() {

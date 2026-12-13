@@ -86,6 +86,7 @@ mod jxl_sink;
 )]
 mod linear_srgb;
 mod memory;
+#[cfg(any(test, all(feature = "avif-read", feature = "avif-write")))]
 mod native_yuv;
 mod orientation;
 mod output_depth;

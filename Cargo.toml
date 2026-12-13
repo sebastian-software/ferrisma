@@ -16,6 +16,10 @@ members = [
     # never a dependency of the engine or of a published package.
     "codecs/libwebp-rs/abi",
     "codecs/libjxl-rs",
+    # The C ABI for the JPEG XL port's upstream test harnesses (owner decision
+    # 2026-11-08, issue #496): never a dependency of the engine or of a
+    # published package.
+    "codecs/libjxl-rs/abi",
     "codecs/libavif-rs",
     "codecs/libavif-rs/crates/aom",
     "codecs/libavif-rs/crates/dav1d",

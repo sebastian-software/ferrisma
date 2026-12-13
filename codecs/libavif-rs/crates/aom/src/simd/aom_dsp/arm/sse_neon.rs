@@ -177,7 +177,8 @@ unsafe fn sse_4xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const
     return horizontal_add_u32x4(sse);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_neon")]
 pub unsafe extern "C-unwind" fn aom_sse_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut width: i32, mut height: i32) -> i64 {
     match width {
         4 => {

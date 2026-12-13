@@ -23,5 +23,6 @@ pub const kSSE3: CPUFeature = 1;
 pub const kSSE2: CPUFeature = 0;
 pub type VP8CPUInfo = Option<unsafe extern "C" fn(CPUFeature) -> core::ffi::c_int>;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGetCPUInfo")]
 pub static mut SharpYuvGetCPUInfo: VP8CPUInfo = None;

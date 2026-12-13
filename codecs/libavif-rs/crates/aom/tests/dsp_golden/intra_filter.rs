@@ -10,14 +10,23 @@ use aom::av1__common__cfl::{
 };
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_420_hbd_c")]
     fn cfl_get_luma_subsampling_420_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_420_lbd_c")]
     fn cfl_get_luma_subsampling_420_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_422_hbd_c")]
     fn cfl_get_luma_subsampling_422_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_422_lbd_c")]
     fn cfl_get_luma_subsampling_422_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_444_hbd_c")]
     fn cfl_get_luma_subsampling_444_hbd_c(tx_size: TX_SIZE) -> cfl_subsample_hbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_luma_subsampling_444_lbd_c")]
     fn cfl_get_luma_subsampling_444_lbd_c(tx_size: TX_SIZE) -> cfl_subsample_lbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_predict_hbd_fn_c")]
     fn cfl_get_predict_hbd_fn_c(tx_size: TX_SIZE) -> cfl_predict_hbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_predict_lbd_fn_c")]
     fn cfl_get_predict_lbd_fn_c(tx_size: TX_SIZE) -> cfl_predict_lbd_fn;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cfl_get_subtract_average_fn_c")]
     fn cfl_get_subtract_average_fn_c(tx_size: TX_SIZE) -> cfl_subtract_average_fn;
 }
 #[cfg(target_arch = "x86_64")]
@@ -191,6 +200,7 @@ use super::acm_random::ACMRandom;
 use super::{to_byteptr_const, to_byteptr_mut, Aligned32, GoldenRecorder, Sha256};
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z1_c")]
     fn av1_dr_prediction_z1_c(
         dst: *mut u8,
         stride: isize,
@@ -202,6 +212,7 @@ extern "C-unwind" {
         dx: i32,
         dy: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z2_c")]
     fn av1_dr_prediction_z2_c(
         dst: *mut u8,
         stride: isize,
@@ -214,6 +225,7 @@ extern "C-unwind" {
         dx: i32,
         dy: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z3_c")]
     fn av1_dr_prediction_z3_c(
         dst: *mut u8,
         stride: isize,
@@ -225,6 +237,7 @@ extern "C-unwind" {
         dx: i32,
         dy: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z1_c")]
     fn av1_highbd_dr_prediction_z1_c(
         dst: *mut u16,
         stride: isize,
@@ -237,6 +250,7 @@ extern "C-unwind" {
         dy: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z2_c")]
     fn av1_highbd_dr_prediction_z2_c(
         dst: *mut u16,
         stride: isize,
@@ -250,6 +264,7 @@ extern "C-unwind" {
         dy: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z3_c")]
     fn av1_highbd_dr_prediction_z3_c(
         dst: *mut u16,
         stride: isize,
@@ -263,25 +278,35 @@ extern "C-unwind" {
         bd: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dc_predictor_16x32_c")]
     fn aom_dc_predictor_16x32_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dc_128_predictor_16x32_c")]
     fn aom_dc_128_predictor_16x32_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dc_left_predictor_16x32_c")]
     fn aom_dc_left_predictor_16x32_c(
         dst: *mut u8,
         stride: isize,
         above: *const u8,
         left: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dc_top_predictor_16x32_c")]
     fn aom_dc_top_predictor_16x32_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_v_predictor_16x32_c")]
     fn aom_v_predictor_16x32_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_h_predictor_16x32_c")]
     fn aom_h_predictor_16x32_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_paeth_predictor_16x16_c")]
     fn aom_paeth_predictor_16x16_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_smooth_predictor_16x16_c")]
     fn aom_smooth_predictor_16x16_c(dst: *mut u8, stride: isize, above: *const u8, left: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_smooth_v_predictor_16x16_c")]
     fn aom_smooth_v_predictor_16x16_c(
         dst: *mut u8,
         stride: isize,
         above: *const u8,
         left: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_smooth_h_predictor_16x16_c")]
     fn aom_smooth_h_predictor_16x16_c(
         dst: *mut u8,
         stride: isize,
@@ -289,6 +314,7 @@ extern "C-unwind" {
         left: *const u8,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_predictor_8x16_c")]
     fn aom_highbd_dc_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -296,6 +322,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_128_predictor_8x16_c")]
     fn aom_highbd_dc_128_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -303,6 +330,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_left_predictor_8x16_c")]
     fn aom_highbd_dc_left_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -310,6 +338,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_dc_top_predictor_8x16_c")]
     fn aom_highbd_dc_top_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -317,6 +346,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_v_predictor_8x16_c")]
     fn aom_highbd_v_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -324,6 +354,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_h_predictor_8x16_c")]
     fn aom_highbd_h_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -331,6 +362,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_paeth_predictor_8x16_c")]
     fn aom_highbd_paeth_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -338,6 +370,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_predictor_8x16_c")]
     fn aom_highbd_smooth_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -345,6 +378,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_v_predictor_8x16_c")]
     fn aom_highbd_smooth_v_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -352,6 +386,7 @@ extern "C-unwind" {
         left: *const u16,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_smooth_h_predictor_8x16_c")]
     fn aom_highbd_smooth_h_predictor_8x16_c(
         dst: *mut u16,
         stride: isize,
@@ -360,6 +395,7 @@ extern "C-unwind" {
         bd: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_predictor_c")]
     fn av1_filter_intra_predictor_c(
         dst: *mut u8,
         stride: isize,
@@ -368,19 +404,32 @@ extern "C-unwind" {
         left: *const u8,
         mode: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_upsample_intra_edge_c")]
     fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_edge_c")]
     fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_upsample_intra_edge_c")]
     fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_filter_intra_edge_c")]
     fn av1_highbd_filter_intra_edge_c(p: *mut u16, sz: i32, strength: i32);
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4_c")]
     fn aom_lpf_horizontal_4_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6_c")]
     fn aom_lpf_horizontal_6_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8_c")]
     fn aom_lpf_horizontal_8_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14_c")]
     fn aom_lpf_horizontal_14_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4_c")]
     fn aom_lpf_vertical_4_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6_c")]
     fn aom_lpf_vertical_6_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8_c")]
     fn aom_lpf_vertical_8_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14_c")]
     fn aom_lpf_vertical_14_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4_dual_c")]
     fn aom_lpf_horizontal_4_dual_c(
         s: *mut u8,
         p: i32,
@@ -391,6 +440,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6_dual_c")]
     fn aom_lpf_horizontal_6_dual_c(
         s: *mut u8,
         p: i32,
@@ -401,6 +451,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8_dual_c")]
     fn aom_lpf_horizontal_8_dual_c(
         s: *mut u8,
         p: i32,
@@ -411,6 +462,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14_dual_c")]
     fn aom_lpf_horizontal_14_dual_c(
         s: *mut u8,
         p: i32,
@@ -421,6 +473,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4_dual_c")]
     fn aom_lpf_vertical_4_dual_c(
         s: *mut u8,
         p: i32,
@@ -431,6 +484,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6_dual_c")]
     fn aom_lpf_vertical_6_dual_c(
         s: *mut u8,
         p: i32,
@@ -441,6 +495,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8_dual_c")]
     fn aom_lpf_vertical_8_dual_c(
         s: *mut u8,
         p: i32,
@@ -451,6 +506,7 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14_dual_c")]
     fn aom_lpf_vertical_14_dual_c(
         s: *mut u8,
         p: i32,
@@ -461,15 +517,24 @@ extern "C-unwind" {
         l1: *const u8,
         t1: *const u8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_4_quad_c")]
     fn aom_lpf_horizontal_4_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_6_quad_c")]
     fn aom_lpf_horizontal_6_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_8_quad_c")]
     fn aom_lpf_horizontal_8_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_horizontal_14_quad_c")]
     fn aom_lpf_horizontal_14_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_4_quad_c")]
     fn aom_lpf_vertical_4_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_6_quad_c")]
     fn aom_lpf_vertical_6_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_8_quad_c")]
     fn aom_lpf_vertical_8_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_lpf_vertical_14_quad_c")]
     fn aom_lpf_vertical_14_quad_c(s: *mut u8, p: i32, b: *const u8, l: *const u8, t: *const u8);
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_4_c")]
     fn aom_highbd_lpf_horizontal_4_c(
         s: *mut u16,
         p: i32,
@@ -478,6 +543,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_6_c")]
     fn aom_highbd_lpf_horizontal_6_c(
         s: *mut u16,
         p: i32,
@@ -486,6 +552,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_8_c")]
     fn aom_highbd_lpf_horizontal_8_c(
         s: *mut u16,
         p: i32,
@@ -494,6 +561,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_14_c")]
     fn aom_highbd_lpf_horizontal_14_c(
         s: *mut u16,
         p: i32,
@@ -502,6 +570,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_4_c")]
     fn aom_highbd_lpf_vertical_4_c(
         s: *mut u16,
         p: i32,
@@ -510,6 +579,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_6_c")]
     fn aom_highbd_lpf_vertical_6_c(
         s: *mut u16,
         p: i32,
@@ -518,6 +588,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_8_c")]
     fn aom_highbd_lpf_vertical_8_c(
         s: *mut u16,
         p: i32,
@@ -526,6 +597,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_14_c")]
     fn aom_highbd_lpf_vertical_14_c(
         s: *mut u16,
         p: i32,
@@ -534,6 +606,7 @@ extern "C-unwind" {
         t: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_4_dual_c")]
     fn aom_highbd_lpf_horizontal_4_dual_c(
         s: *mut u16,
         p: i32,
@@ -545,6 +618,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_6_dual_c")]
     fn aom_highbd_lpf_horizontal_6_dual_c(
         s: *mut u16,
         p: i32,
@@ -556,6 +630,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_8_dual_c")]
     fn aom_highbd_lpf_horizontal_8_dual_c(
         s: *mut u16,
         p: i32,
@@ -567,6 +642,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_horizontal_14_dual_c")]
     fn aom_highbd_lpf_horizontal_14_dual_c(
         s: *mut u16,
         p: i32,
@@ -578,6 +654,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_4_dual_c")]
     fn aom_highbd_lpf_vertical_4_dual_c(
         s: *mut u16,
         p: i32,
@@ -589,6 +666,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_6_dual_c")]
     fn aom_highbd_lpf_vertical_6_dual_c(
         s: *mut u16,
         p: i32,
@@ -600,6 +678,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_8_dual_c")]
     fn aom_highbd_lpf_vertical_8_dual_c(
         s: *mut u16,
         p: i32,
@@ -611,6 +690,7 @@ extern "C-unwind" {
         t1: *const u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_lpf_vertical_14_dual_c")]
     fn aom_highbd_lpf_vertical_14_dual_c(
         s: *mut u16,
         p: i32,
@@ -623,6 +703,7 @@ extern "C-unwind" {
         bd: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_0_c")]
     fn cdef_filter_8_0_c(
         dest: *mut c_void,
         dstride: i32,
@@ -636,6 +717,7 @@ extern "C-unwind" {
         block_width: i32,
         block_height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_1_c")]
     fn cdef_filter_8_1_c(
         dest: *mut c_void,
         dstride: i32,
@@ -649,6 +731,7 @@ extern "C-unwind" {
         block_width: i32,
         block_height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_2_c")]
     fn cdef_filter_8_2_c(
         dest: *mut c_void,
         dstride: i32,
@@ -662,6 +745,7 @@ extern "C-unwind" {
         block_width: i32,
         block_height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_3_c")]
     fn cdef_filter_8_3_c(
         dest: *mut c_void,
         dstride: i32,
@@ -675,6 +759,7 @@ extern "C-unwind" {
         block_width: i32,
         block_height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_0_c")]
     fn cdef_filter_16_0_c(
         dest: *mut c_void,
         dstride: i32,
@@ -688,7 +773,9 @@ extern "C-unwind" {
         block_width: i32,
         block_height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir_c")]
     fn cdef_find_dir_c(img: *const u16, stride: i32, var: *mut i32, coeff_shift: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir_dual_c")]
     fn cdef_find_dir_dual_c(
         img1: *const u16,
         img2: *const u16,
@@ -699,6 +786,7 @@ extern "C-unwind" {
         out1: *mut i32,
         out2: *mut i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_copy_rect8_8bit_to_16bit_c")]
     fn cdef_copy_rect8_8bit_to_16bit_c(
         dst: *mut u16,
         dstride: i32,
@@ -707,6 +795,7 @@ extern "C-unwind" {
         width: i32,
         height: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_copy_rect8_16bit_to_16bit_c")]
     fn cdef_copy_rect8_16bit_to_16bit_c(
         dst: *mut u16,
         dstride: i32,
@@ -716,6 +805,7 @@ extern "C-unwind" {
         height: i32,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_wiener_convolve_add_src_c")]
     fn av1_wiener_convolve_add_src_c(
         src: *const u8,
         src_stride: isize,
@@ -729,6 +819,7 @@ extern "C-unwind" {
         h: i32,
         conv_params: *const WienerConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_wiener_convolve_add_src_c")]
     fn av1_highbd_wiener_convolve_add_src_c(
         src: *const u8,
         src_stride: isize,
@@ -743,6 +834,7 @@ extern "C-unwind" {
         conv_params: *const WienerConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_apply_selfguided_restoration_c")]
     fn av1_apply_selfguided_restoration_c(
         dat8: *const u8,
         width: i32,
@@ -756,6 +848,7 @@ extern "C-unwind" {
         bit_depth: i32,
         highbd: i32,
     ) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_selfguided_restoration_c")]
     fn av1_selfguided_restoration_c(
         dgd8: *const u8,
         width: i32,
@@ -768,6 +861,7 @@ extern "C-unwind" {
         bit_depth: i32,
         highbd: i32,
     ) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_loop_restoration_precal")]
     fn av1_loop_restoration_precal();
 }
 

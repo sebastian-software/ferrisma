@@ -1370,7 +1370,8 @@ unsafe fn iidentity4_neon(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_4x4_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_neon(
     mut input: *const i32,
     mut output: *mut u16,
@@ -2234,7 +2235,8 @@ unsafe fn write_buffer_8x8(
     vst1q_u16(output.offset((7 * stride) as isize), u7);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_8x8_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_neon(
     mut input: *const i32,
     mut output: *mut u16,
@@ -10222,7 +10224,8 @@ static highbd_txfm_all_1d_zeros_w8_arr: [[[transform_1d_neon; 4]; 3]; 5] = [
     ],
 ];
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_4x8_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_neon(
     mut input: *const tran_low_t,
     mut output: *mut u16,
@@ -10289,7 +10292,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_neon(
     highbd_write_buffer_4xn_neon(buf1.as_mut_ptr(), output, stride, ud_flip, txfm_size_row, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_8x4_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_neon(
     mut input: *const i32,
     mut output: *mut u16,
@@ -10342,7 +10346,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_neon(
     highbd_write_buffer_8xn_neon(buf1_ptr, output, stride, ud_flip, txfm_size_row, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_4x16_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_neon(
     mut input: *const i32,
     mut output: *mut u16,
@@ -10428,7 +10433,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_neon(
     highbd_write_buffer_4xn_neon(buf1.as_mut_ptr(), output, stride, ud_flip, txfm_size_row, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_16x4_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_neon(
     mut input: *const i32,
     mut output: *mut u16,
@@ -11409,7 +11415,8 @@ unsafe fn highbd_inv_txfm_add_4x4_neon(
     av1_inv_txfm2d_add_4x4_neon(src, CONVERT_TO_SHORTPTR(dest), stride, tx_type, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_8x16_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11420,7 +11427,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_8X16 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_16x8_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11431,7 +11439,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_16X8 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_16x32_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11442,7 +11451,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_16X32 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_32x16_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11453,7 +11463,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_32X16 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_32x32_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11464,7 +11475,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_32X32 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_64x64_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11475,7 +11487,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_64X64 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_32x64_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11486,7 +11499,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_32X64 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_64x32_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11497,7 +11511,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_64X32 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_64x16_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11508,7 +11523,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_64X16 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_16x64_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11529,7 +11545,8 @@ unsafe fn av1_inv_txfm2d_add_16x16_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_16X16 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_32x8_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11540,7 +11557,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_32X8 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_8x32_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u16,
@@ -11551,7 +11569,8 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_neon(
     inv_txfm2d_add_universe_neon(input, dest as *mut u8, stride, tx_type, TX_8X32 as TX_SIZE, bd);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_inv_txfm_add_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_neon(
     mut input: *const tran_low_t,
     mut dest: *mut u8,

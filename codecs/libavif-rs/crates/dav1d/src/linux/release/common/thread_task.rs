@@ -43,15 +43,21 @@ extern "C" {
         __mutex: *mut pthread_mutex_t,
     ) -> core::ffi::c_int;
     fn prctl(__option: core::ffi::c_int, ...) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_cdf_thread_update")]
     fn dav1d_cdf_thread_update(
         hdr: *const Dav1dFrameHeader,
         dst: *mut CdfContext,
         src: *const CdfContext,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_decode_frame_init")]
     fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_decode_frame_init_cdf")]
     fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_decode_frame_exit")]
     fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retval: core::ffi::c_int);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_decode_tile_sbrow")]
     fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_prep_grain_8bpc")]
     fn dav1d_prep_grain_8bpc(
         dsp: *const Dav1dFilmGrainDSPContext,
         out: *mut Dav1dPicture,
@@ -59,6 +65,7 @@ extern "C" {
         scaling: *mut core::ffi::c_void,
         grain_lut: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_prep_grain_16bpc")]
     fn dav1d_prep_grain_16bpc(
         dsp: *const Dav1dFilmGrainDSPContext,
         out: *mut Dav1dPicture,
@@ -66,6 +73,7 @@ extern "C" {
         scaling: *mut core::ffi::c_void,
         grain_lut: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_apply_grain_row_8bpc")]
     fn dav1d_apply_grain_row_8bpc(
         dsp: *const Dav1dFilmGrainDSPContext,
         out: *mut Dav1dPicture,
@@ -74,6 +82,7 @@ extern "C" {
         grain_lut: *mut core::ffi::c_void,
         row: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_apply_grain_row_16bpc")]
     fn dav1d_apply_grain_row_16bpc(
         dsp: *const Dav1dFilmGrainDSPContext,
         out: *mut Dav1dPicture,
@@ -2620,7 +2629,8 @@ unsafe extern "C" fn create_filter_sbrow(
     *res_t = t;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_task_create_tile_sbrow")]
 pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     f: *mut Dav1dFrameContext,
     pass: core::ffi::c_int,
@@ -2736,7 +2746,8 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_task_frame_init")]
 pub unsafe extern "C" fn dav1d_task_frame_init(f: *mut Dav1dFrameContext) {
     let c: *const Dav1dContext = (*f).c;
     crate::platform::atomic_store_seqcst(
@@ -2752,7 +2763,8 @@ pub unsafe extern "C" fn dav1d_task_frame_init(f: *mut Dav1dFrameContext) {
     (*t).recon_progress = (*t).deblock_progress;
     insert_task(f, t, 1 as core::ffi::c_int);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_task_delayed_fg")]
 pub unsafe extern "C" fn dav1d_task_delayed_fg(
     c: *mut Dav1dContext,
     out: *mut Dav1dPicture,
@@ -3132,7 +3144,8 @@ unsafe extern "C" fn delayed_fg_task(c: *const Dav1dContext, ttd: *mut TaskThrea
         pthread_cond_signal(&raw mut (*ttd).delayed_fg.cond);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_worker_task")]
 pub unsafe extern "C" fn dav1d_worker_task(
     mut data: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {

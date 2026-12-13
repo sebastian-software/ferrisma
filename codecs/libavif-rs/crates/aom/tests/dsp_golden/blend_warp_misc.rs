@@ -37,6 +37,7 @@ use super::convolve::{conv_params_compound, conv_params_single};
 use super::{to_byteptr_const, to_byteptr_mut, Aligned32, GoldenRecorder, Sha256};
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_blend_a64_hmask_c")]
     fn aom_blend_a64_hmask_c(
         dst: *mut u8,
         dst_stride: u32,
@@ -48,6 +49,7 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_blend_a64_vmask_c")]
     fn aom_blend_a64_vmask_c(
         dst: *mut u8,
         dst_stride: u32,
@@ -59,6 +61,7 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_blend_a64_hmask_c")]
     fn aom_highbd_blend_a64_hmask_c(
         dst_8: *mut u8,
         dst_stride: u32,
@@ -71,6 +74,7 @@ extern "C-unwind" {
         h: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_blend_a64_vmask_c")]
     fn aom_highbd_blend_a64_vmask_c(
         dst_8: *mut u8,
         dst_stride: u32,
@@ -83,6 +87,7 @@ extern "C-unwind" {
         h: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_blend_a64_mask_c")]
     fn aom_blend_a64_mask_c(
         dst: *mut u8,
         dst_stride: u32,
@@ -97,6 +102,7 @@ extern "C-unwind" {
         subw: i32,
         subh: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_blend_a64_mask_c")]
     fn aom_highbd_blend_a64_mask_c(
         dst_8: *mut u8,
         dst_stride: u32,
@@ -112,6 +118,7 @@ extern "C-unwind" {
         subh: i32,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_blend_a64_d16_mask_c")]
     fn aom_highbd_blend_a64_d16_mask_c(
         dst_8: *mut u8,
         dst_stride: u32,
@@ -128,6 +135,7 @@ extern "C-unwind" {
         conv_params: *mut ConvolveParams,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_warp_affine_c")]
     fn av1_warp_affine_c(
         mat: *const i32,
         ref_0: *const u8,
@@ -148,6 +156,7 @@ extern "C-unwind" {
         gamma: i16,
         delta: i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_warp_affine_c")]
     fn av1_highbd_warp_affine_c(
         mat: *const i32,
         ref_0: *const u16,
@@ -169,6 +178,7 @@ extern "C-unwind" {
         gamma: i16,
         delta: i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_indices_dim1_c")]
     fn av1_calc_indices_dim1_c(
         data: *const i16,
         centroids: *const i16,
@@ -177,6 +187,7 @@ extern "C-unwind" {
         n: i32,
         k: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_indices_dim2_c")]
     fn av1_calc_indices_dim2_c(
         data: *const i16,
         centroids: *const i16,
@@ -185,6 +196,7 @@ extern "C-unwind" {
         n: i32,
         k: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_flow_at_point_c")]
     fn aom_compute_flow_at_point_c(
         src: *const u8,
         ref_0: *const u8,
@@ -196,10 +208,15 @@ extern "C-unwind" {
         u: *mut f64,
         v: *mut f64,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_satd_c")]
     fn aom_satd_c(coeff: *const i32, length: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_satd_lp_c")]
     fn aom_satd_lp_c(coeff: *const i16, length: i32) -> i32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_interp_cubic_rate_dist_c")]
     fn av1_interp_cubic_rate_dist_c(p1: *const f64, p2: *const f64, x: f64, rate_dist_f: *mut f64);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_round_shift_array_c")]
     fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid_c")]
     fn av1_cnn_convolve_no_maxpool_padding_valid_c(
         input: *mut *const f32,
         in_width: i32,
@@ -212,6 +229,7 @@ extern "C-unwind" {
         cstep: i32,
         channel_step: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_cnn_layer_output_size")]
     fn av1_find_cnn_layer_output_size(
         in_width: i32,
         in_height: i32,
@@ -219,13 +237,16 @@ extern "C-unwind" {
         out_width: *mut i32,
         out_height: *mut i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_fast_softmax_16_c")]
     fn av1_nn_fast_softmax_16_c(input: *const f32, output: *mut f32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_predict_c")]
     fn av1_nn_predict_c(
         input_nodes: *const f32,
         nn_config: *const NN_CONFIG,
         reduce_prec: i32,
         output: *mut f32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_softmax")]
     fn av1_nn_softmax(input: *const f32, output: *mut f32, n: i32);
 }
 

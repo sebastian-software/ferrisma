@@ -12,13 +12,17 @@
 // Mechanically translated from upstream/aom/av1/encoder/tokenize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ss_size_lookup")]
     static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_palette_color_index_context_lookup")]
     static av1_palette_color_index_context_lookup: [core::ffi::c_int; 9];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_reset_entropy_context")]
     fn av1_reset_entropy_context(
         xd: *mut MACROBLOCKD,
         bsize: BLOCK_SIZE,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_and_record_txb_context")]
     fn av1_update_and_record_txb_context(
         plane: core::ffi::c_int,
         block: core::ffi::c_int,
@@ -28,6 +32,7 @@ extern "C-unwind" {
         tx_size: TX_SIZE,
         arg: *mut core::ffi::c_void,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_record_txb_context")]
     fn av1_record_txb_context(
         plane: core::ffi::c_int,
         block: core::ffi::c_int,
@@ -6587,7 +6592,8 @@ unsafe extern "C-unwind" fn get_color_map_params(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_color_map")]
 pub unsafe extern "C-unwind" fn av1_cost_color_map(
     x: *const MACROBLOCK,
     mut plane: core::ffi::c_int,
@@ -6630,7 +6636,8 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
         0 as *mut FRAME_COUNTS,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tokenize_color_map")]
 pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     x: *const MACROBLOCK,
     mut plane: core::ffi::c_int,
@@ -6799,7 +6806,8 @@ unsafe extern "C-unwind" fn tokenize_vartx(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tokenize_sb_vartx")]
 pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     mut cpi: *const AV1_COMP,
     mut td: *mut ThreadData,

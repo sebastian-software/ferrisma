@@ -16,6 +16,7 @@ use aom::simd::av1__encoder__x86__highbd_fwd_txfm_sse4::av1_fwht4x4_sse4_1;
 use super::acm_random::ACMRandom;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwht4x4_c")]
     fn av1_fwht4x4_c(input: *const i16, output: *mut i32, stride: i32);
 }
 

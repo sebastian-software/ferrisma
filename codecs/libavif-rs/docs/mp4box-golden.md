@@ -86,8 +86,8 @@ Verified on macOS ARM64 (`aarch64-apple-darwin`, CMake 4.5.1, Ninja 1.13.2, Appl
 ## CI workflow
 
 `.github/workflows/avif-mp4box-golden.yml` runs the Linux x86-64 MP4Box golden suite on `ubuntu-24.04`:
-- **Weekly schedule**: Sundays at `04:30 UTC` (`release` profile).
+- **Deep tier (`deep.yml` → `nightly.yml` → `nightly-family.yml`, weekly Sunday `17 7 * * 0` UTC and pre-release)**: runs with the `release` profile, covered by D5 failure issue reporting and the release validation gate.
 - **Manual `workflow_dispatch`**: selectable `profile` (`release` or `debug`).
-- **Path-scoped `pull_request`**: runs when `run_mp4box_golden.py`, `mp4box_golden_test.py`, `mp4box-golden.md`, CMake Rust overlay files, or the workflow itself change.
+- **Path-scoped `pull_request`**: runs when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`, `crates/libsharpyuv-core/**`), `run_mp4box_golden.py`, `mp4box_golden_test.py`, `mp4box-golden.md`, CMake Rust overlay files, or the workflow itself change.
 - **Live execution**: builds pinned GPAC 2.4.0 (`5d70253`) `MP4Box` and runs both upstream CTest golden suites against the freshly built Rust `ferrisma-libavif` archive.
 - **Artifacts**: uploads `mp4box-golden-summary.json`, CTest logs, `CMakeCache.txt`, `compile_commands.json`, and `avifenc.map` / `avifdec.map` for 30 days.

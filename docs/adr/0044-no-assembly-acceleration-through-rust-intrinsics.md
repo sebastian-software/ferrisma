@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the principle and decisions D1–D4). Its open question on the inline assembly that remained in libjxl-rs is closed (owner decisions of 2026-11-16): no assembly site is left.
 - **Date:** 2026-11-15
-- **Last reviewed:** 2026-11-22
+- **Last reviewed:** 2026-12-11
 - **Source:** owner decision of 2026-11-15 on open question O4 of [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (#250)
 - **Supersedes:** In part: the O4 working rules of 2026-11-13 in [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (assembly-only kernels stay on the C path; `rcpps` translated as the same instruction), which this record turns into decisions.
 - **Related:** [0020](0020-kernel-crate-and-isa-dispatch.md), [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md), [supported matrix](../supported-matrix.md#simd-instruction-set-levels-v10), [unsafe review](../unsafe-review.md), libjpeg-turbo-rs [ADR 0008](../../codecs/libjpeg-turbo-rs/docs/adr/0008-x86-64-kernels-from-nasm.md), libavif-rs [ADR 0058](../../codecs/libavif-rs/docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md), libjxl-rs [ADR 0004](../../codecs/libjxl-rs/docs/adr/0004-simd-paths.md), #242, #124
@@ -135,8 +135,9 @@ even as an optional feature.
   mentions `cc::`, NASM or an `.S` source. Its tests include positive
   controls: in-memory samples of every form must be found, and a Git
   fixture with an unlisted site, a changed count, a stale entry, an
-  assembly source and a `cc::` build script must fail. The allowlist holds
-  only the sites of the open question below; under D1 it must not grow.
+  assembly source and a `cc::` build script must fail. The allowlist is empty
+  since 2026-11-16 (see the state paragraphs below) and must stay empty under
+  D1.
 - A rebuilt kernel passes the ADR-0041 gate against the original's SIMD
   build at its level, on the target the kernel is for, and its port's
   kernel tests.
@@ -240,6 +241,11 @@ replaced first, the six Brotli sites last (state paragraphs above).
 
 ## Amendment log
 
+- 2026-12-11 — Corrected the stale Validation sentence that still referred to
+  allowlist entries for the closed open question
+  (`tools/xtask/assembly-allowlist.txt` has been empty since 2026-11-16) and
+  aligned `AGENTS.md`, `docs/adr/README.md`, and `homepage/DESIGN-NOTES.md`
+  (issue #507). D1–D4 are unchanged.
 - 2026-11-22 — dav1d's place: the owner made the dav1d port, with its
   kernels rebuilt under D2, the default AVIF decoder for 1.0
   ([ADR-0031](0031-workspace-libavif-input-experiment.md), amendment of

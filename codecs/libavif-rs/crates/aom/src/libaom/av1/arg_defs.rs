@@ -1059,7 +1059,8 @@ static mut color_primaries_enum: [arg_enum_list; 13] = [
         init
     },
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_g_av1_codec_arg_defs")]
 pub static mut g_av1_codec_arg_defs: av1_codec_arg_definitions_t = unsafe {
     {
         let mut init = av1_codec_arg_definitions {

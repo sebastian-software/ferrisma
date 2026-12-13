@@ -5,14 +5,14 @@
       "source": "upstream/libavif/src/codec_libgav1.c",
       "rust": "src/codec_libgav1.rs",
       "raw_sha256": "1cefdf37a10bf3affbcd9abf3a25b255ff40d12c13cff3a9e07810ae1ac615fb",
-      "rust_sha256": "e85ce2c7661f50663022404309252482129a13c9141b3395e3b071b6ba0e73ab",
+      "rust_sha256": "33b3a6bae3228d6e9b6f6933af8fe2e2ed2a31efa5dd0864e2b3c04cbe8ac4bd",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/codec_rav1e.c",
       "rust": "src/codec_rav1e.rs",
       "raw_sha256": "315d4acabf033ea61c27db03a0571bc67af2a715e1b84755526b2b0972237e97",
-      "rust_sha256": "ef6ff2997085e3512ccd501d73a45f4f1a298abf3d1ebbbe5b56f2f5b2282bbc",
+      "rust_sha256": "d3170a272b521fdf412c1fdaef90cccf3cc71be8a75283d1fbf8a30cb962f36c",
       "corrections": {
         "canonical-cfg-labels": 9
       }
@@ -21,7 +21,7 @@
       "source": "upstream/libavif/src/codec_svt.c",
       "rust": "src/codec_svt.rs",
       "raw_sha256": "038853d2b6ce1767c696b18265ee159170c3a63d56a515376eb3d7545c29b878",
-      "rust_sha256": "1e0f388431bc3b60031721773da345df448da7deff9f24097345051e13b5d499",
+      "rust_sha256": "ffce28169d360a9d9535b9e2d047b0026e3a38bd3e5d75ce15a2f523b870285e",
       "corrections": {
         "canonical-cfg-labels": 4
       }
@@ -30,14 +30,14 @@
       "source": "upstream/libavif/src/reformat_libyuv.c",
       "rust": "src/variants/libyuv/reformat_libyuv.rs",
       "raw_sha256": "10dc03bb60cee751e71564b11811473485b4139ccb5879b463e78382e93e75c6",
-      "rust_sha256": "23073fccae104b592a0d150621e99c3cb1fbb0cabb1876260599c350d45645bf",
+      "rust_sha256": "427000e802714c8414df979980eaa3760284fd5da906c1e3a3a15d3ac3cc8299",
       "corrections": {}
     },
     {
       "source": "upstream/libavif/src/scale.c",
       "rust": "src/variants/libyuv/scale.rs",
       "raw_sha256": "f5d6b859dc062f615edec8598da6c5bea8e04615ee07d4e557cff743c967eb70",
-      "rust_sha256": "bf7530d7d2679dfa0b16d42f062b970f83c8eb28420bc5ce0311ce0e542e8e05",
+      "rust_sha256": "2d9d9d989bb16eb5b743d2454df30474c0c9a4a635b53ad8a2c3c80b058520b6",
       "corrections": {
         "canonical-cfg-labels": 3
       }

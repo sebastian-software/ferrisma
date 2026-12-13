@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/common/cdef_block.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_0")]
     static mut cdef_filter_16_0: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -27,6 +28,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_1")]
     static mut cdef_filter_16_1: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -42,6 +44,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_2")]
     static mut cdef_filter_16_2: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -57,6 +60,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_16_3")]
     static mut cdef_filter_16_3: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -72,6 +76,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_0")]
     static mut cdef_filter_8_0: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -87,6 +92,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_1")]
     static mut cdef_filter_8_1: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -102,6 +108,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_2")]
     static mut cdef_filter_8_2: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -117,6 +124,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_filter_8_3")]
     static mut cdef_filter_8_3: Option<
         unsafe extern "C-unwind" fn(
             *mut core::ffi::c_void,
@@ -132,6 +140,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir")]
     static mut cdef_find_dir: Option<
         unsafe extern "C-unwind" fn(
             *const uint16_t,
@@ -140,6 +149,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> core::ffi::c_int,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_cdef_find_dir_dual")]
     static mut cdef_find_dir_dual: Option<
         unsafe extern "C-unwind" fn(
             *const uint16_t,
@@ -282,10 +292,12 @@ static mut cdef_directions_padded: crate::platform::Aligned16<[[core::ffi::c_int
         -(1 as core::ffi::c_int) * CDEF_BSTRIDE + 2 as core::ffi::c_int,
     ],
 ]);
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_directions")]
 pub static mut cdef_directions: *const [core::ffi::c_int; 2] = 0
     as *const [core::ffi::c_int; 2];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_c")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     mut img: *const uint16_t,
     mut stride: core::ffi::c_int,
@@ -430,7 +442,8 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     *var >>= 10 as core::ffi::c_int;
     return best_dir;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_dual_c")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_dual_c(
     mut img1: *const uint16_t,
     mut img2: *const uint16_t,
@@ -444,12 +457,14 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_dual_c(
     *out1 = cdef_find_dir_c(img1, stride, var1, coeff_shift);
     *out2 = cdef_find_dir_c(img2, stride, var2, coeff_shift);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_pri_taps")]
 pub static mut cdef_pri_taps: [[core::ffi::c_int; 2]; 2] = [
     [4 as core::ffi::c_int, 2 as core::ffi::c_int],
     [3 as core::ffi::c_int, 3 as core::ffi::c_int],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_sec_taps")]
 pub static mut cdef_sec_taps: [core::ffi::c_int; 2] = [
     2 as core::ffi::c_int,
     1 as core::ffi::c_int,
@@ -676,7 +691,8 @@ unsafe extern "C-unwind" fn cdef_filter_block_internal(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_0_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_0_c(
     mut dst8: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -707,7 +723,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_1_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_1_c(
     mut dst8: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -738,7 +755,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_1_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_2_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_2_c(
     mut dst8: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -769,7 +787,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_2_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_3_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_3_c(
     mut dst8: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -800,7 +819,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_3_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_0_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_0_c(
     mut dst16: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -831,7 +851,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_0_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_1_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_1_c(
     mut dst16: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -862,7 +883,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_1_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_2_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_2_c(
     mut dst16: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -893,7 +915,8 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_2_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_3_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_3_c(
     mut dst16: *mut core::ffi::c_void,
     mut dstride: core::ffi::c_int,
@@ -1005,7 +1028,8 @@ unsafe extern "C-unwind" fn aom_cdef_find_dir(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_filter_fb")]
 pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
     mut dst8: *mut uint8_t,
     mut dst16: *mut uint16_t,

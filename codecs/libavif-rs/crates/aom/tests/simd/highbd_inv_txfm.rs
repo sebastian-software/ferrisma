@@ -18,40 +18,60 @@ type FwdTxfm2dFunc = unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, u8, 
 type HighbdInvTxfm2dFunc = unsafe extern "C-unwind" fn(*const i32, *mut u8, i32, *const TxfmParam);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_inv_txfm_add_c")]
     fn av1_highbd_inv_txfm_add_c(input: *const i32, dest: *mut u8, stride: i32,
                                  txfm_param: *const TxfmParam);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x4_c")]
     fn av1_fwd_txfm2d_4x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x8_c")]
     fn av1_fwd_txfm2d_8x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x16_c")]
     fn av1_fwd_txfm2d_16x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x32_c")]
     fn av1_fwd_txfm2d_32x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x64_c")]
     fn av1_fwd_txfm2d_64x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x8_c")]
     fn av1_fwd_txfm2d_4x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x4_c")]
     fn av1_fwd_txfm2d_8x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x16_c")]
     fn av1_fwd_txfm2d_8x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x8_c")]
     fn av1_fwd_txfm2d_16x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x32_c")]
     fn av1_fwd_txfm2d_16x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x16_c")]
     fn av1_fwd_txfm2d_32x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x64_c")]
     fn av1_fwd_txfm2d_32x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x32_c")]
     fn av1_fwd_txfm2d_64x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x16_c")]
     fn av1_fwd_txfm2d_4x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x4_c")]
     fn av1_fwd_txfm2d_16x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x32_c")]
     fn av1_fwd_txfm2d_8x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x8_c")]
     fn av1_fwd_txfm2d_32x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                              bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x64_c")]
     fn av1_fwd_txfm2d_16x64_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x16_c")]
     fn av1_fwd_txfm2d_64x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8,
                               bd: i32);
 }
@@ -271,6 +291,7 @@ type IHbdHtFunc = unsafe extern "C-unwind" fn(*const i32, *mut u16, i32, u8, i32
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_inv_txfm2d_add_4x4_c")]
     fn av1_inv_txfm2d_add_4x4_c(input: *const i32, output: *mut u16, stride: i32, tx_type: u8,
                                 bd: i32);
 }

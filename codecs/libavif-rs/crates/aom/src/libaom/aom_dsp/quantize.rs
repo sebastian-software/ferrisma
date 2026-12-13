@@ -34,7 +34,8 @@ unsafe extern "C-unwind" fn clamp(
 }
 pub const EOB_FACTOR: core::ffi::c_int = 325 as core::ffi::c_int;
 pub const SKIP_EOB_FACTOR_ADJUST: core::ffi::c_int = 200 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_adaptive_helper_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_helper_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -210,7 +211,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_helper_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_helper_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -339,7 +341,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_helper_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_helper_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -510,7 +513,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_helper_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_helper_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -633,7 +637,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -666,7 +671,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_32x32_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -699,7 +705,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_adaptive_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_64x64_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -732,7 +739,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_adaptive_c(
         2 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -765,7 +773,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -798,7 +807,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -831,7 +841,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
         2 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -864,7 +875,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_32x32_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -897,7 +909,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_64x64_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -930,7 +943,8 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
         2 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -963,7 +977,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -996,7 +1011,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,

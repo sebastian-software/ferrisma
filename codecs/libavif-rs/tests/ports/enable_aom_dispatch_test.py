@@ -63,6 +63,22 @@ class RtcdUnitCheckTest(unittest.TestCase):
     def test_the_tool_output_passes(self):
         self.assertEqual(problems(UNIT), [])
 
+    def test_the_prefixed_c_abi_pointer_global_passes(self):
+        prefixed = UNIT.replace(
+            '#[no_mangle]\n',
+            '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+            '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_foo")]\n',
+        )
+        self.assertEqual(problems(prefixed), [])
+
+    def test_a_mismatched_prefixed_export_name_fails(self):
+        mismatched = UNIT.replace(
+            '#[no_mangle]\n',
+            '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+            '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_other")]\n',
+        )
+        self.assertTrue(any('foo' in p for p in problems(mismatched)))
+
     def test_the_wrapped_c2rust_form_passes(self):
         line = f'    foo = Some(foo_c as {FTYPE}) as Option<{FTYPE}>;\n'
         self.assertEqual(problems(UNIT.replace(line, WRAPPED)), [])

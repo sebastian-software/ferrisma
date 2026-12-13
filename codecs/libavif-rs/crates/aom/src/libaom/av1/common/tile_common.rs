@@ -1140,7 +1140,8 @@ pub const MAX_TILE_AREA: core::ffi::c_int = 4096 as core::ffi::c_int
 unsafe extern "C-unwind" fn av1_superres_scaled(mut cm: *const AV1_COMMON) -> core::ffi::c_int {
     return ((*cm).width != (*cm).superres_upscaled_width) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_init")]
 pub unsafe extern "C-unwind" fn av1_tile_init(
     mut tile: *mut TileInfo,
     mut cm: *const AV1_COMMON,
@@ -1161,7 +1162,8 @@ unsafe extern "C-unwind" fn tile_log2(
     }
     return k;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_tile_limits")]
 pub unsafe extern "C-unwind" fn av1_get_tile_limits(cm: *mut AV1_COMMON) {
     let seq_params: *const SequenceHeader = (*cm).seq_params;
     let tiles: *mut CommonTileParams = &raw mut (*cm).tiles;
@@ -1191,7 +1193,8 @@ pub unsafe extern "C-unwind" fn av1_get_tile_limits(cm: *mut AV1_COMMON) {
         (*tiles).min_log2_cols
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calculate_tile_cols")]
 pub unsafe extern "C-unwind" fn av1_calculate_tile_cols(
     seq_params: *const SequenceHeader,
     mut cm_mi_rows: core::ffi::c_int,
@@ -1292,7 +1295,8 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_cols(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calculate_tile_rows")]
 pub unsafe extern "C-unwind" fn av1_calculate_tile_rows(
     seq_params: *const SequenceHeader,
     mut cm_mi_rows: core::ffi::c_int,
@@ -1341,7 +1345,8 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_rows(
         (*tiles).log2_rows = tile_log2(1 as core::ffi::c_int, (*tiles).rows);
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_set_row")]
 pub unsafe extern "C-unwind" fn av1_tile_set_row(
     mut tile: *mut TileInfo,
     mut cm: *const AV1_COMMON,
@@ -1391,7 +1396,8 @@ pub unsafe extern "C-unwind" fn av1_tile_set_row(
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_set_col")]
 pub unsafe extern "C-unwind" fn av1_tile_set_col(
     mut tile: *mut TileInfo,
     mut cm: *const AV1_COMMON,
@@ -1441,7 +1447,8 @@ pub unsafe extern "C-unwind" fn av1_tile_set_col(
         );
     } else {};
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_sb_rows_in_tile")]
 pub unsafe extern "C-unwind" fn av1_get_sb_rows_in_tile(
     mut cm: *const AV1_COMMON,
     mut tile: *const TileInfo,
@@ -1450,7 +1457,8 @@ pub unsafe extern "C-unwind" fn av1_get_sb_rows_in_tile(
         + ((1 as core::ffi::c_int) << (*(*cm).seq_params).mib_size_log2)
         - 1 as core::ffi::c_int >> (*(*cm).seq_params).mib_size_log2;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_sb_cols_in_tile")]
 pub unsafe extern "C-unwind" fn av1_get_sb_cols_in_tile(
     mut cm: *const AV1_COMMON,
     mut tile: *const TileInfo,
@@ -1459,7 +1467,8 @@ pub unsafe extern "C-unwind" fn av1_get_sb_cols_in_tile(
         + ((1 as core::ffi::c_int) << (*(*cm).seq_params).mib_size_log2)
         - 1 as core::ffi::c_int >> (*(*cm).seq_params).mib_size_log2;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_uniform_tile_size")]
 pub unsafe extern "C-unwind" fn av1_get_uniform_tile_size(
     mut cm: *const AV1_COMMON,
     mut w: *mut core::ffi::c_int,
@@ -1497,7 +1506,8 @@ pub unsafe extern "C-unwind" fn av1_get_uniform_tile_size(
     }
     return true_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_is_min_tile_width_satisfied")]
 pub unsafe extern "C-unwind" fn av1_is_min_tile_width_satisfied(
     mut cm: *const AV1_COMMON,
 ) -> core::ffi::c_int {

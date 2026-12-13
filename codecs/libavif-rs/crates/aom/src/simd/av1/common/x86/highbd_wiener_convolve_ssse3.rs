@@ -48,7 +48,11 @@ use core::arch::x86_64::*;
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_highbd_wiener_convolve_add_src_ssse3"
+)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_ssse3(
     src8: *const u8,

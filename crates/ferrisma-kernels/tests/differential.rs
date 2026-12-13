@@ -1586,3 +1586,300 @@ fn linear_to_srgb_u16_linear_segment_half_codes_match_oracle_exactly() {
         }
     }
 }
+
+const PQ_M1: f64 = 2610.0 / 16384.0;
+const PQ_M2: f64 = (2523.0 / 4096.0) * 128.0;
+const PQ_C1: f64 = 3424.0 / 4096.0;
+const PQ_C2: f64 = (2413.0 / 4096.0) * 32.0;
+const PQ_C3: f64 = (2392.0 / 4096.0) * 32.0;
+const PQ_INV_M1: f64 = 1.0 / PQ_M1;
+const PQ_INV_M2: f64 = 1.0 / PQ_M2;
+const HLG_A: f64 = 0.178_832_77;
+const HLG_B: f64 = 1.0 - 4.0 * HLG_A;
+const HLG_C: f64 = 0.559_910_729_529_562;
+
+fn oracle_pq_eotf_unit(e: f64) -> f64 {
+    let e = e.clamp(0.0, 1.0);
+    if e == 0.0 {
+        return 0.0;
+    }
+    let p = e.powf(PQ_INV_M2);
+    let num = (p - PQ_C1).max(0.0);
+    let den = (PQ_C2 - PQ_C3 * p).max(f64::MIN_POSITIVE);
+    (num / den).powf(PQ_INV_M1)
+}
+
+fn oracle_pq_oetf_unit(y: f64) -> f64 {
+    let y = y.clamp(0.0, 1.0);
+    if y == 0.0 {
+        return 0.0;
+    }
+    let ym1 = y.powf(PQ_M1);
+    ((PQ_C1 + PQ_C2 * ym1) / (1.0 + PQ_C3 * ym1)).powf(PQ_M2)
+}
+
+fn oracle_hlg_inverse_oetf(e: f64) -> f64 {
+    let e = e.clamp(0.0, 1.0);
+    if e <= 0.5 {
+        (e * e) / 3.0
+    } else {
+        (((e - HLG_C) / HLG_A).exp() + HLG_B) / 12.0
+    }
+}
+
+fn oracle_hlg_oetf(e: f64) -> f64 {
+    let e = e.clamp(0.0, 1.0);
+    if e <= 1.0 / 12.0 {
+        (3.0 * e).sqrt()
+    } else {
+        (HLG_A * (12.0 * e - HLG_B).ln() + HLG_C).clamp(0.0, 1.0)
+    }
+}
+
+fn oracle_linear_to_pq_u16(sample: f32, max: u16) -> u16 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (oracle_pq_oetf_unit(f64::from(sample)) * f64::from(max)).round() as u16
+    }
+}
+
+fn oracle_linear_to_hlg_u16(sample: f32, max: u16) -> u16 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (oracle_hlg_oetf(f64::from(sample)) * f64::from(max)).round() as u16
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn pq_and_hlg_transfer_kernels_match_f64_oracle_across_levels() {
+    let available = levels();
+    let mut f32_samples: Vec<f32> = vec![
+        -1.0,
+        -0.05,
+        -0.0,
+        0.0,
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        1.0e-7,
+        6.26e-7,
+        6.27e-7,
+        1.0e-6,
+        1.0e-5,
+        1.0e-4,
+        0.5_f32.next_down(),
+        0.5,
+        0.5_f32.next_up(),
+        0.580_688_9,
+        0.75,
+        1.0_f32.next_down(),
+        1.0,
+        1.05,
+    ];
+    for i in 0..=4095_u16 {
+        f32_samples.push(f32::from(i) / 4095.0);
+    }
+
+    for kernels in &available {
+        let mut pq_out = vec![f64::NAN; f32_samples.len()];
+        kernels.pq_eotf_unit(&f32_samples, &mut pq_out).unwrap();
+        let mut hlg_out = vec![f64::NAN; f32_samples.len()];
+        kernels
+            .hlg_inverse_oetf(&f32_samples, &mut hlg_out)
+            .unwrap();
+
+        for (idx, &s) in f32_samples.iter().enumerate() {
+            let ref_pq = oracle_pq_eotf_unit(f64::from(s));
+            let got_pq = pq_out[idx];
+            if ref_pq == 0.0 {
+                assert_eq!(got_pq, 0.0, "{} pq zero idx={idx} s={s}", kernels.level());
+            } else if ref_pq >= f64::from(f32::MIN_POSITIVE) {
+                let rel = (got_pq - ref_pq).abs() / ref_pq;
+                assert!(
+                    rel < 1.0e-10,
+                    "{} pq_eotf_unit idx={idx} s={s}: got={got_pq} ref={ref_pq} rel={rel:.3e}",
+                    kernels.level()
+                );
+            }
+            let ref_hlg = oracle_hlg_inverse_oetf(f64::from(s));
+            let got_hlg = hlg_out[idx];
+            if ref_hlg == 0.0 {
+                assert_eq!(got_hlg, 0.0, "{} hlg zero idx={idx} s={s}", kernels.level());
+            } else {
+                let rel = (got_hlg - ref_hlg).abs() / ref_hlg;
+                assert!(
+                    rel < 1.0e-13,
+                    "{} hlg_inverse_oetf idx={idx} s={s}: got={got_hlg} ref={ref_hlg} rel={rel:.3e}",
+                    kernels.level()
+                );
+            }
+        }
+
+        // Round-trip `pq_eotf_unit_f64` and `pq_oetf_unit_f64` across `[0, 1]`.
+        let f64_grid: Vec<f64> = f32_samples.iter().map(|&s| f64::from(s)).collect();
+        let mut eotf_f64 = vec![f64::NAN; f64_grid.len()];
+        let mut oetf_f64 = vec![f64::NAN; f64_grid.len()];
+        kernels.pq_eotf_unit_f64(&f64_grid, &mut eotf_f64).unwrap();
+        kernels.pq_oetf_unit_f64(&eotf_f64, &mut oetf_f64).unwrap();
+        for (idx, &s) in f64_grid.iter().enumerate() {
+            let ref_e = oracle_pq_eotf_unit(s);
+            let ref_o = oracle_pq_oetf_unit(eotf_f64[idx]);
+            assert!(
+                (eotf_f64[idx] - ref_e).abs() < 1.0e-12,
+                "{} pq_eotf_unit_f64 idx={idx} s={s}",
+                kernels.level()
+            );
+            assert!(
+                (oetf_f64[idx] - ref_o).abs() < 1.0e-12,
+                "{} pq_oetf_unit_f64 idx={idx} y={}",
+                kernels.level(),
+                eotf_f64[idx]
+            );
+        }
+
+        // `pow_positive_f64` across HLG display OOTF exponents (`gamma - 1` and `gamma`).
+        let bases: Vec<f64> = (0..=1000).map(|i| f64::from(i) / 1000.0).collect();
+        for exp in [-0.15_f64, 0.0, 0.2, 0.35, 1.2] {
+            let mut pow_out = vec![f64::NAN; bases.len()];
+            kernels.pow_positive_f64(&bases, exp, &mut pow_out).unwrap();
+            for (idx, &b) in bases.iter().enumerate() {
+                if b == 0.0 {
+                    assert_eq!(pow_out[idx], 0.0);
+                } else {
+                    let ref_p = b.powf(exp);
+                    let rel = (pow_out[idx] - ref_p).abs() / ref_p;
+                    assert!(
+                        rel < 1.0e-12,
+                        "{} pow_positive_f64 exp={exp} b={b}: got={} ref={ref_p} rel={rel:.3e}",
+                        kernels.level(),
+                        pow_out[idx]
+                    );
+                }
+            }
+        }
+    }
+
+    // Check every slice length `0..=19` so vector tails agree bit-for-bit with full vectors.
+    for len in 0..=19 {
+        let sub_f32 = &f32_samples[..len];
+        let sub_f64: Vec<f64> = sub_f32.iter().map(|&s| f64::from(s)).collect();
+        for kernels in &available {
+            let mut full_pq = vec![0.0_f64; f32_samples.len()];
+            let mut sub_pq = vec![0.0_f64; len];
+            kernels.pq_eotf_unit(&f32_samples, &mut full_pq).unwrap();
+            kernels.pq_eotf_unit(sub_f32, &mut sub_pq).unwrap();
+            for i in 0..len {
+                assert_eq!(sub_pq[i].to_bits(), full_pq[i].to_bits());
+            }
+            let mut full_hlg = vec![0.0_f64; f32_samples.len()];
+            let mut sub_hlg = vec![0.0_f64; len];
+            kernels
+                .hlg_inverse_oetf(&f32_samples, &mut full_hlg)
+                .unwrap();
+            kernels.hlg_inverse_oetf(sub_f32, &mut sub_hlg).unwrap();
+            for i in 0..len {
+                assert_eq!(sub_hlg[i].to_bits(), full_hlg[i].to_bits());
+            }
+            let mut sub_oetf = vec![0.0_f64; len];
+            kernels.pq_oetf_unit_f64(&sub_f64, &mut sub_oetf).unwrap();
+        }
+    }
+}
+
+#[test]
+fn linear_to_pq_and_hlg_u16_are_bit_identical_to_f64_oracle_at_all_half_codes() {
+    let available = levels();
+    for max in [1023_u16, 4095, 65_535] {
+        let mut pq_inputs = vec![-0.5_f32, -0.0, 0.0, f32::from_bits(1), 1.0, 1.5];
+        let mut hlg_inputs = vec![
+            -0.5_f32,
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            (1.0_f32 / 12.0).next_down(),
+            1.0_f32 / 12.0,
+            (1.0_f32 / 12.0).next_up(),
+            1.0,
+            1.5,
+        ];
+        // Test every half-code rounding boundary `k + 0.5` (+/- 2 ULPs) at 10-bit
+        // and 12-bit, and every 8th boundary at 16-bit to keep debug runs fast.
+        let step = if max > 4095 { 8_u16 } else { 1_u16 };
+        let mut k = 0_u16;
+        while k < max {
+            let mid_code = (f64::from(k) + 0.5) / f64::from(max);
+            #[allow(clippy::cast_possible_truncation)]
+            let pq_mid = oracle_pq_eotf_unit(mid_code) as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let hlg_mid = oracle_hlg_inverse_oetf(mid_code) as f32;
+            for delta in -2_i32..=2 {
+                let c_pq = f32::from_bits(pq_mid.to_bits().wrapping_add_signed(delta));
+                if c_pq.is_finite() {
+                    pq_inputs.push(c_pq);
+                }
+                let c_hlg = f32::from_bits(hlg_mid.to_bits().wrapping_add_signed(delta));
+                if c_hlg.is_finite() {
+                    hlg_inputs.push(c_hlg);
+                }
+            }
+            k = k.saturating_add(step);
+        }
+
+        let exp_pq: Vec<u16> = pq_inputs
+            .iter()
+            .map(|&s| oracle_linear_to_pq_u16(s, max))
+            .collect();
+        let exp_hlg: Vec<u16> = hlg_inputs
+            .iter()
+            .map(|&s| oracle_linear_to_hlg_u16(s, max))
+            .collect();
+
+        for kernels in &available {
+            let mut got_pq = vec![u16::MAX; pq_inputs.len()];
+            kernels
+                .linear_to_pq_u16(&pq_inputs, max, &mut got_pq)
+                .unwrap();
+            assert_eq!(
+                got_pq,
+                exp_pq,
+                "{} linear_to_pq_u16 max={max} mismatch",
+                kernels.level()
+            );
+
+            let mut got_hlg = vec![u16::MAX; hlg_inputs.len()];
+            kernels
+                .linear_to_hlg_u16(&hlg_inputs, max, &mut got_hlg)
+                .unwrap();
+            assert_eq!(
+                got_hlg,
+                exp_hlg,
+                "{} linear_to_hlg_u16 max={max} mismatch",
+                kernels.level()
+            );
+        }
+    }
+
+    // Non-finite input rejection and length mismatch checks.
+    for kernels in &available {
+        let mut out = [0_u16; 4];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let src = [0.1, bad, 0.5, 0.9];
+            assert_eq!(
+                kernels.linear_to_pq_u16(&src, 1023, &mut out),
+                Err(KernelError::NonFiniteSample)
+            );
+            assert_eq!(
+                kernels.linear_to_hlg_u16(&src, 1023, &mut out),
+                Err(KernelError::NonFiniteSample)
+            );
+        }
+        assert_eq!(
+            kernels.pow_positive_f64(&[0.5], f64::NAN, &mut [0.0]),
+            Err(KernelError::NonFiniteSample)
+        );
+        assert_eq!(
+            kernels.pq_eotf_unit(&[0.5], &mut []),
+            Err(KernelError::LengthMismatch)
+        );
+    }
+}

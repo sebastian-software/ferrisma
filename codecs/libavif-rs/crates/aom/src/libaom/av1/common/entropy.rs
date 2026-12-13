@@ -28561,7 +28561,8 @@ unsafe extern "C-unwind" fn get_q_ctx(mut q: core::ffi::c_int) -> core::ffi::c_i
     }
     return 3 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_default_coef_probs")]
 pub unsafe extern "C-unwind" fn av1_default_coef_probs(mut cm: *mut AV1_COMMON) {
     let index: core::ffi::c_int = get_q_ctx((*cm).quant_params.base_qindex)
         as core::ffi::c_int;
@@ -28796,7 +28797,8 @@ unsafe extern "C-unwind" fn reset_nmv_counter(mut nmv: *mut nmv_context) {
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_reset_cdf_symbol_counters")]
 pub unsafe extern "C-unwind" fn av1_reset_cdf_symbol_counters(mut fc: *mut FRAME_CONTEXT) {
     let mut cdf_ptr: *mut aom_cdf_prob = ((*fc).txb_skip_cdf).as_mut_ptr()
         as *mut aom_cdf_prob;

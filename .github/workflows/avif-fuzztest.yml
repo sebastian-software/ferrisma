@@ -1,4 +1,7 @@
 # Upstream libavif Google FuzzTest suite linked against the Rust libavif-rs archive (issue #155).
+# Scheduled weekly and before releases through deep.yml -> nightly.yml ->
+# nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
+# D5 failure reporting and the release validation gate cover every run.
 name: 'AVIF: Upstream FuzzTest'
 'on':
   workflow_dispatch:
@@ -25,19 +28,44 @@ name: 'AVIF: Upstream FuzzTest'
         description: Deterministic FUZZTEST_PRNG_SEED (leave empty for random)
         type: string
         default: OffQXb8u5_vZtH4-7wgVOLu_HNAhPIbLz7CFF13u3nk
-  schedule:
-    - cron: '0 4 * * 0'
+  workflow_call:
+    inputs:
+      mode:
+        description: FuzzTest execution mode (unit or fuzz)
+        type: string
+        default: unit
+      profile:
+        description: Rust and CMake build profile (release or debug)
+        type: string
+        default: release
+      fuzz_for:
+        description: Per-entry-point duration when mode is fuzz
+        type: string
+        default: 15s
+      seed:
+        description: Deterministic FUZZTEST_PRNG_SEED (leave empty for random)
+        type: string
+        default: OffQXb8u5_vZtH4-7wgVOLu_HNAhPIbLz7CFF13u3nk
   pull_request:
     paths:
+      - codecs/libavif-rs/Cargo.toml
+      - codecs/libavif-rs/build.rs
+      - codecs/libavif-rs/src/**
+      - codecs/libavif-rs/crates/aom/**
+      - codecs/libavif-rs/crates/dav1d/**
+      - codecs/libavif-rs/crates/dav1d-kernels/**
+      - codecs/libavif-rs/crates/sharpyuv/**
       - codecs/libavif-rs/tools/run_fuzztest.py
       - codecs/libavif-rs/tests/ports/fuzztest_test.py
       - codecs/libavif-rs/tools/local-dependencies.cmake
       - codecs/libavif-rs/tools/rust-library.cmake
+      - codecs/libavif-rs/docs/fuzztest.md
+      - crates/libsharpyuv-core/**
       - .github/workflows/avif-fuzztest.yml
 permissions:
   contents: read
 concurrency:
-  group: avif-fuzztest-${{ github.ref }}-${{ github.event_name }}
+  group: avif-fuzztest-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   fuzztest-linux:

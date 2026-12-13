@@ -113,7 +113,8 @@ pub struct nmv_component {
     pub bits_cdf: [[aom_cdf_prob; 3]; 10],
 }
 pub const SEEK_SET: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_print_uncompressed_frame_header")]
 pub unsafe extern "C-unwind" fn av1_print_uncompressed_frame_header(
     mut data: *const uint8_t,
     mut size: core::ffi::c_int,
@@ -142,7 +143,8 @@ pub unsafe extern "C-unwind" fn av1_print_uncompressed_frame_header(
     );
     fclose(hdrFile);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_print_frame_contexts")]
 pub unsafe extern "C-unwind" fn av1_print_frame_contexts(
     mut fc: *const FRAME_CONTEXT,
     mut filename: *const core::ffi::c_char,

@@ -101660,10 +101660,12 @@ static mut qm_tbl_32x32: [[[uint8_t; 1024]; 2]; 15] = [
         ],
     ],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_qm_tbl")]
 pub static mut dav1d_qm_tbl: [[[*const uint8_t; 19]; 2]; 16] = [[[0
     as *const uint8_t; 19]; 2]; 16];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_qm_tables")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_qm_tables() {
     let mut i: core::ffi::c_int = 0 as core::ffi::c_int;

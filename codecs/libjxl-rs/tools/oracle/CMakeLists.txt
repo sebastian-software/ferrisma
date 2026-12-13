@@ -308,12 +308,13 @@ endif()
 
 # The decoder, encoder, stats and runner C ABI drivers. One driver, written
 # against the pinned public headers only, links either the original archive
-# (jxl_abi_original) or the Rust static library that exports
-# src/jxl/decode_abi.rs, src/jxl/encode_abi.rs and src/threads/abi.rs
-# (jxl_abi_rust). Both link the original default CMS for JxlGetDefaultCms. Cargo builds the Rust
+# (jxl_abi_original) or the Rust static library from `abi/`
+# (`ferrisma-libjxl-abi`, `libjxl_abi.a`), which exports `abi/src/decode.rs`,
+# `abi/src/encode.rs` and `abi/src/threads.rs` (jxl_abi_rust). Both link the
+# original default CMS for JxlGetDefaultCms. Cargo builds the Rust C ABI
 # library with the profile and features of the checked-profile tests, which
-# therefore reuse it; Cargo decides whether it is current. Ordinary Rust
-# builds still compile and link no C or C++ code.
+# therefore reuse the underlying library build; Cargo decides whether it is
+# current. Ordinary Rust builds still compile and link no C or C++ code.
 set(ORACLE_RUST_PROFILE "checked" CACHE STRING
   "Cargo profile of the Rust library that jxl_abi_rust links")
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
@@ -336,15 +337,15 @@ endif()
 set(ORACLE_RUST_TARGET_DIR "${PORT_ROOT}/target" CACHE PATH
   "Cargo target directory of the Rust library that jxl_abi_rust links")
 set(RUST_DECODER_ABI_LIBRARY
-  "${ORACLE_RUST_TARGET_DIR}/${rust_target_directory}${rust_profile_directory}/${CMAKE_STATIC_LIBRARY_PREFIX}jxl${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  "${ORACLE_RUST_TARGET_DIR}/${rust_target_directory}${rust_profile_directory}/${CMAKE_STATIC_LIBRARY_PREFIX}jxl_abi${CMAKE_STATIC_LIBRARY_SUFFIX}")
 add_custom_target(rust_decoder_abi
-  COMMAND "${CARGO_EXECUTABLE}" build --locked --offline --lib
+  COMMAND "${CARGO_EXECUTABLE}" build --locked --offline -p ferrisma-libjxl-abi --lib
           --profile "${ORACLE_RUST_PROFILE}" --features cpp-oracle
           ${rust_target_arguments}
           --target-dir "${ORACLE_RUST_TARGET_DIR}"
   WORKING_DIRECTORY "${PORT_ROOT}"
   BYPRODUCTS "${RUST_DECODER_ABI_LIBRARY}"
-  COMMENT "Building the Rust decoder C ABI library"
+  COMMENT "Building the Rust C ABI library (ferrisma-libjxl-abi)"
   VERBATIM)
 foreach(variant original rust)
   add_executable(jxl_abi_${variant} decoder_abi.cc decoder_abi_layout.c)

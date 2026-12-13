@@ -26,15 +26,15 @@ use crate::graph::Graph;
 #[cfg(feature = "jpeg-xl-write")]
 use crate::jxl_sink::JxlSink;
 use crate::memory::{ManagedBuffer, MemoryBudget};
-use crate::orientation::OrientedSource;
 use crate::output_depth::{EIGHT, OutputBuffer, OutputRow};
 use crate::pipeline::{
-    AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, Discarded, DiscardedSet, EncodeRequest,
-    EncoderBackend, ExplicitSrgb, HdrPolicy, HdrToneMappingReport, ImageFormat, InputProfilePolicy,
-    KernelLevel, KernelLevelReason, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
-    ProcessingErrorKind, ProcessingReport, RefusalReason, ResizeOptions, Sink as PipelineSink,
-    SourceAccess, StageTimings, Threads, TransformOptions, WorkingPrecision,
-    attribute_stage_timings, contain_panic, decoder_backend, open_source, public_rect,
+    AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, DiscardedSet, EncodeRequest,
+    EncoderBackend, HdrToneMappingReport, ImageFormat, KernelLevel, KernelLevelReason,
+    OutputFormat, OutputGeometry, OutputSettings, PreparedSource, ProcessingError,
+    ProcessingErrorKind, ProcessingReport, ResizeOptions, Sink as PipelineSink, SourceAccess,
+    SourceStackOptions, StageTimings, Threads, TransformOptions, WorkingPrecision,
+    attribute_stage_timings, contain_panic, decoder_backend, finalize_target_discarded,
+    open_source, prepare_source_stack, public_rect,
 };
 #[cfg(any(
     feature = "avif-write",
@@ -75,6 +75,33 @@ impl InputData<'_> {
     }
 }
 
+fn read_bounded(
+    reader: &mut impl Read,
+    max_input_bytes: usize,
+    display_label: &str,
+) -> Result<Vec<u8>, ProcessingError> {
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(max_input_bytes as u64)
+        .read_to_end(&mut data)
+        .map_err(|error| {
+            ProcessingError::io(format!("cannot read {display_label}: {error}"), error)
+        })?;
+    let mut sentinel = [0_u8; 1];
+    match reader.read_exact(&mut sentinel) {
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(data),
+        Ok(()) => Err(ProcessingError::new(
+            ProcessingErrorKind::InputLimitExceeded,
+            "compressed image exceeds max_input_bytes",
+        )),
+        Err(error) => Err(ProcessingError::io(
+            format!("cannot read {display_label}: {error}"),
+            error,
+        )),
+    }
+}
+
 fn load_source(
     source: Source<'_>,
     max_input_bytes: usize,
@@ -94,36 +121,12 @@ fn load_source(
                 Some(fmt) => fmt,
                 None => infer_input_format(&path)?,
             };
+            let label = path.display().to_string();
             let mut file = File::open(&path).map_err(|error| {
-                ProcessingError::new(
-                    ProcessingErrorKind::InvalidOptions,
-                    format!("cannot read {}: {error}", path.display()),
-                )
+                ProcessingError::io(format!("cannot read {label}: {error}"), error)
             })?;
-            let mut data = Vec::new();
-            file.by_ref()
-                .take(max_input_bytes as u64)
-                .read_to_end(&mut data)
-                .map_err(|error| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::MalformedInput,
-                        format!("cannot read {}: {error}", path.display()),
-                    )
-                })?;
-            let mut sentinel = [0_u8; 1];
-            match file.read_exact(&mut sentinel) {
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    Ok((InputData::Owned(data), format))
-                }
-                Ok(()) => Err(ProcessingError::new(
-                    ProcessingErrorKind::InputLimitExceeded,
-                    "compressed image exceeds max_input_bytes",
-                )),
-                Err(error) => Err(ProcessingError::new(
-                    ProcessingErrorKind::MalformedInput,
-                    format!("cannot read {}: {error}", path.display()),
-                )),
-            }
+            let data = read_bounded(&mut file, max_input_bytes, &label)?;
+            Ok((InputData::Owned(data), format))
         }
     }
 }
@@ -208,139 +211,28 @@ fn run_recipe_inner(
         jpeg_progressive: raw_source.is_progressive_jpeg(),
     });
 
-    let mut source = control.wrap_source(raw_source);
-    if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) && source.info().alpha != crate::color::AlphaMode::Straight
-    {
-        return Err(Error::UnsupportedAlphaMode.into());
-    }
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
-    source.set_decode_threads(decode_threads);
-
-    let mut base_discarded = source.discarded();
-    let hdr_metadata = source.hdr_metadata();
-    let hidden_color = Arc::new(AtomicBool::new(false));
-    let source: Box<dyn DecodeSource + '_> = if matches!(
-        source.info().layout,
-        crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
-    ) {
-        Box::new(crate::discarded::HiddenColorProbe::new(
-            source,
-            hidden_color.clone(),
-        ))
-    } else {
-        source
-    };
-    let source: Box<dyn DecodeSource + '_> = if orientation.is_identity() {
-        source
-    } else {
-        Box::new(OrientedSource::new(source)?.with_threads(decode_threads))
-    };
-
-    let upright_size = source.info().size;
-    let input_pixels = u64::from(upright_size.width) * u64::from(upright_size.height);
-    if input_pixels > recipe.limits.max_input_pixels() {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InputLimitExceeded,
-            format!(
-                "image has {input_pixels} pixels; configured limit is {}",
-                recipe.limits.max_input_pixels()
-            ),
-        ));
-    }
-
-    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
-    let mut color_signal = ColorSignal::Cicp;
-    let mut hdr_tone_mapping = None;
-    let mut hdr_preserve_pair: Option<(crate::hdr::HdrPrimaries, crate::hdr::HdrTransfer)> = None;
-    let mut hdr_input_transfer: Option<crate::hdr::HdrTransfer> = None;
-    let hdr_classified = if source.info().rendered_icc.is_none()
-        && let Some(cicp) = source.info().rendered_cicp
-    {
-        crate::hdr::classify_hdr_cicp(cicp)
-    } else {
-        None
-    };
-    let source: Box<dyn DecodeSource + '_> = match (recipe.hdr_policy, hdr_classified) {
-        (HdrPolicy::ToneMapToSdr(hdr_opts), Some((primaries, transfer))) => {
-            let (wrapped, hdr_report) =
-                crate::hdr::HdrToneMapSource::new(source, primaries, transfer, hdr_opts)?;
-            hdr_tone_mapping = Some(hdr_report);
-            hdr_input_transfer = Some(transfer);
-            base_discarded.insert(Discarded::HdrDynamicRange);
-            Box::new(wrapped)
-        }
-        (HdrPolicy::Preserve, Some((primaries, transfer))) => {
-            let wrapped = crate::hdr::HdrLinearSource::new(source, transfer)?;
-            hdr_preserve_pair = Some((primaries, transfer));
-            hdr_input_transfer = Some(transfer);
-            Box::new(wrapped)
-        }
-        _ => source,
-    };
-    let typed = source.info().rendered_icc.is_none()
-        && source
-            .info()
-            .rendered_cicp
-            .is_some_and(crate::color_contract::is_typed_working_family);
-    let source: Box<dyn DecodeSource + '_> =
-        if recipe.profile_policy == InputProfilePolicy::UseRenderedIcc && !typed {
+    let PreparedSource {
+        source: mut actual,
+        color_signal,
+        base_discarded,
+        hidden_color,
+        hdr_tone_mapping,
+        hdr,
+    } = prepare_source_stack(
+        raw_source,
+        SourceStackOptions {
+            decode_threads,
+            max_input_pixels: recipe.limits.max_input_pixels(),
+            pixel_count_override: None,
+            profile_policy: recipe.profile_policy,
+            hdr_policy: recipe.hdr_policy,
+            control,
             #[cfg(feature = "icc")]
-            {
-                color_signal = if source.info().rendered_cicp.is_some() {
-                    ColorSignal::RenderedIccWithAgreeingCicp
-                } else {
-                    ColorSignal::RenderedIcc
-                };
-                Box::new(crate::cms::IccSrgbSource::new_deferred(source, None)?)
-            }
-            #[cfg(not(feature = "icc"))]
-            {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::FeatureDisabled,
-                    "enable the icc Cargo feature",
-                ));
-            }
-        } else {
-            source
-        };
-
-    let actual: Box<dyn DecodeSource + '_> = if source.info().rendered_icc.is_none()
-        && source.info().rendered_cicp.is_none()
-        && recipe.profile_policy == InputProfilePolicy::AssumeSrgbIfMissing
-    {
-        let mut info = source.info().clone();
-        info.rendered_cicp = Some([1, 13, 0, 1]);
-        color_signal = ColorSignal::AssumedSrgb;
-        Box::new(ExplicitSrgb {
-            decoder: source,
-            info,
-        })
-    } else {
-        source
-    };
-
-    let color = actual.info().semantics().color;
-    if !matches!(color, ColorEncoding::Cicp(cicp) if crate::color_contract::is_typed_working_family(cicp))
-    {
-        let reason = match color {
-            ColorEncoding::Unspecified => Some(RefusalReason::ColorSignalMissing),
-            ColorEncoding::Icc(_) | ColorEncoding::IccAndCicp { .. } => {
-                Some(RefusalReason::RenderedIccRequiresOptIn)
-            }
-            ColorEncoding::Cicp([_, 16 | 18, ..]) => Some(RefusalReason::HdrTransfer),
-            ColorEncoding::Cicp(_) => Some(RefusalReason::UnsupportedColorEncoding),
-        };
-        return Err(ProcessingError::refused(
-            ProcessingErrorKind::UnsupportedColor,
-            reason,
-            "unsupported or ambiguous rendered color profile; a color-management transform is required",
-        ));
-    }
-
-    let mut actual = crate::gray::GrayToRgb::wrap(actual);
+            icc_cache: None,
+        },
+    )?;
+    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let size = actual.info().size;
     let input_depth = actual.info().depth;
     let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
@@ -402,23 +294,9 @@ fn run_recipe_inner(
                     target_size,
                     input_depth,
                     recipe.limits.max_output_bytes(),
-                    hdr_preserve_pair.is_some(),
+                    hdr.is_preserving(),
                 )?;
-                let (hdr_output, discard_hdr_metadata) =
-                    if let Some((primaries, transfer)) = hdr_preserve_pair {
-                        let (signal, drops_meta) = crate::hdr::resolve_hdr_preserve_output(
-                            primaries,
-                            transfer,
-                            hdr_metadata,
-                            format,
-                        );
-                        (Some(signal), drops_meta)
-                    } else {
-                        (
-                            None,
-                            crate::hdr::sdr_drops_hdr_metadata(hdr_metadata, hdr_input_transfer),
-                        )
-                    };
+                let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(format);
                 planned.push(PlannedTarget {
                     variant_index,
                     crop: resolved_crop,
@@ -559,20 +437,23 @@ fn run_recipe_inner(
                         std::io::Write::write_all(file, &target.bytes)
                     })
                     .map_err(|error| {
-                        ProcessingError::new(
-                            ProcessingErrorKind::EncodeFailed,
+                        ProcessingError::io(
                             format!("cannot write {}: {error}", path.display()),
+                            error,
                         )
                     })?;
                     target.bytes.clear();
                 }
                 Sink::Writer(writer) => {
-                    writer.write_all(&target.bytes).map_err(|error| {
-                        ProcessingError::new(
-                            ProcessingErrorKind::EncodeFailed,
-                            format!("cannot write to output sink: {error}"),
-                        )
-                    })?;
+                    writer
+                        .write_all(&target.bytes)
+                        .and_then(|()| writer.flush())
+                        .map_err(|error| {
+                            ProcessingError::io(
+                                format!("cannot write to output sink: {error}"),
+                                error,
+                            )
+                        })?;
                     target.bytes.clear();
                 }
             }
@@ -1227,12 +1108,6 @@ fn encode_from_shared(
     decode_duration: Duration,
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
-    let mut discarded = base_discarded;
-    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
-    discarded.insert_if(
-        target.output_depth < input_depth,
-        Discarded::PrecisionReduced,
-    );
     control.check()?;
 
     let encoder_threads = 1_usize;
@@ -1381,7 +1256,13 @@ fn encode_from_shared(
         DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
         DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
     };
-    discarded.insert_if(hidden_color.load(Ordering::Relaxed), Discarded::HiddenColor);
+    let discarded = finalize_target_discarded(
+        base_discarded,
+        target.discard_hdr_metadata,
+        input_depth,
+        target.output_depth,
+        hidden_color,
+    );
 
     let report = ProcessingReport {
         input_access,
@@ -2076,12 +1957,6 @@ fn execute_single_target(
     shared_decode_duration: Option<Duration>,
 ) -> Result<TargetOutput, ProcessingError> {
     let target_started = Instant::now();
-    let mut discarded = base_discarded;
-    discarded.insert_if(target.discard_hdr_metadata, Discarded::HdrMetadata);
-    discarded.insert_if(
-        target.output_depth < input_depth,
-        Discarded::PrecisionReduced,
-    );
 
     let mut graph = Graph::new();
     let input = graph.decoded_source(
@@ -2251,7 +2126,13 @@ fn execute_single_target(
         DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
         DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
     };
-    discarded.insert_if(hidden_color.load(Ordering::Relaxed), Discarded::HiddenColor);
+    let discarded = finalize_target_discarded(
+        base_discarded,
+        target.discard_hdr_metadata,
+        input_depth,
+        target.output_depth,
+        hidden_color,
+    );
 
     let report = ProcessingReport {
         input_access,
@@ -2505,5 +2386,85 @@ impl DecodeSource for CachedRegionView<'_> {
                 entropy_rows: WorkCount::Exact(u64::from(rect.height)),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::io;
+
+    use super::*;
+
+    struct FailingReader {
+        prefix: Vec<u8>,
+        offset: usize,
+        kind: io::ErrorKind,
+        message: &'static str,
+    }
+
+    impl Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.offset < self.prefix.len() {
+                let remaining = &self.prefix[self.offset..];
+                let count = remaining.len().min(buf.len());
+                buf[..count].copy_from_slice(&remaining[..count]);
+                self.offset += count;
+                return Ok(count);
+            }
+            Err(io::Error::new(self.kind, self.message))
+        }
+    }
+
+    #[test]
+    fn read_bounded_maps_read_errors_to_io_with_source() {
+        // Error during read_to_end.
+        let mut failing = FailingReader {
+            prefix: vec![1, 2, 3],
+            offset: 0,
+            kind: io::ErrorKind::PermissionDenied,
+            message: "simulated read failure",
+        };
+        let err = read_bounded(&mut failing, 16, "broken.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io);
+        assert_eq!(err.refusal_reason(), None);
+        assert!(err.to_string().contains("broken.jpg"));
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("read_to_end failure must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(io_err.to_string().contains("simulated read failure"));
+
+        // Error during sentinel read_exact after exactly max_input_bytes bytes.
+        let mut sentinel_failing = FailingReader {
+            prefix: vec![0xAA; 8],
+            offset: 0,
+            kind: io::ErrorKind::BrokenPipe,
+            message: "simulated sentinel failure",
+        };
+        let err = read_bounded(&mut sentinel_failing, 8, "sentinel.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io);
+        assert_eq!(err.refusal_reason(), None);
+        let io_err = err
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("sentinel read failure must preserve io::Error source");
+        assert_eq!(io_err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(io_err.to_string().contains("simulated sentinel failure"));
+    }
+
+    #[test]
+    fn read_bounded_enforces_max_input_bytes_without_io_source() {
+        let mut exact = io::Cursor::new(vec![1_u8, 2, 3, 4]);
+        assert_eq!(
+            read_bounded(&mut exact, 4, "exact.jpg").unwrap(),
+            vec![1, 2, 3, 4]
+        );
+
+        let mut oversized = io::Cursor::new(vec![1_u8, 2, 3, 4, 5]);
+        let err = read_bounded(&mut oversized, 4, "big.jpg").unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::InputLimitExceeded);
+        assert!(err.source().is_none());
     }
 }

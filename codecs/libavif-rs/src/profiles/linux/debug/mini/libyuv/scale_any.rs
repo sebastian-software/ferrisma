@@ -11,11 +11,13 @@
 // Mechanically translated from upstream/libavif/third_party/libyuv/source/scale_any.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_C")]
     fn ScaleRowUp2_Linear_C(
         src_ptr: *const uint8_t,
         dst_ptr: *mut uint8_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_C")]
     fn ScaleRowUp2_Bilinear_C(
         src_ptr: *const uint8_t,
         src_stride: ptrdiff_t,
@@ -23,11 +25,13 @@ extern "C" {
         dst_stride: ptrdiff_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_16_C")]
     fn ScaleRowUp2_Linear_16_C(
         src_ptr: *const uint16_t,
         dst_ptr: *mut uint16_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_16_C")]
     fn ScaleRowUp2_Bilinear_16_C(
         src_ptr: *const uint16_t,
         src_stride: ptrdiff_t,
@@ -41,7 +45,8 @@ pub type __uint8_t = u8;
 pub type __uint16_t = u16;
 pub type uint8_t = __uint8_t;
 pub type uint16_t = __uint16_t;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_Any_C")]
 pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
     mut src_ptr: *const uint8_t,
     mut dst_ptr: *mut uint8_t,
@@ -70,7 +75,8 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
     *dst_ptr.offset((dst_width - 1 as core::ffi::c_int) as isize) = *src_ptr
         .offset(((dst_width - 1 as core::ffi::c_int) / 2 as core::ffi::c_int) as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_16_Any_C")]
 pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
     mut src_ptr: *const uint16_t,
     mut dst_ptr: *mut uint16_t,
@@ -99,7 +105,8 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
     *dst_ptr.offset((dst_width - 1 as core::ffi::c_int) as isize) = *src_ptr
         .offset(((dst_width - 1 as core::ffi::c_int) / 2 as core::ffi::c_int) as isize);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Bilinear_Any_C")]
 pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
     mut src_ptr: *const uint8_t,
     mut src_stride: ptrdiff_t,
@@ -163,7 +170,8 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
                 ) as core::ffi::c_int + 2 as core::ffi::c_int >> 2 as core::ffi::c_int)
         as uint8_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Bilinear_16_Any_C")]
 pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_Any_C(
     mut src_ptr: *const uint16_t,
     mut src_stride: ptrdiff_t,

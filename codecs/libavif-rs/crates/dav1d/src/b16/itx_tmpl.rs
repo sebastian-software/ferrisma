@@ -33,11 +33,17 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx1d_fns")]
     static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx1d_types")]
     static dav1d_tx1d_types: [[uint8_t; 2]; 16];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_inv_wht4_1d_c")]
     fn dav1d_inv_wht4_1d_c(c: *mut int32_t, stride: ptrdiff_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_last_nonzero_col_from_eob")]
     static dav1d_last_nonzero_col_from_eob: [*const uint8_t; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_init_last_nonzero_col_from_eob_tables")]
     fn dav1d_init_last_nonzero_col_from_eob_tables();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_txfm_dimensions")]
     static dav1d_txfm_dimensions: [TxfmInfo; 19];
 }
 pub type ptrdiff_t = isize;
@@ -3212,7 +3218,8 @@ unsafe extern "C" fn inv_txfm_add_wht_wht_4x4_c(
         dst = dst.offset(PXSTRIDE(stride) as isize);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_itx_dsp_init_16bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(
     c: *mut Dav1dInvTxfmDSPContext,

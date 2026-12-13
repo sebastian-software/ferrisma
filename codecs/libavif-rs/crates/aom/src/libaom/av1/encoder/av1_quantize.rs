@@ -12,26 +12,31 @@
 // Mechanically translated from upstream/aom/av1/encoder/av1_quantize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dc_quant_QTX")]
     fn av1_dc_quant_QTX(
         qindex: core::ffi::c_int,
         delta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> int16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ac_quant_QTX")]
     fn av1_ac_quant_QTX(
         qindex: core::ffi::c_int,
         delta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> int16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_qindex")]
     fn av1_get_qindex(
         seg: *const segmentation,
         segment_id: core::ffi::c_int,
         base_qindex: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_use_qmatrix")]
     fn av1_use_qmatrix(
         quant_params: *const CommonQuantParams,
         xd: *const macroblockd,
         segment_id: core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b")]
     static mut aom_highbd_quantize_b: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -48,6 +53,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_32x32")]
     static mut aom_highbd_quantize_b_32x32: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -64,6 +70,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive")]
     static mut aom_highbd_quantize_b_32x32_adaptive: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -80,6 +87,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_64x64")]
     static mut aom_highbd_quantize_b_64x64: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -96,6 +104,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive")]
     static mut aom_highbd_quantize_b_64x64_adaptive: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -112,6 +121,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_adaptive")]
     static mut aom_highbd_quantize_b_adaptive: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -128,6 +138,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b")]
     static mut aom_quantize_b: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -144,6 +155,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_32x32")]
     static mut aom_quantize_b_32x32: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -160,6 +172,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_32x32_adaptive_c")]
     fn aom_quantize_b_32x32_adaptive_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -174,6 +187,7 @@ extern "C-unwind" {
         scan: *const int16_t,
         iscan: *const int16_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_64x64")]
     static mut aom_quantize_b_64x64: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -190,6 +204,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_64x64_adaptive_c")]
     fn aom_quantize_b_64x64_adaptive_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -204,6 +219,7 @@ extern "C-unwind" {
         scan: *const int16_t,
         iscan: *const int16_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_adaptive_c")]
     fn aom_quantize_b_adaptive_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -218,6 +234,7 @@ extern "C-unwind" {
         scan: *const int16_t,
         iscan: *const int16_t,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_adaptive_helper_c")]
     fn aom_quantize_b_adaptive_helper_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -235,6 +252,7 @@ extern "C-unwind" {
         iqm_ptr: *const qm_val_t,
         log_scale: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_adaptive_helper_c")]
     fn aom_highbd_quantize_b_adaptive_helper_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -252,6 +270,7 @@ extern "C-unwind" {
         iqm_ptr: *const qm_val_t,
         log_scale: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_helper_c")]
     fn aom_quantize_b_helper_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -269,6 +288,7 @@ extern "C-unwind" {
         iqm_ptr: *const qm_val_t,
         log_scale: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_helper_c")]
     fn aom_highbd_quantize_b_helper_c(
         coeff_ptr: *const tran_low_t,
         n_coeffs: intptr_t,
@@ -286,6 +306,7 @@ extern "C-unwind" {
         iqm_ptr: *const qm_val_t,
         log_scale: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp")]
     static mut av1_highbd_quantize_fp: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -303,6 +324,7 @@ extern "C-unwind" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp")]
     static mut av1_quantize_fp: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -319,6 +341,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp_32x32")]
     static mut av1_quantize_fp_32x32: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -335,6 +358,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp_64x64")]
     static mut av1_quantize_fp_64x64: Option<
         unsafe extern "C-unwind" fn(
             *const tran_low_t,
@@ -351,6 +375,7 @@ extern "C-unwind" {
             *const int16_t,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_rd_mult")]
     fn av1_compute_rd_mult(
         qindex: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
@@ -363,6 +388,7 @@ extern "C-unwind" {
         tuning: aom_tune_metric,
         mode: MODE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_sad_per_bit")]
     fn av1_set_sad_per_bit(
         cpi: *const AV1_COMP,
         sadperbit: *mut core::ffi::c_int,
@@ -5847,7 +5873,8 @@ unsafe extern "C-unwind" fn is_stat_consumption_stage(
             && (*cpi).oxcf.mode as core::ffi::c_int != REALTIME as core::ffi::c_int)
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_skip")]
 pub unsafe extern "C-unwind" fn av1_quantize_skip(
     mut n_coeffs: intptr_t,
     mut qcoeff_ptr: *mut tran_low_t,
@@ -5866,7 +5893,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_skip(
     );
     *eob_ptr = 0 as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_no_qmatrix")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_no_qmatrix(
     mut quant_ptr: *const int16_t,
     mut dequant_ptr: *const int16_t,
@@ -6188,7 +6216,8 @@ unsafe extern "C-unwind" fn highbd_quantize_fp_helper_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_c")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6221,7 +6250,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_lp_c")]
 pub unsafe extern "C-unwind" fn av1_quantize_lp_c(
     mut coeff_ptr: *const int16_t,
     mut n_coeffs: intptr_t,
@@ -6280,7 +6310,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_lp_c(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_32x32_c")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6313,7 +6344,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_c(
         1 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_64x64_c")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_c(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6346,7 +6378,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_c(
         2 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_facade")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6456,7 +6489,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_b_facade")]
 pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6730,7 +6764,8 @@ unsafe extern "C-unwind" fn quantize_dc(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_dc_facade")]
 pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6776,7 +6811,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
         (*qparam).log_scale,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_fp_facade")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -6828,7 +6864,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_facade(
         );
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_b_facade")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -7104,7 +7141,8 @@ unsafe extern "C-unwind" fn highbd_quantize_dc(
     }
     *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_dc_facade")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_dc_facade(
     mut coeff_ptr: *const tran_low_t,
     mut n_coeffs: intptr_t,
@@ -7133,7 +7171,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_dc_facade(
         (*qparam).log_scale,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_fp_c")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_c(
     mut coeff_ptr: *const tran_low_t,
     mut count: intptr_t,
@@ -7240,7 +7279,8 @@ unsafe extern "C-unwind" fn get_qzbin_factor(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_build_quantizer")]
 pub unsafe extern "C-unwind" fn av1_build_quantizer(
     mut bit_depth: aom_bit_depth_t,
     mut y_dc_delta_q: core::ffi::c_int,
@@ -7408,7 +7448,8 @@ unsafe extern "C-unwind" fn deltaq_params_have_changed(
         || (*prev_deltaq_params).v_ac_delta_q != (*quant_params).v_ac_delta_q
         || (*prev_deltaq_params).sharpness != (*quant_params).sharpness;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_quantizer")]
 pub unsafe extern "C-unwind" fn av1_init_quantizer(
     enc_quant_dequant_params: *mut EncQuantDequantParams,
     mut quant_params: *mut CommonQuantParams,
@@ -7564,7 +7605,8 @@ unsafe extern "C-unwind" fn set_qmatrix(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_plane_quantizers")]
 pub unsafe extern "C-unwind" fn av1_init_plane_quantizers(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -7655,7 +7697,8 @@ pub unsafe extern "C-unwind" fn av1_init_plane_quantizers(
     av1_set_sad_per_bit(cpi as *const AV1_COMP, &raw mut (*x).sadperbit, qindex_rd);
     (*x).prev_segment_id = segment_id;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_frame_init_quantizer")]
 pub unsafe extern "C-unwind" fn av1_frame_init_quantizer(mut cpi: *mut AV1_COMP) {
     let x: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
@@ -7722,7 +7765,8 @@ unsafe extern "C-unwind" fn adjust_hdr_cr_deltaq(
     }) as core::ffi::c_int;
     return dqpCr;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_quantizer")]
 pub unsafe extern "C-unwind" fn av1_set_quantizer(
     cm: *mut AV1_COMMON,
     mut min_qmlevel: core::ffi::c_int,
@@ -8058,13 +8102,15 @@ static mut quantizer_to_qindex: [core::ffi::c_int; 64] = [
     249 as core::ffi::c_int,
     255 as core::ffi::c_int,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantizer_to_qindex")]
 pub unsafe extern "C-unwind" fn av1_quantizer_to_qindex(
     mut quantizer: core::ffi::c_int,
 ) -> core::ffi::c_int {
     return quantizer_to_qindex[quantizer as usize];
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_qindex_to_quantizer")]
 pub unsafe extern "C-unwind" fn av1_qindex_to_quantizer(
     mut qindex: core::ffi::c_int,
 ) -> core::ffi::c_int {
@@ -8093,7 +8139,8 @@ extern "C" {
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_get_qmlevel")]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_get_qmlevel(
     qindex: core::ffi::c_int,
     first: core::ffi::c_int,
@@ -8103,7 +8150,8 @@ pub unsafe extern "C-unwind" fn port_aom_inline_aom_get_qmlevel(
 }
 
 #[cfg(feature = "port-test-bridges")]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_get_qmlevel_allintra")]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_get_qmlevel_allintra(
     qindex: core::ffi::c_int,
     first: core::ffi::c_int,

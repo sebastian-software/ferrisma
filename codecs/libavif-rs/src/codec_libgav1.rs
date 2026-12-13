@@ -4,8 +4,11 @@
 // Mechanically translated from upstream/libavif/src/codec_libgav1.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageFreePlanes")]
     fn avifImageFreePlanes(image: *mut avifImage, planes: avifPlanesFlags);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
     fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
     fn Libgav1DecoderSettingsInitDefault(settings: *mut Libgav1DecoderSettings);
     fn Libgav1GetVersionString() -> *const core::ffi::c_char;
@@ -710,11 +713,13 @@ unsafe extern "C" fn gav1CodecGetNextImage(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionGav1")]
 pub unsafe extern "C" fn avifCodecVersionGav1() -> *const core::ffi::c_char {
     return Libgav1GetVersionString();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateGav1")]
 pub unsafe extern "C" fn avifCodecCreateGav1() -> *mut avifCodec {
     let mut codec: *mut avifCodec = avifCalloc(
         1 as size_t,

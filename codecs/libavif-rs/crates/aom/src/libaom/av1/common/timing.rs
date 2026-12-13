@@ -119,7 +119,8 @@ static mut bitrate_profile_factor: [core::ffi::c_int; 8] = [
     0 as core::ffi::c_int,
     0 as core::ffi::c_int,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_max_level_bitrate")]
 pub unsafe extern "C-unwind" fn av1_max_level_bitrate(
     mut seq_profile: BITSTREAM_PROFILE,
     mut seq_level_idx: core::ffi::c_int,
@@ -135,7 +136,8 @@ pub unsafe extern "C-unwind" fn av1_max_level_bitrate(
     }
     return bitrate * 1000 as int64_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_aom_dec_model_info")]
 pub unsafe extern "C-unwind" fn av1_set_aom_dec_model_info(
     mut decoder_model: *mut aom_dec_model_info_t,
 ) {
@@ -143,7 +145,8 @@ pub unsafe extern "C-unwind" fn av1_set_aom_dec_model_info(
     (*decoder_model).buffer_removal_time_length = 10 as core::ffi::c_int;
     (*decoder_model).frame_presentation_time_length = 10 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_dec_model_op_parameters")]
 pub unsafe extern "C-unwind" fn av1_set_dec_model_op_parameters(
     mut op_params: *mut aom_dec_model_op_parameters_t,
 ) {
@@ -156,7 +159,8 @@ pub unsafe extern "C-unwind" fn av1_set_dec_model_op_parameters(
     (*op_params).display_model_param_present_flag = 1 as core::ffi::c_int;
     (*op_params).initial_display_delay = 8 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_resource_availability_parameters")]
 pub unsafe extern "C-unwind" fn av1_set_resource_availability_parameters(
     mut op_params: *mut aom_dec_model_op_parameters_t,
 ) {

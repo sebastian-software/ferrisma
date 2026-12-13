@@ -40,7 +40,8 @@ unsafe extern "C" fn ToFixed16(mut f: core::ffi::c_float) -> core::ffi::c_int {
             + 0.5f32) as core::ffi::c_double,
     ) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvComputeConversionMatrix")]
 pub unsafe extern "C" fn SharpYuvComputeConversionMatrix(
     mut yuv_color_space: *const SharpYuvColorSpace,
     mut matrix: *mut SharpYuvConversionMatrix,
@@ -213,7 +214,8 @@ static mut kRec709FullMatrix: SharpYuvConversionMatrix = {
     };
     init
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGetConversionMatrix")]
 pub unsafe extern "C" fn SharpYuvGetConversionMatrix(
     mut matrix_type: SharpYuvMatrixType,
 ) -> *const SharpYuvConversionMatrix {

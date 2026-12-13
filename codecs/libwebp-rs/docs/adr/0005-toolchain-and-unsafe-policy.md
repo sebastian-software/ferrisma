@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-12-03
+- Updated: 2026-12-11
 
 ## Context
 
@@ -93,3 +93,15 @@ dispatch reads is safe code in `src/dsp/cpu.rs`. The ABI crate shares this
 record's toolchain rules: `rust-version = "1.95"`, edition 2024, no
 dependencies besides the library, and `tools/check.py` formats, lints and
 tests it with the library, at `rust-version` too.
+
+## Fuzz smoke CI amendment, 2026-12-11
+
+The library's own `tools/check.py` and MSRV builds still do not compile
+`fuzz/`, which remains a nightly-only separate workspace. To prevent the ten
+targets from rotting unnoticed and to exercise the decoder, advanced API, and
+mux/demux parsers in CI (issue #500), the nightly
+[M1 Decoder Fuzz Smoke](../../../../.github/workflows/m1-fuzz-smoke.yml)
+workflow (`webp-port` job) now builds all ten targets with `cargo fuzz build`
+and runs bounded 3,000-attempt smoke campaigns of `dec_fuzzer`,
+`advanced_api_fuzzer`, and `mux_demux_api_fuzzer` seeded via
+`fuzz/seed_corpus.py` and `upstream/libwebp/tests/fuzzer/fuzz.dict`.

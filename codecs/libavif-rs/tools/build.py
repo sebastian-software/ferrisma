@@ -267,11 +267,11 @@ def main():
             raise SystemExit('The isolated root archive does not match its actual generated build proof')
         command += [f'-DLIBAVIF_RS_ARCHIVE={archive}']
     elif args.implementation == "port":
-        cargo = ["cargo", "build", "--locked"]
+        cargo = ["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib,rlib,cdylib"]
         if not args.debug:
             cargo.append("--release")
-        if features:
-            cargo += ["--features", ",".join(features)]
+        cargo_features = ["c-abi", *(feature for feature in features if feature != "c-abi")]
+        cargo += ["--features", ",".join(cargo_features)]
         environment = os.environ.copy()
         # Keep the immutable archives used by running standalone shards.
         from root_production import cargo_target
@@ -290,6 +290,8 @@ def main():
             environment.pop("RUSTFLAGS", None)
             cargo += ["--target", triple]
             target = target / triple
+        if sys.platform == "linux":
+            cargo += ["--", "-C", "link-arg=-Wl,-Bsymbolic"]
         run(cargo, env=environment)
         archive = target / ("debug" if args.debug else "release") / "libavif.a"
         if args.production_profile:

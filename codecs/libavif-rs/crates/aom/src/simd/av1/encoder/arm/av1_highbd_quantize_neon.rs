@@ -65,7 +65,8 @@ unsafe fn get_max_eob(v_eobmax: int16x8_t) -> u16 {
     (max_val as u16).wrapping_add(1)
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_fp_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_neon(
     mut coeff_ptr: *const tran_low_t,
     mut count: isize,

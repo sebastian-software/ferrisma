@@ -1,12 +1,35 @@
 # Publishing the crates.io dependency chain
 
-[Ferrisma 0.1.0](https://crates.io/crates/ferrisma/0.1.0) is the first functional
-Rust preview. All 15 crates were published on November 27, 2026 from
+[Ferrisma](https://crates.io/crates/ferrisma) ships all 15 workspace crates
+under one shared version. The current preview is
+[0.2.0](https://crates.io/crates/ferrisma/0.2.0)
+([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0),
+published December 8, 2026 through Release Please and
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml)).
+[Ferrisma 0.1.0](https://crates.io/crates/ferrisma/0.1.0) was the initial manual
+Rust preview, published on November 27, 2026 from
 [commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae).
-The workspace uses one version across the chain. For installation, see
-[Getting started](getting-started.md#install-the-cli). The [0.0.0 publication
-archive](../publishing/ferrisma/README.md) records the original Rust and npm name
-reservations.
+For installation, see [Getting started](getting-started.md#install-the-cli).
+The [0.0.0 publication archive](../publishing/ferrisma/README.md) records the
+original Rust and npm name reservations.
+
+## 0.2.0 and active release automation
+
+Release Please ([`release-please-config.json`](../release-please-config.json),
+[`.release-please-manifest.json`](../.release-please-manifest.json)) and
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml) have been
+active since December 8, 2026 under configuration A (one shared version across
+all 15 published crates, published to crates.io via Trusted Publishing).
+`ferrisma-v0.2.0` was tagged at
+[commit `743922a7`](https://github.com/sebastian-software/ferrisma/commit/743922a7c9bbbb38876cb689f2cabff3cb07b2ad)
+and published on December 8, 2026. Both
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (on `release-please--*`
+pull requests) and `.github/workflows/publish.yml` enforce full passing
+[Nightly](../.github/workflows/nightly.yml) and
+[Deep](../.github/workflows/deep.yml) runs through
+[`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs)
+([#487](https://github.com/sebastian-software/ferrisma/issues/487); see
+[release automation](release-automation.md)).
 
 ## 0.1.0 release record
 
@@ -20,7 +43,7 @@ Publication and validation were checked on November 30, 2026 for
 | Registry CLI | The documented locked install of 0.1.0 succeeded outside the repository on macOS ARM64 with Rust 1.99.1. `--version` reported all eight CLI codec and ICC features. The installed binary converted JPEG to AVIF and that AVIF to WebP. It also read a 10-bit AVIF through each decoder and wrote byte-identical 10-bit AVIF outputs with libavif/AOM. |
 | Registry consumer | The documented `examples/consumer.rs --self-check` passed all cases in a separate project depending on exact crates.io `ferrisma` 0.1.0 with `jpeg-read,webp-read,webp-write`, on macOS ARM64 with Rust 1.99.1. A separate registry 0.1.0 consumer with `avif-read,avif-write` ran in Cargo's default `dev` profile and again with the README profile block copied verbatim. Each run decoded with dav1d and libaom and encoded through libavif/AOM. All four 32×24, 10-bit AVIF outputs were byte-identical. An external build with `panic = "abort"` reached the documented libaom compile-time error. |
 | License bundles | Generated and verified the `cli` bundle from the exact published commit for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. Each records 27 packages. The JPEG port still reports `REVIEW`. Its release source digest is `76529c1e300ab938b54ba1994cc2c078e1e887fcf133f1c7d356614ce16a97be`, and the generator reports `source_review: null`. The [diff from the reviewed checkout](https://github.com/sebastian-software/ferrisma/compare/6896c2ef...2d88b09b) changes only the crates.io allowlist in the JPEG `Cargo.toml` and wording in its ADR index within the port. Review and attachment remain pending. |
-| Tag, GitHub release, and automation | The `ferrisma-v0.1.0` tag and GitHub release are pending. Release Please and `.github/workflows/publish.yml` remain inactive. |
+| Tag, GitHub release, and automation | No `ferrisma-v0.1.0` tag or GitHub release was created for the initial manual upload. Release Please and `.github/workflows/publish.yml` were activated on December 8, 2026 for `ferrisma-v0.2.0`, with the Nightly/Deep validation gate enforced in #487 (see [release automation](release-automation.md)). |
 | Registry ownership and credentials | The public owner lists show the individual publisher on all 15 crates. Team co-ownership is pending. The owner needs to confirm per-crate Trusted Publishing and revocation of the initial upload token in crates.io settings. |
 
 The preview's publication establishes that the entire dependency chain can be
@@ -61,9 +84,9 @@ committed); dev-dependencies are not resolved for consumers.
 ## Packages
 
 The table follows the `CRATES` upload order in
-[`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py).
-Every row is the published version 0.1.0. The archive sizes and Rust versions
-come from the corresponding crates.io release records.
+[`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
+(unchanged in `.github/workflows/publish.yml` for 0.2.0). The archive sizes and
+Rust versions below were recorded from the 0.1.0 crates.io release records.
 
 | Order | Package | Minimum Rust | License expression | Archive bytes | Role |
 | --- | --- | --- | --- | ---: | --- |
@@ -84,10 +107,17 @@ come from the corresponding crates.io release records.
 | 15 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
 All published packages build with stable Rust. Their licenses and vendored
-notices are recorded in the [license audit](license-audit.md). The compatibility
+notices are recorded in the [license audit](license-audit.md). All four
+published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`,
+`ferrisma-libavif-sharpyuv`) declare `crate-type = ["rlib"]` only and prefix
+internal C symbols with `ferrisma_` by default, avoiding duplicate-symbol
+collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
+builds; unprefixed C ABI exports remain available behind the non-default `c-abi`
+feature for C oracle and fuzzer harnesses (#497). The compatibility
 adapter `ferrisma-avif-adapter`, the tooling `ferrisma-xtask` and
-`ferrisma-unsafe-ratchet`, and the WebP upstream test harness crate
-`ferrisma-libwebp-abi` are internal workspace members with `publish = false`.
+`ferrisma-unsafe-ratchet`, and the WebP and JPEG XL upstream test harness
+crates `ferrisma-libwebp-abi` and `ferrisma-libjxl-abi` are internal workspace
+members with `publish = false`.
 The isolated fuzz and benchmark workspaces also stay internal.
 
 ## Blockers before the first functional publication
@@ -104,7 +134,7 @@ above tracks the current registry and GitHub state.
 | 5 | Shared-version policy | All 15 crates published at 0.1.0. |
 | 6 | License review gates (#136) | Owner accepted the documented self-review for 1.0. Release-commit bundles and their review are tracked in the maintainer checklist. |
 | 7 | crates.io setup | The first upload succeeded. Team ownership and Trusted Publishing follow in the maintainer checklist. |
-| 8 | Release Please dependency-key mismatch (#248) | Fixed in `86f9e0df`. The drafts remain inactive. See [release automation](release-automation.md). |
+| 8 | Release Please dependency-key mismatch (#248) | Fixed in `86f9e0df`. Release Please and `.github/workflows/publish.yml` were activated on 2026-12-08. See [release automation](release-automation.md). |
 
 ### 1. The JPEG port's package name (#207)
 
@@ -344,9 +374,14 @@ only for opaque storage types passed back to `libc` functions
 
 ### 5. Versions
 
-The workspace uses 0.1.0 under the shared-version policy (owner decision O3,
-2026-11-15). Both AVIF bridges use 0.1.0, and the engine requires them at
-`=0.1.0`. See configuration A of [release automation](release-automation.md).
+The workspace uses one shared version (currently `0.2.0`; originally `0.1.0`)
+under the shared-version policy (owner decision O3, 2026-11-15). `ferrisma`
+requires `ferrisma-kernels` and all four internal bridges (`ferrisma-avif-read`,
+`ferrisma-avif-write`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`) at the
+exact shared version (`=0.2.0`, preserved across Release Please bumps by
+[`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs));
+the standalone codec ports stay caret requirements. See configuration A of
+[release automation](release-automation.md).
 
 ### 6. License review gates
 
@@ -451,10 +486,22 @@ toolchain.
    cargo run --example consumer --features jpeg-read,webp-read,webp-write -- --self-check
    ```
 
-2. Require passing [Nightly](../.github/workflows/nightly.yml) and
+2. Require passing full [Nightly](../.github/workflows/nightly.yml) and
    [Deep](../.github/workflows/deep.yml) runs on the candidate commit (ADR-0027,
-   2026-11-17). Dispatch a missing run with
-   `gh workflow run <workflow> --ref <branch-at-release-commit>`.
+   2026-11-17). Both [CI](../.github/workflows/ci.yml) (on `release-please--*`
+   pull requests) and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
+   (before Release Please tags a merged release PR and again in
+   `validate-release` before `publish-crates`) enforce this gate automatically
+   via [`scripts/release/verify-release-validation.mjs`](../scripts/release/verify-release-validation.mjs).
+   Because merging a Release Please PR creates a new release-bump commit, the
+   gate accepts passing full Nightly and Deep runs on either the release commit
+   itself or its pre-release `main` parent commit when the release diff modifies
+   only allowlisted release metadata (workspace manifests, `CHANGELOG.md`,
+   `.release-please-manifest.json`, and lockfiles) and the release commit has
+   no failed or in-progress runs of its own; any non-release file change fails
+   closed. Dispatch missing full runs on `main` before merging the release PR
+   with `gh workflow run nightly.yml --ref main` and
+   `gh workflow run deep.yml --ref main`.
 3. Generate and review the [target-specific license bundles](license-audit.md#target-specific-distribution-evidence).
    Keep their source identities with the release artifacts.
 4. Rehearse packaging the dependency chain and building the CLI from those
@@ -465,19 +512,26 @@ toolchain.
    python3 scripts/publish-initial-crates.py --dry-run
    ```
 
-5. After publication, verify the CLI install outside the checkout. For 0.1.0,
-   run the commands below. Also run `examples/consumer.rs --self-check` in an
-   external project with `ferrisma = "=0.1.0"`, features
-   `jpeg-read,webp-read,webp-write`, and the two fixtures it includes. Exercise
-   AVIF from an external project with and without the
+5. After publication, verify the CLI install outside the checkout for the
+   released version (for example `0.2.0`). Also run
+   `examples/consumer.rs --self-check` in an external project with
+   `ferrisma = "=<version>"`, features `jpeg-read,webp-read,webp-write`, and
+   the two fixtures it includes. Exercise AVIF from an external project with
+   and without the
    [recommended profile overrides](#3-consumer-profile-requirements-of-the-avif-packages-209).
 
    ```sh
-   cargo install --locked --version '=0.1.0' --features cli ferrisma
+   cargo install --locked --version '=<version>' --features cli ferrisma
    ferrisma --version
    ```
 
 ### Finish the 0.1.0 release record and enable future automation
+
+**Status update (2026-12-08):** Step 3 is complete — Release Please and
+`.github/workflows/publish.yml` are active and published `ferrisma-v0.2.0`
+through crates.io Trusted Publishing (see
+[release automation](release-automation.md)). The historical 0.1.0 upload
+remains untagged (`ferrisma-v0.1.0` was not created).
 
 1. Review the validation evidence above and the outstanding Nightly failures.
    Create `ferrisma-v0.1.0` and the GitHub prerelease at the exact published
@@ -487,8 +541,8 @@ toolchain.
 2. Add the project's crates.io owner team to the 15 crates and configure
    [Trusted Publishing](https://crates.io/docs/trusted-publishing) for each
    crate. Set the GitHub organization to `sebastian-software`, the repository to
-   `ferrisma`, and the workflow filename to `publish.yml`. Leave Environment
-   empty to match the draft. Confirm the temporary token was revoked and remove
+   `ferrisma`, the workflow filename to `publish.yml`, and Environment to
+   `crates-release`. Confirm the temporary token was revoked and remove
    the local credential with `cargo logout --registry crates-io` if needed.
 3. Follow the [Release Please activation procedure](release-automation.md#activation-after-the-manual-010-release)
    for the next version. The first generated release PR should start from

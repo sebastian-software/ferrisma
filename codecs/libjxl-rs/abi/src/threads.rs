@@ -6,13 +6,15 @@
 //! function that `lib/threads/thread_parallel_runner.cc` and
 //! `lib/threads/resizable_parallel_runner.cc` define, under its original
 //! unmangled name, forwarding to the Rust port in
-//! [`super::thread_parallel_runner`] and [`super::resizable_parallel_runner`].
+//! `jxl::threads::thread_parallel_runner` and
+//! `jxl::threads::resizable_parallel_runner`.
 //!
 //! Language-required deviations, each local to its representation:
 //! - The original exports these functions from its separate `jxl_threads`
-//!   library. The Rust crate has one static and one dynamic library, which
-//!   export them next to the decoder C ABI of `crate::jxl::decode_abi`; a C
-//!   program links that library in place of both `jxl` and `jxl_threads`.
+//!   library. This C ABI crate has one static and one dynamic library, which
+//!   export them next to the decoder and encoder C ABI of [`crate::decode`]
+//!   and [`crate::encode`]; a C harness links that library in place of both
+//!   `jxl` and `jxl_threads`.
 //! - `JxlParallelRunInit` and `JxlParallelRunFunction` are non-nullable Rust
 //!   function pointers. The decoder always passes both; a C caller that
 //!   invokes a runner directly must pass valid functions as well, even for an
@@ -20,12 +22,12 @@
 //! - A panic, which the source does not have, cannot unwind into C: the
 //!   `extern "C"` boundary aborts the process.
 
-use super::resizable_parallel_runner as resizable;
-use super::thread_parallel_runner as thread;
-use crate::jxl::base::data_parallel::{
+use jxl::jxl::base::data_parallel::{
     JxlParallelRetCode, JxlParallelRunFunction, JxlParallelRunInit, JxlParallelRunner,
 };
-use crate::jxl::memory_manager::JxlMemoryManager;
+use jxl::jxl::memory_manager::JxlMemoryManager;
+use jxl::threads::resizable_parallel_runner as resizable;
+use jxl::threads::thread_parallel_runner as thread;
 use std::ffi::c_void;
 
 // Both exported runners are JxlParallelRunner callbacks.

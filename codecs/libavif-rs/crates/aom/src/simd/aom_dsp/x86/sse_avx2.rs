@@ -145,7 +145,8 @@ unsafe fn sse_w8x2_avx2(
     *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(v_d_w, v_d_w));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_sse_avx2(
     mut a: *const u8,
@@ -381,7 +382,8 @@ unsafe fn highbd_sse_w8x2_avx2(
     *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(v_d_w, v_d_w));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_avx2(
     a8: *const u8,

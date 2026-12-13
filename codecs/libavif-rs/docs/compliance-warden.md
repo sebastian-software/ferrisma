@@ -87,7 +87,7 @@ Verified on macOS ARM64 (`aarch64-apple-darwin`, CMake 4.5.1, Ninja 1.13.2, Appl
 ## CI workflow
 
 `.github/workflows/avif-compliance-warden.yml` runs the Linux x86-64 ComplianceWarden validation suite (`ubuntu-24.04` with `g++`):
-- **Weekly schedule**: Sundays at `05:00 UTC` (release profile).
+- **Deep tier (`deep.yml` → `nightly.yml` → `nightly-family.yml`, weekly Sunday `17 7 * * 0` UTC and pre-release)**: runs with the `release` profile and upstream GTest targets enabled, covered by D5 failure issue reporting and the release validation gate.
 - **Manual `workflow_dispatch`**: selectable `profile` (`release` or `debug`) and `include_upstream_gtest` toggle.
-- **Path-scoped `pull_request`**: runs when `run_compliance_warden.py`, `compliance-warden.cmake`, `compliance_warden_test.py`, CMake Rust overlay files, `src/compliance.cc`, `ext/compliance_warden.sh`, or the workflow itself change.
+- **Path-scoped `pull_request`**: runs when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`, `crates/libsharpyuv-core/**`), `run_compliance_warden.py`, `compliance-warden.cmake`, `compliance_warden_test.py`, CMake Rust overlay files, `src/compliance.cc`, `ext/compliance_warden.sh`, docs, or the workflow itself change.
 - **Artifacts**: uploads `compliance-warden-summary.json`, per-target logs, `CMakeCache.txt`, `compile_commands.json`, and linker `.map` files for 30 days.

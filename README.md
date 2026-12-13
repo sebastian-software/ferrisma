@@ -22,7 +22,7 @@ pipeline, Rust facade, and CLI work for supported SDR inputs. The
 [release gates](docs/release-gates.md) describe what remains before 1.0 and
 the stable API.
 
-[Ferrisma 0.1.0 on crates.io](https://crates.io/crates/ferrisma/0.1.0) ships
+[Ferrisma on crates.io](https://crates.io/crates/ferrisma) ships
 the Rust engine and a feature-gated CLI. Follow the
 [getting started guide](docs/getting-started.md) to install the CLI or build
 it from a checkout. The [npm package](https://www.npmjs.com/package/ferrisma)

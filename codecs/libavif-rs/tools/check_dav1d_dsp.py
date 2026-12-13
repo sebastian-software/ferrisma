@@ -156,8 +156,12 @@ def main():
     msac_kernels = MSAC_KERNELS.get(args.simd, {})
     if msac_simd:
         bridges = ROOT / 'build/dav1d-bridges-target'
-        subprocess.run(['cargo', 'build', '-p', 'ferrisma-dav1d', '--locked', '--features', 'port-test-bridges',
-                        '--target-dir', bridges, *([] if args.debug else ['--release'])], check=True, cwd=ROOT)
+        cmd = ['cargo', 'rustc', '-p', 'ferrisma-dav1d', '--locked', '--lib',
+               '--features', 'c-abi,port-test-bridges', '--crate-type', 'cdylib',
+               '--target-dir', bridges, *([] if args.debug else ['--release'])]
+        if not darwin:
+            cmd += ['--', '-C', 'link-arg=-Wl,-Bsymbolic']
+        subprocess.run(cmd, check=True, cwd=ROOT)
         candidate = bridges / ('debug' if args.debug else 'release') / ('libdav1d.dylib' if darwin else 'libdav1d.so')
     symbol_command = ['nm', '-gU', library] if darwin else ['nm', '-D', '--defined-only', library]
     symbols = {line.split()[-1].removeprefix('_') for line in subprocess.check_output(symbol_command, text=True).splitlines() if line.strip()}

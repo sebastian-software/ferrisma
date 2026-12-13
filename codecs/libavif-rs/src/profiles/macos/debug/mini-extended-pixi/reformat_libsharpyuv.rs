@@ -4,11 +4,13 @@
 // Mechanically translated from upstream/libavif/src/reformat_libsharpyuv.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvOptionsInitInternal")]
     fn SharpYuvOptionsInitInternal(
         _: *const SharpYuvConversionMatrix,
         _: *mut SharpYuvOptions,
         _: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvConvertWithOptions")]
     fn SharpYuvConvertWithOptions(
         r_ptr: *const core::ffi::c_void,
         g_ptr: *const core::ffi::c_void,
@@ -27,6 +29,7 @@ extern "C" {
         height: core::ffi::c_int,
         options: *const SharpYuvOptions,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvComputeConversionMatrix")]
     fn SharpYuvComputeConversionMatrix(
         yuv_color_space: *const SharpYuvColorSpace,
         matrix: *mut SharpYuvConversionMatrix,
@@ -373,7 +376,8 @@ unsafe extern "C" fn SharpYuvOptionsInit(
 ) -> core::ffi::c_int {
     return SharpYuvOptionsInitInternal(yuv_matrix, options, SHARPYUV_VERSION);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageRGBToYUVLibSharpYUV")]
 pub unsafe extern "C" fn avifImageRGBToYUVLibSharpYUV(
     mut image: *mut avifImage,
     mut rgb: *const avifRGBImage,

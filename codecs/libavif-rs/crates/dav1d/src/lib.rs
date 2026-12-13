@@ -8,7 +8,7 @@
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(dead_code, unused_assignments, unused_mut)]
+#![allow(dead_code, unused_assignments, unused_mut, clashing_extern_declarations)]
 
 #[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
               all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))))]
@@ -40,6 +40,7 @@ extern "C" {
     /// `out` must be live aligned writable storage. `buffer` must contain `size`
     /// readable bytes. The public record layout is checked against original C;
     /// this declaration gives Rust callers the same public type as the other APIs.
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_parse_sequence_header")]
     pub fn dav1d_parse_sequence_header(out: *mut Dav1dSequenceHeader,
                                       buffer: *const u8, size: usize) -> core::ffi::c_int;
 }

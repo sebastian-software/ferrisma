@@ -1,5 +1,8 @@
 # Upstream libavif ComplianceWarden C++ bitstream-compliance suite linked against
 # the Rust libavif-rs archive (issue #154).
+# Scheduled weekly and before releases through deep.yml -> nightly.yml ->
+# nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
+# D5 failure reporting and the release validation gate cover every run.
 name: 'AVIF: ComplianceWarden'
 'on':
   workflow_dispatch:
@@ -15,10 +18,25 @@ name: 'AVIF: ComplianceWarden'
         description: Also build and run upstream libavif GTest regression binaries linked with ComplianceWarden
         type: boolean
         default: true
-  schedule:
-    - cron: '0 5 * * 0'
+  workflow_call:
+    inputs:
+      profile:
+        description: Rust and CMake build profile (release or debug)
+        type: string
+        default: release
+      include_upstream_gtest:
+        description: Also build and run upstream libavif GTest regression binaries linked with ComplianceWarden
+        type: boolean
+        default: true
   pull_request:
     paths:
+      - codecs/libavif-rs/Cargo.toml
+      - codecs/libavif-rs/build.rs
+      - codecs/libavif-rs/src/**
+      - codecs/libavif-rs/crates/aom/**
+      - codecs/libavif-rs/crates/dav1d/**
+      - codecs/libavif-rs/crates/dav1d-kernels/**
+      - codecs/libavif-rs/crates/sharpyuv/**
       - codecs/libavif-rs/tools/run_compliance_warden.py
       - codecs/libavif-rs/tools/compliance-warden.cmake
       - codecs/libavif-rs/tests/ports/compliance_warden_test.py
@@ -26,11 +44,13 @@ name: 'AVIF: ComplianceWarden'
       - codecs/libavif-rs/tools/rust-library.cmake
       - codecs/libavif-rs/upstream/libavif/src/compliance.cc
       - codecs/libavif-rs/upstream/libavif/ext/compliance_warden.sh
+      - codecs/libavif-rs/docs/compliance-warden.md
+      - crates/libsharpyuv-core/**
       - .github/workflows/avif-compliance-warden.yml
 permissions:
   contents: read
 concurrency:
-  group: avif-compliance-warden-${{ github.ref }}-${{ github.event_name }}
+  group: avif-compliance-warden-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   compliance-warden-linux:
@@ -40,7 +60,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '2'
       CW_PROFILE: ${{ inputs.profile || 'release' }}
-      CW_INCLUDE_UPSTREAM_GTEST: ${{ github.event_name == 'workflow_dispatch' && inputs.include_upstream_gtest == false && 'false' || 'true' }}
+      CW_INCLUDE_UPSTREAM_GTEST: ${{ github.event_name == 'pull_request' || inputs.include_upstream_gtest == true }}
     defaults:
       run:
         working-directory: codecs/libavif-rs

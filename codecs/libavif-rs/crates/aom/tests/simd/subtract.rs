@@ -8,8 +8,10 @@ type SubtractFunc = unsafe extern "C-unwind" fn(i32, i32, *mut i16, isize, *cons
                                                  *const u8, isize);
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_subtract_block_c")]
     fn aom_subtract_block_c(rows: i32, cols: i32, diff: *mut i16, diff_stride: isize,
                             src: *const u8, src_stride: isize, pred: *const u8, pred_stride: isize);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_subtract_block_c")]
     fn aom_highbd_subtract_block_c(rows: i32, cols: i32, diff: *mut i16, diff_stride: isize,
                                    src: *const u8, src_stride: isize, pred: *const u8,
                                    pred_stride: isize);

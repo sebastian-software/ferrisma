@@ -12,9 +12,13 @@
 // Mechanically translated from upstream/aom/aom_dsp/flow_estimation/ransac.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_kIdentityParams")]
     static kIdentityParams: [core::ffi::c_double; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -761,7 +765,8 @@ static mut ransac_model_info: [RansacModelInfo; 4] = unsafe {
         },
     ]
 };
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ransac")]
 pub unsafe extern "C-unwind" fn ransac(
     mut matched_points: *const Correspondence,
     mut npoints: core::ffi::c_int,

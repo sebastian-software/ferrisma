@@ -1,4 +1,20 @@
-# Release Please runs on main. Registry jobs run on the release tag.
+# Release automation and crates.io publication (ADR-0041 D10, #137).
+# Activated on 2026-12-08 (configuration A: one shared version across all 15
+# published crates; see docs/release-automation.md and docs/publishing.md).
+#
+# One release signal. Every push to `main` runs `release-gate` followed by
+# Release Please, which keeps one release pull request open. Ordinary pushes
+# pass `release-gate` so Release Please keeps updating the open release PR;
+# merging a release PR (or pushing a manifest bump) requires passing full
+# Nightly (`nightly.yml`) and Deep (`deep.yml`) validation runs before Release
+# Please tags the commit. Release Please then dispatches this workflow on the
+# release tag. The tagged run enforces the same validation before publishing
+# through crates.io Trusted Publishing (OIDC) in the crates-release environment.
+# For retries, dispatch on the exact tag and pass the same tag as input. The
+# shared publish action skips versions already on crates.io.
+#
+# Adapted from sebastian-software/ferromark `.github/workflows/publish.yml` and
+# sebastian-software/project-infra `ci-and-releases.md`.
 
 name: publish
 
@@ -6,22 +22,57 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)publish, for example ferrisma-v0.2.0"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  group: publish-${{ github.repository }}
+  queue: max
 
 jobs:
-  release-please:
-    name: release please
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  release-gate:
+    name: check nightly and deep gate
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: write
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+
+      - name: Verify Nightly and Deep validation before tagging a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode push
+
+  release-please:
+    name: release please
+    needs: release-gate
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # dispatch publication on the release tag
       contents: write # push the release branch, create tags and releases
       pull-requests: write # open and update the release pull request
       issues: write # create and move the `autorelease:` labels
@@ -64,41 +115,33 @@ jobs:
             git commit -m "chore: preserve exact internal dependency pins"
             git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
           fi
+
       - name: Start publication on the release tag
-        if: steps.release.outputs.tag_name != ''
+        if: steps.release.outputs.releases_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG"
-
-  verify-release:
-    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/ferrisma-v') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify the tag is a published release from main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git merge-base --is-ancestor HEAD origin/main
-          gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' | grep -Fx false
+        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
 
   validate-release:
     name: validate release source
-    needs: verify-release
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/ferrisma-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
     outputs:
       tag_name: ${{ steps.resolve.outputs.tag_name }}
       version: ${{ steps.resolve.outputs.version }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
     steps:
+      - name: Require the exact release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" == ferrisma-v* && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+
       - name: Check out release tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,8 +157,22 @@ jobs:
         name: Resolve release tag and verify published GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: node scripts/release/verify-release-source.mjs --resolve-only
+
+      - name: Require the dispatched commit from main
+        env:
+          RELEASE_SHA: ${{ steps.resolve.outputs.source_sha }}
+        run: |
+          test "$RELEASE_SHA" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+
+      - name: Verify Nightly and Deep validation for release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ steps.resolve.outputs.source_sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode commit
 
       - name: Check out exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,7 +194,7 @@ jobs:
 
   publish-crates:
     name: publish to crates.io
-    needs: [verify-release, validate-release]
+    needs: validate-release
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: crates-release

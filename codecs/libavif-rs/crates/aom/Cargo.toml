@@ -13,7 +13,7 @@ publish = ["crates-io"]
 
 [lib]
 name = "aom"
-crate-type = ["rlib", "staticlib", "cdylib"]
+crate-type = ["rlib"]
 
 [[example]]
 name = "raw_api"
@@ -25,6 +25,9 @@ c2rust-bitfields = "0.3.0"
 
 [features]
 default = ["encode", "decode"]
+# Export unprefixed C ABI symbols for C harnesses, oracles, and fuzzers.
+# Off by default so downstream Rust consumers do not collide with system C libraries.
+c-abi = []
 encode = []
 decode = []
 port-test-bridges = []

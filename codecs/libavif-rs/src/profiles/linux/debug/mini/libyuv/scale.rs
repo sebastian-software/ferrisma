@@ -22,6 +22,7 @@ extern "C" {
         __c: core::ffi::c_int,
         __n: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_CopyPlane")]
     fn CopyPlane(
         src_y: *const uint8_t,
         src_stride_y: core::ffi::c_int,
@@ -30,6 +31,7 @@ extern "C" {
         width: core::ffi::c_int,
         height: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_CopyPlane_16")]
     fn CopyPlane_16(
         src_y: *const uint16_t,
         src_stride_y: core::ffi::c_int,
@@ -40,6 +42,7 @@ extern "C" {
     );
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn free(__ptr: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_InterpolateRow_C")]
     fn InterpolateRow_C(
         dst_ptr: *mut uint8_t,
         src_ptr: *const uint8_t,
@@ -47,6 +50,7 @@ extern "C" {
         width: core::ffi::c_int,
         source_y_fraction: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_InterpolateRow_16_C")]
     fn InterpolateRow_16_C(
         dst_ptr: *mut uint16_t,
         src_ptr: *const uint16_t,
@@ -54,6 +58,7 @@ extern "C" {
         width: core::ffi::c_int,
         source_y_fraction: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScalePlaneVertical")]
     fn ScalePlaneVertical(
         src_height: core::ffi::c_int,
         dst_width: core::ffi::c_int,
@@ -68,6 +73,7 @@ extern "C" {
         bpp: core::ffi::c_int,
         filtering: FilterMode,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScalePlaneVertical_16")]
     fn ScalePlaneVertical_16(
         src_height: core::ffi::c_int,
         dst_width: core::ffi::c_int,
@@ -82,6 +88,7 @@ extern "C" {
         wpp: core::ffi::c_int,
         filtering: FilterMode,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleFilterReduce")]
     fn ScaleFilterReduce(
         src_width: core::ffi::c_int,
         src_height: core::ffi::c_int,
@@ -89,8 +96,11 @@ extern "C" {
         dst_height: core::ffi::c_int,
         filtering: FilterMode,
     ) -> FilterMode;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_FixedDiv_C")]
     fn FixedDiv_C(num: core::ffi::c_int, div: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_FixedDiv1_C")]
     fn FixedDiv1_C(num: core::ffi::c_int, div: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleSlope")]
     fn ScaleSlope(
         src_width: core::ffi::c_int,
         src_height: core::ffi::c_int,
@@ -102,11 +112,13 @@ extern "C" {
         dx: *mut core::ffi::c_int,
         dy: *mut core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_Any_C")]
     fn ScaleRowUp2_Linear_Any_C(
         src_ptr: *const uint8_t,
         dst_ptr: *mut uint8_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_Any_C")]
     fn ScaleRowUp2_Bilinear_Any_C(
         src_ptr: *const uint8_t,
         src_stride: ptrdiff_t,
@@ -114,11 +126,13 @@ extern "C" {
         dst_stride: ptrdiff_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_16_Any_C")]
     fn ScaleRowUp2_Linear_16_Any_C(
         src_ptr: *const uint16_t,
         dst_ptr: *mut uint16_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_16_Any_C")]
     fn ScaleRowUp2_Bilinear_16_Any_C(
         src_ptr: *const uint16_t,
         src_stride: ptrdiff_t,
@@ -126,6 +140,7 @@ extern "C" {
         dst_stride: ptrdiff_t,
         dst_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleCols_C")]
     fn ScaleCols_C(
         dst_ptr: *mut uint8_t,
         src_ptr: *const uint8_t,
@@ -133,6 +148,7 @@ extern "C" {
         x: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleCols_16_C")]
     fn ScaleCols_16_C(
         dst_ptr: *mut uint16_t,
         src_ptr: *const uint16_t,
@@ -140,6 +156,7 @@ extern "C" {
         x: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleColsUp2_C")]
     fn ScaleColsUp2_C(
         dst_ptr: *mut uint8_t,
         src_ptr: *const uint8_t,
@@ -147,6 +164,7 @@ extern "C" {
         _: core::ffi::c_int,
         _: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleColsUp2_16_C")]
     fn ScaleColsUp2_16_C(
         dst_ptr: *mut uint16_t,
         src_ptr: *const uint16_t,
@@ -154,6 +172,7 @@ extern "C" {
         _: core::ffi::c_int,
         _: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleFilterCols_C")]
     fn ScaleFilterCols_C(
         dst_ptr: *mut uint8_t,
         src_ptr: *const uint8_t,
@@ -161,6 +180,7 @@ extern "C" {
         x: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleFilterCols_16_C")]
     fn ScaleFilterCols_16_C(
         dst_ptr: *mut uint16_t,
         src_ptr: *const uint16_t,
@@ -168,6 +188,7 @@ extern "C" {
         x: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleFilterCols64_C")]
     fn ScaleFilterCols64_C(
         dst_ptr: *mut uint8_t,
         src_ptr: *const uint8_t,
@@ -175,6 +196,7 @@ extern "C" {
         x32: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleFilterCols64_16_C")]
     fn ScaleFilterCols64_16_C(
         dst_ptr: *mut uint16_t,
         src_ptr: *const uint16_t,
@@ -182,11 +204,13 @@ extern "C" {
         x32: core::ffi::c_int,
         dx: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleAddRow_C")]
     fn ScaleAddRow_C(
         src_ptr: *const uint8_t,
         dst_ptr: *mut uint16_t,
         src_width: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleAddRow_16_C")]
     fn ScaleAddRow_16_C(
         src_ptr: *const uint16_t,
         dst_ptr: *mut uint32_t,
@@ -2061,7 +2085,8 @@ unsafe extern "C" fn ScalePlaneSimple_16(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane")]
 pub unsafe extern "C" fn ScalePlane(
     mut src: *const uint8_t,
     mut src_stride: core::ffi::c_int,
@@ -2215,7 +2240,8 @@ pub unsafe extern "C" fn ScalePlane(
     );
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane_16")]
 pub unsafe extern "C" fn ScalePlane_16(
     mut src: *const uint16_t,
     mut src_stride: core::ffi::c_int,
@@ -2369,7 +2395,8 @@ pub unsafe extern "C" fn ScalePlane_16(
     );
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane_12")]
 pub unsafe extern "C" fn ScalePlane_12(
     mut src: *const uint16_t,
     mut src_stride: core::ffi::c_int,

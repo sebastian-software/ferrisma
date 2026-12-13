@@ -87,7 +87,11 @@ unsafe fn calculate_dqcoeff_and_store_64x64(
     _mm_store_si128(dqcoeff.offset(4) as *mut __m128i, dqcoeff32_1);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_64x64_ssse3"
+)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_ssse3(
     coeff_ptr: *const i32,

@@ -253,7 +253,11 @@ unsafe fn fwd_txfm2d_64x64_sse4_1(
     av1_round_shift_array_32_sse4_1(out_128, out_128, txfm2d_size_128, -(*shift.add(2) as i32));
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_fwd_txfm2d_32x32_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(
     input: *const i16,
@@ -275,7 +279,11 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(
     );
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_fwd_txfm2d_64x64_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_sse4_1(
     input: *const i16,
@@ -321,6 +329,7 @@ type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, u8, i32)>;
 extern "C-unwind" {
     // av1/encoder/hybrid_fwd_txfm.c, declared with this crate's TxfmParam as the Neon
     // translation does.
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
     fn av1_lowbd_fwd_txfm_c(
         src_diff: *const i16,
         coeff: *mut i32,
@@ -691,7 +700,11 @@ static fwd_txfm2d_func_ls: [FwdTxfm2dFunc; (TX_SIZES_ALL) as usize] = [
 // 32x8 transform
 // 16x64 transform
 // 64x16 transform
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_lowbd_fwd_txfm_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_sse4_1(
     src_diff: *const i16,

@@ -136,7 +136,8 @@ unsafe fn highbd_calculate_dqcoeff<const LOG_SCALE: i32>(qcoeff: __m128i, dequan
     invert_sign_32_sse2(abs_coeff, coeff_sign)
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_sse2")]
 #[target_feature(enable = "sse2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_sse2(

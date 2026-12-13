@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/encoder/motion_search_facade.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_scale_factors_for_frame")]
     fn av1_setup_scale_factors_for_frame(
         sf: *mut scale_factors,
         other_w: core::ffi::c_int,
@@ -19,6 +20,7 @@ extern "C-unwind" {
         this_w: core::ffi::c_int,
         this_h: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_dst_planes")]
     fn av1_setup_dst_planes(
         planes: *mut macroblockd_plane,
         bsize: BLOCK_SIZE,
@@ -28,6 +30,7 @@ extern "C-unwind" {
         plane_start: core::ffi::c_int,
         plane_end: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_pre_planes")]
     fn av1_setup_pre_planes(
         xd: *mut MACROBLOCKD,
         idx: core::ffi::c_int,
@@ -37,14 +40,17 @@ extern "C-unwind" {
         sf: *const scale_factors,
         num_planes: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_compound_type_mask")]
     fn av1_get_compound_type_mask(
         comp_data: *const INTERINTER_COMPOUND_DATA,
         sb_type: BLOCK_SIZE,
     ) -> *const uint8_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_scaled_ref_frame")]
     fn av1_get_scaled_ref_frame(
         cpi: *const AV1_COMP,
         ref_frame: core::ffi::c_int,
     ) -> *mut YV12_BUFFER_CONFIG;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_mv_bit_cost")]
     fn av1_mv_bit_cost(
         mv: *const MV,
         ref_mv: *const MV,
@@ -52,6 +58,7 @@ extern "C-unwind" {
         mvcost: *const *mut core::ffi::c_int,
         weight: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_make_default_fullpel_ms_params")]
     fn av1_make_default_fullpel_ms_params(
         ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
         cpi: *const AV1_COMP,
@@ -63,13 +70,17 @@ extern "C-unwind" {
         search_method: SEARCH_METHODS,
         fine_search_interval: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_motion_compensation")]
     static av1_init_motion_compensation: [av1_init_search_site_config; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_search_range")]
     fn av1_init_search_range(size: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_refining_search_8p_c")]
     fn av1_refining_search_8p_c(
         ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
         start_mv: FULLPEL_MV,
         best_mv: *mut FULLPEL_MV,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_full_pixel_search")]
     fn av1_full_pixel_search(
         start_mv: FULLPEL_MV,
         ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -79,12 +90,14 @@ extern "C-unwind" {
         best_mv_stats: *mut FULLPEL_MV_STATS,
         second_best_mv: *mut FULLPEL_MV,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_obmc_full_pixel_search")]
     fn av1_obmc_full_pixel_search(
         start_mv: FULLPEL_MV,
         ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
         step_param: core::ffi::c_int,
         best_mv: *mut FULLPEL_MV,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_make_default_subpel_ms_params")]
     fn av1_make_default_subpel_ms_params(
         ms_params: *mut SUBPEL_MOTION_SEARCH_PARAMS,
         cpi: *const AV1_COMP,
@@ -93,6 +106,7 @@ extern "C-unwind" {
         ref_mv: *const MV,
         cost_list: *const core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_best_obmc_sub_pixel_tree_up")]
     fn av1_find_best_obmc_sub_pixel_tree_up(
         _: *mut MACROBLOCKD,
         _: *const AV1_COMMON,
@@ -104,13 +118,16 @@ extern "C-unwind" {
         _: *mut core::ffi::c_uint,
         _: *mut int_mv,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_ref_mv")]
     fn av1_get_ref_mv(x: *const MACROBLOCK, ref_idx: core::ffi::c_int) -> int_mv;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_ref_mv_from_stack")]
     fn av1_get_ref_mv_from_stack(
         ref_idx: core::ffi::c_int,
         ref_frame: *const MV_REFERENCE_FRAME,
         ref_mv_idx: core::ffi::c_int,
         mbmi_ext: *const MB_MODE_INFO_EXT,
     ) -> int_mv;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_src_planes")]
     fn av1_setup_src_planes(
         x: *mut macroblock,
         src: *const yv12_buffer_config,
@@ -119,6 +136,7 @@ extern "C-unwind" {
         num_planes: core::ffi::c_int,
         bsize: BLOCK_SIZE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enc_build_inter_predictor")]
     fn av1_enc_build_inter_predictor(
         cm: *const AV1_COMMON,
         xd: *mut MACROBLOCKD,
@@ -129,12 +147,14 @@ extern "C-unwind" {
         plane_from: core::ffi::c_int,
         plane_to: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enc_build_one_inter_predictor")]
     fn av1_enc_build_one_inter_predictor(
         dst: *mut uint8_t,
         dst_stride: core::ffi::c_int,
         src_mv: *const MV,
         inter_pred_params: *mut InterPredParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_estimate_txfm_yrd")]
     fn av1_estimate_txfm_yrd(
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
@@ -8254,7 +8274,8 @@ unsafe extern "C-unwind" fn get_mv_candidate_from_tpl(
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_single_motion_search")]
 pub unsafe extern "C-unwind" fn av1_single_motion_search(
     cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -9124,7 +9145,8 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
         );
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_joint_motion_search")]
 pub unsafe extern "C-unwind" fn av1_joint_motion_search(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -9680,7 +9702,8 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
         last_besterr[1 as core::ffi::c_int as usize]
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compound_single_motion_search")]
 pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
     mut cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -10210,7 +10233,8 @@ unsafe extern "C-unwind" fn do_masked_motion_search_indexed(
         );
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_interinter_compound_motion_search")]
 pub unsafe extern "C-unwind" fn av1_interinter_compound_motion_search(
     cpi: *const AV1_COMP,
     mut x: *mut MACROBLOCK,
@@ -10267,7 +10291,8 @@ pub unsafe extern "C-unwind" fn av1_interinter_compound_motion_search(
     }
     return tmp_rate_mv;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_simple_motion_search_sse_var")]
 pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
     cpi: *mut AV1_COMP,
     mut x: *mut MACROBLOCK,

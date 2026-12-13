@@ -116,7 +116,8 @@ unsafe extern "C-unwind" fn av1_cost_symbol(mut p15: aom_cdf_prob) -> core::ffi:
     return av1_prob_cost[(prob - 128 as core::ffi::c_int) as usize] as core::ffi::c_int
         + shift * ((1 as core::ffi::c_int) << AV1_PROB_COST_SHIFT);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_prob_cost")]
 pub static mut av1_prob_cost: [uint16_t; 128] = [
     512 as core::ffi::c_int as uint16_t,
     506 as core::ffi::c_int as uint16_t,
@@ -247,7 +248,8 @@ pub static mut av1_prob_cost: [uint16_t; 128] = [
     6 as core::ffi::c_int as uint16_t,
     3 as core::ffi::c_int as uint16_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_tokens_from_cdf")]
 pub unsafe extern "C-unwind" fn av1_cost_tokens_from_cdf(
     mut costs: *mut core::ffi::c_int,
     mut cdf: *const aom_cdf_prob,

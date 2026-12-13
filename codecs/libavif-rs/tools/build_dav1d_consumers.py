@@ -28,7 +28,8 @@ def main():
     build = ROOT / f'build/dav1d-reference-{profile}'
     output = ROOT / (f'build/dav1d-rust-{profile}' + ('-portable' if args.portable else ''))
     tests = json.loads((build / 'meson-info/intro-tests.json').read_text())
-    cargo = ['cargo', 'build', '-p', 'ferrisma-dav1d', '--locked']
+    cargo = ['cargo', 'rustc', '-p', 'ferrisma-dav1d', '--locked', '--lib',
+             '--features', 'c-abi', '--crate-type', 'staticlib,cdylib']
     if not args.debug:
         cargo.append('--release')
     environment = os.environ.copy()
@@ -37,6 +38,10 @@ def main():
         target = ROOT / 'build/dav1d-portable-target'
         cargo += ['--target-dir', str(target)]
         environment['RUSTFLAGS'] = (environment.get('RUSTFLAGS', '') + ' --cfg dav1d_portable').strip()
+    if sys.platform == 'linux':
+        # Bind translated internal ELF symbols locally when the differential
+        # DSP harness also loads the original C library (`check_dav1d_linkage.py`).
+        cargo += ['--', '-C', 'link-arg=-Wl,-Bsymbolic']
     subprocess.run(cargo, check=True, env=environment)
     archive = target / ('debug' if args.debug else 'release') / 'libdav1d.a'
     linkage = []

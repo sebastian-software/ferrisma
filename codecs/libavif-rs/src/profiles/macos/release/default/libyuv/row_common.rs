@@ -21,7 +21,8 @@ pub type ptrdiff_t = isize;
 pub type size_t = usize;
 pub type uint8_t = u8;
 pub type uint16_t = u16;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyRow_C")]
 pub unsafe extern "C" fn CopyRow_C(
     mut src: *const uint8_t,
     mut dst: *mut uint8_t,
@@ -65,7 +66,8 @@ unsafe extern "C" fn HalfRow_16_C(
         x += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_InterpolateRow_C")]
 pub unsafe extern "C" fn InterpolateRow_C(
     mut dst_ptr: *mut uint8_t,
     mut src_ptr: *const uint8_t,
@@ -102,7 +104,8 @@ pub unsafe extern "C" fn InterpolateRow_C(
         x += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_InterpolateRow_16_C")]
 pub unsafe extern "C" fn InterpolateRow_16_C(
     mut dst_ptr: *mut uint16_t,
     mut src_ptr: *const uint16_t,

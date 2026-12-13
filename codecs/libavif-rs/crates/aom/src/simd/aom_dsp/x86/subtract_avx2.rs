@@ -20,6 +20,7 @@
 use core::arch::x86_64::*;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_subtract_block_c")]
     fn aom_subtract_block_c(rows: i32, cols: i32, diff_ptr: *mut i16, diff_stride: isize,
                             src_ptr: *const u8, src_stride: isize, pred_ptr: *const u8,
                             pred_stride: isize);
@@ -102,7 +103,8 @@ unsafe fn subtract_block_128xn_avx2(rows: i32, mut diff_ptr: *mut i16, diff_stri
     }
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_subtract_block_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_subtract_block_avx2(rows: i32, cols: i32, diff_ptr: *mut i16,

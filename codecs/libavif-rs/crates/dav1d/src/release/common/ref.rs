@@ -34,7 +34,9 @@ extern "C" {
         __alignment: size_t,
         __size: size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_push")]
     fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_pop")]
     fn dav1d_mem_pool_pop(
         pool: *mut Dav1dMemPool,
         size: size_t,
@@ -106,7 +108,8 @@ unsafe extern "C" fn default_free_callback(
     }
     dav1d_free_aligned_internal(user_data);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_create")]
 pub unsafe extern "C" fn dav1d_ref_create(mut size: size_t) -> *mut Dav1dRef {
     size = size
         .wrapping_add(::core::mem::size_of::<*mut core::ffi::c_void>() as size_t)
@@ -138,7 +141,8 @@ unsafe extern "C" fn pool_free_callback(
 ) {
     dav1d_mem_pool_push(data as *mut Dav1dMemPool, user_data);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_create_using_pool")]
 pub unsafe extern "C" fn dav1d_ref_create_using_pool(
     pool: *mut Dav1dMemPool,
     mut size: size_t,
@@ -166,7 +170,8 @@ pub unsafe extern "C" fn dav1d_ref_create_using_pool(
     (*res).user_data = buf;
     return res;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_dec")]
 pub unsafe extern "C" fn dav1d_ref_dec(pref: *mut *mut Dav1dRef) {
     if pref.is_null() {
         unreachable!();

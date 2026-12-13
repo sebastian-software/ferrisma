@@ -72,6 +72,7 @@ use super::{to_byteptr_mut, Aligned32, GoldenRecorder, Sha256};
 
 extern "C-unwind" {
     #[allow(improper_ctypes)]
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_build_quantizer")]
     fn av1_build_quantizer(
         bit_depth: aom_bit_depth_t,
         y_dc_delta_q: i32,
@@ -83,9 +84,13 @@ extern "C-unwind" {
         deq: *mut Dequants,
         sharpness: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwht4x4_c")]
     fn av1_fwht4x4_c(input: *const i16, output: *mut i32, stride: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_4x4_c")]
     fn av1_fwd_txfm2d_4x4_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x8_c")]
     fn av1_fwd_txfm2d_8x8_c(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x16_c")]
     fn av1_fwd_txfm2d_16x16_c(
         input: *const i16,
         output: *mut i32,
@@ -93,6 +98,7 @@ extern "C-unwind" {
         tx_type: u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x32_c")]
     fn av1_fwd_txfm2d_32x32_c(
         input: *const i16,
         output: *mut i32,
@@ -100,6 +106,7 @@ extern "C-unwind" {
         tx_type: u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_64x64_c")]
     fn av1_fwd_txfm2d_64x64_c(
         input: *const i16,
         output: *mut i32,
@@ -107,6 +114,7 @@ extern "C-unwind" {
         tx_type: u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_8x16_c")]
     fn av1_fwd_txfm2d_8x16_c(
         input: *const i16,
         output: *mut i32,
@@ -114,6 +122,7 @@ extern "C-unwind" {
         tx_type: u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x8_c")]
     fn av1_fwd_txfm2d_16x8_c(
         input: *const i16,
         output: *mut i32,
@@ -121,7 +130,9 @@ extern "C-unwind" {
         tx_type: u8,
         bd: i32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_inv_txfm_add_c")]
     fn av1_inv_txfm_add_c(dqcoeff: *const i32, dst: *mut u8, stride: i32, param: *const TxfmParam);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_inv_txfm_add_c")]
     fn av1_highbd_inv_txfm_add_c(
         input: *const i32,
         dest: *mut u8,
@@ -129,6 +140,7 @@ extern "C-unwind" {
         param: *const TxfmParam,
     );
 
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_c")]
     fn aom_quantize_b_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -143,6 +155,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_32x32_c")]
     fn aom_quantize_b_32x32_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -157,6 +170,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_quantize_b_64x64_c")]
     fn aom_quantize_b_64x64_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -171,6 +185,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp_c")]
     fn av1_quantize_fp_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -185,6 +200,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp_32x32_c")]
     fn av1_quantize_fp_32x32_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -199,6 +215,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_fp_64x64_c")]
     fn av1_quantize_fp_64x64_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -213,6 +230,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_lp_c")]
     fn av1_quantize_lp_c(
         coeff_ptr: *const i16,
         n_coeffs: isize,
@@ -225,6 +243,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_c")]
     fn aom_highbd_quantize_b_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -239,6 +258,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_32x32_c")]
     fn aom_highbd_quantize_b_32x32_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -253,6 +273,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_64x64_c")]
     fn aom_highbd_quantize_b_64x64_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -267,6 +288,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_adaptive_c")]
     fn aom_highbd_quantize_b_adaptive_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -281,6 +303,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_c")]
     fn aom_highbd_quantize_b_32x32_adaptive_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -295,6 +318,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_c")]
     fn aom_highbd_quantize_b_64x64_adaptive_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,
@@ -309,6 +333,7 @@ extern "C-unwind" {
         scan: *const i16,
         iscan: *const i16,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp_c")]
     fn av1_highbd_quantize_fp_c(
         coeff_ptr: *const i32,
         n_coeffs: isize,

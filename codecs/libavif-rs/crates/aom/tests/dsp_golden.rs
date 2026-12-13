@@ -55,7 +55,9 @@ const FLOATING_POINT_DESCRIPTION: &str =
 /// `av1_rtcd()`.
 pub(crate) fn init_scalar_rtcd_pointers() {
     extern "C-unwind" {
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_round_shift_array_c")]
         fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32);
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_inv_txfm_add_c")]
         fn av1_highbd_inv_txfm_add_c(
             input: *const i32,
             dest: *mut u8,

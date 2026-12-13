@@ -12,9 +12,13 @@
 // Mechanically translated from upstream/aom/av1/encoder/context_tree.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
@@ -5456,7 +5460,8 @@ unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> co
         || (*cpi).compressor_stage as core::ffi::c_int == LAP_STAGE as core::ffi::c_int)
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_copy_tree_context")]
 pub unsafe extern "C-unwind" fn av1_copy_tree_context(
     mut dst_ctx: *mut PICK_MODE_CONTEXT,
     mut src_ctx: *mut PICK_MODE_CONTEXT,
@@ -5474,7 +5479,8 @@ pub unsafe extern "C-unwind" fn av1_copy_tree_context(
     (*dst_ctx).rd_stats = (*src_ctx).rd_stats;
     (*dst_ctx).rd_mode_is_ready = (*src_ctx).rd_mode_is_ready;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_shared_coeff_buffer")]
 pub unsafe extern "C-unwind" fn av1_setup_shared_coeff_buffer(
     seq_params: *const SequenceHeader,
     mut shared_bufs: *mut PC_TREE_SHARED_BUFFERS,
@@ -5615,7 +5621,8 @@ pub unsafe extern "C-unwind" fn av1_setup_shared_coeff_buffer(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_shared_coeff_buffer")]
 pub unsafe extern "C-unwind" fn av1_free_shared_coeff_buffer(
     mut shared_bufs: *mut PC_TREE_SHARED_BUFFERS,
 ) {
@@ -5630,7 +5637,8 @@ pub unsafe extern "C-unwind" fn av1_free_shared_coeff_buffer(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_pmc")]
 pub unsafe extern "C-unwind" fn av1_alloc_pmc(
     cpi: *const AV1_COMP,
     mut bsize: BLOCK_SIZE,
@@ -5868,7 +5876,8 @@ None => {
         return 0 as *mut PICK_MODE_CONTEXT;}
 }
 }}
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_reset_pmc")]
 pub unsafe extern "C-unwind" fn av1_reset_pmc(mut ctx: *mut PICK_MODE_CONTEXT) {
     memset(
         (*ctx).tx_type_map as *mut core::ffi::c_void,
@@ -5878,7 +5887,8 @@ pub unsafe extern "C-unwind" fn av1_reset_pmc(mut ctx: *mut PICK_MODE_CONTEXT) {
     );
     av1_invalid_rd_stats(&raw mut (*ctx).rd_stats);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_pmc")]
 pub unsafe extern "C-unwind" fn av1_free_pmc(
     mut ctx: *mut PICK_MODE_CONTEXT,
     mut num_planes: core::ffi::c_int,
@@ -5908,7 +5918,8 @@ pub unsafe extern "C-unwind" fn av1_free_pmc(
     }
     aom_free(ctx as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_pc_tree_node")]
 pub unsafe extern "C-unwind" fn av1_alloc_pc_tree_node(mut bsize: BLOCK_SIZE) -> *mut PC_TREE {
     let mut pc_tree: *mut PC_TREE = aom_calloc(
         1 as size_t,
@@ -5921,7 +5932,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_pc_tree_node(mut bsize: BLOCK_SIZE) ->
     (*pc_tree).block_size = bsize;
     return pc_tree;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_pc_tree_recursive")]
 pub unsafe extern "C-unwind" fn av1_free_pc_tree_recursive(
     mut pc_tree: *mut PC_TREE,
     mut num_planes: core::ffi::c_int,
@@ -6159,7 +6171,8 @@ pub unsafe extern "C-unwind" fn av1_free_pc_tree_recursive(
         aom_free(pc_tree as *mut core::ffi::c_void);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_sms_tree")]
 pub unsafe extern "C-unwind" fn av1_setup_sms_tree(
     cpi: *mut AV1_COMP,
     mut td: *mut ThreadData,
@@ -6235,7 +6248,8 @@ pub unsafe extern "C-unwind" fn av1_setup_sms_tree(
         as *mut SIMPLE_MOTION_DATA_TREE;
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_sms_tree")]
 pub unsafe extern "C-unwind" fn av1_free_sms_tree(mut td: *mut ThreadData) {
     aom_free((*td).sms_tree as *mut core::ffi::c_void);
     (*td).sms_tree = 0 as *mut SIMPLE_MOTION_DATA_TREE;

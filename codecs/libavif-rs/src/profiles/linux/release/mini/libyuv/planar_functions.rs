@@ -11,13 +11,15 @@
 // Mechanically translated from upstream/libavif/third_party/libyuv/source/planar_functions.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_CopyRow_C")]
     fn CopyRow_C(src: *const uint8_t, dst: *mut uint8_t, count: core::ffi::c_int);
 }
 pub type __uint8_t = u8;
 pub type __uint16_t = u16;
 pub type uint8_t = __uint8_t;
 pub type uint16_t = __uint16_t;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane")]
 pub unsafe extern "C" fn CopyPlane(
     mut src_y: *const uint8_t,
     mut src_stride_y: core::ffi::c_int,
@@ -58,7 +60,8 @@ pub unsafe extern "C" fn CopyPlane(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane_16")]
 pub unsafe extern "C" fn CopyPlane_16(
     mut src_y: *const uint16_t,
     mut src_stride_y: core::ffi::c_int,

@@ -140,7 +140,11 @@ unsafe fn get_accumulated_eob(eob: *mut __m128i) -> u16 {
     return eobValue;
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_highbd_quantize_fp_sse4_1"
+)]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
     coeff_ptr: *const i32,

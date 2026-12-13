@@ -38,7 +38,8 @@ pub const BLOCK_8X8: BLOCK_SIZE = 3;
 pub const BLOCK_8X4: BLOCK_SIZE = 2;
 pub const BLOCK_4X8: BLOCK_SIZE = 1;
 pub const BLOCK_4X4: BLOCK_SIZE = 0;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ss_size_lookup")]
 pub static mut av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22] = [
     [[BLOCK_4X4, BLOCK_4X4], [BLOCK_4X4, BLOCK_4X4]],
     [[BLOCK_4X8, BLOCK_4X4], [BLOCK_INVALID, BLOCK_4X4]],

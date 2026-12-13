@@ -5,7 +5,7 @@
 // (`<jxl/encode.h>`, `<jxl/stats.h>`, `<jxl/cms.h>`,
 // `<jxl/thread_parallel_runner.h>`, `<jxl/resizable_parallel_runner.h>`).
 // Included by `decoder_abi.cc` so both `jxl_abi_original` (linked against
-// upstream `libjxl`) and `jxl_abi_rust` (linked against Rust `libjxl.a`)
+// upstream `libjxl`) and `jxl_abi_rust` (linked against Rust `libjxl_abi.a`)
 // execute the exact same encoder C ABI histories.
 #ifndef LIBJXL_RS_ORACLE_ENCODER_PUBLIC_DRIVER_H_
 #define LIBJXL_RS_ORACLE_ENCODER_PUBLIC_DRIVER_H_

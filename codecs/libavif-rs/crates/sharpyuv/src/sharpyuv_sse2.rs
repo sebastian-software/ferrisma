@@ -13,5 +13,6 @@
 
 // Mechanically translated from upstream/libwebp/sharpyuv/sharpyuv_sse2.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_InitSharpYuvSSE2")]
 pub unsafe extern "C" fn InitSharpYuvSSE2() {}

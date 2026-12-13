@@ -195,7 +195,8 @@ unsafe fn quantize(qp: &[__m256i; 5], coeff_ptr: *const tran_low_t, iscan_ptr: *
     *eob = get_max_lane_eob(iscan_ptr, *eob, nz_mask);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_avx2(
@@ -233,7 +234,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_avx2(
     *eob_ptr = get_max_eob(eob);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_avx2(
@@ -271,7 +273,8 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_avx2(
     *eob_ptr = get_max_eob(eob);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_avx2(

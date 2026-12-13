@@ -29,6 +29,10 @@ jobs:
       # ADR-0044: no assembly outside tools/xtask/assembly-allowlist.txt. This
       # job runs on every event, so the guard does too.
       - run: cargo xtask assembly
+      # ADR-0020 / issue #508: keep `ferrisma-kernels` unsafe block counts in
+      # sync with `crates/ferrisma-kernels/README.md` and `docs/unsafe-review.md`,
+      # and verify the engine crate retains `#![forbid(unsafe_code)]`.
+      - run: cargo xtask unsafe-kernels
       - id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -71,16 +75,24 @@ jobs:
           node --test scripts/bench/corpus.test.cjs
           node --test scripts/release/test-release-scripts.mjs
       - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-read backend_only_tests
       - run: cargo test -p ferrisma --lib --no-default-features --features webp-read,webp-write webp_output_tests
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-xl-write -- jxl_output_tests jxl_lossy_tests
       # A consumer outside the test suite exercises the facade's failure kinds and limits.
       - run: cargo run -p ferrisma --example consumer --no-default-features --features jpeg-read,webp-read,webp-write -- --self-check
       - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
       - run: cargo test -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --lib --locked
       # Codec dependencies retain their separate strict stable-Clippy jobs.
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
+      # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
+      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc --no-deps -- -D warnings
+      # Match `[package.metadata.docs.rs]` so broken rustdoc links or warnings fail before docs.rs builds.
+      - env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps -p ferrisma --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc
       - run: cargo clippy -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --all-targets --no-deps --locked -- -D warnings
       - run: |
           for feature in jpeg-read webp-read webp-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
@@ -202,6 +214,7 @@ jobs:
           python3 tools/check_translation.py
           python3 -I tools/stable_rust.py --check
           python3 -I tools/optimize_aom_overheads.py --check
+          python3 -I tools/aom_codec_features.py --check
           python3 -I tools/enable_aom_dispatch.py --check
           python3 -I tools/enable_aom_dispatch.py --linux --check
           # The x86 kernels change only through the printer (port ADR 0058,
@@ -212,8 +225,28 @@ jobs:
           CLANG_INCLUDE="$(ls -d /usr/lib/llvm-*/lib/clang/*/include | sort -V | tail -1)" \
             X86_C2R_RUSTFMT_TOOLCHAIN=1.98.1 "$RUNNER_TEMP/x86-c2r/bin/python" tools/x86_c2r/assemble.py --check
           python3 -I tools/enable_dav1d_dispatch.py --check
+          python3 -I tools/prefix_c_abi_symbols.py --check
           python3 tools/generate_licenses.py --check
           python3 -m unittest discover -s tests/ports -p '*_test.py'
+      # libavif-rs ADR 0059 (issue #501): replay the declared writing tools from
+      # the base commit and require every manifest, translated unit, and AOM
+      # dispatch header to match byte for byte. Fast-paths when no guarded file
+      # changed.
+      - name: Check owned AVIF translated sources replay from base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$PR_BASE"
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PR_BASE"
+          elif [ "$EVENT" = push ] && [ -n "$PUSH_BASE" ] && ! [[ "$PUSH_BASE" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$PUSH_BASE"
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PUSH_BASE"
+          else
+            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base HEAD --force-replay
+          fi
       # libavif-rs ADR 0059: the safe share of crates/aom and its `unsafe`
       # regions per module, measured and compared with the committed
       # baseline and UNSAFE.md. On a pull request the committed baseline must
@@ -334,13 +367,41 @@ jobs:
             cargo +"$toolchain" build --locked --offline -p ferrisma-libjxl --profile checked --examples
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked --lib "${tests[@]}"
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked --doc
+            cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl-abi --profile checked
           else
             cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl --profile checked
+            cargo +"$toolchain" test --locked --offline -p ferrisma-libjxl-abi --profile checked
           fi
+  release-gate:
+    name: Release validation gate
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+        github.base_ref == 'main' &&
+        startsWith(github.head_ref, 'release-please--') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+      - name: Verify Nightly and Deep validation for release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/release/verify-release-validation.mjs --mode pr
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [affected, rust, minimum-rust, kernels-arm, native-adapters, workspace, codecs]
+    needs: [affected, rust, minimum-rust, kernels-arm, native-adapters, workspace, codecs, release-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -349,14 +410,16 @@ jobs:
       WORKSPACE: ${{ needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       CODECS: ${{ needs.affected.outputs.has-codecs }}
       READERS: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
+      RELEASE_PR: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release-please--') }}
       RUST: ${{ needs.rust.result }}
       MSRV: ${{ needs.minimum-rust.result }}
       ARM: ${{ needs.kernels-arm.result }}
       INTEGRATION: ${{ needs.workspace.result }}
       NATIVE: ${{ needs.native-adapters.result }}
       CODEC_RESULT: ${{ needs.codecs.result }}
+      RELEASE_GATE: ${{ needs.release-gate.result }}
     steps:
       - run: |
           [ "$DETECTOR" = success ] || exit 1
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
-          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$CORE" "$ARM" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT"
+          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$CORE" "$ARM" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"

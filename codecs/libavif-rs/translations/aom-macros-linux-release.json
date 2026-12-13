@@ -25,7 +25,7 @@
       "source": "tests/ports/aom_macro_subjects.c",
       "rust": "crates/aom/src/macros-linux-release.rs",
       "raw_sha256": "3a8096a93fe8355f32c15fba3a6e0fa678d392337b72a477770c4f69d61fe6dd",
-      "rust_sha256": "78d0430de361070c46d6650fa83b2c28fd8dd1bfc27e7050323fd94c6afce607",
+      "rust_sha256": "13b1262e7dd7abb1b09db4f0fcacecd4fc7fff83f5a1dde79c1de43282665ad4",
       "corrections": {
         "unwinding-codec-and-callback-abi": 3
       }

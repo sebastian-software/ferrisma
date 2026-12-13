@@ -20,6 +20,11 @@ use jxl::jxl::decode::{
 use jxl::jxl::hwy::set_decoder_simd_for_test;
 use jxl::jxl::memory_manager::JxlMemoryManager;
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
+use jxl::threads::thread_parallel_runner::{
+    jxl_thread_parallel_runner, jxl_thread_parallel_runner_create,
+    jxl_thread_parallel_runner_create_lazy, jxl_thread_parallel_runner_default_num_worker_threads,
+    jxl_thread_parallel_runner_destroy,
+};
 use libfuzzer_sys::fuzz_target;
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::HashMap;
@@ -27,6 +32,7 @@ use std::ffi::c_void;
 use std::hint::black_box;
 use std::ptr::{self, NonNull};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const MAX_INPUT_BYTES: usize = 512 * 1024;
 const MAX_PIXELS: usize = 1 << 20;
@@ -38,6 +44,13 @@ const MAX_EVENTS: usize = 2048;
 const MEMORY_IN_USE_CAP: u64 = 256 * 1024 * 1024;
 const MEMORY_TOTAL_CAP: u64 = 512 * 1024 * 1024;
 const ALLOC_ALIGN: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunnerMode {
+    None,
+    Eager,
+    Lazy,
+}
 
 struct Options {
     format: JxlPixelFormat,
@@ -51,6 +64,7 @@ struct Options {
     jpeg_to_pixels: bool,
     force_scalar: bool,
     progressive_groups: bool,
+    runner_mode: RunnerMode,
     chunk_seed: u16,
 }
 
@@ -71,6 +85,11 @@ impl Options {
             2 => (JxlEndianness::BIG, 0),
             _ => (JxlEndianness::NATIVE, 16),
         };
+        let runner_mode = match (c0 ^ c1) % 3 {
+            0 => RunnerMode::None,
+            1 => RunnerMode::Eager,
+            _ => RunnerMode::Lazy,
+        };
         Self {
             format: JxlPixelFormat {
                 num_channels,
@@ -88,6 +107,7 @@ impl Options {
             jpeg_to_pixels: (c1 & 32) != 0,
             force_scalar: (c1 & 64) != 0,
             progressive_groups: (c1 & 128) != 0,
+            runner_mode,
             chunk_seed: u16::from_le_bytes([c0, c1]),
         }
     }
@@ -220,12 +240,22 @@ impl Drop for DecoderGuard {
     }
 }
 
+struct RunnerGuard(NonNull<c_void>);
+
+impl Drop for RunnerGuard {
+    fn drop(&mut self) {
+        // SAFETY: Created by `jxl_thread_parallel_runner_create*`; declared before
+        // `DecoderGuard`, so the decoder is destroyed before the runner.
+        unsafe { jxl_thread_parallel_runner_destroy(self.0.as_ptr()) };
+    }
+}
+
 #[derive(Default)]
 struct CallbackState {
-    xsize: usize,
-    ysize: usize,
-    checksum: u64,
-    calls: usize,
+    xsize: AtomicUsize,
+    ysize: AtomicUsize,
+    checksum: AtomicU64,
+    calls: AtomicUsize,
 }
 
 unsafe extern "C" fn image_out_callback(
@@ -235,28 +265,24 @@ unsafe extern "C" fn image_out_callback(
     num_pixels: usize,
     pixels: *const c_void,
 ) {
-    // SAFETY: `opaque` points to `CallbackState` declared before `DecoderGuard`.
-    let state = unsafe { &mut *opaque.cast::<CallbackState>() };
+    // SAFETY: `opaque` points to `CallbackState` declared before `DecoderGuard`;
+    // all fields are atomics so concurrent worker-thread callbacks are data-race free.
+    let state = unsafe { &*opaque.cast::<CallbackState>() };
+    let xsize = state.xsize.load(Ordering::Acquire);
+    let ysize = state.ysize.load(Ordering::Acquire);
+    assert!(y < ysize, "callback y={y} out of bounds {ysize}");
     assert!(
-        y < state.ysize,
-        "callback y={y} out of bounds {}",
-        state.ysize
+        x.checked_add(num_pixels).is_some_and(|end| end <= xsize),
+        "callback span x={x} len={num_pixels} out of bounds {xsize}"
     );
-    assert!(
-        x.checked_add(num_pixels)
-            .is_some_and(|end| end <= state.xsize),
-        "callback span x={x} len={num_pixels} out of bounds {}",
-        state.xsize
-    );
-    state.calls = state.calls.saturating_add(1);
+    state.calls.fetch_add(1, Ordering::Relaxed);
     if num_pixels > 0 {
         assert!(!pixels.is_null(), "non-empty callback with null pixels");
         // SAFETY: Decoder guarantees at least one readable pixel byte when `num_pixels > 0`.
         let first = unsafe { *pixels.cast::<u8>() };
-        state.checksum = state
+        state
             .checksum
-            .wrapping_mul(1_099_511_628_211)
-            .wrapping_add(u64::from(first));
+            .fetch_add(u64::from(first).wrapping_add(1), Ordering::Relaxed);
     }
 }
 
@@ -290,14 +316,41 @@ fn run_jxl_decode(bytes: &[u8]) {
     let memory_manager = tracker.as_jxl();
 
     {
-        // Declare all caller-owned buffers before `dec` so they outlive the decoder.
+        // Declare all caller-owned buffers and any parallel runner before `dec`
+        // so they outlive the decoder.
         let mut pixels: Vec<u8> = Vec::new();
         let mut preview_pixels: Vec<u8> = Vec::new();
         let mut extra_pixels: Vec<u8> = Vec::new();
         let mut jpeg_buf: Vec<u8> = Vec::new();
         let mut box_buf: Vec<u8> = Vec::new();
         let mut icc_buf: Vec<u8> = Vec::new();
-        let mut callback_state = CallbackState::default();
+        let callback_state = CallbackState::default();
+
+        let num_threads = jxl_thread_parallel_runner_default_num_worker_threads().min(2);
+        let runner = match opts.runner_mode {
+            RunnerMode::None => None,
+            RunnerMode::Eager => {
+                // SAFETY: `tracker` stays pinned in its `Box` until after `runner` drops.
+                let Some(ptr) = NonNull::new(unsafe {
+                    jxl_thread_parallel_runner_create(&memory_manager, num_threads)
+                }) else {
+                    return;
+                };
+                Some(RunnerGuard(ptr))
+            }
+            RunnerMode::Lazy => {
+                // SAFETY: `tracker` stays pinned in its `Box` until after `runner` drops.
+                let Ok(raw) = (unsafe {
+                    jxl_thread_parallel_runner_create_lazy(&memory_manager, num_threads)
+                }) else {
+                    return;
+                };
+                let Some(ptr) = NonNull::new(raw) else {
+                    return;
+                };
+                Some(RunnerGuard(ptr))
+            }
+        };
 
         // SAFETY: `tracker` stays pinned in its `Box` until after `dec` is dropped.
         let Some(raw_dec) = NonNull::new(unsafe { api::jxl_decoder_create(&memory_manager) })
@@ -305,6 +358,34 @@ fn run_jxl_decode(bytes: &[u8]) {
             return;
         };
         let mut dec = DecoderGuard(raw_dec);
+
+        if let Some(ref runner_guard) = runner {
+            let status = match opts.runner_mode {
+                RunnerMode::Lazy => {
+                    // SAFETY: `runner_guard` outlives `dec` and was created lazily.
+                    unsafe {
+                        api::jxl_decoder_set_lazy_thread_parallel_runner(
+                            dec.get(),
+                            runner_guard.0.as_ptr(),
+                        )
+                    }
+                }
+                RunnerMode::Eager => {
+                    // SAFETY: `runner_guard` outlives `dec`.
+                    unsafe {
+                        api::jxl_decoder_set_parallel_runner(
+                            dec.get(),
+                            Some(jxl_thread_parallel_runner),
+                            runner_guard.0.as_ptr(),
+                        )
+                    }
+                }
+                RunnerMode::None => St::SUCCESS,
+            };
+            if status != St::SUCCESS {
+                return;
+            }
+        }
 
         let events = St::BASIC_INFO.0
             | St::COLOR_ENCODING.0
@@ -516,8 +597,8 @@ fn run_jxl_decode(bytes: &[u8]) {
                 if total_pixels > MAX_TOTAL_PIXELS {
                     break;
                 }
-                callback_state.xsize = xsize;
-                callback_state.ysize = ysize;
+                callback_state.xsize.store(xsize, Ordering::Release);
+                callback_state.ysize.store(ysize, Ordering::Release);
 
                 let name_len = (header.name_length as usize).min(4096) + 1;
                 let mut frame_name = vec![0u8; name_len];
@@ -556,9 +637,12 @@ fn run_jxl_decode(bytes: &[u8]) {
                     }
                 }
 
-                if opts.use_callback && callback_state.xsize > 0 && callback_state.ysize > 0 {
-                    let opaque = ptr::from_mut(&mut callback_state).cast::<c_void>();
-                    // SAFETY: `callback_state` outlives `dec` and is accessed only sequentially here.
+                if opts.use_callback
+                    && callback_state.xsize.load(Ordering::Acquire) > 0
+                    && callback_state.ysize.load(Ordering::Acquire) > 0
+                {
+                    let opaque = ptr::from_ref(&callback_state).cast_mut().cast::<c_void>();
+                    // SAFETY: `callback_state` outlives `dec` and uses atomic fields.
                     if unsafe {
                         api::jxl_decoder_set_image_out_callback(
                             dec.get(),
@@ -604,7 +688,7 @@ fn run_jxl_decode(bytes: &[u8]) {
                 }
                 black_box(&pixels);
                 black_box(&extra_pixels);
-                black_box(callback_state.checksum);
+                black_box(callback_state.checksum.load(Ordering::Relaxed));
             } else if status == St::JPEG_RECONSTRUCTION {
                 if !opts.jpeg_to_pixels {
                     jpeg_buf.resize(4096, 0);

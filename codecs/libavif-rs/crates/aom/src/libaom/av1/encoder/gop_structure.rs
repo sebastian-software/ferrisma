@@ -12,16 +12,19 @@
 // Mechanically translated from upstream/aom/av1/encoder/gop_structure.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_extrc_get_gop_decision")]
     fn av1_extrc_get_gop_decision(
         ext_ratectrl: *mut AOM_EXT_RATECTRL,
         gop_decision: *mut aom_rc_gop_decision_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_calc_arf_boost")]
     fn av1_calc_arf_boost(
         twopass: *const TWO_PASS,
         twopass_frame: *const TWO_PASS_FRAME,
@@ -6816,7 +6819,8 @@ unsafe extern "C-unwind" fn construct_gop_structure_from_rc(
         frame_index += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_gop_setup_structure")]
 pub unsafe extern "C-unwind" fn av1_gop_setup_structure(
     mut cpi: *mut AV1_COMP,
     is_final_pass: core::ffi::c_int,
@@ -6904,7 +6908,8 @@ pub unsafe extern "C-unwind" fn av1_gop_setup_structure(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_gop_check_forward_keyframe")]
 pub unsafe extern "C-unwind" fn av1_gop_check_forward_keyframe(
     mut gf_group: *const GF_GROUP,
     mut gf_frame_index: core::ffi::c_int,
@@ -6914,7 +6919,8 @@ pub unsafe extern "C-unwind" fn av1_gop_check_forward_keyframe(
         && (*gf_group).refbuf_state[gf_frame_index as usize] as core::ffi::c_int
             == REFBUF_UPDATE as core::ffi::c_int) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_gop_is_second_arf")]
 pub unsafe extern "C-unwind" fn av1_gop_is_second_arf(
     mut gf_group: *const GF_GROUP,
     mut gf_frame_index: core::ffi::c_int,

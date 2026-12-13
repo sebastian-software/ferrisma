@@ -38,10 +38,12 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create_using_pool")]
     fn dav1d_ref_create_using_pool(
         pool: *mut Dav1dMemPool,
         size: size_t,
     ) -> *mut Dav1dRef;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_dec")]
     fn dav1d_ref_dec(ref_0: *mut *mut Dav1dRef);
 }
 pub type __builtin_va_list = *mut core::ffi::c_char;
@@ -36738,7 +36740,8 @@ static mut default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_update")]
 pub unsafe extern "C" fn dav1d_cdf_thread_update(
     hdr: *const Dav1dFrameHeader,
     dst: *mut CdfContext,
@@ -37346,7 +37349,8 @@ pub unsafe extern "C" fn dav1d_cdf_thread_update(
         .joint[(N_MV_JOINTS as core::ffi::c_int - 1 as core::ffi::c_int) as usize] = 0
         as uint16_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_init_static")]
 pub unsafe extern "C" fn dav1d_cdf_thread_init_static(
     cdf: *mut CdfThreadContext,
     qidx: core::ffi::c_uint,
@@ -37356,7 +37360,8 @@ pub unsafe extern "C" fn dav1d_cdf_thread_init_static(
         + (qidx > 60 as core::ffi::c_uint) as core::ffi::c_int
         + (qidx > 120 as core::ffi::c_uint) as core::ffi::c_int) as core::ffi::c_uint;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_copy")]
 pub unsafe extern "C" fn dav1d_cdf_thread_copy(
     dst: *mut CdfContext,
     src: *const CdfThreadContext,
@@ -37383,7 +37388,8 @@ pub unsafe extern "C" fn dav1d_cdf_thread_copy(
         );
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_alloc")]
 pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     c: *mut Dav1dContext,
     cdf: *mut CdfThreadContext,
@@ -37405,7 +37411,8 @@ pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_ref")]
 pub unsafe extern "C" fn dav1d_cdf_thread_ref(
     dst: *mut CdfThreadContext,
     src: *mut CdfThreadContext,
@@ -37415,7 +37422,8 @@ pub unsafe extern "C" fn dav1d_cdf_thread_ref(
         dav1d_ref_inc((*src).ref_0);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_unref")]
 pub unsafe extern "C" fn dav1d_cdf_thread_unref(cdf: *mut CdfThreadContext) {
     memset(
         &raw mut (*cdf).data as *mut C2RustUnnamed_49 as *mut core::ffi::c_void,

@@ -29,6 +29,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     fn __error() -> *mut core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_log")]
     fn dav1d_log(c: *mut Dav1dContext, format: *const core::ffi::c_char, ...);
     fn sysctlbyname(
         _: *const core::ffi::c_char,
@@ -43,21 +44,26 @@ pub struct Dav1dContext([u8; 0], core::marker::PhantomData<(*mut u8, core::marke
 pub type size_t = usize;
 pub const ENOSYS: core::ffi::c_int = 78 as core::ffi::c_int;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cpu_flags")]
 pub static mut dav1d_cpu_flags: core::ffi::c_uint = 0 as core::ffi::c_uint;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cpu_flags_mask")]
 pub static mut dav1d_cpu_flags_mask: core::ffi::c_uint = !(0 as core::ffi::c_uint);
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_cpu")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_cpu() {
     dav1d_cpu_flags = crate::simd::cpu::dav1d_get_cpu_flags_native(); // dav1d-dispatch
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_set_cpu_flags_mask")]
 #[cold]
 pub unsafe extern "C" fn dav1d_set_cpu_flags_mask(mask: core::ffi::c_uint) {
     dav1d_cpu_flags_mask = mask;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_num_logical_processors")]
 #[cold]
 pub unsafe extern "C" fn dav1d_num_logical_processors(
     c: *mut Dav1dContext,
@@ -83,7 +89,8 @@ pub unsafe extern "C" fn dav1d_num_logical_processors(
     }
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_getauxval")]
 #[cold]
 pub unsafe extern "C" fn dav1d_getauxval(
     mut type_0: core::ffi::c_ulong,

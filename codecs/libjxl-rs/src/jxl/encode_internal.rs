@@ -116,13 +116,22 @@ impl<'a> FrameInputChannel<'a> {
         xs: usize,
         ys: usize,
     ) -> bool {
+        let bounded_buffer = match buffer {
+            Some(buf) => {
+                if size > buf.len() {
+                    return false;
+                }
+                Some(&buf[..size])
+            }
+            None => None,
+        };
         if !self.set_format_and_dimensions(format, xs, ys) {
             return false;
         }
         if self.ysize == 0 {
             return false;
         }
-        self.buffer = buffer;
+        self.buffer = bounded_buffer;
         self.buffer_size = size;
         let min_buffer_size = self
             .stride
@@ -130,7 +139,10 @@ impl<'a> FrameInputChannel<'a> {
             .wrapping_add(self.xsize.wrapping_mul(self.bytes_per_pixel));
         min_buffer_size <= size
     }
-    fn copy_from_buffer(
+    /// # Safety
+    /// `buffer` must be valid for `ys` rows of `stride` bytes starting
+    /// `row_offset` bytes apart (whenever `stride <= row_offset`).
+    unsafe fn copy_from_buffer(
         &mut self,
         buffer: *const u8,
         format: JxlPixelFormat,
@@ -280,8 +292,9 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
     /// GetInputSource.
     pub fn get_input_source(&self) -> InputSource<'_, 'a> {
         match self.input_source {
-            Some(source) => InputSource::Callbacks(source),
-            None => InputSource::Adapter(self),
+            // SAFETY: `self.input_source` can only be set through `unsafe fn set_input_source`.
+            Some(source) => unsafe { InputSource::from_callbacks(source) },
+            None => InputSource::from_adapter(self),
         }
     }
     pub fn xsize(&self) -> usize {
@@ -358,7 +371,8 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
     }
     pub fn copy_buffers(&mut self) -> bool {
         if let Some(source) = self.input_source {
-            let input = InputSource::Callbacks(source);
+            // SAFETY: `self.input_source` can only be set through `unsafe fn set_input_source`.
+            let input = unsafe { InputSource::from_callbacks(source) };
             let mut format = JxlPixelFormat {
                 num_channels: 4,
                 data_type: JxlDataType::UINT8,
@@ -373,13 +387,16 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
                 if buffer.is_null() {
                     return false;
                 }
-                if !self.channels[0].copy_from_buffer(
-                    buffer.as_ptr(),
-                    format,
-                    self.xsize,
-                    self.ysize,
-                    row_offset,
-                ) {
+                // SAFETY: `buffer` is nonnull and follows `set_input_source`'s contract.
+                if !unsafe {
+                    self.channels[0].copy_from_buffer(
+                        buffer.as_ptr(),
+                        format,
+                        self.xsize,
+                        self.ysize,
+                        row_offset,
+                    )
+                } {
                     return false;
                 }
             }
@@ -399,13 +416,16 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
                     ec += 1;
                     continue;
                 }
-                if !self.channels[1 + ec].copy_from_buffer(
-                    buffer.as_ptr(),
-                    format,
-                    self.xsize,
-                    self.ysize,
-                    row_offset,
-                ) {
+                // SAFETY: `buffer` is nonnull and follows `set_input_source`'s contract.
+                if !unsafe {
+                    self.channels[1 + ec].copy_from_buffer(
+                        buffer.as_ptr(),
+                        format,
+                        self.xsize,
+                        self.ysize,
+                        row_offset,
+                    )
+                } {
                     return false;
                 }
                 ec += 1;
@@ -480,14 +500,46 @@ impl<'a> JxlEncoderChunkedFrameAdapter<'a> {
 }
 
 /// The JxlChunkedFrameInputSource that GetInputSource returns.
+///
+/// Callback-backed sources can only be constructed through an `unsafe` boundary
+/// ([`JxlEncoderChunkedFrameAdapter::set_input_source`] or crate-internal
+/// [`InputSource::from_callbacks`]), so safe code cannot pass arbitrary
+/// `unsafe extern "C"` callbacks into the encoder.
 #[derive(Clone, Copy)]
-pub enum InputSource<'s, 'a> {
+pub struct InputSource<'s, 'a>(InputSourceKind<'s, 'a>);
+
+#[derive(Clone, Copy)]
+enum InputSourceKind<'s, 'a> {
     /// The adapter's own channels: GetColorChannelsPixelFormat,
     /// GetColorChannelDataAt, GetExtraChannelPixelFormat,
     /// GetExtraChannelDataAt and the no-op ReleaseCurrentData.
     Adapter(&'s JxlEncoderChunkedFrameAdapter<'a>),
     /// The caller's callbacks of JxlEncoderAddChunkedFrame.
     Callbacks(JxlChunkedFrameInputSource),
+}
+
+impl<'s, 'a> InputSource<'s, 'a> {
+    /// Creates an input source backed by a buffer-mode adapter.
+    pub fn from_adapter(adapter: &'s JxlEncoderChunkedFrameAdapter<'a>) -> Self {
+        Self(InputSourceKind::Adapter(adapter))
+    }
+
+    /// Creates a callback-backed input source.
+    ///
+    /// # Safety
+    /// `source` must satisfy the callback contract of
+    /// [`JxlEncoderChunkedFrameAdapter::set_input_source`].
+    pub(crate) unsafe fn from_callbacks(source: JxlChunkedFrameInputSource) -> Self {
+        Self(InputSourceKind::Callbacks(source))
+    }
+
+    /// Returns the underlying C callbacks if this source is callback-backed.
+    pub(crate) fn callbacks(self) -> Option<JxlChunkedFrameInputSource> {
+        match self.0 {
+            InputSourceKind::Adapter(_) => None,
+            InputSourceKind::Callbacks(source) => Some(source),
+        }
+    }
 }
 
 /// ScopedInputBuffer: a rectangle from an input source, released through the
@@ -508,18 +560,35 @@ impl ScopedInputBuffer<'_> {
     /// The rectangle's bytes for `ysize` rows of `row_bytes` bytes,
     /// `row_offset` apart: the adapter's whole remaining buffer, or the
     /// caller's rows under the input source contract.
-    pub fn bytes(&self, ysize: usize, row_offset: usize, row_bytes: usize) -> &[u8] {
+    ///
+    /// # Safety
+    /// When `self` is callback-backed (`self.own.is_none()`), `self.data` must
+    /// point to at least `(ysize - 1) * row_offset + row_bytes` readable bytes
+    /// (matching the rectangle requested from the input callbacks) whenever
+    /// that byte span is non-zero.
+    pub(crate) unsafe fn bytes(&self, ysize: usize, row_offset: usize, row_bytes: usize) -> &[u8] {
         if let Some(own) = self.own {
             return own;
         }
         let len = if ysize == 0 {
             0
         } else {
-            (ysize - 1) * row_offset + row_bytes
+            (ysize - 1)
+                .checked_mul(row_offset)
+                .and_then(|n| n.checked_add(row_bytes))
+                .expect("input rectangle byte span overflow")
         };
-        // SAFETY: set_input_source's contract: a nonnull rectangle stays
-        // valid until its release, which happens when `self` drops, and
-        // holds `ysize` rows of `row_bytes` bytes `row_offset` apart.
+        if len == 0 {
+            return &[];
+        }
+        assert!(
+            !self.data.is_null(),
+            "cannot read non-empty slice from null input buffer"
+        );
+        // SAFETY: set_input_source's contract and caller precondition: a
+        // nonnull rectangle stays valid until its release, which happens when
+        // `self` drops, and holds `ysize` rows of `row_bytes` bytes
+        // `row_offset` apart.
         unsafe { std::slice::from_raw_parts(self.data, len) }
     }
 }
@@ -541,10 +610,12 @@ impl Drop for ScopedInputBuffer<'_> {
 
 impl<'s> InputSource<'s, '_> {
     pub fn get_color_channels_pixel_format(&self, pixel_format: &mut JxlPixelFormat) {
-        match self {
-            Self::Adapter(adapter) => *pixel_format = adapter.channels[0].format_or_zero(),
+        match self.0 {
+            InputSourceKind::Adapter(adapter) => {
+                *pixel_format = adapter.channels[0].format_or_zero()
+            }
             // SAFETY: set_input_source's contract.
-            Self::Callbacks(source) => unsafe {
+            InputSourceKind::Callbacks(source) => unsafe {
                 source
                     .get_color_channels_pixel_format
                     .expect("required input callback")(source.opaque, pixel_format);
@@ -556,12 +627,12 @@ impl<'s> InputSource<'s, '_> {
         ec_index: usize,
         pixel_format: &mut JxlPixelFormat,
     ) {
-        match self {
-            Self::Adapter(adapter) => {
+        match self.0 {
+            InputSourceKind::Adapter(adapter) => {
                 *pixel_format = adapter.channels[1 + ec_index].format_or_zero();
             }
             // SAFETY: set_input_source's contract.
-            Self::Callbacks(source) => unsafe {
+            InputSourceKind::Callbacks(source) => unsafe {
                 source
                     .get_extra_channel_pixel_format
                     .expect("required input callback")(
@@ -574,9 +645,9 @@ impl<'s> InputSource<'s, '_> {
     /// tests are present: color format, color data and release; and the
     /// extra-channel format and data.
     pub fn has_color_callbacks(&self) -> bool {
-        match self {
-            Self::Adapter(_) => true,
-            Self::Callbacks(source) => {
+        match self.0 {
+            InputSourceKind::Adapter(_) => true,
+            InputSourceKind::Callbacks(source) => {
                 source.get_color_channels_pixel_format.is_some()
                     && source.get_color_channel_data_at.is_some()
                     && source.release_buffer.is_some()
@@ -584,9 +655,9 @@ impl<'s> InputSource<'s, '_> {
         }
     }
     pub fn has_extra_channel_callbacks(&self) -> bool {
-        match self {
-            Self::Adapter(_) => true,
-            Self::Callbacks(source) => {
+        match self.0 {
+            InputSourceKind::Adapter(_) => true,
+            InputSourceKind::Callbacks(source) => {
                 source.get_extra_channel_pixel_format.is_some()
                     && source.get_extra_channel_data_at.is_some()
             }
@@ -601,8 +672,8 @@ impl<'s> InputSource<'s, '_> {
         ysize: usize,
         row_offset: &mut usize,
     ) -> ScopedInputBuffer<'s> {
-        match *self {
-            Self::Adapter(adapter) => {
+        match self.0 {
+            InputSourceKind::Adapter(adapter) => {
                 let own = adapter.get_color_channel_data_at(xpos, ypos, xsize, ysize, row_offset);
                 ScopedInputBuffer {
                     data: own.map_or(std::ptr::null(), <[u8]>::as_ptr),
@@ -610,7 +681,7 @@ impl<'s> InputSource<'s, '_> {
                     release: None,
                 }
             }
-            Self::Callbacks(source) => ScopedInputBuffer {
+            InputSourceKind::Callbacks(source) => ScopedInputBuffer {
                 // SAFETY: set_input_source's contract.
                 data: unsafe {
                     source
@@ -640,8 +711,8 @@ impl<'s> InputSource<'s, '_> {
         ysize: usize,
         row_offset: &mut usize,
     ) -> ScopedInputBuffer<'s> {
-        match *self {
-            Self::Adapter(adapter) => {
+        match self.0 {
+            InputSourceKind::Adapter(adapter) => {
                 let own = adapter
                     .get_extra_channel_data_at(ec_index, xpos, ypos, xsize, ysize, row_offset);
                 ScopedInputBuffer {
@@ -650,7 +721,7 @@ impl<'s> InputSource<'s, '_> {
                     release: None,
                 }
             }
-            Self::Callbacks(source) => ScopedInputBuffer {
+            InputSourceKind::Callbacks(source) => ScopedInputBuffer {
                 // SAFETY: set_input_source's contract.
                 data: unsafe {
                     source

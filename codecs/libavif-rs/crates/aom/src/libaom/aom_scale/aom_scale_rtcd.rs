@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 #[cfg(target_arch = "aarch64")]
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_arm_cpu_caps")]
     fn aom_arm_cpu_caps() -> core::ffi::c_int;
 }
 // Mechanically translated from upstream/aom/aom_scale/aom_scale_rtcd.c.
@@ -256,7 +257,8 @@ unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" f
     static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
     pthread_once(&raw mut lock, func);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_scale_rtcd")]
 pub unsafe extern "C-unwind" fn aom_scale_rtcd() {
     aom_once(Some(setup_rtcd_internal as unsafe extern "C-unwind" fn() -> ()));
 }

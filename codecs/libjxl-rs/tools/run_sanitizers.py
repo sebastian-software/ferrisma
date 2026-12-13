@@ -2,8 +2,9 @@
 """Run Rust sanitizers, Miri, C ABI target checks, and fuzz smoke for ferrisma-libjxl (issue #94).
 
 Supports:
-- Rust nightly sanitizers against `ferrisma-libjxl` (unit tests, decoder & C ABI
-  integration suites, and staticlib build of `decode_abi.rs` + `threads/abi.rs`):
+- Rust nightly sanitizers against `ferrisma-libjxl` (unit tests and decoder
+  integration suites) and `ferrisma-libjxl-abi` (staticlib build of
+  `abi/src/decode.rs` + `abi/src/encode.rs` + `abi/src/threads.rs`):
   - `address` (`-Zsanitizer=address`, macOS ARM64 & Linux x86-64)
   - `leak` (`-Zsanitizer=leak`, Linux x86-64 only)
   - `thread` (`-Zsanitizer=thread`, macOS ARM64 & Linux x86-64)
@@ -215,42 +216,42 @@ MIRI_FULL_EXTRA_INVOCATIONS: tuple[dict[str, object], ...] = (
     },
 )
 
-# Decoder C ABI cross-target audit matrix beyond 64-bit Linux x86-64 and macOS.
+# C ABI cross-target audit matrix (`ferrisma-libjxl-abi`) beyond 64-bit Linux x86-64 and macOS.
 C_ABI_TARGET_SPECS: tuple[dict[str, object], ...] = (
     {
         "target": "x86_64-unknown-linux-gnu",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "Baseline 64-bit Linux x86-64; all 61 C ABI exports and 16 struct layout assertions.",
+        "notes": "Baseline 64-bit Linux x86-64; all 114 C ABI exports and 18 struct layout assertions.",
     },
     {
         "target": "aarch64-apple-darwin",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "Baseline 64-bit macOS ARM64; all 61 C ABI exports and 16 struct layout assertions.",
+        "notes": "Baseline 64-bit macOS ARM64; all 114 C ABI exports and 18 struct layout assertions.",
     },
     {
         "target": "x86_64-apple-darwin",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit macOS x86-64; all 61 C ABI exports and 16 struct layout assertions.",
+        "notes": "64-bit macOS x86-64; all 114 C ABI exports and 18 struct layout assertions.",
     },
     {
         "target": "aarch64-unknown-linux-gnu",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit Linux ARM64 (unsigned c_char, NEON SIMD); all 16 struct layout assertions.",
+        "notes": "64-bit Linux ARM64 (unsigned c_char, NEON SIMD); all 18 struct layout assertions.",
     },
     {
         "target": "x86_64-pc-windows-msvc",
         "tier": "64-bit LLP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit Windows MSVC (c_long=32b, size_t=64b); all 16 struct layout assertions.",
+        "notes": "64-bit Windows MSVC (c_long=32b, size_t=64b); all 18 struct layout assertions.",
     },
     {
         "target": "x86_64-pc-windows-gnu",
@@ -264,35 +265,35 @@ C_ABI_TARGET_SPECS: tuple[dict[str, object], ...] = (
         "tier": "64-bit LLP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit Windows ARM64 MSVC (LLP64, NEON SIMD); all 16 struct layout assertions.",
+        "notes": "64-bit Windows ARM64 MSVC (LLP64, NEON SIMD); all 18 struct layout assertions.",
     },
     {
         "target": "riscv64gc-unknown-linux-gnu",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit Linux RISC-V (scalar-only, unsigned c_char); all 16 struct layout assertions.",
+        "notes": "64-bit Linux RISC-V (scalar-only, unsigned c_char); all 18 struct layout assertions.",
     },
     {
         "target": "i686-unknown-linux-gnu",
         "tier": "32-bit ILP32",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "32-bit Linux x86 (SysV i386, f64/u64 field align=4); all 16 struct layout assertions.",
+        "notes": "32-bit Linux x86 (SysV i386, f64/u64 field align=4); all 18 struct layout assertions.",
     },
     {
         "target": "armv7-unknown-linux-gnueabihf",
         "tier": "32-bit ILP32",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "32-bit Linux ARMv7 (ARM EABI, f64/u64 field align=8); all 16 struct layout assertions.",
+        "notes": "32-bit Linux ARMv7 (ARM EABI, f64/u64 field align=8); all 18 struct layout assertions.",
     },
     {
         "target": "wasm32-unknown-unknown",
         "tier": "32-bit wasm32",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "32-bit WebAssembly (f64/u64 field align=8); all 16 struct layout assertions.",
+        "notes": "32-bit WebAssembly (f64/u64 field align=8); all 18 struct layout assertions.",
     },
 )
 
@@ -521,7 +522,7 @@ def build_native_test_commands(
         "--manifest-path",
         str(workspace_root / "Cargo.toml"),
         "-p",
-        "ferrisma-libjxl",
+        "ferrisma-libjxl-abi",
         "--lib",
         "--crate-type",
         "staticlib",
@@ -546,7 +547,7 @@ def build_native_test_commands(
             "requires_build_std": requires_build_std,
         },
         {
-            "label": "ferrisma-libjxl-c-abi-staticlib",
+            "label": "ferrisma-libjxl-abi-c-abi-staticlib",
             "kind": "cargo-rustc",
             "command": staticlib_cmd,
             "requires_build_std": requires_build_std,
@@ -618,7 +619,7 @@ def build_c_abi_target_command(
         "--manifest-path",
         str(workspace_root / "Cargo.toml"),
         "-p",
-        "ferrisma-libjxl",
+        "ferrisma-libjxl-abi",
         "--lib",
         "--target",
         target_triple,
@@ -1202,7 +1203,7 @@ def parse_args(
     parser.add_argument(
         "--check-c-abi-targets",
         action="store_true",
-        help="Run cross-target `cargo check -p ferrisma-libjxl --lib --target <triple>` C ABI matrix",
+        help="Run cross-target `cargo check -p ferrisma-libjxl-abi --lib --target <triple>` C ABI matrix",
     )
     parser.add_argument(
         "--c-abi-targets",

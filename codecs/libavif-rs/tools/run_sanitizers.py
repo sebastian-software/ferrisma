@@ -440,6 +440,8 @@ def build_cargo_staticlib_command(
         "-p",
         str(spec["package"]),
         "--lib",
+        "--features",
+        "c-abi",
         "--crate-type",
         "staticlib",
         "--locked",

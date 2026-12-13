@@ -48,15 +48,32 @@ pub(crate) trait Lanes {
 /// `trunc(y + HALF_DOWN)` equals `y.round() as u16` (half away from zero).
 const HALF_DOWN: f64 = f64::from_bits(0x3FDF_FFFF_FFFF_FFFF);
 
-/// `f64` lane abstraction for high-precision sRGB transfer kernels.
+/// Offset `0x3FF0_0000_0000_0000 - 0x3FE5_5555_5555_5555` used by
+/// `LanesF64::frexp_log2` to split a positive normal `f64` into `(k, m)` with
+/// `m in [2/3, 4/3)` (`|m - 1| <= 1/3`) and `x == m * 2^k` using only integer
+/// bit ops.
+const LOG2_SPLIT_OFF: u64 = 0x000A_AAAA_AAAA_AAAB;
+/// IEEE-754 binary64 significand mask (low 52 bits).
+const F64_MANT_MASK: u64 = 0x000F_FFFF_FFFF_FFFF;
+/// IEEE-754 binary64 bit pattern for `1.0_f64`.
+const F64_ONE_BITS: u64 = 0x3FF0_0000_0000_0000;
+/// IEEE-754 binary64 bit pattern for `2^52` (`4503599627370496.0`), used to
+/// convert a 12-bit unsigned biased exponent to `f64` via OR + subtract.
+const F64_MAGIC_EXP_BITS: u64 = 0x4330_0000_0000_0000;
+/// `2^52 + 1023.0`: subtracted from `f64::from_bits(e_biased | F64_MAGIC_EXP_BITS)`
+/// to yield the exact unbiased exponent `k = e_biased - 1023` as `f64`.
+const F64_MAGIC_EXP_BIAS: f64 = f64::from_bits(0x4330_0000_0000_03FF);
+
+/// `f64` lane abstraction for high-precision SDR and HDR transfer kernels.
 ///
 /// `Scalar` evaluates `mul_add` as `a * b + acc` so baseline x86-64 (SSE2
 /// without hardware FMA) avoids out-of-line `libm::fma` calls; SIMD levels
-/// use hardware FMA. Because `linear_to_srgb_u16` refines every curved-segment
-/// lane inside `HALF_CODE_LIMIT` with the exact `f64` OETF, `linear_to_srgb_u16`
-/// is bit-identical to the `f64` oracle at every ISA level. `srgb_to_linear`
-/// agrees within `<= 1` ULP of `f32` between `Scalar` and SIMD (and against
-/// `f64::powf`), and is bit-identical across all SIMD levels.
+/// use hardware FMA. Because `linear_to_srgb_u16`, `linear_to_pq_u16`, and
+/// `linear_to_hlg_u16` refine every lane inside `HALF_CODE_LIMIT` with the
+/// exact `f64` OETF, those quantizers are bit-identical to the `f64` oracle at
+/// every ISA level. `srgb_to_linear`, `pq_eotf_unit`, `pq_oetf_unit_f64`,
+/// `hlg_inverse_oetf`, and `pow_positive_f64` are bit-identical across all
+/// SIMD levels (`Neon`, `Avx2`, `Avx512`).
 pub(crate) trait LanesF64 {
     /// `f64` elements per vector (`1` Scalar, `2` Neon, `4` Avx2, `8` Avx512).
     const WIDTH: usize;
@@ -64,6 +81,8 @@ pub(crate) trait LanesF64 {
     fn splat(value: f64) -> Self::V;
     /// Load `WIDTH` `f32` samples from the front of `values` and widen to `f64`.
     fn load_f32(values: &[f32]) -> Self::V;
+    /// Load `WIDTH` `f64` samples from the front of `values`.
+    fn load_f64(values: &[f64]) -> Self::V;
     /// Store `WIDTH` `f64` samples to the front of `values`.
     fn store_f64(values: &mut [f64], vector: Self::V);
     /// Round `WIDTH` non-negative `f64` values in `[0, 65535]` half away from
@@ -72,7 +91,10 @@ pub(crate) trait LanesF64 {
     /// `|vector[i] - round(vector[i])| > limit[i]` (`0` means all lanes are
     /// final).
     fn store_u16_round_checked(values: &mut [u16], vector: Self::V, limit: Self::V) -> u8;
+    fn add(a: Self::V, b: Self::V) -> Self::V;
+    fn sub(a: Self::V, b: Self::V) -> Self::V;
     fn mul(a: Self::V, b: Self::V) -> Self::V;
+    fn div(a: Self::V, b: Self::V) -> Self::V;
     /// `a * b + acc` per lane (separate mul+add on `Scalar`, hardware FMA on SIMD).
     fn mul_add(acc: Self::V, a: Self::V, b: Self::V) -> Self::V;
     /// Scalar counterpart of [`Self::mul_add`] for tails and mixed-range vectors,
@@ -81,6 +103,10 @@ pub(crate) trait LanesF64 {
     fn scalar_mul_add(acc: f64, a: f64, b: f64) -> f64;
     fn sqrt(a: Self::V) -> Self::V;
     fn abs(a: Self::V) -> Self::V;
+    /// Per-lane maximum (`b` returned if `a` is `NaN`).
+    fn max(a: Self::V, b: Self::V) -> Self::V;
+    /// Per-lane minimum (`b` returned if `a` is `NaN`).
+    fn min(a: Self::V, b: Self::V) -> Self::V;
     /// Magnitude of `mag` with the sign bit of `sign`.
     fn copysign(mag: Self::V, sign: Self::V) -> Self::V;
     /// Clamp each lane to `[0.0, 1.0]`, mapping `NaN` to `0.0`.
@@ -89,6 +115,12 @@ pub(crate) trait LanesF64 {
     fn select_le(a: Self::V, b: Self::V, if_le: Self::V, if_gt: Self::V) -> Self::V;
     /// `true` iff every lane satisfies `a <= b` (`false` if any lane is `> b` or `NaN`).
     fn all_le(a: Self::V, b: Self::V) -> bool;
+    /// Split each positive normal `f64` lane into `(k, m)` where `k` is an
+    /// integer exponent as `f64`, `m in [sqrt(0.5), sqrt(2))`, and `x == m * 2^k`.
+    fn frexp_log2(x: Self::V) -> (Self::V, Self::V);
+    /// Given `t = x + 3 * 2^51` with `round(x) = k in [-1022, 1023]`, return
+    /// `2^k` as an exact power-of-two `f64` lane.
+    fn exp2_scale(t: Self::V) -> Self::V;
 }
 
 /// Portable reference: one pixel per "vector".
@@ -150,6 +182,10 @@ impl LanesF64 for Scalar {
         f64::from(values[0])
     }
     #[inline(always)]
+    fn load_f64(values: &[f64]) -> f64 {
+        values[0]
+    }
+    #[inline(always)]
     fn store_f64(values: &mut [f64], vector: f64) {
         values[0] = vector;
     }
@@ -161,8 +197,20 @@ impl LanesF64 for Scalar {
         u8::from((vector - f64::from(code)).abs() > limit)
     }
     #[inline(always)]
+    fn add(a: f64, b: f64) -> f64 {
+        a + b
+    }
+    #[inline(always)]
+    fn sub(a: f64, b: f64) -> f64 {
+        a - b
+    }
+    #[inline(always)]
     fn mul(a: f64, b: f64) -> f64 {
         a * b
+    }
+    #[inline(always)]
+    fn div(a: f64, b: f64) -> f64 {
+        a / b
     }
     #[inline(always)]
     fn mul_add(acc: f64, a: f64, b: f64) -> f64 {
@@ -179,6 +227,14 @@ impl LanesF64 for Scalar {
     #[inline(always)]
     fn abs(a: f64) -> f64 {
         a.abs()
+    }
+    #[inline(always)]
+    fn max(a: f64, b: f64) -> f64 {
+        a.max(b)
+    }
+    #[inline(always)]
+    fn min(a: f64, b: f64) -> f64 {
+        a.min(b)
     }
     #[inline(always)]
     fn copysign(mag: f64, sign: f64) -> f64 {
@@ -200,6 +256,18 @@ impl LanesF64 for Scalar {
     fn all_le(a: f64, b: f64) -> bool {
         a <= b
     }
+    #[inline(always)]
+    fn frexp_log2(x: f64) -> (f64, f64) {
+        let u = x.to_bits().wrapping_add(LOG2_SPLIT_OFF);
+        let e_biased = u >> 52;
+        let k = f64::from_bits(e_biased | F64_MAGIC_EXP_BITS) - F64_MAGIC_EXP_BIAS;
+        let m_bits = ((u & F64_MANT_MASK) | F64_ONE_BITS).wrapping_sub(LOG2_SPLIT_OFF);
+        (k, f64::from_bits(m_bits))
+    }
+    #[inline(always)]
+    fn exp2_scale(t: f64) -> f64 {
+        f64::from_bits(t.to_bits().wrapping_add(1023) << 52)
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -207,13 +275,18 @@ pub(crate) use neon::Neon;
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use super::{Lanes, LanesF64};
+    use super::{
+        F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, LOG2_SPLIT_OFF, Lanes,
+        LanesF64,
+    };
     use std::arch::aarch64::{
-        float32x4_t, float64x2_t, vabsq_f64, vbslq_f64, vcgtq_f64, vcleq_f64, vcvt_f64_f32,
-        vcvtq_u64_f64, vdupq_n_f32, vdupq_n_f64, vdupq_n_u64, vfmaq_f32, vfmaq_f64,
-        vfmaq_laneq_f32, vget_lane_u64, vgetq_lane_u64, vld1_f32, vld1q_f32, vmaxnmq_f64,
-        vminnmq_f64, vminvq_u32, vmovn_u64, vmulq_f64, vreinterpret_u64_u32, vreinterpretq_u32_u64,
-        vrndaq_f64, vsqrtq_f64, vst1q_f32, vst1q_f64, vsubq_f64,
+        float32x4_t, float64x2_t, vabsq_f64, vaddq_f64, vaddq_u64, vandq_u64, vbslq_f64, vcgtq_f64,
+        vcleq_f64, vcvt_f64_f32, vcvtq_u64_f64, vdivq_f64, vdupq_n_f32, vdupq_n_f64, vdupq_n_u64,
+        vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32, vget_lane_u64, vgetq_lane_u64, vld1_f32, vld1q_f32,
+        vld1q_f64, vmaxnmq_f64, vminnmq_f64, vminvq_u32, vmovn_u64, vmulq_f64, vorrq_u64,
+        vreinterpret_u64_u32, vreinterpretq_f64_u64, vreinterpretq_u32_u64, vreinterpretq_u64_f64,
+        vrndaq_f64, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64, vst1q_f32, vst1q_f64, vsubq_f64,
+        vsubq_u64,
     };
 
     /// 128-bit Advanced SIMD, one pixel per vector. `horizontal_rgba`
@@ -318,6 +391,14 @@ mod neon {
             unsafe { vcvt_f64_f32(pair) }
         }
         #[inline(always)]
+        fn load_f64(values: &[f64]) -> float64x2_t {
+            let values = values
+                .first_chunk::<2>()
+                .expect("caller provides two values");
+            // SAFETY: `values` is two valid, initialized `f64`; NEON is available.
+            unsafe { vld1q_f64(values.as_ptr()) }
+        }
+        #[inline(always)]
         fn store_f64(values: &mut [f64], vector: float64x2_t) {
             let values = values
                 .first_chunk_mut::<2>()
@@ -364,9 +445,24 @@ mod neon {
             }
         }
         #[inline(always)]
+        fn add(a: float64x2_t, b: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vaddq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: float64x2_t, b: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vsubq_f64(a, b) }
+        }
+        #[inline(always)]
         fn mul(a: float64x2_t, b: float64x2_t) -> float64x2_t {
             // SAFETY: NEON is available (module invariant).
             unsafe { vmulq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn div(a: float64x2_t, b: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vdivq_f64(a, b) }
         }
         #[inline(always)]
         fn mul_add(acc: float64x2_t, a: float64x2_t, b: float64x2_t) -> float64x2_t {
@@ -386,6 +482,16 @@ mod neon {
         fn abs(a: float64x2_t) -> float64x2_t {
             // SAFETY: NEON is available (module invariant).
             unsafe { vabsq_f64(a) }
+        }
+        #[inline(always)]
+        fn max(a: float64x2_t, b: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vmaxnmq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn min(a: float64x2_t, b: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vminnmq_f64(a, b) }
         }
         #[inline(always)]
         fn copysign(mag: float64x2_t, sign: float64x2_t) -> float64x2_t {
@@ -425,6 +531,51 @@ mod neon {
             let min = unsafe { vminvq_u32(words) };
             min != 0
         }
+        #[inline(always)]
+        fn frexp_log2(x: float64x2_t) -> (float64x2_t, float64x2_t) {
+            // SAFETY: NEON is available (module invariant).
+            let bits = unsafe { vreinterpretq_u64_f64(x) };
+            // SAFETY: NEON is available (module invariant).
+            let off = unsafe { vdupq_n_u64(LOG2_SPLIT_OFF) };
+            // SAFETY: NEON is available (module invariant).
+            let u = unsafe { vaddq_u64(bits, off) };
+            // SAFETY: NEON is available (module invariant).
+            let e_biased = unsafe { vshrq_n_u64::<52>(u) };
+            // SAFETY: NEON is available (module invariant).
+            let magic = unsafe { vdupq_n_u64(F64_MAGIC_EXP_BITS) };
+            // SAFETY: NEON is available (module invariant).
+            let k_bits = unsafe { vorrq_u64(e_biased, magic) };
+            // SAFETY: NEON is available (module invariant).
+            let k_biased = unsafe { vreinterpretq_f64_u64(k_bits) };
+            let k =
+                <Self as LanesF64>::sub(k_biased, <Self as LanesF64>::splat(F64_MAGIC_EXP_BIAS));
+            // SAFETY: NEON is available (module invariant).
+            let mant_mask = unsafe { vdupq_n_u64(F64_MANT_MASK) };
+            // SAFETY: NEON is available (module invariant).
+            let one_bits = unsafe { vdupq_n_u64(F64_ONE_BITS) };
+            // SAFETY: NEON is available (module invariant).
+            let masked = unsafe { vandq_u64(u, mant_mask) };
+            // SAFETY: NEON is available (module invariant).
+            let unit_bits = unsafe { vorrq_u64(masked, one_bits) };
+            // SAFETY: NEON is available (module invariant).
+            let m_bits = unsafe { vsubq_u64(unit_bits, off) };
+            // SAFETY: NEON is available (module invariant).
+            let m = unsafe { vreinterpretq_f64_u64(m_bits) };
+            (k, m)
+        }
+        #[inline(always)]
+        fn exp2_scale(t: float64x2_t) -> float64x2_t {
+            // SAFETY: NEON is available (module invariant).
+            let raw = unsafe { vreinterpretq_u64_f64(t) };
+            // SAFETY: NEON is available (module invariant).
+            let exp_bias = unsafe { vdupq_n_u64(1023) };
+            // SAFETY: NEON is available (module invariant).
+            let biased = unsafe { vaddq_u64(raw, exp_bias) };
+            // SAFETY: NEON is available (module invariant).
+            let shifted = unsafe { vshlq_n_u64::<52>(biased) };
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vreinterpretq_f64_u64(shifted) }
+        }
     }
 }
 
@@ -433,16 +584,21 @@ pub(crate) use avx2::Avx2;
 
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    use super::{HALF_DOWN, Lanes, LanesF64};
+    use super::{
+        F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, HALF_DOWN,
+        LOG2_SPLIT_OFF, Lanes, LanesF64,
+    };
     use std::arch::x86_64::{
         __m256, __m256d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64, _mm_loadu_ps,
-        _mm_packus_epi32, _mm_set1_ps, _mm_storeu_ps, _mm256_add_pd, _mm256_and_pd,
-        _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castps256_ps128, _mm256_cmp_pd,
-        _mm256_cvtepi32_pd, _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_extractf128_ps,
-        _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_max_pd, _mm256_min_pd,
-        _mm256_movemask_pd, _mm256_mul_pd, _mm256_or_pd, _mm256_set_m128, _mm256_set1_pd,
-        _mm256_set1_ps, _mm256_setzero_pd, _mm256_setzero_ps, _mm256_sqrt_pd, _mm256_storeu_pd,
-        _mm256_storeu_ps, _mm256_sub_pd,
+        _mm_packus_epi32, _mm_set1_ps, _mm_storeu_ps, _mm256_add_epi64, _mm256_add_pd,
+        _mm256_and_pd, _mm256_and_si256, _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256,
+        _mm256_castps256_ps128, _mm256_castsi256_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd,
+        _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_extractf128_ps,
+        _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_loadu_pd, _mm256_loadu_ps, _mm256_max_pd,
+        _mm256_min_pd, _mm256_movemask_pd, _mm256_mul_pd, _mm256_or_pd, _mm256_or_si256,
+        _mm256_set_m128, _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps, _mm256_setzero_pd,
+        _mm256_setzero_ps, _mm256_slli_epi64, _mm256_sqrt_pd, _mm256_srli_epi64, _mm256_storeu_pd,
+        _mm256_storeu_ps, _mm256_sub_epi64, _mm256_sub_pd,
     };
 
     /// 256-bit AVX2 with FMA, two pixels per vector: even taps accumulate in
@@ -532,6 +688,14 @@ mod avx2 {
             unsafe { _mm256_cvtps_pd(quad) }
         }
         #[inline(always)]
+        fn load_f64(values: &[f64]) -> __m256d {
+            let values = values
+                .first_chunk::<4>()
+                .expect("caller provides four values");
+            // SAFETY: `values` is four valid `f64`; AVX `loadu` is unaligned.
+            unsafe { _mm256_loadu_pd(values.as_ptr()) }
+        }
+        #[inline(always)]
         fn store_f64(values: &mut [f64], vector: __m256d) {
             let values = values
                 .first_chunk_mut::<4>()
@@ -575,9 +739,24 @@ mod avx2 {
             }
         }
         #[inline(always)]
+        fn add(a: __m256d, b: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_add_pd(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: __m256d, b: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_sub_pd(a, b) }
+        }
+        #[inline(always)]
         fn mul(a: __m256d, b: __m256d) -> __m256d {
             // SAFETY: AVX is available (module invariant).
             unsafe { _mm256_mul_pd(a, b) }
+        }
+        #[inline(always)]
+        fn div(a: __m256d, b: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_div_pd(a, b) }
         }
         #[inline(always)]
         fn mul_add(acc: __m256d, a: __m256d, b: __m256d) -> __m256d {
@@ -598,6 +777,16 @@ mod avx2 {
             let sign_mask = <Self as LanesF64>::splat(-0.0);
             // SAFETY: AVX is available (module invariant).
             unsafe { _mm256_andnot_pd(sign_mask, a) }
+        }
+        #[inline(always)]
+        fn max(a: __m256d, b: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_max_pd(a, b) }
+        }
+        #[inline(always)]
+        fn min(a: __m256d, b: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_min_pd(a, b) }
         }
         #[inline(always)]
         fn copysign(mag: __m256d, sign: __m256d) -> __m256d {
@@ -634,6 +823,51 @@ mod avx2 {
             let bits = unsafe { _mm256_movemask_pd(mask) };
             bits == 0b1111
         }
+        #[inline(always)]
+        fn frexp_log2(x: __m256d) -> (__m256d, __m256d) {
+            // SAFETY: AVX is available (module invariant).
+            let bits = unsafe { _mm256_castpd_si256(x) };
+            // SAFETY: AVX is available (module invariant).
+            let off = unsafe { _mm256_set1_epi64x(LOG2_SPLIT_OFF.cast_signed()) };
+            // SAFETY: AVX2 is available (module invariant).
+            let u = unsafe { _mm256_add_epi64(bits, off) };
+            // SAFETY: AVX2 is available (module invariant).
+            let e_biased = unsafe { _mm256_srli_epi64::<52>(u) };
+            // SAFETY: AVX is available (module invariant).
+            let magic = unsafe { _mm256_set1_epi64x(F64_MAGIC_EXP_BITS.cast_signed()) };
+            // SAFETY: AVX2 is available (module invariant).
+            let k_bits = unsafe { _mm256_or_si256(e_biased, magic) };
+            // SAFETY: AVX is available (module invariant).
+            let k_biased = unsafe { _mm256_castsi256_pd(k_bits) };
+            let k =
+                <Self as LanesF64>::sub(k_biased, <Self as LanesF64>::splat(F64_MAGIC_EXP_BIAS));
+            // SAFETY: AVX is available (module invariant).
+            let mant_mask = unsafe { _mm256_set1_epi64x(F64_MANT_MASK.cast_signed()) };
+            // SAFETY: AVX is available (module invariant).
+            let one_bits = unsafe { _mm256_set1_epi64x(F64_ONE_BITS.cast_signed()) };
+            // SAFETY: AVX2 is available (module invariant).
+            let masked = unsafe { _mm256_and_si256(u, mant_mask) };
+            // SAFETY: AVX2 is available (module invariant).
+            let unit_bits = unsafe { _mm256_or_si256(masked, one_bits) };
+            // SAFETY: AVX2 is available (module invariant).
+            let m_bits = unsafe { _mm256_sub_epi64(unit_bits, off) };
+            // SAFETY: AVX is available (module invariant).
+            let m = unsafe { _mm256_castsi256_pd(m_bits) };
+            (k, m)
+        }
+        #[inline(always)]
+        fn exp2_scale(t: __m256d) -> __m256d {
+            // SAFETY: AVX is available (module invariant).
+            let raw = unsafe { _mm256_castpd_si256(t) };
+            // SAFETY: AVX is available (module invariant).
+            let exp_bias = unsafe { _mm256_set1_epi64x(1023) };
+            // SAFETY: AVX2 is available (module invariant).
+            let biased = unsafe { _mm256_add_epi64(raw, exp_bias) };
+            // SAFETY: AVX2 is available (module invariant).
+            let shifted = unsafe { _mm256_slli_epi64::<52>(biased) };
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_castsi256_pd(shifted) }
+        }
     }
 }
 
@@ -642,17 +876,21 @@ pub(crate) use avx512::Avx512;
 
 #[cfg(target_arch = "x86_64")]
 mod avx512 {
-    use super::{HALF_DOWN, Lanes, LanesF64};
+    use super::{
+        F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, HALF_DOWN,
+        LOG2_SPLIT_OFF, Lanes, LanesF64,
+    };
     use std::arch::x86_64::{
         __m512, __m512d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_loadu_ps, _mm_storeu_ps,
-        _mm_storeu_si128, _mm256_cvtepi32_epi16, _mm256_loadu_ps, _mm512_add_pd, _mm512_and_si512,
-        _mm512_andnot_si512, _mm512_broadcast_f32x4, _mm512_castpd_si512, _mm512_castps512_ps128,
-        _mm512_castsi512_pd, _mm512_cmp_pd_mask, _mm512_cvtepi32_pd, _mm512_cvtps_pd,
-        _mm512_cvttpd_epi32, _mm512_extractf32x4_ps, _mm512_fmadd_pd, _mm512_fmadd_ps,
-        _mm512_loadu_ps, _mm512_mask_blend_pd, _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd,
-        _mm512_or_si512, _mm512_permutexvar_ps, _mm512_set1_epi64, _mm512_set1_pd, _mm512_set1_ps,
-        _mm512_setr_epi32, _mm512_setzero_pd, _mm512_setzero_ps, _mm512_sqrt_pd, _mm512_storeu_pd,
-        _mm512_storeu_ps, _mm512_sub_pd,
+        _mm_storeu_si128, _mm256_cvtepi32_epi16, _mm256_loadu_ps, _mm512_add_epi64, _mm512_add_pd,
+        _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_f32x4, _mm512_castpd_si512,
+        _mm512_castps512_ps128, _mm512_castsi512_pd, _mm512_cmp_pd_mask, _mm512_cvtepi32_pd,
+        _mm512_cvtps_pd, _mm512_cvttpd_epi32, _mm512_div_pd, _mm512_extractf32x4_ps,
+        _mm512_fmadd_pd, _mm512_fmadd_ps, _mm512_loadu_pd, _mm512_loadu_ps, _mm512_mask_blend_pd,
+        _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd, _mm512_or_si512, _mm512_permutexvar_ps,
+        _mm512_set1_epi64, _mm512_set1_pd, _mm512_set1_ps, _mm512_setr_epi32, _mm512_setzero_pd,
+        _mm512_setzero_ps, _mm512_slli_epi64, _mm512_sqrt_pd, _mm512_srli_epi64, _mm512_storeu_pd,
+        _mm512_storeu_ps, _mm512_sub_epi64, _mm512_sub_pd,
     };
 
     /// 512-bit AVX-512, four pixels per vector: slot `s` accumulates taps
@@ -757,6 +995,14 @@ mod avx512 {
             unsafe { _mm512_cvtps_pd(oct) }
         }
         #[inline(always)]
+        fn load_f64(values: &[f64]) -> __m512d {
+            let values = values
+                .first_chunk::<8>()
+                .expect("caller provides eight values");
+            // SAFETY: `values` is eight valid `f64`; AVX-512F `loadu` is unaligned.
+            unsafe { _mm512_loadu_pd(values.as_ptr()) }
+        }
+        #[inline(always)]
         fn store_f64(values: &mut [f64], vector: __m512d) {
             let values = values
                 .first_chunk_mut::<8>()
@@ -787,9 +1033,24 @@ mod avx512 {
             unsafe { _mm512_cmp_pd_mask::<_CMP_GT_OQ>(abs_delta, limit) }
         }
         #[inline(always)]
+        fn add(a: __m512d, b: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_add_pd(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: __m512d, b: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_sub_pd(a, b) }
+        }
+        #[inline(always)]
         fn mul(a: __m512d, b: __m512d) -> __m512d {
             // SAFETY: AVX-512F is available (module invariant).
             unsafe { _mm512_mul_pd(a, b) }
+        }
+        #[inline(always)]
+        fn div(a: __m512d, b: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_div_pd(a, b) }
         }
         #[inline(always)]
         fn mul_add(acc: __m512d, a: __m512d, b: __m512d) -> __m512d {
@@ -815,6 +1076,16 @@ mod avx512 {
             let cleared = unsafe { _mm512_andnot_si512(sign_mask, bits) };
             // SAFETY: AVX-512F is available (module invariant).
             unsafe { _mm512_castsi512_pd(cleared) }
+        }
+        #[inline(always)]
+        fn max(a: __m512d, b: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_max_pd(a, b) }
+        }
+        #[inline(always)]
+        fn min(a: __m512d, b: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_min_pd(a, b) }
         }
         #[inline(always)]
         fn copysign(mag: __m512d, sign: __m512d) -> __m512d {
@@ -855,6 +1126,51 @@ mod avx512 {
             // SAFETY: AVX-512F is available (module invariant).
             let mask = unsafe { _mm512_cmp_pd_mask::<_CMP_LE_OQ>(a, b) };
             mask == 0xFF
+        }
+        #[inline(always)]
+        fn frexp_log2(x: __m512d) -> (__m512d, __m512d) {
+            // SAFETY: AVX-512F is available (module invariant).
+            let bits = unsafe { _mm512_castpd_si512(x) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let off = unsafe { _mm512_set1_epi64(LOG2_SPLIT_OFF.cast_signed()) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let u = unsafe { _mm512_add_epi64(bits, off) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let e_biased = unsafe { _mm512_srli_epi64::<52>(u) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let magic = unsafe { _mm512_set1_epi64(F64_MAGIC_EXP_BITS.cast_signed()) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let k_bits = unsafe { _mm512_or_si512(e_biased, magic) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let k_biased = unsafe { _mm512_castsi512_pd(k_bits) };
+            let k =
+                <Self as LanesF64>::sub(k_biased, <Self as LanesF64>::splat(F64_MAGIC_EXP_BIAS));
+            // SAFETY: AVX-512F is available (module invariant).
+            let mant_mask = unsafe { _mm512_set1_epi64(F64_MANT_MASK.cast_signed()) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let one_bits = unsafe { _mm512_set1_epi64(F64_ONE_BITS.cast_signed()) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let masked = unsafe { _mm512_and_si512(u, mant_mask) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let unit_bits = unsafe { _mm512_or_si512(masked, one_bits) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let m_bits = unsafe { _mm512_sub_epi64(unit_bits, off) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let m = unsafe { _mm512_castsi512_pd(m_bits) };
+            (k, m)
+        }
+        #[inline(always)]
+        fn exp2_scale(t: __m512d) -> __m512d {
+            // SAFETY: AVX-512F is available (module invariant).
+            let raw = unsafe { _mm512_castpd_si512(t) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let exp_bias = unsafe { _mm512_set1_epi64(1023) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let biased = unsafe { _mm512_add_epi64(raw, exp_bias) };
+            // SAFETY: AVX-512F is available (module invariant).
+            let shifted = unsafe { _mm512_slli_epi64::<52>(biased) };
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_castsi512_pd(shifted) }
         }
     }
 }

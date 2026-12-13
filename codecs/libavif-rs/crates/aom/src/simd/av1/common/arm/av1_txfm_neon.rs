@@ -17,7 +17,8 @@
 // int32, which holds for the original test's inputs.
 use core::arch::aarch64::*;
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_round_shift_array_neon")]
 pub unsafe extern "C-unwind" fn av1_round_shift_array_neon(mut arr: *mut i32, size: i32, bit: i32) {
     debug_assert!(size % 4 == 0);
     if bit == 0 {

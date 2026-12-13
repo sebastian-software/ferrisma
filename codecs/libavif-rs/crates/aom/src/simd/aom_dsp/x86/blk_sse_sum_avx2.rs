@@ -207,7 +207,11 @@ unsafe fn sse_sum_wd16_avx2(
     accumulate_sse_sum(regx_sum, regx2_sum, x_sum, x2_sum);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_get_blk_sse_sum_avx2"
+)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_avx2(
     data: *const i16,

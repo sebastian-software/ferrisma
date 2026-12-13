@@ -12,12 +12,16 @@
 // Mechanically translated from upstream/aom/aom_dsp/bitwriter.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_enc_init")]
     fn od_ec_enc_init(enc: *mut od_ec_enc, size: uint32_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_enc_clear")]
     fn od_ec_enc_clear(enc: *mut od_ec_enc);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_enc_done")]
     fn od_ec_enc_done(
         enc: *mut od_ec_enc,
         nbytes: *mut uint32_t,
     ) -> *mut core::ffi::c_uchar;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_enc_tell")]
     fn od_ec_enc_tell(enc: *const od_ec_enc) -> core::ffi::c_int;
 }
 pub type size_t = usize;
@@ -47,7 +51,8 @@ pub struct aom_writer {
     pub ec: od_ec_enc,
     pub allow_update_cdf: uint8_t,
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_start_encode")]
 pub unsafe extern "C-unwind" fn aom_start_encode(
     mut w: *mut aom_writer,
     mut source: *mut uint8_t,
@@ -58,7 +63,8 @@ pub unsafe extern "C-unwind" fn aom_start_encode(
     (*w).pos = 0 as core::ffi::c_uint;
     od_ec_enc_init(&raw mut (*w).ec, 62025 as uint32_t);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_stop_encode")]
 pub unsafe extern "C-unwind" fn aom_stop_encode(mut w: *mut aom_writer) -> core::ffi::c_int {
     let mut nb_bits: core::ffi::c_int = 0;
     let mut bytes: uint32_t = 0;
@@ -78,7 +84,8 @@ pub unsafe extern "C-unwind" fn aom_stop_encode(mut w: *mut aom_writer) -> core:
     od_ec_enc_clear(&raw mut (*w).ec);
     return nb_bits;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_tell_size")]
 pub unsafe extern "C-unwind" fn aom_tell_size(mut w: *mut aom_writer) -> core::ffi::c_int {
     let nb_bits: core::ffi::c_int = od_ec_enc_tell(&raw mut (*w).ec) as core::ffi::c_int;
     return nb_bits;

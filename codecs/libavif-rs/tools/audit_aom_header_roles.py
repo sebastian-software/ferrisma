@@ -349,7 +349,9 @@ def audit_inline_roles(root: Path) -> dict:
         )
     emitted_exports = {}
     export_re = re.compile(
-        r'#\[cfg\(feature = "port-test-bridges"\)\]\s*#\[no_mangle\]\s*pub\s+unsafe\s+extern\s+"C-unwind"\s+fn\s+(port_aom_inline_\w+)\('
+        r'#\[cfg\(feature = "port-test-bridges"\)\]\s*'
+        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_\w+"\)\])\s*'
+        r'pub\s+unsafe\s+extern\s+"C-unwind"\s+fn\s+(port_aom_inline_\w+)\('
     )
     for rs_path in sorted((root / 'crates/aom/src/libaom').rglob('*.rs')):
         for export_name in export_re.findall(rs_path.read_text()):
@@ -595,7 +597,8 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
 
     ptr_re = re.compile(
         r'(?:(?P<cfg>#\[cfg\(target_arch = "(?P<arch>aarch64|x86_64)"\)\])\s*)?'
-        r'#\[no_mangle\]\s*pub\s+static\s+mut\s+(?P<name>\w+)\s*:\s*Option<\s*unsafe\s+extern'
+        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_\w+"\)\])\s*'
+        r'pub\s+static\s+mut\s+(?P<name>\w+)\s*:\s*Option<\s*unsafe\s+extern'
     )
     assign_re = re.compile(r'(?m)^\s+([A-Za-z_]\w*)\s*=\s*Some\(\s*([A-Za-z_]\w*)\s+as\s+unsafe\s+extern')
 

@@ -4,14 +4,18 @@
 // Mechanically translated from upstream/libavif/src/codec_rav1e.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
     fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecEncodeOutputAddSample")]
     fn avifCodecEncodeOutputAddSample(
         encodeOutput: *mut avifCodecEncodeOutput,
         data: *const uint8_t,
         len: size_t,
         sync: avifBool,
     ) -> avifResult;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
     fn avifDiagnosticsPrintf(
         diag: *mut avifDiagnostics,
         format: *const core::ffi::c_char,
@@ -1069,11 +1073,13 @@ unsafe extern "C" fn rav1eCodecEncodeFinish(
     }
     return AVIF_TRUE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionRav1e")]
 pub unsafe extern "C" fn avifCodecVersionRav1e() -> *const core::ffi::c_char {
     return rav1e_version_full();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateRav1e")]
 pub unsafe extern "C" fn avifCodecCreateRav1e() -> *mut avifCodec {
     let mut codec: *mut avifCodec = avifCalloc(
         1 as size_t,

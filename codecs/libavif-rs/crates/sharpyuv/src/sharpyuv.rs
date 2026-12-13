@@ -25,6 +25,7 @@ extern "C" {
     ) -> *mut core::ffi::c_void;
     fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvUpdateY")]
     static mut SharpYuvUpdateY: Option<
         unsafe extern "C" fn(
             *const uint16_t,
@@ -34,6 +35,7 @@ extern "C" {
             core::ffi::c_int,
         ) -> uint64_t,
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvUpdateRGB")]
     static mut SharpYuvUpdateRGB: Option<
         unsafe extern "C" fn(
             *const int16_t,
@@ -42,6 +44,7 @@ extern "C" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvFilterRow")]
     static mut SharpYuvFilterRow: Option<
         unsafe extern "C" fn(
             *const int16_t,
@@ -52,18 +55,23 @@ extern "C" {
             core::ffi::c_int,
         ) -> (),
     >;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvInitDsp")]
     fn SharpYuvInitDsp();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvInitGammaTables")]
     fn SharpYuvInitGammaTables();
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvGammaToLinear")]
     fn SharpYuvGammaToLinear(
         v: uint16_t,
         bit_depth: core::ffi::c_int,
         transfer_type: SharpYuvTransferFunctionType,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvLinearToGamma")]
     fn SharpYuvLinearToGamma(
         value: uint32_t,
         bit_depth: core::ffi::c_int,
         transfer_type: SharpYuvTransferFunctionType,
     ) -> uint16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvGetCPUInfo")]
     static mut SharpYuvGetCPUInfo: VP8CPUInfo;
 }
 #[derive(Copy, Clone)]
@@ -134,7 +142,8 @@ pub const SHARPYUV_VERSION: core::ffi::c_int = (0 as core::ffi::c_int)
 pub const INT_MAX: core::ffi::c_int = __INT_MAX__;
 pub const _PTHREAD_MUTEX_SIG_init: core::ffi::c_int = 0x32aaaba7 as core::ffi::c_int;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvGetVersion")]
 pub unsafe extern "C" fn SharpYuvGetVersion() -> core::ffi::c_int {
     return SHARPYUV_VERSION;
 }
@@ -926,7 +935,8 @@ unsafe extern "C" fn DoSharpArgbToYuv(
     free(tmp_buffer as *mut core::ffi::c_void);
     return ok;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvInit")]
 pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
     static mut sharpyuv_last_cpuinfo_used: VP8CPUInfo = unsafe {
         ::core::mem::transmute::<
@@ -958,7 +968,8 @@ pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
     );
     pthread_mutex_unlock(core::ptr::addr_of_mut!(sharpyuv_lock));
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvConvert")]
 pub unsafe extern "C" fn SharpYuvConvert(
     mut r_ptr: *const core::ffi::c_void,
     mut g_ptr: *const core::ffi::c_void,
@@ -1002,7 +1013,8 @@ pub unsafe extern "C" fn SharpYuvConvert(
         &mut options,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvOptionsInitInternal")]
 pub unsafe extern "C" fn SharpYuvOptionsInitInternal(
     mut yuv_matrix: *const SharpYuvConversionMatrix,
     mut options: *mut SharpYuvOptions,
@@ -1021,7 +1033,8 @@ pub unsafe extern "C" fn SharpYuvOptionsInitInternal(
     (*options).transfer_type = kSharpYuvTransferFunctionSrgb;
     return 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_SharpYuvConvertWithOptions")]
 pub unsafe extern "C" fn SharpYuvConvertWithOptions(
     mut r_ptr: *const core::ffi::c_void,
     mut g_ptr: *const core::ffi::c_void,

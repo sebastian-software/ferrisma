@@ -99,6 +99,7 @@ use super::acm_random::ACMRandom;
 use super::{to_byteptr_const, to_byteptr_mut, Aligned32, GoldenRecorder, Sha256};
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_c")]
     fn aom_mse_wxh_16bit_c(
         dst: *mut u8,
         dstride: i32,
@@ -107,7 +108,9 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     ) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_16xh_16bit_c")]
     fn aom_mse_16xh_16bit_c(dst: *mut u8, dstride: i32, src: *mut u16, w: i32, h: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_highbd_c")]
     fn aom_mse_wxh_16bit_highbd_c(
         dst: *mut u16,
         dstride: i32,
@@ -116,6 +119,7 @@ extern "C-unwind" {
         w: i32,
         h: i32,
     ) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_var_sse_sum_8x8_quad_c")]
     fn aom_get_var_sse_sum_8x8_quad_c(
         a: *const u8,
         a_stride: i32,
@@ -127,6 +131,7 @@ extern "C-unwind" {
         tot_sum: *mut i32,
         var8x8: *mut u32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_var_sse_sum_16x16_dual_c")]
     fn aom_get_var_sse_sum_16x16_dual_c(
         a: *const u8,
         a_stride: i32,
@@ -137,12 +142,19 @@ extern "C-unwind" {
         tot_sum: *mut i32,
         var16x16: *mut u32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance4x4_c")]
     fn aom_variance4x4_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance8x8_c")]
     fn aom_variance8x8_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance16x16_c")]
     fn aom_variance16x16_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_variance32x32_c")]
     fn aom_variance32x32_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse8x8_c")]
     fn aom_mse8x8_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse16x16_c")]
     fn aom_mse16x16_c(a: *const u8, astr: i32, b: *const u8, bstr: i32, sse: *mut u32) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance4x4_c")]
     fn aom_highbd_10_variance4x4_c(
         a: *const u8,
         astr: i32,
@@ -150,6 +162,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance8x8_c")]
     fn aom_highbd_10_variance8x8_c(
         a: *const u8,
         astr: i32,
@@ -157,6 +170,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance16x16_c")]
     fn aom_highbd_10_variance16x16_c(
         a: *const u8,
         astr: i32,
@@ -164,6 +178,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_variance32x32_c")]
     fn aom_highbd_10_variance32x32_c(
         a: *const u8,
         astr: i32,
@@ -171,6 +186,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_10_mse16x16_c")]
     fn aom_highbd_10_mse16x16_c(
         a: *const u8,
         astr: i32,
@@ -178,6 +194,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance4x4_c")]
     fn aom_highbd_8_variance4x4_c(
         a: *const u8,
         astr: i32,
@@ -185,6 +202,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_variance16x16_c")]
     fn aom_highbd_8_variance16x16_c(
         a: *const u8,
         astr: i32,
@@ -192,6 +210,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_8_mse16x16_c")]
     fn aom_highbd_8_mse16x16_c(
         a: *const u8,
         astr: i32,
@@ -199,6 +218,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance4x4_c")]
     fn aom_highbd_12_variance4x4_c(
         a: *const u8,
         astr: i32,
@@ -206,6 +226,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_variance16x16_c")]
     fn aom_highbd_12_variance16x16_c(
         a: *const u8,
         astr: i32,
@@ -213,6 +234,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_12_mse16x16_c")]
     fn aom_highbd_12_mse16x16_c(
         a: *const u8,
         astr: i32,
@@ -220,6 +242,7 @@ extern "C-unwind" {
         bstr: i32,
         sse: *mut u32,
     ) -> u32;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_blk_sse_sum_c")]
     fn aom_get_blk_sse_sum_c(
         data: *const i16,
         stride: i32,
@@ -228,6 +251,7 @@ extern "C-unwind" {
         x_sum: *mut i32,
         x2_sum: *mut i64,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_sse_2d_i16_c")]
     fn aom_sum_sse_2d_i16_c(
         src: *const i16,
         src_stride: i32,
@@ -235,8 +259,11 @@ extern "C-unwind" {
         height: i32,
         sum: *mut i32,
     ) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_2d_i16_c")]
     fn aom_sum_squares_2d_i16_c(src: *const i16, stride: i32, width: i32, height: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_i16_c")]
     fn aom_sum_squares_i16_c(src: *const i16, n: u32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sse_c")]
     fn aom_sse_c(
         a: *const u8,
         a_stride: i32,
@@ -245,6 +272,7 @@ extern "C-unwind" {
         width: i32,
         height: i32,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sse_c")]
     fn aom_highbd_sse_c(
         a: *const u8,
         a_stride: i32,
@@ -253,8 +281,11 @@ extern "C-unwind" {
         width: i32,
         height: i32,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u8_c")]
     fn aom_var_2d_u8_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u16_c")]
     fn aom_var_2d_u16_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_subtract_block_c")]
     fn aom_subtract_block_c(
         rows: i32,
         cols: i32,
@@ -265,6 +296,7 @@ extern "C-unwind" {
         pred: *const u8,
         pred_stride: isize,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_subtract_block_c")]
     fn aom_highbd_subtract_block_c(
         rows: i32,
         cols: i32,
@@ -275,23 +307,36 @@ extern "C-unwind" {
         pred: *const u8,
         pred_stride: isize,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_4x4_c")]
     fn aom_hadamard_4x4_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_8x8_c")]
     fn aom_hadamard_8x8_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_16x16_c")]
     fn aom_hadamard_16x16_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_32x32_c")]
     fn aom_hadamard_32x32_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_8x8_c")]
     fn aom_hadamard_lp_8x8_c(src_diff: *const i16, src_stride: isize, coeff: *mut i16);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_8x8_dual_c")]
     fn aom_hadamard_lp_8x8_dual_c(src_diff: *const i16, src_stride: isize, coeff: *mut i16);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_hadamard_lp_16x16_c")]
     fn aom_hadamard_lp_16x16_c(src_diff: *const i16, src_stride: isize, coeff: *mut i16);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_hadamard_8x8_c")]
     fn aom_highbd_hadamard_8x8_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_hadamard_16x16_c")]
     fn aom_highbd_hadamard_16x16_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_hadamard_32x32_c")]
     fn aom_highbd_hadamard_32x32_c(src_diff: *const i16, src_stride: isize, coeff: *mut i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error_c")]
     fn av1_block_error_c(
         coeff: *const i32,
         dqcoeff: *const i32,
         block_size: isize,
         ssz: *mut i64,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error_lp_c")]
     fn av1_block_error_lp_c(coeff: *const i16, dqcoeff: *const i16, block_size: isize) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_block_error_c")]
     fn av1_highbd_block_error_c(
         coeff: *const i32,
         dqcoeff: *const i32,
@@ -299,6 +344,7 @@ extern "C-unwind" {
         ssz: *mut i64,
         bd: i32,
     ) -> i64;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_horver_correlation_full_c")]
     fn av1_get_horver_correlation_full_c(
         diff: *const i16,
         stride: i32,
@@ -307,6 +353,7 @@ extern "C-unwind" {
         hcorr: *mut f32,
         vcorr: *mut f32,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_nz_map_contexts_c")]
     fn av1_get_nz_map_contexts_c(
         levels: *const u8,
         scan: *const i16,
@@ -315,6 +362,7 @@ extern "C-unwind" {
         tx_class: u8,
         coeff_contexts: *mut i8,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_txb_init_levels_c")]
     fn av1_txb_init_levels_c(coeff: *const i32, width: i32, height: i32, levels: *mut u8);
 }
 

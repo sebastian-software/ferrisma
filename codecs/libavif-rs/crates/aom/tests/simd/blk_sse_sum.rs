@@ -16,6 +16,7 @@ use aom::simd::aom_dsp__x86__blk_sse_sum_avx2::aom_get_blk_sse_sum_avx2;
 use aom::simd::aom_dsp__x86__blk_sse_sum_sse2::aom_get_blk_sse_sum_sse2;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_blk_sse_sum_c")]
     fn aom_get_blk_sse_sum_c(data: *const i16, stride: i32, bw: i32, bh: i32, x_sum: *mut i32,
                              x2_sum: *mut i64);
 }

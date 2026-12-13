@@ -35,6 +35,7 @@ extern "C" {
         __line: core::ffi::c_uint,
         __function: *const core::ffi::c_char,
     ) -> !;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_gaussian_sequence")]
     static dav1d_gaussian_sequence: [int16_t; 2048];
 }
 pub type ptrdiff_t = isize;
@@ -1232,7 +1233,8 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_film_grain_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_film_grain_dsp_init_8bpc(
     c: *mut Dav1dFilmGrainDSPContext,

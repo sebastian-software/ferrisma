@@ -12,22 +12,29 @@
 // Mechanically translated from upstream/aom/av1/encoder/svc_layercontext.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_context_buffers")]
     fn av1_alloc_context_buffers(
         cm: *mut AV1Common,
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         min_partition_size: BLOCK_SIZE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantizer_to_qindex")]
     fn av1_quantizer_to_qindex(quantizer: core::ffi::c_int) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_update_frame_size")]
     fn av1_update_frame_size(cpi: *mut AV1_COMP);
 }
 #[repr(C)]
@@ -5569,7 +5576,8 @@ unsafe extern "C-unwind" fn swap_ptr(
     *a_p = *b_p;
     *b_p = c;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_layer_context")]
 pub unsafe extern "C-unwind" fn av1_init_layer_context(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let oxcf: *const AV1EncoderConfig = &raw mut (*cpi).oxcf;
@@ -5680,7 +5688,8 @@ pub unsafe extern "C-unwind" fn av1_init_layer_context(cpi: *mut AV1_COMP) {
         (*svc).downsample_filter_type[0 as core::ffi::c_int as usize] = EIGHTTAP_SMOOTH;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_layer_context")]
 pub unsafe extern "C-unwind" fn av1_alloc_layer_context(
     mut cpi: *mut AV1_COMP,
     mut num_layers: core::ffi::c_int,
@@ -5716,7 +5725,8 @@ pub unsafe extern "C-unwind" fn av1_alloc_layer_context(
     }
     return true_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_layer_context_change_config")]
 pub unsafe extern "C-unwind" fn av1_update_layer_context_change_config(
     cpi: *mut AV1_COMP,
     target_bandwidth: int64_t,
@@ -5853,7 +5863,8 @@ unsafe extern "C-unwind" fn get_layer_context(cpi: *mut AV1_COMP) -> *mut LAYER_
                 + (*cpi).svc.temporal_layer_id) as isize,
         ) as *mut LAYER_CONTEXT;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_temporal_layer_framerate")]
 pub unsafe extern "C-unwind" fn av1_update_temporal_layer_framerate(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let lc: *mut LAYER_CONTEXT = get_layer_context(cpi) as *mut LAYER_CONTEXT;
@@ -5887,7 +5898,8 @@ pub unsafe extern "C-unwind" fn av1_update_temporal_layer_framerate(cpi: *mut AV
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_check_ref_is_low_spatial_res_super_frame")]
 pub unsafe extern "C-unwind" fn av1_check_ref_is_low_spatial_res_super_frame(
     cpi: *mut AV1_COMP,
     mut ref_frame: core::ffi::c_int,
@@ -5901,7 +5913,8 @@ pub unsafe extern "C-unwind" fn av1_check_ref_is_low_spatial_res_super_frame(
         && (*rtc_ref).buffer_spatial_layer[ref_frame_idx as usize] as core::ffi::c_int
             <= (*svc).spatial_layer_id - 1 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_restore_layer_context")]
 pub unsafe extern "C-unwind" fn av1_restore_layer_context(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let rtc_ref: *mut RTC_REF = &raw mut (*(*cpi).ppi).rtc_ref;
@@ -5984,7 +5997,8 @@ pub unsafe extern "C-unwind" fn av1_restore_layer_context(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_update_buffer_slot_refreshed")]
 pub unsafe extern "C-unwind" fn av1_svc_update_buffer_slot_refreshed(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let rtc_ref: *mut RTC_REF = &raw mut (*(*cpi).ppi).rtc_ref;
@@ -6016,7 +6030,8 @@ pub unsafe extern "C-unwind" fn av1_svc_update_buffer_slot_refreshed(cpi: *mut A
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_save_layer_context")]
 pub unsafe extern "C-unwind" fn av1_save_layer_context(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
@@ -6067,7 +6082,8 @@ pub unsafe extern "C-unwind" fn av1_save_layer_context(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_primary_ref_frame")]
 pub unsafe extern "C-unwind" fn av1_svc_primary_ref_frame(
     cpi: *const AV1_COMP,
 ) -> core::ffi::c_int {
@@ -6105,7 +6121,8 @@ pub unsafe extern "C-unwind" fn av1_svc_primary_ref_frame(
     }
     return primary_ref_frame;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_svc_cyclic_refresh")]
 pub unsafe extern "C-unwind" fn av1_free_svc_cyclic_refresh(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     if ((*svc).layer_context).is_null() {
@@ -6122,7 +6139,8 @@ pub unsafe extern "C-unwind" fn av1_free_svc_cyclic_refresh(cpi: *mut AV1_COMP) 
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_reset_temporal_layers")]
 pub unsafe extern "C-unwind" fn av1_svc_reset_temporal_layers(
     cpi: *mut AV1_COMP,
     mut is_key: core::ffi::c_int,
@@ -6146,7 +6164,8 @@ pub unsafe extern "C-unwind" fn av1_svc_reset_temporal_layers(
     av1_update_temporal_layer_framerate(cpi);
     av1_restore_layer_context(cpi);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_layer_resolution")]
 pub unsafe extern "C-unwind" fn av1_get_layer_resolution(
     width_org: core::ffi::c_int,
     height_org: core::ffi::c_int,
@@ -6172,7 +6191,8 @@ pub unsafe extern "C-unwind" fn av1_get_layer_resolution(
     *width_out = w;
     *height_out = h;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_one_pass_cbr_svc_start_layer")]
 pub unsafe extern "C-unwind" fn av1_one_pass_cbr_svc_start_layer(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
@@ -6213,7 +6233,8 @@ pub unsafe extern "C-unwind" fn av1_one_pass_cbr_svc_start_layer(cpi: *mut AV1_C
     alloc_mb_mode_info_buffers(cpi);
     av1_update_frame_size(cpi);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_svc_fixed_mode")]
 pub unsafe extern "C-unwind" fn av1_set_svc_fixed_mode(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let rtc_ref: *mut RTC_REF = &raw mut (*(*cpi).ppi).rtc_ref;
@@ -6453,7 +6474,8 @@ pub unsafe extern "C-unwind" fn av1_set_svc_fixed_mode(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_check_reset_layer_rc_flag")]
 pub unsafe extern "C-unwind" fn av1_svc_check_reset_layer_rc_flag(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let mut sl: core::ffi::c_int = 0 as core::ffi::c_int;
@@ -6499,7 +6521,8 @@ pub unsafe extern "C-unwind" fn av1_svc_check_reset_layer_rc_flag(cpi: *mut AV1_
         sl += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_set_last_source")]
 pub unsafe extern "C-unwind" fn av1_svc_set_last_source(
     cpi: *mut AV1_COMP,
     mut frame_input: *mut EncodeFrameInput,
@@ -6545,7 +6568,8 @@ pub unsafe extern "C-unwind" fn av1_svc_set_last_source(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_get_min_ref_dist")]
 pub unsafe extern "C-unwind" fn av1_svc_get_min_ref_dist(
     mut cpi: *const AV1_COMP,
 ) -> core::ffi::c_int {
@@ -6572,7 +6596,8 @@ pub unsafe extern "C-unwind" fn av1_svc_get_min_ref_dist(
     }
     return min_dist;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_svc_set_reference_was_previous")]
 pub unsafe extern "C-unwind" fn av1_svc_set_reference_was_previous(mut cpi: *mut AV1_COMP) {
     let rtc_ref: *mut RTC_REF = &raw mut (*(*cpi).ppi).rtc_ref;
     let current_frame: core::ffi::c_uint = if (*(*cpi).ppi).use_svc != 0 {

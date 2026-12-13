@@ -64,7 +64,8 @@ unsafe extern "C-unwind" fn round_shift(
     } else {};
     return (value + ((1 as int64_t) << bit - 1 as core::ffi::c_int) >> bit) as int32_t;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cospi_arr_data")]
 pub static mut av1_cospi_arr_data: [[int32_t; 64]; 4] = [
     [
         1024 as core::ffi::c_int,
@@ -331,7 +332,8 @@ pub static mut av1_cospi_arr_data: [[int32_t; 64]; 4] = [
         201 as core::ffi::c_int,
     ],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_sinpi_arr_data")]
 pub static mut av1_sinpi_arr_data: [[int32_t; 5]; 4] = [
     [
         0 as core::ffi::c_int,
@@ -362,7 +364,8 @@ pub static mut av1_sinpi_arr_data: [[int32_t; 5]; 4] = [
         7606 as core::ffi::c_int,
     ],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_round_shift_array_c")]
 pub unsafe extern "C-unwind" fn av1_round_shift_array_c(
     mut arr: *mut int32_t,
     mut size: core::ffi::c_int,
@@ -393,7 +396,8 @@ pub unsafe extern "C-unwind" fn av1_round_shift_array_c(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_type_ls")]
 pub static mut av1_txfm_type_ls: [[TXFM_TYPE; 4]; 5] = [
     [
         TXFM_TYPE_DCT4 as core::ffi::c_int as TXFM_TYPE,
@@ -426,7 +430,8 @@ pub static mut av1_txfm_type_ls: [[TXFM_TYPE; 4]; 5] = [
         TXFM_TYPE_INVALID as core::ffi::c_int as TXFM_TYPE,
     ],
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_stage_num_list")]
 pub static mut av1_txfm_stage_num_list: [int8_t; 12] = [
     4 as core::ffi::c_int as int8_t,
     6 as core::ffi::c_int as int8_t,
@@ -441,7 +446,8 @@ pub static mut av1_txfm_stage_num_list: [int8_t; 12] = [
     1 as core::ffi::c_int as int8_t,
     1 as core::ffi::c_int as int8_t,
 ];
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_range_check_buf")]
 pub unsafe extern "C-unwind" fn av1_range_check_buf(
     mut stage: int32_t,
     mut input: *const int32_t,

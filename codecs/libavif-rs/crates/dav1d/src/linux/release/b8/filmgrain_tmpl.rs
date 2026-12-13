@@ -29,6 +29,7 @@
 // Mechanically translated from upstream/dav1d/src/filmgrain_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_gaussian_sequence")]
     static dav1d_gaussian_sequence: [int16_t; 2048];
 }
 pub type ptrdiff_t = isize;
@@ -1200,7 +1201,8 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
         0 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_film_grain_dsp_init_8bpc")]
 #[cold]
 pub unsafe extern "C" fn dav1d_film_grain_dsp_init_8bpc(
     c: *mut Dav1dFilmGrainDSPContext,

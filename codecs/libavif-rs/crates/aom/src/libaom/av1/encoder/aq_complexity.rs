@@ -12,34 +12,41 @@
 // Mechanically translated from upstream/aom/av1/encoder/aq_complexity.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_clearall_segfeatures")]
     fn av1_clearall_segfeatures(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enable_segfeature")]
     fn av1_enable_segfeature(
         seg: *mut segmentation,
         segment_id: core::ffi::c_int,
         feature_id: SEG_LVL_FEATURES,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_segdata")]
     fn av1_set_segdata(
         seg: *mut segmentation,
         segment_id: core::ffi::c_int,
         feature_id: SEG_LVL_FEATURES,
         seg_data: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ac_quant_QTX")]
     fn av1_ac_quant_QTX(
         qindex: core::ffi::c_int,
         delta: core::ffi::c_int,
         bit_depth: aom_bit_depth_t,
     ) -> int16_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_qdelta_by_rate")]
     fn av1_compute_qdelta_by_rate(
         cpi: *const AV1_COMP,
         frame_type: FRAME_TYPE,
         qindex: core::ffi::c_int,
         rate_target_ratio: core::ffi::c_double,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_log_block_var")]
     fn av1_log_block_var(
         cpi: *const AV1_COMP,
         x: *const MACROBLOCK,
         bs: BLOCK_SIZE,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_src_planes")]
     fn av1_setup_src_planes(
         x: *mut macroblock,
         src: *const yv12_buffer_config,
@@ -48,8 +55,11 @@ extern "C-unwind" {
         num_planes: core::ffi::c_int,
         bsize: BLOCK_SIZE,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_enable_segmentation")]
     fn av1_enable_segmentation(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_disable_segmentation")]
     fn av1_disable_segmentation(seg: *mut segmentation);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_disable_segfeature")]
     fn av1_disable_segfeature(
         seg: *mut segmentation,
         segment_id: core::ffi::c_int,
@@ -5471,7 +5481,8 @@ unsafe extern "C-unwind" fn is_frame_aq_enabled(cpi: *const AV1_COMP) -> bool {
 unsafe extern "C-unwind" fn is_sb_aq_enabled(cpi: *const AV1_COMP) -> bool {
     return (*cpi).rc.sb64_target_rate >= 256 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_in_frame_q_adj")]
 pub unsafe extern "C-unwind" fn av1_setup_in_frame_q_adj(mut cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let base_qindex: core::ffi::c_int = (*cm).quant_params.base_qindex;
@@ -5545,7 +5556,8 @@ pub unsafe extern "C-unwind" fn av1_setup_in_frame_q_adj(mut cpi: *mut AV1_COMP)
     }
 }
 pub const DEFAULT_LV_THRESH: core::ffi::c_double = 10.0f64;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_caq_select_segment")]
 pub unsafe extern "C-unwind" fn av1_caq_select_segment(
     mut cpi: *const AV1_COMP,
     mut mb: *mut MACROBLOCK,

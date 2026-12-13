@@ -476,7 +476,8 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
 ];
 static mut avifColorPrimariesTableSize: core::ffi::c_int = 0;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesGetValues")]
 pub unsafe extern "C" fn avifColorPrimariesGetValues(
     mut acp: avifColorPrimaries,
     mut outPrimaries: *mut core::ffi::c_float,
@@ -546,7 +547,8 @@ unsafe extern "C" fn primariesMatch(
             *p2.offset(7 as core::ffi::c_int as isize),
         ) != 0) as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesFind")]
 pub unsafe extern "C" fn avifColorPrimariesFind(
     mut inPrimaries: *const core::ffi::c_float,
     mut outName: *mut *const core::ffi::c_char,
@@ -570,7 +572,8 @@ pub unsafe extern "C" fn avifColorPrimariesFind(
     }
     return AVIF_COLOR_PRIMARIES_UNKNOWN as core::ffi::c_int as avifColorPrimaries;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsGetGamma")]
 pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
     mut atc: avifTransferCharacteristics,
     mut gamma: *mut core::ffi::c_float,
@@ -594,7 +597,8 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
         _ => return AVIF_RESULT_NOT_IMPLEMENTED,
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsFindByGamma")]
 pub unsafe extern "C" fn avifTransferCharacteristicsFindByGamma(
     mut gamma: core::ffi::c_float,
 ) -> avifTransferCharacteristics {
@@ -704,7 +708,8 @@ unsafe extern "C" fn calcYUVInfoFromCICP(
     }
     return AVIF_FALSE;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalcYUVCoefficients")]
 pub unsafe extern "C" fn avifCalcYUVCoefficients(
     mut image: *const avifImage,
     mut outR: *mut core::ffi::c_float,
@@ -1308,7 +1313,8 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
     ]
 };
 static mut avifTransferCharacteristicsTableSize: core::ffi::c_int = 0;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsGetGammaToLinearFunction")]
 pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
     mut atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
@@ -1327,7 +1333,8 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
         avifToLinear709 as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsGetLinearToGammaFunction")]
 pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
     mut atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
@@ -1346,7 +1353,8 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
         avifToGamma709 as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesComputeYCoeffs")]
 pub unsafe extern "C" fn avifColorPrimariesComputeYCoeffs(
     mut colorPrimaries: avifColorPrimaries,
     mut coeffs: *mut core::ffi::c_float,

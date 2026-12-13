@@ -2142,7 +2142,8 @@ pub struct ScalableMotionParams {
     pub scale: core::ffi::c_int,
     pub step: core::ffi::c_int,
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_log_default_callback")]
 #[cold]
 pub unsafe extern "C" fn dav1d_log_default_callback(
     cookie: *mut core::ffi::c_void,
@@ -2151,7 +2152,8 @@ pub unsafe extern "C" fn dav1d_log_default_callback(
 ) {
     vfprintf(__stderrp, format, ap);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_log")]
 #[cold]
 pub unsafe extern "C" fn dav1d_log(
     c: *mut Dav1dContext,

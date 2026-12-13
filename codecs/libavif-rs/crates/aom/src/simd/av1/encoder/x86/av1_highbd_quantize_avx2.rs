@@ -97,7 +97,8 @@ unsafe fn quantize(qp: &[__m256i; 3], c: *const __m256i, iscan_ptr: *const i16, 
     *eob = _mm256_max_epi32(cur_eob, *eob);
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_quantize_fp_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_avx2(

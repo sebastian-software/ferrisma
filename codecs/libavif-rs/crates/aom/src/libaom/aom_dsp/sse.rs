@@ -21,7 +21,8 @@ pub type int64_t = i64;
 pub type uint8_t = u8;
 pub type uint16_t = u16;
 pub type uintptr_t = usize;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_c")]
 pub unsafe extern "C-unwind" fn aom_sse_c(
     mut a: *const uint8_t,
     mut a_stride: core::ffi::c_int,
@@ -50,7 +51,8 @@ pub unsafe extern "C-unwind" fn aom_sse_c(
     }
     return sse;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_c(
     mut a8: *const uint8_t,
     mut a_stride: core::ffi::c_int,

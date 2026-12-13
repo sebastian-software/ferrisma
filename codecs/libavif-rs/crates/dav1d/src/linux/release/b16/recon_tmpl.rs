@@ -45,30 +45,44 @@ extern "C" {
         ...
     ) -> core::ffi::c_int;
     fn printf(__format: *const core::ffi::c_char, ...) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_block_dimensions")]
     static dav1d_block_dimensions: [[uint8_t; 4]; 22];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_txfm_dimensions")]
     static dav1d_txfm_dimensions: [TxfmInfo; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_txtp_from_uvmode")]
     static dav1d_txtp_from_uvmode: [uint8_t; 14];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx_types_per_set")]
     static dav1d_tx_types_per_set: [uint8_t; 40];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_filter_mode_to_y_mode")]
     static dav1d_filter_mode_to_y_mode: [uint8_t; 5];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_lo_ctx_offsets")]
     static dav1d_lo_ctx_offsets: [[[uint8_t; 5]; 5]; 3];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_skip_ctx")]
     static dav1d_skip_ctx: [[uint8_t; 5]; 5];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx_type_class")]
     static dav1d_tx_type_class: [uint8_t; 17];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_filter_2d")]
     static dav1d_filter_2d: [[uint8_t; 4]; 4];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_msac_decode_symbol_adapt_c")]
     fn dav1d_msac_decode_symbol_adapt_c(
         s: *mut MsacContext,
         cdf: *mut uint16_t,
         n_symbols: size_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_msac_decode_bool_adapt_c")]
     fn dav1d_msac_decode_bool_adapt_c(
         s: *mut MsacContext,
         cdf: *mut uint16_t,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_msac_decode_bool_equi_c")]
     fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_msac_decode_hi_tok_c")]
     fn dav1d_msac_decode_hi_tok_c(
         s: *mut MsacContext,
         cdf: *mut uint16_t,
     ) -> core::ffi::c_uint;
     fn llabs(__x: core::ffi::c_longlong) -> core::ffi::c_longlong;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_cdef_brow_16bpc")]
     fn dav1d_cdef_brow_16bpc(
         tc: *mut Dav1dTaskContext,
         p: *const *mut pixel,
@@ -78,6 +92,7 @@ extern "C" {
         sbrow_start: core::ffi::c_int,
         sby: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_prepare_intra_edges_16bpc")]
     fn dav1d_prepare_intra_edges_16bpc(
         x: core::ffi::c_int,
         have_left: core::ffi::c_int,
@@ -97,6 +112,7 @@ extern "C" {
         topleft_out: *mut pixel,
         bitdepth_max: core::ffi::c_int,
     ) -> IntraPredMode;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_loopfilter_sbrow_cols_16bpc")]
     fn dav1d_loopfilter_sbrow_cols_16bpc(
         f: *const Dav1dFrameContext,
         p: *const *mut pixel,
@@ -104,24 +120,30 @@ extern "C" {
         sby: core::ffi::c_int,
         start_of_tile_row: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_loopfilter_sbrow_rows_16bpc")]
     fn dav1d_loopfilter_sbrow_rows_16bpc(
         f: *const Dav1dFrameContext,
         p: *const *mut pixel,
         lflvl: *mut Av1Filter,
         sby: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_copy_lpf_16bpc")]
     fn dav1d_copy_lpf_16bpc(
         f: *mut Dav1dFrameContext,
         src: *const *mut pixel,
         sby: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_lr_sbrow_16bpc")]
     fn dav1d_lr_sbrow_16bpc(
         f: *mut Dav1dFrameContext,
         dst: *const *mut pixel,
         sby: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_scans")]
     static dav1d_scans: [*const uint16_t; 19];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_memset_pow2")]
     static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6];
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_masks")]
     static mut dav1d_masks: Dav1dMasks;
 }
 #[repr(C)]
@@ -5200,7 +5222,8 @@ unsafe extern "C" fn read_coef_tree(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_read_coef_blocks_16bpc")]
 pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -6187,7 +6210,8 @@ unsafe extern "C" fn warp_affine(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_recon_b_intra_16bpc")]
 pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -7232,7 +7256,8 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
         init_y += 16 as core::ffi::c_int;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_recon_b_inter_16bpc")]
 pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -8795,7 +8820,8 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_deblock_cols_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_cols_16bpc(
     f: *mut Dav1dFrameContext,
     sby: core::ffi::c_int,
@@ -8843,7 +8869,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_cols_16bpc(
         *((*f).lf.start_of_tile_row).offset(sby as isize) as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_deblock_rows_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_rows_16bpc(
     f: *mut Dav1dFrameContext,
     sby: core::ffi::c_int,
@@ -8889,7 +8916,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_rows_16bpc(
         dav1d_copy_lpf_16bpc(f, p.as_ptr(), sby);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_cdef_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_cdef_16bpc(
     tc: *mut Dav1dTaskContext,
     sby: core::ffi::c_int,
@@ -8976,7 +9004,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_cdef_16bpc(
     let end: core::ffi::c_int = imin(start + n_blks, (*f).bh) as core::ffi::c_int;
     dav1d_cdef_brow_16bpc(tc, p.as_ptr(), mask, start, end, 0 as core::ffi::c_int, sby);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_resize_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_resize_16bpc(
     f: *mut Dav1dFrameContext,
     sby: core::ffi::c_int,
@@ -9078,7 +9107,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_resize_16bpc(
         pl += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_lr_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_lr_16bpc(
     f: *mut Dav1dFrameContext,
     sby: core::ffi::c_int,
@@ -9114,7 +9144,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_lr_16bpc(
     ];
     dav1d_lr_sbrow_16bpc(f, sr_p.as_ptr(), sby);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_sbrow_16bpc")]
 pub unsafe extern "C" fn dav1d_filter_sbrow_16bpc(
     f: *mut Dav1dFrameContext,
     sby: core::ffi::c_int,
@@ -9133,7 +9164,8 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_16bpc(
         dav1d_filter_sbrow_lr_16bpc(f, sby);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_backup_ipred_edge_16bpc")]
 pub unsafe extern "C" fn dav1d_backup_ipred_edge_16bpc(t: *mut Dav1dTaskContext) {
     let f: *const Dav1dFrameContext = (*t).f;
     let ts: *mut Dav1dTileState = (*t).ts;
@@ -9184,7 +9216,8 @@ pub unsafe extern "C" fn dav1d_backup_ipred_edge_16bpc(t: *mut Dav1dTaskContext)
         }
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_copy_pal_block_y_16bpc")]
 pub unsafe extern "C" fn dav1d_copy_pal_block_y_16bpc(
     t: *mut Dav1dTaskContext,
     bx4: core::ffi::c_int,
@@ -9238,7 +9271,8 @@ pub unsafe extern "C" fn dav1d_copy_pal_block_y_16bpc(
         y += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_copy_pal_block_uv_16bpc")]
 pub unsafe extern "C" fn dav1d_copy_pal_block_uv_16bpc(
     t: *mut Dav1dTaskContext,
     bx4: core::ffi::c_int,
@@ -9291,7 +9325,8 @@ pub unsafe extern "C" fn dav1d_copy_pal_block_uv_16bpc(
         pl += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_read_pal_plane_16bpc")]
 pub unsafe extern "C" fn dav1d_read_pal_plane_16bpc(
     t: *mut Dav1dTaskContext,
     b: *mut Av1Block,
@@ -9552,7 +9587,8 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_16bpc(
         printf(b"]\n\0" as *const u8 as *const core::ffi::c_char);
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_read_pal_uv_16bpc")]
 pub unsafe extern "C" fn dav1d_read_pal_uv_16bpc(
     t: *mut Dav1dTaskContext,
     b: *mut Av1Block,

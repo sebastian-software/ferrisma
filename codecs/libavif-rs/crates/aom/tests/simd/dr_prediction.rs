@@ -11,11 +11,14 @@
 use super::acm_random::ACMRandom;
 
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z1_c")]
     fn av1_highbd_dr_prediction_z1_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
                                      left: *const u16, upsample_above: i32, dx: i32, dy: i32, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z2_c")]
     fn av1_highbd_dr_prediction_z2_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
                                      left: *const u16, upsample_above: i32, upsample_left: i32, dx: i32,
                                      dy: i32, bd: i32);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z3_c")]
     fn av1_highbd_dr_prediction_z3_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
                                      left: *const u16, upsample_left: i32, dx: i32, dy: i32, bd: i32);
 }
@@ -297,11 +300,14 @@ mod lowbd {
     };
 
     extern "C-unwind" {
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z1_c")]
         fn av1_dr_prediction_z1_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
                                   left: *const u8, upsample_above: i32, dx: i32, dy: i32);
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z2_c")]
         fn av1_dr_prediction_z2_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
                                   left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32,
                                   dy: i32);
+        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z3_c")]
         fn av1_dr_prediction_z3_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
                                   left: *const u8, upsample_left: i32, dx: i32, dy: i32);
     }

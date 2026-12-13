@@ -12,18 +12,21 @@
 // Mechanically translated from upstream/aom/av1/encoder/global_motion.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sad32x32_c")]
     fn aom_highbd_sad32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sad32x32_c")]
     fn aom_sad32x32_c(
         src_ptr: *const uint8_t,
         src_stride: core::ffi::c_int,
         ref_ptr: *const uint8_t,
         ref_stride: core::ffi::c_int,
     ) -> core::ffi::c_uint;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_highbd_warp_plane")]
     fn highbd_warp_plane(
         wm: *mut WarpedMotionParams,
         ref_0: *const uint16_t,
@@ -41,6 +44,7 @@ extern "C-unwind" {
         bd: core::ffi::c_int,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_warp_plane")]
     fn warp_plane(
         wm: *mut WarpedMotionParams,
         ref_0: *const uint8_t,
@@ -57,6 +61,7 @@ extern "C-unwind" {
         subsampling_y: core::ffi::c_int,
         conv_params: *mut ConvolveParams,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_shear_params")]
     fn av1_get_shear_params(wm: *mut WarpedMotionParams) -> core::ffi::c_int;
 }
 pub type size_t = usize;
@@ -255,7 +260,8 @@ pub const WARP_ERROR_BLOCK_LOG: core::ffi::c_int = 5 as core::ffi::c_int;
 pub const WARP_ERROR_BLOCK: core::ffi::c_int = (1 as core::ffi::c_int)
     << WARP_ERROR_BLOCK_LOG;
 pub const ERRORADV_BORDER: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_is_enough_erroradvantage")]
 pub unsafe extern "C-unwind" fn av1_is_enough_erroradvantage(
     mut best_erroradvantage: core::ffi::c_double,
     mut params_cost: core::ffi::c_int,
@@ -314,7 +320,8 @@ unsafe extern "C-unwind" fn convert_to_params(
         i += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_convert_model_to_params")]
 pub unsafe extern "C-unwind" fn av1_convert_model_to_params(
     mut params: *const core::ffi::c_double,
     mut model: *mut WarpedMotionParams,
@@ -855,7 +862,8 @@ unsafe extern "C-unwind" fn warp_error(
     }
     return gm_sumerr;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_segmented_frame_error")]
 pub unsafe extern "C-unwind" fn av1_segmented_frame_error(
     mut use_hbd: core::ffi::c_int,
     mut bd: core::ffi::c_int,
@@ -955,7 +963,8 @@ unsafe extern "C-unwind" fn get_warp_error(
         segment_map_stride,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_refine_integerized_param")]
 pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
     mut wm: *mut WarpedMotionParams,
     mut wmtype: TransformationType,
@@ -1167,7 +1176,8 @@ pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
 }
 pub const FEAT_COUNT_TR: core::ffi::c_int = 3 as core::ffi::c_int;
 pub const SEG_COUNT_TR: core::ffi::c_int = 48 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_feature_segmentation_map")]
 pub unsafe extern "C-unwind" fn av1_compute_feature_segmentation_map(
     mut segment_map: *mut uint8_t,
     mut width: core::ffi::c_int,

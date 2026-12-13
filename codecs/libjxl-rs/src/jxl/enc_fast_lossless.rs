@@ -2596,7 +2596,8 @@ fn ll_prepare<B: FastLosslessBackend>(
             if buf.is_null() {
                 return None;
             }
-            let rgba = buf.bytes(ys, stride, xs * nb_chans);
+            // SAFETY: `buf` is nonnull and matches the `(xs, ys)` rectangle requested above.
+            let rgba = unsafe { buf.bytes(ys, stride, xs * nb_chans) };
             for y in 0..ys {
                 if collided {
                     break;
@@ -2681,7 +2682,8 @@ fn ll_prepare<B: FastLosslessBackend>(
         if buf.is_null() {
             return false;
         }
-        let rgba = buf.bytes(ys, stride, xs * nb_chans * bitdepth.input_bytes());
+        // SAFETY: `buf` is nonnull and matches the `(xs, ys)` rectangle requested above.
+        let rgba = unsafe { buf.bytes(ys, stride, xs * nb_chans * bitdepth.input_bytes()) };
         let y_begin_group = (ys.saturating_sub(num_rows)) / 2;
         let y_count = num_rows.min(ys.saturating_sub(y_begin_group + 1));
         let x_max = (xs / B::CHUNK_SIZE) * B::CHUNK_SIZE;
@@ -2770,10 +2772,7 @@ fn ll_prepare<B: FastLosslessBackend>(
     } else {
         2 + num_dc_groups + num_ac_groups
     };
-    frame_state.input_callbacks = match input {
-        InputSource::Callbacks(cb) => Some(cb),
-        InputSource::Adapter(_) => None,
-    };
+    frame_state.input_callbacks = input.callbacks();
     frame_state.width = width;
     frame_state.height = height;
     frame_state.num_groups_x = num_groups_x;
@@ -2874,11 +2873,14 @@ fn ll_process<B: FastLosslessBackend>(
 
     let input = match input_override {
         Some(src) => src,
-        None => InputSource::Callbacks(
-            frame_state
-                .input_callbacks
-                .expect("streaming fast-lossless frame must retain input callbacks"),
-        ),
+        // SAFETY: `frame_state.input_callbacks` was captured from a validated `InputSource`.
+        None => unsafe {
+            InputSource::from_callbacks(
+                frame_state
+                    .input_callbacks
+                    .expect("streaming fast-lossless frame must retain input callbacks"),
+            )
+        },
     };
     let sync_input = SyncInputSource(input);
 
@@ -2926,7 +2928,9 @@ fn ll_process<B: FastLosslessBackend>(
                     has_error.store(1, Ordering::Relaxed);
                     return Ok(());
                 }
-                let rgba = buf.bytes(height, stride, width * nb_chans * bitdepth.input_bytes());
+                // SAFETY: `buf` is nonnull and matches the `(width, height)` rectangle requested above.
+                let rgba =
+                    unsafe { buf.bytes(height, stride, width * nb_chans * bitdepth.input_bytes()) };
                 let mut gd = gd_cell.lock().unwrap();
                 let ok = if collided {
                     backend.run_in_target(WriteAcSectionKernel {
@@ -3004,7 +3008,8 @@ fn ll_process<B: FastLosslessBackend>(
                     has_error.store(1, Ordering::Relaxed);
                     return Ok(());
                 }
-                let rgba = buf.bytes(ys, stride, xs * nb_chans * bitdepth.input_bytes());
+                // SAFETY: `buf` is nonnull and matches the `(xs, ys)` rectangle requested above.
+                let rgba = unsafe { buf.bytes(ys, stride, xs * nb_chans * bitdepth.input_bytes()) };
                 let mut gd: [FastBitWriter; 4] = std::array::from_fn(|_| FastBitWriter::default());
                 let ok = if collided {
                     backend.run_in_target(WriteAcSectionKernel {

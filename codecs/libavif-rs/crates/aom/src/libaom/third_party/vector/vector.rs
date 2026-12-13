@@ -125,7 +125,8 @@ unsafe extern "C-unwind" fn _vector_adjust_capacity(
         },
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_setup")]
 pub unsafe extern "C-unwind" fn aom_vector_setup(
     mut vector: *mut Vector,
     mut capacity: size_t,
@@ -153,7 +154,8 @@ pub unsafe extern "C-unwind" fn aom_vector_setup(
     (*vector).data = malloc(((*vector).capacity).wrapping_mul(element_size));
     return if ((*vector).data).is_null() { VECTOR_ERROR } else { VECTOR_SUCCESS };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_destroy")]
 pub unsafe extern "C-unwind" fn aom_vector_destroy(
     mut vector: *mut Vector,
 ) -> core::ffi::c_int {
@@ -177,7 +179,8 @@ pub unsafe extern "C-unwind" fn aom_vector_destroy(
     (*vector).data = NULL;
     return VECTOR_SUCCESS;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_push_back")]
 pub unsafe extern "C-unwind" fn aom_vector_push_back(
     mut vector: *mut Vector,
     mut element: *mut core::ffi::c_void,
@@ -217,19 +220,23 @@ pub unsafe extern "C-unwind" fn aom_vector_push_back(
     (*vector).size = ((*vector).size).wrapping_add(1);
     return VECTOR_SUCCESS;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_is_initialized")]
 pub unsafe extern "C-unwind" fn aom_vector_is_initialized(mut vector: *const Vector) -> bool {
     return !((*vector).data).is_null();
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_byte_size")]
 pub unsafe extern "C-unwind" fn aom_vector_byte_size(mut vector: *const Vector) -> size_t {
     return ((*vector).size).wrapping_mul((*vector).element_size);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_begin")]
 pub unsafe extern "C-unwind" fn aom_vector_begin(mut vector: *mut Vector) -> Iterator_0 {
     return aom_vector_iterator(vector, 0 as size_t);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_iterator")]
 pub unsafe extern "C-unwind" fn aom_vector_iterator(
     mut vector: *mut Vector,
     mut index: size_t,
@@ -281,13 +288,15 @@ pub unsafe extern "C-unwind" fn aom_vector_iterator(
     iterator.element_size = (*vector).element_size;
     return iterator;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_iterator_get")]
 pub unsafe extern "C-unwind" fn aom_iterator_get(
     mut iterator: *mut Iterator_0,
 ) -> *mut core::ffi::c_void {
     return (*iterator).pointer;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_iterator_increment")]
 pub unsafe extern "C-unwind" fn aom_iterator_increment(mut iterator: *mut Iterator_0) {
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && iterator.is_null() {
         crate::platform::ferrisma_assert_fail(

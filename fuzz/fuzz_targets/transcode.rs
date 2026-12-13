@@ -4,10 +4,10 @@
 // memory limits. Codec scratch remains outside the engine-managed budget.
 use libfuzzer_sys::fuzz_target;
 
-// One input runs at every AVIF depth its selector admits (10 and 8 for AVIF
-// output); the former `transcode_own_avif` lane is merged here (2026-11-15).
+// One input runs every path its selector admits (standard transcode at each
+// AVIF depth, header inspection, or multi-variant recipe execution). Every
+// result is checked: `ProcessingErrorKind::Internal` and output-invariant
+// violations panic so libFuzzer flags them as findings (issue #499).
 fuzz_target!(|bytes: &[u8]| {
-    for &depth in ferrisma_fuzz::avif_depths(bytes) {
-        let _ = ferrisma_fuzz::run_case_at_depth(bytes, depth);
-    }
+    ferrisma_fuzz::fuzz_transcode(bytes);
 });

@@ -15,18 +15,21 @@
 // Mechanically translated from upstream/aom/aom_dsp/flow_estimation/disflow.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_compute_pyramid")]
     fn aom_compute_pyramid(
         frame: *const YV12_BUFFER_CONFIG,
         bit_depth: core::ffi::c_int,
         n_levels: core::ffi::c_int,
         pyr: *mut ImagePyramid,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_compute_corner_list")]
     fn av1_compute_corner_list(
         frame: *const YV12_BUFFER_CONFIG,
         bit_depth: core::ffi::c_int,
         downsample_level: core::ffi::c_int,
         corners: *mut CornerList,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ransac")]
     fn ransac(
         matched_points: *const Correspondence,
         npoints: core::ffi::c_int,
@@ -35,8 +38,11 @@ extern "C-unwind" {
         num_desired_motions: core::ffi::c_int,
         mem_alloc_failed: *mut bool,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
     fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -776,7 +782,8 @@ unsafe extern "C-unwind" fn invert_2x2(
     *M_inv.offset(3 as core::ffi::c_int as isize) = *M
         .offset(0 as core::ffi::c_int as isize) * det_inv;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_flow_at_point_c")]
 pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
     mut src: *const uint8_t,
     mut ref_0: *const uint8_t,
@@ -1308,7 +1315,8 @@ unsafe extern "C-unwind" fn free_flow_field(mut flow: *mut FlowField) {
     aom_free((*flow).buf0 as *mut core::ffi::c_void);
     aom_free(flow as *mut core::ffi::c_void);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_global_motion_disflow")]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
     mut type_0: TransformationType,
     mut src: *mut YV12_BUFFER_CONFIG,

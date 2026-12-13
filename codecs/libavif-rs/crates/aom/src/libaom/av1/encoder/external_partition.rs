@@ -229,7 +229,8 @@ pub struct ExtPartController {
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const true_0: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ext_part_create")]
 pub unsafe extern "C-unwind" fn av1_ext_part_create(
     mut funcs: aom_ext_part_funcs_t,
     mut config: aom_ext_part_config_t,
@@ -291,7 +292,8 @@ unsafe extern "C-unwind" fn ext_part_init(
     );
     return AOM_CODEC_OK;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ext_part_delete")]
 pub unsafe extern "C-unwind" fn av1_ext_part_delete(
     mut ext_part_controller: *mut ExtPartController,
 ) -> aom_codec_err_t {
@@ -310,7 +312,8 @@ pub unsafe extern "C-unwind" fn av1_ext_part_delete(
     }
     return ext_part_init(ext_part_controller);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ext_part_get_partition_decision")]
 pub unsafe extern "C-unwind" fn av1_ext_part_get_partition_decision(
     mut ext_part_controller: *mut ExtPartController,
     mut decision: *mut aom_partition_decision_t,
@@ -370,7 +373,8 @@ pub unsafe extern "C-unwind" fn av1_ext_part_get_partition_decision(
     }
     return true_0 != 0;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ext_part_send_features")]
 pub unsafe extern "C-unwind" fn av1_ext_part_send_features(
     mut ext_part_controller: *mut ExtPartController,
     mut features: *const aom_partition_features_t,

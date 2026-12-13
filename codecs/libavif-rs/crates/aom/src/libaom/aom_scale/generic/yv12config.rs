@@ -12,29 +12,40 @@
 // Mechanically translated from upstream/aom/aom_scale/generic/yv12config.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_alloc")]
     fn aom_img_metadata_alloc(
         type_0: uint32_t,
         data: *const uint8_t,
         sz: size_t,
         insert_flag: aom_metadata_insert_flags_t,
     ) -> *mut aom_metadata_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_array_alloc")]
     fn aom_img_metadata_array_alloc(sz: size_t) -> *mut aom_metadata_array_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_array_free")]
     fn aom_img_metadata_array_free(arr: *mut aom_metadata_array_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_get_pyramid_alloc_size")]
     fn aom_get_pyramid_alloc_size(
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         image_is_16bit: bool,
     ) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_alloc_pyramid")]
     fn aom_alloc_pyramid(
         width: core::ffi::c_int,
         height: core::ffi::c_int,
         image_is_16bit: bool,
     ) -> *mut ImagePyramid;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free_pyramid")]
     fn aom_free_pyramid(pyr: *mut ImagePyramid);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_corner_list_size")]
     fn av1_get_corner_list_size() -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_alloc_corner_list")]
     fn av1_alloc_corner_list() -> *mut CornerList;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_free_corner_list")]
     fn av1_free_corner_list(corners: *mut CornerList);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_memalign")]
     fn aom_memalign(align: size_t, size: size_t) -> *mut core::ffi::c_void;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
 pub type size_t = usize;
@@ -324,7 +335,8 @@ unsafe extern "C-unwind" fn aom_calc_y_stride(
         & !(31 as core::ffi::c_int);
 }
 pub const AOM_MAX_ALLOCABLE_MEMORY: core::ffi::c_long = 8589934592 as core::ffi::c_long;
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_free_frame_buffer(
     mut ybf: *mut YV12_BUFFER_CONFIG,
 ) -> core::ffi::c_int {
@@ -561,7 +573,8 @@ unsafe extern "C-unwind" fn calc_stride_and_planesize(
     }
     return 0 as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_realloc_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     mut ybf: *mut YV12_BUFFER_CONFIG,
     mut width: core::ffi::c_int,
@@ -635,7 +648,8 @@ pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     }
     return AOM_CODEC_MEM_ERROR as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_alloc_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     mut ybf: *mut YV12_BUFFER_CONFIG,
     mut width: core::ffi::c_int,
@@ -668,7 +682,8 @@ pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     }
     return AOM_CODEC_MEM_ERROR as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_remove_metadata_from_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_remove_metadata_from_frame_buffer(
     mut ybf: *mut YV12_BUFFER_CONFIG,
 ) {
@@ -677,7 +692,8 @@ pub unsafe extern "C-unwind" fn aom_remove_metadata_from_frame_buffer(
         (*ybf).metadata = 0 as *mut aom_metadata_array_t;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_copy_metadata_to_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_copy_metadata_to_frame_buffer(
     mut ybf: *mut YV12_BUFFER_CONFIG,
     mut arr: *const aom_metadata_array_t,

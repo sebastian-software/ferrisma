@@ -337,9 +337,13 @@ fn fixed_profile_color_copy_matches_original_buffer_views_conversion_gray_replic
             }
         }
         for size in [0, 17, 18, 512, 513] {
+            let mut data = payload(size);
+            if size > data.len() {
+                data.resize(size, 0);
+            }
             cases.push(format!(
                 "fb-color 3 2 {gray} 8 3 2 0 0 0 0 {size} 0 0 3 2 3 2 -1 0 0 1 {}",
-                hex(&payload(size))
+                hex(&data)
             ));
         }
     }

@@ -123,7 +123,8 @@ static mut nodes: crate::platform::Aligned16<C2RustUnnamed> = crate::platform::A
         split: [0; 3],
     }; 64],
 });
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_intra_edge_tree")]
 pub static mut dav1d_intra_edge_tree: [*const EdgeNode; 2] = [0 as *const EdgeNode; 2];
 #[cold]
 unsafe extern "C" fn init_edges(
@@ -257,7 +258,8 @@ unsafe extern "C" fn init_mode_node(
         }
     };
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_intra_edge_tree")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
     let mut mem: ModeSelMem = ModeSelMem {

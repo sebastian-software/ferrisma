@@ -12,6 +12,7 @@
 // Mechanically translated from upstream/aom/av1/decoder/obu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C-unwind" {
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_copy_u_c")]
     fn aom_yv12_partial_copy_u_c(
         src_bc: *const yv12_buffer_config,
         hstart1: core::ffi::c_int,
@@ -22,6 +23,7 @@ extern "C-unwind" {
         hstart2: core::ffi::c_int,
         vstart2: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_copy_v_c")]
     fn aom_yv12_partial_copy_v_c(
         src_bc: *const yv12_buffer_config,
         hstart1: core::ffi::c_int,
@@ -32,6 +34,7 @@ extern "C-unwind" {
         hstart2: core::ffi::c_int,
         vstart2: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_yv12_partial_copy_y_c")]
     fn aom_yv12_partial_copy_y_c(
         src_ybc: *const yv12_buffer_config,
         hstart1: core::ffi::c_int,
@@ -42,25 +45,32 @@ extern "C-unwind" {
         hstart2: core::ffi::c_int,
         vstart2: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_uleb_decode")]
     fn aom_uleb_decode(
         buffer: *const uint8_t,
         available: size_t,
         value: *mut uint64_t,
         length: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_alloc")]
     fn aom_img_metadata_alloc(
         type_0: uint32_t,
         data: *const uint8_t,
         sz: size_t,
         insert_flag: aom_metadata_insert_flags_t,
     ) -> *mut aom_metadata_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_free")]
     fn aom_img_metadata_free(metadata: *mut aom_metadata_t);
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_bytes_read")]
     fn aom_rb_bytes_read(rb: *const aom_read_bit_buffer) -> size_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_bit")]
     fn aom_rb_read_bit(rb: *mut aom_read_bit_buffer) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_rb_read_literal")]
     fn aom_rb_read_literal(
         rb: *mut aom_read_bit_buffer,
         bits: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_read_obu_header_and_size")]
     fn aom_read_obu_header_and_size(
         data: *const uint8_t,
         bytes_available: size_t,
@@ -69,12 +79,15 @@ extern "C-unwind" {
         payload_size: *mut size_t,
         bytes_read: *mut size_t,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_max_level_bitrate")]
     fn av1_max_level_bitrate(
         seq_profile: BITSTREAM_PROFILE,
         seq_level_idx: core::ffi::c_int,
         seq_tier: core::ffi::c_int,
     ) -> int64_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_metadata_array_alloc")]
     fn aom_img_metadata_array_alloc(sz: size_t) -> *mut aom_metadata_array_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_alloc_frame_buffer")]
     fn aom_alloc_frame_buffer(
         ybf: *mut YV12_BUFFER_CONFIG,
         width: core::ffi::c_int,
@@ -87,38 +100,46 @@ extern "C-unwind" {
         alloc_pyramid: bool,
         alloc_y_plane_only: core::ffi::c_int,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_uniform_tile_size")]
     fn av1_get_uniform_tile_size(
         cm: *const AV1Common,
         w: *mut core::ffi::c_int,
         h: *mut core::ffi::c_int,
     ) -> bool;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
     fn aom_internal_error(
         info: *mut aom_internal_error_info,
         error: aom_codec_err_t,
         fmt: *const core::ffi::c_char,
         ...
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_reference_dec")]
     fn av1_set_reference_dec(
         cm: *mut AV1_COMMON,
         idx: core::ffi::c_int,
         use_external_ref: core::ffi::c_int,
         sd: *mut YV12_BUFFER_CONFIG,
     ) -> aom_codec_err_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_sequence_header")]
     fn av1_read_sequence_header(
         cm: *mut AV1_COMMON,
         rb: *mut aom_read_bit_buffer,
         seq_params: *mut SequenceHeader,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_profile")]
     fn av1_read_profile(rb: *mut aom_read_bit_buffer) -> BITSTREAM_PROFILE;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_check_trailing_bits")]
     fn av1_check_trailing_bits(
         pbi: *mut AV1Decoder,
         rb: *mut aom_read_bit_buffer,
     ) -> core::ffi::c_int;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_decode_frame_headers_and_setup")]
     fn av1_decode_frame_headers_and_setup(
         pbi: *mut AV1Decoder,
         rb: *mut aom_read_bit_buffer,
         trailing_bits_present: core::ffi::c_int,
     ) -> uint32_t;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_decode_tg_tiles_and_wrapup")]
     fn av1_decode_tg_tiles_and_wrapup(
         pbi: *mut AV1Decoder,
         data: *const uint8_t,
@@ -128,32 +149,38 @@ extern "C-unwind" {
         end_tile: core::ffi::c_int,
         initialize_flag: core::ffi::c_int,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_color_config")]
     fn av1_read_color_config(
         rb: *mut aom_read_bit_buffer,
         allow_lowbitdepth: core::ffi::c_int,
         seq_params: *mut SequenceHeader,
         error_info: *mut aom_internal_error_info,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_timing_info_header")]
     fn av1_read_timing_info_header(
         timing_info: *mut aom_timing_info_t,
         error: *mut aom_internal_error_info,
         rb: *mut aom_read_bit_buffer,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_decoder_model_info")]
     fn av1_read_decoder_model_info(
         decoder_model_info: *mut aom_dec_model_info_t,
         rb: *mut aom_read_bit_buffer,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_read_op_parameters_info")]
     fn av1_read_op_parameters_info(
         op_params: *mut aom_dec_model_op_parameters_t,
         buffer_delay_length: core::ffi::c_int,
         rb: *mut aom_read_bit_buffer,
     );
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_init_read_bit_buffer")]
     fn av1_init_read_bit_buffer(
         pbi: *mut AV1Decoder,
         rb: *mut aom_read_bit_buffer,
         data: *const uint8_t,
         data_end: *const uint8_t,
     ) -> *mut aom_read_bit_buffer;
+    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_single_tile_decoding_mode")]
     fn av1_set_single_tile_decoding_mode(cm: *mut AV1_COMMON);
 }
 #[repr(C)]
@@ -1988,7 +2015,8 @@ unsafe extern "C-unwind" fn is_valid_seq_level_idx(
             && seq_level_idx as core::ffi::c_int != SEQ_LEVEL_8_3 as core::ffi::c_int)
         as core::ffi::c_int;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_num_layers_from_operating_point_idc")]
 pub unsafe extern "C-unwind" fn aom_get_num_layers_from_operating_point_idc(
     mut operating_point_idc: core::ffi::c_int,
     mut number_spatial_layers: *mut core::ffi::c_uint,
@@ -3277,7 +3305,8 @@ unsafe extern "C-unwind" fn read_padding(
     }
     return sz;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_decode_frame_from_obus")]
 pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
     mut pbi: *mut AV1Decoder,
     mut data: *const uint8_t,

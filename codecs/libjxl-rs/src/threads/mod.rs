@@ -8,9 +8,9 @@
 //!
 //! The runners use `std::thread` and the `std::sync` primitives in place of
 //! their C++ standard library counterparts; no C or C++ code is compiled or
-//! linked. `abi` exports the public functions under their original C names.
+//! linked. The unmangled C ABI exports live in the separate unpublished
+//! `abi/` crate (`ferrisma-libjxl-abi`).
 
-pub mod abi;
 pub mod resizable_parallel_runner;
 pub mod thread_parallel_runner;
 pub mod thread_parallel_runner_internal;

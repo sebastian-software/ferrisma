@@ -225,7 +225,8 @@ unsafe extern "C-unwind" fn dyadic_analyze_53_uint8_input(
         lv += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdwt8x8_uint8_input_c")]
 pub unsafe extern "C-unwind" fn av1_fdwt8x8_uint8_input_c(
     mut input: *const uint8_t,
     mut output: *mut tran_low_t,
@@ -278,7 +279,8 @@ unsafe extern "C-unwind" fn haar_ac_sad_8x8_uint8_input(
         8 as core::ffi::c_int,
     );
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_haar_ac_sad_mxn_uint8_input")]
 pub unsafe extern "C-unwind" fn av1_haar_ac_sad_mxn_uint8_input(
     mut input: *const uint8_t,
     mut stride: core::ffi::c_int,

@@ -83,9 +83,6 @@ fn main() {
 /// Rust shared library's run path. Only the verified complete engine set is
 /// linked. The crate itself rejects every unverified feature set.
 fn native_linux() {
-    // Keep translated internal symbols bound to this implementation when a
-    // differential caller also loads the original C library.
-    println!("cargo:rustc-link-arg-cdylib=-Wl,-Bsymbolic");
     let enabled = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     let engines = ["LIBGAV1", "RAV1E", "SVT", "LIBYUV"];
     if engines.iter().all(|engine| enabled(engine)) && !enabled("AVM") {
@@ -140,8 +137,10 @@ fn native_linux() {
                 }
             }
         }
-        for path in runtime_paths {
-            println!("cargo:rustc-link-arg-cdylib=-Wl,-rpath,{path}");
+        if enabled("C_ABI") {
+            for path in runtime_paths {
+                println!("cargo:rustc-link-arg-cdylib=-Wl,-rpath,{path}");
+            }
         }
     }
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");

@@ -117,7 +117,8 @@ unsafe extern "C-unwind" fn GetActualMallocAddress(
     let malloc_addr_location: *const size_t = GetMallocAddressLocation(mem);
     return *malloc_addr_location as *mut core::ffi::c_void;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_memalign")]
 pub unsafe extern "C-unwind" fn aom_memalign(
     mut align: size_t,
     mut size: size_t,
@@ -138,11 +139,13 @@ pub unsafe extern "C-unwind" fn aom_memalign(
     }
     return x;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_malloc")]
 pub unsafe extern "C-unwind" fn aom_malloc(mut size: size_t) -> *mut core::ffi::c_void {
     return aom_memalign(DEFAULT_ALIGNMENT, size);
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_calloc")]
 pub unsafe extern "C-unwind" fn aom_calloc(
     mut num: size_t,
     mut size: size_t,
@@ -157,7 +160,8 @@ pub unsafe extern "C-unwind" fn aom_calloc(
     }
     return x;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free")]
 pub unsafe extern "C-unwind" fn aom_free(mut memblk: *mut core::ffi::c_void) {
     if !memblk.is_null() {
         let mut addr: *mut core::ffi::c_void = GetActualMallocAddress(memblk);

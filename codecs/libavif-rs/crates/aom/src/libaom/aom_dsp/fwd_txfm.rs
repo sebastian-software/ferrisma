@@ -27,7 +27,8 @@ unsafe extern "C-unwind" fn fdct_round_shift(mut input: tran_high_t) -> tran_hig
             as tran_high_t >> 14 as core::ffi::c_int;
     return rv;
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4_c")]
 pub unsafe extern "C-unwind" fn aom_fdct4x4_c(
     mut input: *const int16_t,
     mut output: *mut tran_low_t,
@@ -155,7 +156,8 @@ pub unsafe extern "C-unwind" fn aom_fdct4x4_c(
         i_0 += 1;
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4_lp_c")]
 pub unsafe extern "C-unwind" fn aom_fdct4x4_lp_c(
     mut input: *const int16_t,
     mut output: *mut int16_t,
