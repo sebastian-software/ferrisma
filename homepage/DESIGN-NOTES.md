@@ -1,4 +1,18 @@
-# Homepage design notes
+# The responsive photo edition
+
+The opening, masking frame and loupe come from Ferramenta's photography package.
+The contact sheet, square crops and comparison use real outputs from the
+[standalone crate consumer](recipe/README.md). The source is a generated
+landscape. Keep illustrative photography separate from codec evidence.
+The page switches between saved runs. No encoder or image upload runs in
+the browser. The format switch changes the preview only.
+
+Keep the recipe pin in sync with the preview shown in the header. Check both
+runs, every image link, focus changes and keyboard control of the comparison
+when replacing assets. Reuse the kit's MonoImageCompare for aligned images.
+The technical pages retain the earlier diagrams.
+
+# Homepage design notes · original edition
 
 The first complete version of an overview page for Ferrisma, on the
 Ferramenta family's page system. It is a version for the owner to react to,
