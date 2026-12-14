@@ -4,5 +4,5 @@ themes:
     ref: ebc83455a1be4c231dd4c503e23ddbb19cba74bc
     path: markdown
   - git: https://github.com/sebastian-software/ferramenta.git
-    ref: f8f48f77283573754933d4f318fd2880b9c57aa4
+    ref: d9c5b839ea682556107ed45c9a78a4728576aa02
     path: packages/family/markdown/ferrisma

@@ -3,7 +3,7 @@ import { defineArdoConfig } from "ardo/config";
 export default defineArdoConfig({
   title: "Ferrisma",
   description:
-    "One image pipeline for Rust, every codec included: JPEG, WebP, JPEG XL and AVIF through one API, built by Cargo alone. Experimental.",
+    "Responsive image processing for Rust. Generate multiple crops, widths and formats from one photo with Ferrisma’s experimental Recipe API.",
   base: "/",
   // GitHub Pages serves each page as a folder (`/guide/status/index.html`) and
   // redirects the spelling without the slash; links, canonical URLs and the

@@ -1,0 +1,8 @@
+{
+  "model": "gemini-nano-banana-3",
+  "prompt": "A spectacular editorial travel photograph on fine grain colour slide film. A person in a vivid vermilion hiking jacket stands at the RIGHT third on a rocky ledge, a tiny but distinct full figure facing away across an alpine lake to a towering jagged, glacier streaked mountain. Warm raking dawn sunlight on the peaks. Charcoal pine forest, silver blue mist, luminous lake reflection and copper grass, extraordinary fine textures and detail. Wide landscape, restrained cinematic colours. Full bleed edge to edge photograph only, no frame or borders, no text.",
+  "references": [],
+  "size": "2K",
+  "aspect": "16:9",
+  "sha256": "8caae486e56deca68a016fd83b50310c47fa5e84d8289adbbe71260c468c843c"
+}
