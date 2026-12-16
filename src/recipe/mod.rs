@@ -1169,14 +1169,22 @@ impl Recipe {
             .fold(0_usize, usize::saturating_add)
     }
 
-    /// Canonical, order-independent JSON representation of this recipe
-    /// (ADR-0045 decision 8).
+    /// Canonical JSON representation of this recipe (ADR-0045 decision 8,
+    /// schema version `2`).
+    ///
+    /// Object keys, aspect-ratio GCDs, and `-0.0` are normalized, while list
+    /// order and multiplicity (`variants`, `widths`, `densities`, `formats`)
+    /// are preserved to match execution order and target count.
     #[must_use]
     pub fn canonical_json(&self) -> String {
         canonical::canonical_json(self)
     }
 
     /// Stable cross-platform SHA-256 hash of [`Self::canonical_json`].
+    ///
+    /// Covers only the recipe specification—not input image bytes, engine
+    /// version, or quality-table revisions. Caches storing encoded bytes
+    /// should pair this hash with the input digest and Ferrisma version.
     #[must_use]
     pub fn hash(&self) -> RecipeHash {
         let json = self.canonical_json();

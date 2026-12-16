@@ -1,10 +1,12 @@
 //! Canonical JSON serialization and deterministic SHA-256 hashing for
 //! [`super::Recipe`] (ADR-0045 decision 8).
 //!
-//! Zero external dependencies and `#![forbid(unsafe_code)]`. Two semantically
-//! equal recipes—even constructed in different field, width, format, or variant
-//! orders—produce identical canonical JSON and identical [`RecipeHash`] digests
-//! across platforms.
+//! Zero external dependencies and `#![forbid(unsafe_code)]`. Two recipes that
+//! produce the same targets in the same order—even constructed in different
+//! builder method or `quality_for` insertion orders, or with equivalent GCD
+//! aspect ratios—produce identical canonical JSON and identical [`RecipeHash`]
+//! digests across platforms. List order and multiplicity (`variants`, `widths`,
+//! `densities`, `formats`) are preserved because execution preserves them.
 
 use std::fmt::{self, Write as _};
 
@@ -18,8 +20,19 @@ use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
 
 /// Stable 256-bit (SHA-256) cache key for a [`Recipe`].
 ///
-/// Computed from [`Recipe::canonical_json`] so equal recipes produce the exact
-/// same hash across platforms and regardless of builder ordering.
+/// Computed from [`Recipe::canonical_json`] (schema version `2`) so identical
+/// recipes produce the exact same hash across platforms regardless of builder
+/// method order, while changes to target order or multiplicity (`variants`,
+/// `widths`, `densities`, `formats`) change the hash to match execution order
+/// and positional sink assignment.
+///
+/// # Scope
+///
+/// `RecipeHash` identifies the recipe parameters only; it does **not** include
+/// input image bytes, the Ferrisma crate version, or encoder/quality-table
+/// revisions. Caches storing encoded output bytes should key on
+/// `(input_digest, recipe_hash, ferrisma_version)` so quality recalibrations or
+/// codec upgrades invalidate stale entries.
 ///
 /// ```
 /// use ferrisma::pipeline::OutputFormat;
@@ -27,16 +40,24 @@ use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
 ///
 /// let a = Recipe::new()
 ///     .variant(Crop::aspect(16, 9))
-///     .widths([640, 320])
-///     .formats([OutputFormat::WebP, OutputFormat::Avif])
+///     .widths([320, 640])
+///     .formats([OutputFormat::Avif, OutputFormat::WebP])
 ///     .quality(Quality::High);
 /// let b = Recipe::new()
-///     .variant(Crop::aspect(16, 9))
+///     .variant(Crop::aspect(32, 18))
 ///     .quality(Quality::High)
 ///     .formats([OutputFormat::Avif, OutputFormat::WebP])
 ///     .widths([320, 640]);
 /// assert_eq!(a.hash(), b.hash());
 /// assert_eq!(a.hash().to_string().len(), 64);
+///
+/// // Reordering widths changes target execution order and therefore the hash.
+/// let reordered = Recipe::new()
+///     .variant(Crop::aspect(16, 9))
+///     .widths([640, 320])
+///     .formats([OutputFormat::Avif, OutputFormat::WebP])
+///     .quality(Quality::High);
+/// assert_ne!(a.hash(), reordered.hash());
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecipeHash([u8; 32]);
@@ -69,15 +90,15 @@ impl fmt::Debug for RecipeHash {
     }
 }
 
-/// Produce the canonical, order-independent JSON representation of `recipe`.
+/// Produce the canonical JSON representation of `recipe`, preserving target
+/// list order and multiplicity while normalizing object key order, aspect-ratio
+/// GCDs, and `-0.0`.
 pub(crate) fn canonical_json(recipe: &Recipe) -> String {
-    let mut variants: Vec<String> = recipe.variants.iter().map(canonical_variant).collect();
-    variants.sort();
-    variants.dedup();
+    let variants: Vec<String> = recipe.variants.iter().map(canonical_variant).collect();
 
     let mut out = String::with_capacity(256);
     out.push('{');
-    let _ = write!(out, "\"v\":1");
+    let _ = write!(out, "\"v\":2");
     let _ = write!(
         out,
         ",\"avif_decoder\":\"{}\"",
@@ -139,12 +160,9 @@ fn canonical_variant(variant: &Variant) -> String {
     out.push_str("\"crop\":");
     write_crop(&mut out, variant);
 
-    // Canonical format list: deduplicated and sorted by fixed canonical order.
-    let mut formats: Vec<OutputFormat> = variant.formats.clone();
-    formats.sort_by_key(|f| format_order(*f));
-    formats.dedup();
+    // Preserve caller format order and multiplicity to match target execution.
     out.push_str(",\"formats\":[");
-    for (idx, fmt) in formats.iter().enumerate() {
+    for (idx, fmt) in variant.formats.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
@@ -152,15 +170,12 @@ fn canonical_variant(variant: &Variant) -> String {
     }
     out.push(']');
 
-    // Canonical layout.
+    // Preserve caller layout order and multiplicity to match target execution.
     out.push_str(",\"layout\":");
     match &variant.layout {
         Layout::Widths(widths) => {
-            let mut sorted = widths.clone();
-            sorted.sort_unstable();
-            sorted.dedup();
             out.push_str("{\"kind\":\"widths\",\"widths\":[");
-            for (idx, w) in sorted.iter().enumerate() {
+            for (idx, w) in widths.iter().enumerate() {
                 if idx > 0 {
                     out.push(',');
                 }
@@ -169,21 +184,15 @@ fn canonical_variant(variant: &Variant) -> String {
             out.push_str("]}");
         }
         Layout::WidthsWithIgnoredDensities { widths, densities } => {
-            let mut sorted_widths = widths.clone();
-            sorted_widths.sort_unstable();
-            sorted_widths.dedup();
-            let mut sorted_densities = densities.clone();
-            sorted_densities.sort_unstable();
-            sorted_densities.dedup();
             out.push_str("{\"densities\":[");
-            for (idx, d) in sorted_densities.iter().enumerate() {
+            for (idx, d) in densities.iter().enumerate() {
                 if idx > 0 {
                     out.push(',');
                 }
                 let _ = write!(out, "{d}");
             }
             out.push_str("],\"kind\":\"widths\",\"widths\":[");
-            for (idx, w) in sorted_widths.iter().enumerate() {
+            for (idx, w) in widths.iter().enumerate() {
                 if idx > 0 {
                     out.push(',');
                 }
@@ -192,11 +201,8 @@ fn canonical_variant(variant: &Variant) -> String {
             out.push_str("]}");
         }
         Layout::Css { width, densities } => {
-            let mut sorted = densities.clone();
-            sorted.sort_unstable();
-            sorted.dedup();
             let _ = write!(out, "{{\"css_width\":{width},\"densities\":[");
-            for (idx, d) in sorted.iter().enumerate() {
+            for (idx, d) in densities.iter().enumerate() {
                 if idx > 0 {
                     out.push(',');
                 }
@@ -415,14 +421,6 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
         b = r;
     }
     a
-}
-
-fn format_order(format: OutputFormat) -> u8 {
-    match format {
-        OutputFormat::Avif => 0,
-        OutputFormat::WebP => 1,
-        OutputFormat::JpegXl => 2,
-    }
 }
 
 fn format_name(format: OutputFormat) -> &'static str {
