@@ -8,38 +8,138 @@ use ferrisma::pipeline::{
 use ferrisma::recipe::{Crop, Focus, Layout, Quality, Recipe, RecipeLimits, Source};
 
 #[test]
-fn canonical_hash_is_order_independent_and_deterministic() {
+fn canonical_hash_normalizes_builder_fields_and_is_deterministic() {
+    // Equivalent recipes differing only in builder call order, `quality_for`
+    // insertion order, unreduced GCD aspect ratios, or `-0.0` hash identically.
     let a = Recipe::new()
         .variant(Crop::aspect(16, 9).focus(Focus::Point { x: 0.25, y: 0.0 }))
-        .layout(Layout::css(480).densities([3, 1, 2]))
-        .formats([OutputFormat::WebP, OutputFormat::Avif])
+        .layout(Layout::css(480).densities([1, 2, 3]))
+        .formats([OutputFormat::Avif, OutputFormat::WebP])
         .quality(Quality::High)
         .quality_for(960, Quality::Medium)
         .quality_for(480, Quality::High)
         .variant(Crop::aspect(4, 3).focus(Focus::Metadata))
-        .widths([960, 320, 640])
+        .widths([320, 640, 960])
         .formats([OutputFormat::WebP, OutputFormat::Avif])
         .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
 
     let b = Recipe::new()
         .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
-        .variant(Crop::aspect(8, 6).focus(Focus::Metadata))
-        .formats([OutputFormat::Avif, OutputFormat::WebP])
-        .widths([320, 640, 960])
         .variant(Crop::aspect(32, 18).focus(Focus::Point { x: 0.25, y: -0.0 }))
         .quality(Quality::High)
         .quality_for(480, Quality::High)
         .quality_for(960, Quality::Medium)
         .formats([OutputFormat::Avif, OutputFormat::WebP])
-        .layout(Layout::css(480).densities([1, 2, 3]));
+        .layout(Layout::css(480).densities([1, 2, 3]))
+        .variant(Crop::aspect(8, 6).focus(Focus::Metadata))
+        .formats([OutputFormat::WebP, OutputFormat::Avif])
+        .widths([320, 640, 960]);
 
     assert_eq!(a.canonical_json(), b.canonical_json());
+    assert!(a.canonical_json().starts_with("{\"v\":2,"));
     assert_eq!(a.hash(), b.hash());
     assert_eq!(a.hash().to_string().len(), 64);
 
     // Changing any semantic setting changes the hash.
     let c = b.clone().with_filter(ResizeFilter::Area);
     assert_ne!(a.hash(), c.hash());
+}
+
+#[test]
+fn canonical_hash_distinguishes_target_order_and_multiplicity() {
+    // Reordering variants, widths, formats, or densities changes execution
+    // order (`variant_index` and positional `run_into` sinks), so the hash
+    // must change too (#492).
+    let v1 = Recipe::new()
+        .variant(Crop::aspect(16, 9))
+        .widths([320])
+        .formats([OutputFormat::WebP])
+        .variant(Crop::aspect(4, 3))
+        .widths([640])
+        .formats([OutputFormat::WebP]);
+    let v2 = Recipe::new()
+        .variant(Crop::aspect(4, 3))
+        .widths([640])
+        .formats([OutputFormat::WebP])
+        .variant(Crop::aspect(16, 9))
+        .widths([320])
+        .formats([OutputFormat::WebP]);
+    assert_ne!(v1.hash(), v2.hash());
+
+    let w1 = Recipe::new()
+        .variant(Crop::full())
+        .widths([320, 640])
+        .formats([OutputFormat::WebP]);
+    let w2 = Recipe::new()
+        .variant(Crop::full())
+        .widths([640, 320])
+        .formats([OutputFormat::WebP]);
+    assert_ne!(w1.hash(), w2.hash());
+
+    let f1 = Recipe::new()
+        .variant(Crop::full())
+        .widths([320])
+        .formats([OutputFormat::Avif, OutputFormat::WebP]);
+    let f2 = Recipe::new()
+        .variant(Crop::full())
+        .widths([320])
+        .formats([OutputFormat::WebP, OutputFormat::Avif]);
+    assert_ne!(f1.hash(), f2.hash());
+
+    let d1 = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(320).densities([1, 2]))
+        .formats([OutputFormat::WebP]);
+    let d2 = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(320).densities([2, 1]))
+        .formats([OutputFormat::WebP]);
+    assert_ne!(d1.hash(), d2.hash());
+
+    // Multiplicity changes target count, so duplicates must not collapse to
+    // the same hash (#492).
+    let single = Recipe::new()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([OutputFormat::WebP]);
+    let dup_w = Recipe::new()
+        .variant(Crop::full())
+        .widths([32, 32, 32])
+        .formats([OutputFormat::WebP]);
+    let dup_v = single
+        .clone()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([OutputFormat::WebP]);
+    let dup_f = Recipe::new()
+        .variant(Crop::full())
+        .widths([32])
+        .formats([OutputFormat::WebP, OutputFormat::WebP]);
+    assert_ne!(single.hash(), dup_w.hash());
+    assert_ne!(single.hash(), dup_v.hash());
+    assert_ne!(single.hash(), dup_f.hash());
+
+    let single_d = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(320).densities([1]))
+        .formats([OutputFormat::WebP]);
+    let dup_d = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::css(320).densities([1, 1]))
+        .formats([OutputFormat::WebP]);
+    assert_ne!(single_d.hash(), dup_d.hash());
+
+    // Plain `Layout::widths` stays distinct from `WidthsWithIgnoredDensities`,
+    // even when the ignored density list is empty.
+    let plain_w = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([320]))
+        .formats([OutputFormat::WebP]);
+    let ignored_empty_d = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([320]).densities([]))
+        .formats([OutputFormat::WebP]);
+    assert_ne!(plain_w.hash(), ignored_empty_d.hash());
 }
 
 #[test]
