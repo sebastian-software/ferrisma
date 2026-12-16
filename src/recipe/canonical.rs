@@ -1,12 +1,12 @@
 //! Canonical JSON serialization and deterministic SHA-256 hashing for
 //! [`super::Recipe`] (ADR-0045 decision 8).
 //!
-//! Zero external dependencies and `#![forbid(unsafe_code)]`. Two recipes that
-//! produce the same targets in the same order—even constructed in different
-//! builder method or `quality_for` insertion orders, or with equivalent GCD
-//! aspect ratios—produce identical canonical JSON and identical [`RecipeHash`]
-//! digests across platforms. List order and multiplicity (`variants`, `widths`,
-//! `densities`, `formats`) are preserved because execution preserves them.
+//! Zero external dependencies and `#![forbid(unsafe_code)]`. Two recipes with
+//! equivalent parameters—even constructed in different builder method or
+//! `quality_for` insertion orders, or with equivalent GCD aspect ratios—produce
+//! identical canonical JSON and identical [`RecipeHash`] digests across
+//! platforms. List order and multiplicity (`variants`, `widths`, `densities`,
+//! `formats`) are preserved because execution preserves them.
 
 use std::fmt::{self, Write as _};
 

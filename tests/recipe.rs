@@ -128,6 +128,18 @@ fn canonical_hash_distinguishes_target_order_and_multiplicity() {
         .layout(Layout::css(320).densities([1, 1]))
         .formats([OutputFormat::WebP]);
     assert_ne!(single_d.hash(), dup_d.hash());
+
+    // Plain `Layout::widths` stays distinct from `WidthsWithIgnoredDensities`,
+    // even when the ignored density list is empty.
+    let plain_w = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([320]))
+        .formats([OutputFormat::WebP]);
+    let ignored_empty_d = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([320]).densities([]))
+        .formats([OutputFormat::WebP]);
+    assert_ne!(plain_w.hash(), ignored_empty_d.hash());
 }
 
 #[test]
