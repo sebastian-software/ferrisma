@@ -25,7 +25,7 @@ def definitions(archive, codec_members_only=False, only_symbols=None):
         directory.mkdir(parents=True, exist_ok=True)
         inputs = []
         for name in subprocess.check_output(['ar', '-t', archive], text=True).splitlines():
-            if name.startswith('aom.') and name.endswith('.rcgu.o'):
+            if name.startswith(('aom.', 'aom-')) and name.endswith('.rcgu.o'):
                 target = directory / name
                 target.write_bytes(subprocess.check_output(['ar', '-p', archive, name]))
                 inputs.append(target)
@@ -104,7 +104,7 @@ def main():
         raise SystemExit('Missing original globals: ' + ', '.join(missing))
     for name, record in reference.items():
         rust = candidate[name]
-        if not rust['member'].startswith('aom.') or not rust['member'].endswith('.rcgu.o'):
+        if not rust['member'].startswith(('aom.', 'aom-')) or not rust['member'].endswith('.rcgu.o'):
             raise SystemExit(f'Original global is supplied outside Rust codec objects: {name}: {rust}')
         if (record['kind'].upper() == 'T') != (rust['kind'].upper() == 'T'):
             raise SystemExit(f'Function/data symbol kind differs: {name}')
@@ -123,7 +123,7 @@ def main():
                     raise SystemExit(f'Original archive loaded into candidate: {path.name}: {name}')
             for symbol, name in owners.items():
                 if symbol in reference:
-                    if not name.startswith(str(rust_archive) + '(aom.') or not name.endswith('.rcgu.o)'):
+                    if not name.startswith((f'{rust_archive}(aom.', f'{rust_archive}(aom-')) or not name.endswith('.rcgu.o)'):
                         raise SystemExit(f'Loaded original global is supplied outside Rust: {path.name}: {symbol}: {name}')
                     checked.append(symbol)
             if not checked:

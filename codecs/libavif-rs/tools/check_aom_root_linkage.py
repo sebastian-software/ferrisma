@@ -135,12 +135,12 @@ def main():
         owners, _ = consumer_owners(link_map)
         loaded = {symbol: member for symbol, member in owners.items() if symbol in reference}
         for symbol, member in loaded.items():
-            if not member.startswith(str(archive) + '(aom.') or not member.endswith('.rcgu.o)'):
+            if not member.startswith((f'{archive}(aom.', f'{archive}(aom-')) or not member.endswith('.rcgu.o)'):
                 raise SystemExit(f'Original AOM implementation loaded outside Rust: {name}: {symbol}: {member}')
         for prefix, symbols in [('dav1d', ['dav1d_open', 'dav1d_get_picture']),
                                 ('sharpyuv', ['SharpYuvConvert', 'SharpYuvInit'])]:
             for symbol in symbols:
-                if symbol in owners and not (owners[symbol].startswith(str(archive) + '(' + prefix + '.')
+                if symbol in owners and not (owners[symbol].startswith((f'{archive}({prefix}.', f'{archive}({prefix}-'))
                                                and owners[symbol].endswith('.rcgu.o)')):
                     raise SystemExit(f'Previously replaced implementation loaded outside Rust: {name}: {symbol}')
         if name in ['avifenc', 'avifdec'] and not loaded:

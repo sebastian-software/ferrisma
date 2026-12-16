@@ -98,7 +98,7 @@ def main():
 
     c_objects = rewrite(originals, 'c-objects')
     members = [member for member in subprocess.check_output(['ar', '-t', archive], text=True).splitlines()
-               if member.startswith('dav1d.') and member.endswith('.rcgu.o')]
+               if member.startswith(('dav1d.', 'dav1d-')) and member.endswith('.rcgu.o')]
     if not members:
         raise SystemExit('Missing Rust decoder codegen objects')
     extracted = work / 'rust-original-objects'
@@ -142,7 +142,7 @@ def main():
         # supplies only runtime/dependency objects; no decoder member may load.
         subprocess.run([compiler, *caller, *objects, *([archive] if label == 'rust' else []),
                         *native, *runtime, mapping, '-o', work / label], env=environment, check=True)
-        if label == 'rust' and re.search(re.escape(archive.name.encode()) + rb'\(dav1d\.', linkmap.read_bytes()):
+        if label == 'rust' and re.search(re.escape(archive.name.encode()) + rb'\(dav1d[.-]', linkmap.read_bytes()):
             raise SystemExit('An unwrapped original Rust decoder object entered the test')
     test_inputs = json.loads((ROOT / 'provenance/dav1d-test-inputs.json').read_text())['dav1d-test-data']
     inputs = work / 'inputs'

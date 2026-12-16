@@ -433,7 +433,11 @@ def main():
         c_archive = baseline / 'libavif.a'
         # Every workspace codegen unit must be instrumented; the staticlib also
         # contains the precompiled standard library and allocator shim.
-        if (not instrumented(archive, tuple(f'{name}.{name}.' for name in ['avif', 'aom', 'dav1d', 'sharpyuv'])) or not instrumented(c_archive)
+        if (not instrumented(
+                archive,
+                tuple(prefix for name in ['avif', 'aom', 'dav1d', 'sharpyuv']
+                      for prefix in (f'{name}.{name}.', f'{name}-')),
+            ) or not instrumented(c_archive)
                 or not instrumented(aom_reference / 'libaom.a')):
             raise SystemExit('A compared library lacks AddressSanitizer instrumentation')
         executables = {name: consumer_executables(build) for name, build in [('c', baseline), ('rust', port)]}

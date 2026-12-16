@@ -400,7 +400,7 @@ def audit_map(path, symbols, rust_archive, oracle_archive, subjects, oracles):
     owners, _ = consumer_owners(path)
     for name, owner in owners.items():
         if name in symbols:
-            if not owner.startswith(str(rust_archive) + '(aom.') or not owner.endswith('.rcgu.o)'):
+            if not owner.startswith((f'{rust_archive}(aom.', f'{rust_archive}(aom-')) or not owner.endswith('.rcgu.o)'):
                 raise SystemExit(f'Original subject global supplied outside Rust: {name}: {owner}')
             loaded.add(name)
         if name.startswith(PREFIX) and name[len(PREFIX):] in symbols:

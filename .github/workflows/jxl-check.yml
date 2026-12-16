@@ -615,36 +615,3 @@ jobs:
         for result in $CORE; do [ "$result" = success ] || exit 1; done
         check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
         check "$CAPTURE_NEEDED" "$CAPTURE" && check "$AUDIT_NEEDED" "$AUDIT"
-  report:
-    name: 'JXL: Report the nightly failure'
-    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result,
-      'cancelled'))
-    needs:
-    - static
-    - parity
-    - audit
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-    steps:
-    - name: Open or update the nightly failure issue
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-        TITLE: Nightly deep check failed
-        BODY: |
-          The nightly deep check failed on `main` at ${{ github.sha }}.
-
-          - Static checks: ${{ needs.static.result }}
-          - Tests: ${{ needs.parity.result }}
-          - Audits: ${{ needs.audit.result }}
-
-          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: |
-        number=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
-          --jq "map(select(.title == env.TITLE)) | first | .number // empty")
-        if [ -n "$number" ]; then
-          gh issue comment "$number" --body "$BODY"
-        else
-          gh issue create --title "$TITLE" --body "$BODY"
-        fi
