@@ -48,6 +48,8 @@ export const REQUIRED_WORKFLOWS = [
       "fuzz-smoke",
       "performance-smoke",
       "kernel-bench",
+      "advisory-audit",
+      "icc-exhaustive",
     ],
   },
   {

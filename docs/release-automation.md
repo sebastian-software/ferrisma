@@ -435,8 +435,16 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    crates.io Trusted Publishing (`id-token: write`) in the `crates-release`
    environment, which accepts release tags without a reviewer gate.
 
-Pull request titles are validated by
-[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml).
+Pull request titles and every non-merge commit subject in a pull request are
+validated by
+[`.github/workflows/conventional-commits.yml`](../.github/workflows/conventional-commits.yml)
+(`validateSingleCommit: true` plus
+[`scripts/release/check-conventional-commits.mjs`](../scripts/release/check-conventional-commits.mjs)).
+`release-please-config.json` excludes non-crate paths (`homepage`, `docs`,
+`.github`, `scripts/bench`, `scripts/ci`, `experiments`) so website,
+documentation, CI, benchmark, and research commits do not bump crate versions or
+enter `CHANGELOG.md`; `renovate.json` likewise assigns `ci` and `chore` commit
+types to GitHub Actions, `mise`, and homepage npm updates.
 On `release-please--*` pull requests targeting `main`,
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs a `release-gate`
 job (`verify-release-validation.mjs --mode pr`, wired into `Checks passed`) so

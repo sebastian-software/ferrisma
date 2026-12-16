@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 concurrency:
   group: m1-performance-smoke-${{ github.run_id }}
   cancel-in-progress: true
@@ -14,6 +17,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # rust-toolchain.toml pins the nightly the AOM writer needs (ADR-0026).
       - name: Activate the pinned toolchain
         run: rustup show active-toolchain

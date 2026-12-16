@@ -93,7 +93,7 @@ function tagFor(config, pkgPath, version) {
   return withComponent ? `${component}-v${version}` : `v${version}`;
 }
 
-async function propose(files, history) {
+async function proposeAll(files, history) {
   setLogger(capture);
   const config = JSON.parse(files.get("release-please-config.json"));
   const manifest = JSON.parse(files.get(".release-please-manifest.json"));
@@ -149,7 +149,11 @@ async function propose(files, history) {
     ".release-please-manifest.json",
     { logger: capture },
   );
-  const candidates = await m.buildPullRequests();
+  return m.buildPullRequests();
+}
+
+async function propose(files, history) {
+  const candidates = await proposeAll(files, history);
   if (candidates.length !== 1) {
     throw new Error(`expected exactly one release pull request, got ${candidates.length}`);
   }
@@ -277,6 +281,32 @@ for (const [label, message, file, want] of [
   const proposed = await propose(base, [{ message, files: [file] }]);
   report(label, proposed, sharedAll(want));
   reportRawPins("exact pins", proposed);
+}
+
+// Excluded-path commits (homepage, docs, CI, benchmarks, experiments) must not
+// propose a crate release or appear in CHANGELOG.md when paired with a crate fix.
+const excludedOnly = await proposeAll(base, [
+  { message: "feat(homepage): expand quality calibration explorer", files: ["homepage/app/ferrisma.ts"] },
+  { message: "fix(bench): raise rustc version probe timeout", files: ["scripts/bench/compare.py"] },
+  { message: "fix(ci): update workflow permissions", files: [".github/workflows/ci.yml", "scripts/ci/report_failed_jobs.py"] },
+  { message: "feat(docs): add architecture diagram", files: ["docs/architecture.md"] },
+  { message: "feat(exp): prototype tiled shader", files: ["experiments/gpu-resample/src/main.rs"] },
+]);
+const excludedIgnored = excludedOnly.length === 0;
+console.log(
+  `\n## excluded-only commits propose no release PR: ${excludedIgnored ? "confirmed" : `NOT confirmed (got ${excludedOnly.length})`}`,
+);
+if (!excludedIgnored) failed = true;
+
+const mixed = await propose(base, [
+  { message: "feat(homepage): expand quality calibration explorer", files: ["homepage/app/ferrisma.ts"] },
+  { message: "fix(webp): reject a truncated VP8L header", files: ["codecs/libwebp-rs/src/lib.rs"] },
+]);
+report("mixed excluded + crate fix (patch only)", mixed, sharedAll(nextPatch));
+const changelog = mixed.files.get("CHANGELOG.md") ?? "";
+if (changelog.includes("quality calibration explorer")) {
+  console.log("  FINDING: excluded homepage commit leaked into CHANGELOG.md");
+  failed = true;
 }
 
 // Negative control: disabling bump-minor-pre-major must propose a major bump on breaking changes.

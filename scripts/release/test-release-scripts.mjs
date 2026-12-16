@@ -4,6 +4,11 @@ import { join, posix, relative, resolve } from "node:path";
 import test from "node:test";
 import { EXACT_PINS, preserveExactPins } from "./preserve-exact-pins.mjs";
 import {
+  ALLOWED_TYPES,
+  isValidConventionalSubject,
+  validatePullRequestCommits,
+} from "./check-conventional-commits.mjs";
+import {
   PUBLISHED_CRATES,
   SECONDARY_LOCKFILES,
   parseLocalLockfileVersions,
@@ -165,9 +170,17 @@ test("workspace manifests, exact pins, secondary lockfiles, release-please confi
   // covered by `release-please-config.json` extra-files.
   const config = JSON.parse(readRoot("release-please-config.json"));
   const extraFiles = config.packages["."]["extra-files"];
+  const excludePaths = config.packages["."]["exclude-paths"];
   assert.equal(config["release-type"], "rust");
   assert.equal(config["include-component-in-tag"], true);
   assert.equal(config["bump-minor-pre-major"], true);
+  assert.ok(Array.isArray(excludePaths), "release-please-config.json must configure exclude-paths");
+  for (const excluded of ["homepage", "docs", ".github", "scripts/bench", "scripts/ci", "experiments"]) {
+    assert.ok(
+      excludePaths.includes(excluded),
+      `release-please-config.json exclude-paths must include ${excluded}`,
+    );
+  }
 
   const configuredPairs = new Set(
     extraFiles.map((entry) => {
@@ -751,4 +764,97 @@ test("deep tier wires the five weekly codec workflows through nightly-family.yml
       );
     }
   }
+});
+
+test("check-conventional-commits validates PR subjects and skips merge commits", () => {
+  for (const type of ALLOWED_TYPES) {
+    assert.equal(isValidConventionalSubject(`${type}: concise summary`), true);
+    assert.equal(isValidConventionalSubject(`${type}(scope): scoped summary`), true);
+    assert.equal(isValidConventionalSubject(`${type}(scope)!: breaking summary`), true);
+  }
+  assert.equal(isValidConventionalSubject("chore(main): release ferrisma 0.3.0"), true);
+  assert.equal(isValidConventionalSubject("ci(deps): update github actions"), true);
+  assert.equal(isValidConventionalSubject("fix(webp): handle multiline\n\nbody line"), true);
+
+  for (const bad of [
+    "",
+    "Update README",
+    "Fix: uppercase type",
+    "feat:missing space",
+    "feat(): empty scope",
+    "feat( scope ): padded scope",
+    "feat: ",
+    "fixup! fix(webp): squash me",
+    "wip: not a conventional type",
+  ]) {
+    assert.equal(isValidConventionalSubject(bad), false, `expected invalid: ${JSON.stringify(bad)}`);
+  }
+
+  const outcome = validatePullRequestCommits([
+    { sha: "111111111111", parents: [{ sha: "0000" }], subject: "fix(ci): harden permissions" },
+    {
+      sha: "222222222222",
+      parents: [{ sha: "1111" }, { sha: "aaaa" }],
+      subject: "Merge branch 'main' into feature",
+    },
+    { sha: "333333333333", parents: [{ sha: "2222" }], subject: "docs: update validation guide" },
+  ]);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.checkedCount, 2);
+  assert.deepEqual(outcome.invalid, []);
+
+  const rejected = validatePullRequestCommits([
+    { sha: "111111111111", parents: [{ sha: "0000" }], subject: "feat(ci): valid subject" },
+    { sha: "444444444444", parents: [{ sha: "1111" }], subject: "WIP tweak" },
+  ]);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.checkedCount, 2);
+  assert.deepEqual(rejected.invalid, [{ sha: "444444444444", subject: "WIP tweak" }]);
+});
+
+test("CI hygiene contracts: commit checks, Renovate overrides, smoke permissions, and nightly gates", () => {
+  const ccWorkflow = readRoot(".github/workflows/conventional-commits.yml");
+  assert.match(ccWorkflow, /validateSingleCommit:\s*true/);
+  assert.match(ccWorkflow, /node scripts\/release\/check-conventional-commits\.mjs/);
+
+  const renovate = JSON.parse(readRoot("renovate.json"));
+  assert.equal(renovate.lockFileMaintenance?.enabled, true);
+  const ciTypeRule = renovate.packageRules.find(
+    (rule) =>
+      rule.semanticCommitType === "ci" &&
+      Array.isArray(rule.matchManagers) &&
+      rule.matchManagers.includes("github-actions"),
+  );
+  assert.ok(ciTypeRule, "renovate.json must set semanticCommitType 'ci' for github-actions");
+  const homepageTypeRule = renovate.packageRules.find(
+    (rule) =>
+      rule.semanticCommitType === "chore" &&
+      Array.isArray(rule.matchManagers) &&
+      rule.matchManagers.includes("npm") &&
+      Array.isArray(rule.matchFileNames) &&
+      rule.matchFileNames.includes("homepage/**"),
+  );
+  assert.ok(homepageTypeRule, "renovate.json must set semanticCommitType 'chore' for homepage npm");
+
+  for (const smoke of ["m1-fuzz-smoke.yml", "m1-performance-smoke.yml"]) {
+    const wf = readRoot(`.github/workflows/${smoke}`);
+    assert.match(wf, /^permissions:\n  contents: read\n/m, `${smoke} must declare minimal permissions`);
+    const checkouts = wf.match(/uses: actions\/checkout@[0-9a-f]{40}/g) ?? [];
+    const noPersist = wf.match(/persist-credentials:\s*false/g) ?? [];
+    assert.ok(checkouts.length > 0, `${smoke} should check out the repository`);
+    assert.equal(
+      noPersist.length,
+      checkouts.length,
+      `${smoke} must set persist-credentials: false on every checkout`,
+    );
+  }
+
+  const nightlyWorkflow = readRoot(".github/workflows/nightly.yml");
+  assert.match(nightlyWorkflow, /cargo audit --deny warnings/);
+  assert.match(
+    nightlyWorkflow,
+    /cargo test --release --locked -p ferrisma --lib --features icc channel_table_exhaustive -- --ignored/,
+  );
+  assert.match(nightlyWorkflow, /AUDIT: \$\{\{ needs\.advisory-audit\.result \}\}/);
+  assert.match(nightlyWorkflow, /ICC: \$\{\{ needs\.icc-exhaustive\.result \}\}/);
 });

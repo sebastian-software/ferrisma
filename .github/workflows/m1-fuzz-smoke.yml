@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Activate the pinned native toolchain
         run: rustup show active-toolchain
       - name: Install pinned fuzz driver
@@ -89,6 +91,8 @@ jobs:
         working-directory: codecs/libjpeg-turbo-rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Initialize the pinned JPEG reference
         run: git submodule update --init upstream/libjpeg-turbo
       - name: Install pinned fuzz driver
@@ -128,6 +132,8 @@ jobs:
         working-directory: codecs/libjxl-rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install pinned fuzz driver
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed the corpus from the port's and the engine's JPEG XL files
@@ -167,6 +173,8 @@ jobs:
         working-directory: codecs/libavif-rs/crates/dav1d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Fetch pinned dav1d test corpus
         working-directory: codecs/libavif-rs
         run: python3 tools/import_dav1d.py --fetch

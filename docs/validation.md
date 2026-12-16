@@ -55,7 +55,10 @@ cover x86-64 and ARM where supported. A green scoped run does not establish all
 codec or release gates.
 
 The [central nightly](../.github/workflows/nightly.yml) and manually selected
-branch runs exercise deeper source, oracle, sanitizer and platform checks.
+branch runs exercise deeper source, oracle, sanitizer and platform checks,
+including the RustSec advisory and yank gate (`advisory-audit`, running
+`cargo audit --deny warnings`) and the exhaustive 2^24 ICC channel-table bound
+test (`icc-exhaustive`).
 Since 2026-11-17 the checks run in three tiers ([ADR-0027](adr/0027-tiered-validation-and-rust-test-orchestration.md)):
 pull requests (at most 15 minutes per job, blocks the merge), the nightly
 (daily, at most 60 minutes per job; long oracle stages run in disjoint
