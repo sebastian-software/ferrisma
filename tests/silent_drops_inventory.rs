@@ -1,13 +1,34 @@
 //! Guards `docs/silent-drops-audit-2026-11-15.md` (the ADR-0042 inventory)
 //! against drift: every active `module::fn` test citation must resolve to a
-//! real function in the workspace, and the summary class counts must match the
-//! inventory tables.
+//! real `#[test]` function at that module path in the workspace, and the
+//! summary class counts must match the inventory tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestEntry {
+    rel_path: String,
+    file_mods: Vec<String>,
+    inline_mods: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Ident(String),
+    Hash,
+    LBracket,
+    RBracket,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Semi,
+    Other,
+}
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -27,65 +48,360 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_ident_char(b: u8) -> bool {
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Extract all `fn <ident>(` or `fn <ident><` names defined in a Rust file.
-fn extract_fn_names(source: &str) -> Vec<String> {
-    let bytes = source.as_bytes();
-    let mut names = Vec::new();
-    let mut i = 0;
-    while i + 3 < bytes.len() {
-        if &bytes[i..i + 2] == b"fn"
-            && (i == 0 || !is_ident_char(bytes[i - 1]))
-            && bytes[i + 2].is_ascii_whitespace()
-        {
-            let mut j = i + 3;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            let start = j;
-            while j < bytes.len() && is_ident_char(bytes[j]) {
-                j += 1;
-            }
-            if j > start {
-                let mut k = j;
-                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                    k += 1;
-                }
-                if k < bytes.len() && matches!(bytes[k], b'(' | b'<') {
-                    names.push(source[start..j].to_string());
-                }
-            }
-            i = j;
+fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
+    // Assumes `bytes[i] == b'"'`.
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+        } else if bytes[i] == b'"' {
+            return i + 1;
         } else {
             i += 1;
         }
     }
-    names
+    bytes.len()
 }
 
-fn build_fn_index(root: &Path) -> BTreeMap<String, Vec<String>> {
+fn try_skip_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut j = i;
+    if matches!(bytes.get(j), Some(b'b' | b'c')) {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'r') {
+        return None;
+    }
+    j += 1;
+    let mut hashes = 0_usize;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"'
+            && j + 1 + hashes <= bytes.len()
+            && bytes[j + 1..j + 1 + hashes].iter().all(|&b| b == b'#')
+        {
+            return Some(j + 1 + hashes);
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+fn try_skip_char_literal(bytes: &[u8], i: usize) -> Option<usize> {
+    let start = if bytes.get(i) == Some(&b'b') && bytes.get(i + 1) == Some(&b'\'') {
+        i + 1
+    } else if bytes.get(i) == Some(&b'\'') {
+        i
+    } else {
+        return None;
+    };
+    let mut j = start + 1;
+    if j >= bytes.len() {
+        return None;
+    }
+    if bytes[j] == b'\\' {
+        j += 2;
+        while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
+    }
+    // Single-character literal `'x'` (distinguished from lifetime `'a`).
+    let ch = std::str::from_utf8(&bytes[j..]).ok()?.chars().next()?;
+    let after = j + ch.len_utf8();
+    (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
+}
+
+fn tokenize_rust(source: &str) -> Vec<Token> {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            let mut depth = 1_usize;
+            i += 2;
+            while i + 1 < bytes.len() && depth > 0 {
+                if &bytes[i..i + 2] == b"/*" {
+                    depth += 1;
+                    i += 2;
+                } else if &bytes[i..i + 2] == b"*/" {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if let Some(next) = try_skip_raw_string(bytes, i) {
+            i = next;
+        } else if bytes[i] == b'"' {
+            i = skip_quoted_string(bytes, i);
+        } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'"') {
+            i = skip_quoted_string(bytes, i + 1);
+        } else if let Some(next) = try_skip_char_literal(bytes, i) {
+            i = next;
+        } else if is_ident_start(bytes[i]) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            tokens.push(Token::Ident(source[start..i].to_string()));
+        } else {
+            let tok = match bytes[i] {
+                b'#' => Token::Hash,
+                b'[' => Token::LBracket,
+                b']' => Token::RBracket,
+                b'(' => Token::LParen,
+                b')' => Token::RParen,
+                b'{' => Token::LBrace,
+                b'}' => Token::RBrace,
+                b';' => Token::Semi,
+                _ => Token::Other,
+            };
+            tokens.push(tok);
+            i += 1;
+        }
+    }
+    tokens
+}
+
+fn attr_is_test(attr_tokens: &[Token]) -> bool {
+    // Matches `#[test]`, `#[core::prelude::v1::test]`, `#[cfg_attr(..., test)]`.
+    let idents: Vec<&str> = attr_tokens
+        .iter()
+        .filter_map(|t| match t {
+            Token::Ident(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    if idents.is_empty() {
+        return false;
+    }
+    if idents.first() == Some(&"cfg_attr") {
+        return idents.last() == Some(&"test");
+    }
+    // Reject `#[cfg(test)]` (which gates a module/item, not a test function).
+    if idents.first() == Some(&"cfg") {
+        return false;
+    }
+    idents.last() == Some(&"test")
+}
+
+fn skip_balanced(tokens: &[Token], open_idx: usize, open: &Token, close: &Token) -> usize {
+    let mut depth = 1_usize;
+    let mut i = open_idx + 1;
+    while i < tokens.len() && depth > 0 {
+        if &tokens[i] == open {
+            depth += 1;
+        } else if &tokens[i] == close {
+            depth -= 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Extract all `#[test]` functions and their enclosing inline `mod` stack from a
+/// Rust source file, ignoring comments, string literals, and non-test helpers.
+fn extract_test_fns(source: &str) -> Vec<(Vec<String>, String)> {
+    let tokens = tokenize_rust(source);
+    let mut out = Vec::new();
+    let mut brace_depth = 0_usize;
+    let mut mod_stack: Vec<(usize, String)> = Vec::new();
+    let mut pending_test_attr = false;
+    let mut i = 0;
+
+    while i < tokens.len() {
+        match &tokens[i] {
+            Token::Hash if tokens.get(i + 1) == Some(&Token::LBracket) => {
+                let end = skip_balanced(&tokens, i + 1, &Token::LBracket, &Token::RBracket);
+                if attr_is_test(&tokens[i + 2..end.saturating_sub(1)]) {
+                    pending_test_attr = true;
+                }
+                i = end;
+            }
+            Token::Ident(kw) if kw == "mod" => {
+                pending_test_attr = false;
+                if let Some(Token::Ident(name)) = tokens.get(i + 1)
+                    && tokens.get(i + 2) == Some(&Token::LBrace)
+                {
+                    brace_depth += 1;
+                    mod_stack.push((brace_depth, name.clone()));
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            }
+            Token::Ident(kw) if kw == "fn" => {
+                if pending_test_attr {
+                    if let Some(Token::Ident(name)) = tokens.get(i + 1) {
+                        let mods = mod_stack.iter().map(|(_, m)| m.clone()).collect();
+                        out.push((mods, name.clone()));
+                    }
+                    pending_test_attr = false;
+                }
+                i += 1;
+            }
+            Token::Ident(kw)
+                if matches!(kw.as_str(), "pub" | "async" | "unsafe" | "const" | "extern") =>
+            {
+                if kw == "pub" && tokens.get(i + 1) == Some(&Token::LParen) {
+                    i = skip_balanced(&tokens, i + 1, &Token::LParen, &Token::RParen);
+                } else {
+                    i += 1;
+                }
+            }
+            Token::LBrace => {
+                pending_test_attr = false;
+                brace_depth += 1;
+                i += 1;
+            }
+            Token::RBrace => {
+                pending_test_attr = false;
+                brace_depth = brace_depth.saturating_sub(1);
+                while mod_stack.last().is_some_and(|(d, _)| *d > brace_depth) {
+                    mod_stack.pop();
+                }
+                i += 1;
+            }
+            Token::Semi => {
+                pending_test_attr = false;
+                i += 1;
+            }
+            _ => {
+                if matches!(
+                    &tokens[i],
+                    Token::Ident(kw)
+                        if matches!(kw.as_str(), "struct" | "enum" | "impl" | "trait" | "static" | "type" | "use")
+                ) {
+                    pending_test_attr = false;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    out
+}
+
+fn file_module_segments(rel_path: &str) -> Vec<String> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let mut segs = Vec::new();
+    let rest = if parts.first() == Some(&"crates") && parts.len() >= 3 {
+        segs.push(parts[1].replace('-', "_"));
+        if matches!(parts.get(2), Some(&"src" | &"tests")) {
+            &parts[3..]
+        } else {
+            &parts[2..]
+        }
+    } else if matches!(parts.first(), Some(&"src" | &"tests")) {
+        &parts[1..]
+    } else {
+        &parts[..]
+    };
+
+    for (idx, part) in rest.iter().enumerate() {
+        let is_last = idx + 1 == rest.len();
+        let stem = if is_last {
+            part.strip_suffix(".rs").unwrap_or(part)
+        } else {
+            part
+        };
+        if is_last && matches!(stem, "lib" | "mod" | "main") {
+            continue;
+        }
+        segs.push(stem.replace('-', "_"));
+    }
+    segs
+}
+
+fn build_test_index(root: &Path) -> BTreeMap<String, Vec<TestEntry>> {
     let mut files = Vec::new();
     for dir in ["src", "tests", "crates"] {
         collect_rs_files(&root.join(dir), &mut files);
     }
-    let mut index: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut index: BTreeMap<String, Vec<TestEntry>> = BTreeMap::new();
     for file in files {
         let Ok(source) = fs::read_to_string(&file) else {
             continue;
         };
-        let rel = file
+        let rel_path = file
             .strip_prefix(root)
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        for name in extract_fn_names(&source) {
-            index.entry(name).or_default().push(rel.clone());
+        let file_mods = file_module_segments(&rel_path);
+        for (inline_mods, name) in extract_test_fns(&source) {
+            index.entry(name).or_default().push(TestEntry {
+                rel_path: rel_path.clone(),
+                file_mods: file_mods.clone(),
+                inline_mods,
+            });
         }
     }
     index
+}
+
+fn entry_matches_prefix(prefix: &str, entry: &TestEntry) -> bool {
+    let wanted: Vec<&str> = prefix.split("::").collect();
+    if wanted.is_empty() {
+        return false;
+    }
+
+    if Path::new(wanted[0])
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    {
+        if entry.rel_path != wanted[0] {
+            return false;
+        }
+        let wanted_mods = &wanted[1..];
+        let actual: Vec<&str> = entry.inline_mods.iter().map(String::as_str).collect();
+        if actual == wanted_mods {
+            return true;
+        }
+        return wanted_mods.is_empty() && actual == ["tests"];
+    }
+
+    let mut full: Vec<&str> = entry.file_mods.iter().map(String::as_str).collect();
+    full.extend(entry.inline_mods.iter().map(String::as_str));
+
+    if full.ends_with(&wanted) {
+        return true;
+    }
+    // Allow omitting a conventional leaf `mod tests` (e.g., `ferrisma_avif_write::fn_name`
+    // for a `#[test]` inside `crates/ferrisma-avif-write/src/lib.rs`'s `mod tests`).
+    if entry.inline_mods.last().map(String::as_str) == Some("tests")
+        && wanted.last() != Some(&"tests")
+    {
+        let without_leaf_tests = &full[..full.len() - 1];
+        if without_leaf_tests.ends_with(&wanted) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Strip parenthetical clauses that explicitly record historical or removed
@@ -136,20 +452,9 @@ fn backticked_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-fn module_matches_path(module: &str, rel_path: &str) -> bool {
-    let normalized_path = rel_path.replace('-', "_");
-    let module_stem = module.trim_end_matches(".rs");
-    if normalized_path.contains(module_stem) {
-        return true;
-    }
-    // `tests/foo.rs` or `codecs::jpeg`
-    let slash_form = module_stem.replace("::", "/");
-    normalized_path.contains(&slash_form)
-}
-
 struct AuditChecker<'a> {
     root: &'a Path,
-    fn_index: BTreeMap<String, Vec<String>>,
+    test_index: BTreeMap<String, Vec<TestEntry>>,
     checked: usize,
     missing: Vec<String>,
 }
@@ -186,16 +491,15 @@ impl AuditChecker<'_> {
                 return;
             }
             self.checked += 1;
-            match self.fn_index.get(last) {
+            match self.test_index.get(last) {
                 None => self.missing.push(format!(
                     "line {lineno} ({row_id}): missing cited test `{token}`"
                 )),
-                Some(paths) => {
-                    let top_module = prefix.split("::").next().unwrap_or(prefix);
-                    let matched = paths.iter().any(|p| module_matches_path(top_module, p));
+                Some(entries) => {
+                    let matched = entries.iter().any(|e| entry_matches_prefix(prefix, e));
                     if !matched {
                         self.missing.push(format!(
-                            "line {lineno} ({row_id}): `{token}` found only in {paths:?}"
+                            "line {lineno} ({row_id}): `{token}` did not match any test path in {entries:?}"
                         ));
                     }
                 }
@@ -213,7 +517,7 @@ impl AuditChecker<'_> {
             )
         {
             self.checked += 1;
-            if !self.fn_index.contains_key(token) {
+            if !self.test_index.contains_key(token) {
                 self.missing.push(format!(
                     "line {lineno} ({row_id}): missing bare test `{token}`"
                 ));
@@ -229,7 +533,7 @@ fn cited_tests_in_silent_drops_audit_exist() {
     let doc = fs::read_to_string(&doc_path).expect("read silent-drops audit");
     let mut checker = AuditChecker {
         root,
-        fn_index: build_fn_index(root),
+        test_index: build_test_index(root),
         checked: 0,
         missing: Vec::new(),
     };
@@ -291,6 +595,67 @@ fn cited_tests_in_silent_drops_audit_exist() {
         "stale test citations in docs/silent-drops-audit-2026-11-15.md:\n{}",
         checker.missing.join("\n")
     );
+}
+
+#[test]
+fn citation_parser_ignores_comments_strings_and_helpers_and_checks_full_module_paths() {
+    let fixture = r##"
+        // #[test]
+        // fn commented_out_test() {}
+
+        /* nested /* #[test] fn block_comment_test() {} */ still comment */
+
+        const FAKE: &str = "#[test] fn string_literal_test() {}";
+        const RAW_FAKE: &str = r#"#[test] fn raw_string_test() {}"#;
+
+        fn helper_not_a_test() {}
+
+        #[cfg(test)]
+        mod avif {
+            fn inner_helper() {}
+
+            #[test]
+            #[ignore = "not needed"]
+            fn deeper_input_keeps_its_depth_and_an_explicit_lower_depth_is_reported() {}
+        }
+
+        #[cfg_attr(feature = "avif-read", test)]
+        pub fn gated_test() {}
+    "##;
+
+    let extracted = extract_test_fns(fixture);
+    assert_eq!(
+        extracted,
+        vec![
+            (
+                vec!["avif".to_string()],
+                "deeper_input_keeps_its_depth_and_an_explicit_lower_depth_is_reported".to_string(),
+            ),
+            (vec![], "gated_test".to_string()),
+        ]
+    );
+
+    let entry = TestEntry {
+        rel_path: "tests/discarded_report.rs".to_string(),
+        file_mods: file_module_segments("tests/discarded_report.rs"),
+        inline_mods: vec!["avif".to_string()],
+    };
+    assert!(entry_matches_prefix("discarded_report::avif", &entry));
+    assert!(entry_matches_prefix(
+        "tests/discarded_report.rs::avif",
+        &entry
+    ));
+    // Nested module mismatch and substring prefixes must fail closed.
+    assert!(!entry_matches_prefix(
+        "discarded_report::nonexistent",
+        &entry
+    ));
+    assert!(!entry_matches_prefix("report::avif", &entry));
+    assert!(!entry_matches_prefix("discarded_report", &entry));
+    assert!(!entry_matches_prefix(
+        "tests/discarded_report.rs::other",
+        &entry
+    ));
 }
 
 fn parse_final_count(cell: &str) -> usize {

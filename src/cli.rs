@@ -1581,6 +1581,19 @@ mod tests {
                 "{error}"
             );
         }
+        for flag in [
+            "--avif-quality=80",
+            "--avif-alpha-quality=90",
+            "--avif-speed=4",
+            "--avif-depth=10",
+            "--avif-chroma=420",
+        ] {
+            let error = apply_option(options(OutputFormat::WebP), flag).unwrap_err();
+            assert!(
+                error.to_string().ends_with("requires .avif output"),
+                "{flag}: {error}"
+            );
+        }
         for flag in ["--quality=80", "--speed=6", "--chroma=420"] {
             let error = apply_option(options(OutputFormat::Avif), flag).unwrap_err();
             let message = error.to_string();
