@@ -124,16 +124,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   set_property(SOURCE "${UPSTREAM}/lib/jxl/quantizer.cc"
     DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY COMPILE_OPTIONS -fno-inline-functions)
   if(ORACLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    # Upstream enc_fast_lossless.cc:974 calls memcpy(output, nullptr, 0) for an
-    # unallocated 0-byte BitWriter, which trips glibc's nonnull attribute under
-    # UBSan. Scope the ignorelist to that single TU and check only; all other
-    # ASan and UBSan checks stay active and non-recovering.
+    # Upstream enc_fast_lossless.cc:974 and jpeg/enc_jpeg_data.cc:388,400 call
+    # memcpy(..., nullptr, 0) / memcpy(nullptr, ..., 0) for empty buffers, which
+    # trips glibc's nonnull attribute under UBSan. Scope the ignorelist to those
+    # two TUs and check only; all other ASan and UBSan checks stay active and
+    # non-recovering.
     get_filename_component(ORACLE_UBSAN_IGNORELIST
       "${CMAKE_CURRENT_SOURCE_DIR}/ubsan_ignorelist.txt" REALPATH)
-    set_property(SOURCE "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+    set_property(SOURCE
+      "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+      "${UPSTREAM}/lib/jxl/jpeg/enc_jpeg_data.cc"
       DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY COMPILE_OPTIONS
       "-fsanitize-ignorelist=${ORACLE_UBSAN_IGNORELIST}")
-    set_property(SOURCE "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+    set_property(SOURCE
+      "${UPSTREAM}/lib/jxl/enc_fast_lossless.cc"
+      "${UPSTREAM}/lib/jxl/jpeg/enc_jpeg_data.cc"
       DIRECTORY "${UPSTREAM}/lib" APPEND PROPERTY OBJECT_DEPENDS
       "${ORACLE_UBSAN_IGNORELIST}")
   endif()
@@ -340,7 +345,7 @@ set(RUST_DECODER_ABI_LIBRARY
   "${ORACLE_RUST_TARGET_DIR}/${rust_target_directory}${rust_profile_directory}/${CMAKE_STATIC_LIBRARY_PREFIX}jxl_abi${CMAKE_STATIC_LIBRARY_SUFFIX}")
 add_custom_target(rust_decoder_abi
   COMMAND "${CARGO_EXECUTABLE}" build --locked --offline -p ferrisma-libjxl-abi --lib
-          --profile "${ORACLE_RUST_PROFILE}" --features cpp-oracle
+          --profile "${ORACLE_RUST_PROFILE}" --features cpp-oracle,skcms-skx
           ${rust_target_arguments}
           --target-dir "${ORACLE_RUST_TARGET_DIR}"
   WORKING_DIRECTORY "${PORT_ROOT}"

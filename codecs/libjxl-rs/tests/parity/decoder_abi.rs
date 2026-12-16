@@ -50,6 +50,36 @@ fn driver(variant: &str) -> PathBuf {
     super::oracle_path().with_file_name(format!("jxl_abi_{variant}"))
 }
 
+#[track_caller]
+fn assert_abi_eq(observed: &str, original: &str, label: &str, request: &str) {
+    if observed == original {
+        return;
+    }
+    let first_diff = observed
+        .bytes()
+        .zip(original.bytes())
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| observed.len().min(original.len()));
+    fn slice_window(s: &str, diff: usize) -> &str {
+        let mut start = diff.saturating_sub(64);
+        while start > 0 && !s.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = (diff + 128).min(s.len());
+        while end < s.len() && !s.is_char_boundary(end) {
+            end += 1;
+        }
+        &s[start..end]
+    }
+    panic!(
+        "{label}: {request}\n  observed len={} original len={} first_diff={first_diff}\n  observed[..]: {:?}\n  original[..]: {:?}",
+        observed.len(),
+        original.len(),
+        slice_window(observed, first_diff),
+        slice_window(original, first_diff),
+    );
+}
+
 /// Runs the decoder histories through the exported C ABI of both libraries and
 /// requires the original oracle's observations.
 pub(super) fn compare(family: &str, requests: &[String], originals: &[String]) {
@@ -66,9 +96,11 @@ pub(super) fn compare(family: &str, requests: &[String], originals: &[String]) {
     for variant in ["original", "rust"] {
         let observations = super::program_observations(&driver(variant), requests);
         for ((request, original), observed) in requests.iter().zip(originals).zip(&observations) {
-            assert_eq!(
-                observed, original,
-                "{variant} C ABI differs from the original oracle: {request}"
+            assert_abi_eq(
+                observed,
+                original,
+                &format!("{variant} C ABI differs from the original oracle"),
+                request,
             );
         }
     }
@@ -123,9 +155,11 @@ pub(super) fn compare_encoder(family: &str, requests: &[String], originals: &[St
             .zip(&public_originals)
             .zip(&observations)
         {
-            assert_eq!(
-                observed, original,
-                "{variant} encoder C ABI differs from the original oracle: {request}"
+            assert_abi_eq(
+                observed,
+                original,
+                &format!("{variant} encoder C ABI differs from the original oracle"),
+                request,
             );
         }
     }
