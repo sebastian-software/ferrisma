@@ -100,11 +100,7 @@ impl MemoryBudget {
             .allocated_bytes
             .0
             .fetch_add(bytes, Ordering::Relaxed);
-        Ok(ManagedBuffer {
-            data,
-            reserved_elements: elements,
-            reservation,
-        })
+        Ok(ManagedBuffer { data, reservation })
     }
 
     /// Reserve the full element capacity up front under the budget without
@@ -116,6 +112,9 @@ impl MemoryBudget {
         &self,
         capacity: usize,
     ) -> Result<ManagedBuffer<T>, Error> {
+        if std::mem::size_of::<T>() == 0 {
+            return Err(Error::PlanInvariant);
+        }
         let bytes = capacity
             .checked_mul(std::mem::size_of::<T>())
             .ok_or(Error::GeometryOverflow)?;
@@ -128,11 +127,7 @@ impl MemoryBudget {
             .allocated_bytes
             .0
             .fetch_add(bytes, Ordering::Relaxed);
-        Ok(ManagedBuffer {
-            data,
-            reserved_elements: capacity,
-            reservation,
-        })
+        Ok(ManagedBuffer { data, reservation })
     }
 
     /// Allocate a budgeted buffer initialized directly from `src`, avoiding a
@@ -152,11 +147,7 @@ impl MemoryBudget {
             .allocated_bytes
             .0
             .fetch_add(bytes, Ordering::Relaxed);
-        Ok(ManagedBuffer {
-            data,
-            reserved_elements: src.len(),
-            reservation,
-        })
+        Ok(ManagedBuffer { data, reservation })
     }
 
     /// Charge memory that a component allocates on the engine's request and
@@ -249,7 +240,6 @@ pub(crate) struct ManagedBuffer<T> {
     // Released before `reservation` (field drop order) to avoid prematurely
     // advertising available memory while the allocation is still live.
     data: Vec<T>,
-    reserved_elements: usize,
     reservation: Reservation,
 }
 
@@ -268,6 +258,15 @@ impl<T> ManagedBuffer<T> {
         self.reservation.bytes
     }
 
+    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    fn reserved_elements(&self) -> usize {
+        let elem_size = std::mem::size_of::<T>();
+        if elem_size == 0 {
+            return 0;
+        }
+        self.reservation.bytes / elem_size
+    }
+
     /// Append `slice` into capacity already charged to [`MemoryBudget`].
     /// Refuses growth past the reserved element count so the underlying
     /// vector can never reallocate beyond its budget reservation.
@@ -280,7 +279,7 @@ impl<T> ManagedBuffer<T> {
             .data
             .len()
             .checked_add(slice.len())
-            .is_none_or(|next| next > self.reserved_elements)
+            .is_none_or(|next| next > self.reserved_elements())
         {
             return Err(Error::PlanInvariant);
         }
@@ -301,7 +300,7 @@ impl<T> ManagedBuffer<T> {
             .data
             .len()
             .checked_add(add)
-            .is_none_or(|next| next > self.reserved_elements)
+            .is_none_or(|next| next > self.reserved_elements())
         {
             return Err(Error::PlanInvariant);
         }
@@ -314,7 +313,6 @@ impl<T> std::fmt::Debug for ManagedBuffer<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ManagedBytes")
             .field("len", &self.data.len())
-            .field("reserved_elements", &self.reserved_elements)
             .field("reservation", &self.reservation.bytes)
             .finish()
     }
