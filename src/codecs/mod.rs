@@ -28,7 +28,7 @@ use crate::error::Error;
 /// Maximum embedded ICC profile size copied by codec readers before color
 /// management runs (shared across WebP, JPEG XL, and AVIF; JPEG's APP2 format
 /// maximum of `255 * 65_519` bytes is strictly smaller; issue #518).
-#[cfg(any(feature = "webp-read", feature = "avif-read"))]
+#[cfg(any(feature = "webp-read", all(test, feature = "avif-read")))]
 pub(crate) const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 
 /// Engine-internal vocabulary for failures originating in codec decoders,

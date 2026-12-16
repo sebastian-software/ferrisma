@@ -1847,6 +1847,17 @@ fn webp_unflagged_iccp_or_exif_chunks_are_refused_as_malformed() {
             &refused_no_reason(ProcessingErrorKind::MalformedInput),
         );
     }
+
+    // Trailing bytes past the declared RIFF container boundary resembling an
+    // `ICCP` or `EXIF` chunk must NOT trigger a spurious `MalformedInput`
+    // because libwebp bounds parsing to the declared RIFF size (#517).
+    let mut trailing = base.clone();
+    trailing.extend_from_slice(b"ICCP\x04\x00\x00\x00junkEXIF\x04\x00\x00\x00junk");
+    assert_eq!(
+        outcome(&trailing, ImageFormat::WebP, ASSUME, &[]),
+        accepted(ColorSignal::AssumedSrgb, &[], false),
+        "trailing bytes past RIFF size must not be mistaken for unflagged chunks"
+    );
 }
 
 /// Issue #540 (ADR-0043 D1): CICP `[1, 1, 0, 1]` (BT.709 primaries & transfer)

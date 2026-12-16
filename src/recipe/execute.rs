@@ -217,6 +217,7 @@ fn run_recipe_inner(
         color_signal,
         base_discarded,
         hidden_color,
+        hidden_color_crops,
         hdr_tone_mapping,
         hdr,
     } = prepare_source_stack(
@@ -368,11 +369,45 @@ fn run_recipe_inner(
         };
         (vec![output], work, stats)
     } else {
+        // Issue #516: register each unique target crop in stored coordinates on
+        // the pre-conversion `HiddenColorProbe` before decoding the union
+        // rectangle, so `Discarded::HiddenColor` is observed on raw decoder
+        // samples per crop under both `F32` and `F64Reference`.
+        let mut unique_crops: Vec<Rect> = Vec::new();
+        let mut target_crop_probe_index: Vec<usize> = Vec::with_capacity(planned.len());
+        for target in &planned {
+            let idx = if let Some(pos) = unique_crops.iter().position(|&c| c == target.crop) {
+                pos
+            } else {
+                unique_crops.push(target.crop);
+                unique_crops.len() - 1
+            };
+            target_crop_probe_index.push(idx);
+        }
+        let stored_probes = unique_crops
+            .iter()
+            .map(|&crop| {
+                let stored_crop = orientation.stored_rect(crop, stored_size)?;
+                Ok((stored_crop, AtomicBool::new(false)))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let _ = hidden_color_crops.set(stored_probes);
+
         let decode_started = Instant::now();
         let cached =
             CachedRegion::decode_once(&mut *actual, union_rect, recipe.precision, &budget)?;
         let decode_duration = decode_started.elapsed();
         control.check()?;
+
+        let target_hidden_color: Vec<bool> = hidden_color_crops.get().map_or_else(
+            || vec![false; planned.len()],
+            |probes| {
+                target_crop_probe_index
+                    .iter()
+                    .map(|&idx| probes[idx].1.load(Ordering::Relaxed))
+                    .collect()
+            },
+        );
 
         let source_buffer_bytes = cached.buffer_bytes();
         let decoder_work = DecoderWork {
@@ -408,6 +443,7 @@ fn run_recipe_inner(
             decoder_internal_memory,
             base_discarded,
             &hidden_color,
+            &target_hidden_color,
             open_duration,
             decode_duration,
             workers,
@@ -1455,26 +1491,13 @@ fn execute_cached_targets(
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
+    target_hidden_color: &[bool],
     open_duration: Duration,
     decode_duration: Duration,
     workers: usize,
     engine_threads: usize,
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
     let groups = build_geometry_groups(planned, &cached, recipe.precision);
-    // Issue #516: scope `Discarded::HiddenColor` to each target's own crop
-    // instead of the union bounding box decoded across all variants. When the
-    // union decode saw no hidden color at all, skip rescanning completely.
-    let union_has_hidden_color = hidden_color.load(Ordering::Relaxed);
-    let mut target_hidden_color = vec![false; planned.len()];
-    if union_has_hidden_color {
-        for group in &groups {
-            if cached.crop_has_hidden_color(group.crop) {
-                for &target_idx in &group.target_indices {
-                    target_hidden_color[target_idx] = true;
-                }
-            }
-        }
-    }
     let tracker = Arc::new(SharedIntermediateTracker::new());
 
     if workers <= 1 {
@@ -2245,45 +2268,6 @@ impl CachedRegion {
             CachedPixels::U8(buf) => buf.as_slice().len(),
             CachedPixels::F32(buf) => std::mem::size_of_val(buf.as_slice()),
         }
-    }
-
-    fn crop_has_hidden_color(&self, crop: Rect) -> bool {
-        if !matches!(self.channels, 2 | 4) {
-            return false;
-        }
-        let Ok(x_off) = usize::try_from(crop.x.saturating_sub(self.region.x))
-            .ok()
-            .and_then(|x| x.checked_mul(self.channels))
-            .ok_or(())
-        else {
-            return false;
-        };
-        let Ok(row_len) = usize::try_from(crop.width)
-            .ok()
-            .and_then(|w| w.checked_mul(self.channels))
-            .ok_or(())
-        else {
-            return false;
-        };
-        for y in crop.y..crop.bottom() {
-            let local_y = (y - self.region.y) as usize;
-            let start = local_y * self.row_stride + x_off;
-            let end = start + row_len;
-            let found = match &self.pixels {
-                CachedPixels::U8(buf) => crate::discarded::has_hidden_color(
-                    DecodedRow::U8(&buf.as_slice()[start..end]),
-                    self.channels,
-                ),
-                CachedPixels::F32(buf) => crate::discarded::has_hidden_color(
-                    DecodedRow::F32(&buf.as_slice()[start..end]),
-                    self.channels,
-                ),
-            };
-            if found {
-                return true;
-            }
-        }
-        false
     }
 
     fn decode_once(

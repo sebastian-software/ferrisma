@@ -855,18 +855,28 @@ mod webp_execution {
             .formats([OutputFormat::WebP])
             .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
 
-        for threads in [Threads::ONE, Threads::Automatic] {
-            let engine = Engine::new(threads).unwrap();
-            let out = engine
-                .run(Source::bytes(&encoded_webp, ImageFormat::WebP), &recipe)
-                .unwrap();
-            assert_eq!(out.targets.len(), 4);
-            let flags: Vec<bool> = out
-                .targets
-                .iter()
-                .map(|t| t.report.discarded.contains(Discarded::HiddenColor))
-                .collect();
-            assert_eq!(flags, [true, true, false, false], "{threads:?}");
+        for precision in [
+            ferrisma::pipeline::WorkingPrecision::F32,
+            ferrisma::pipeline::WorkingPrecision::F64Reference,
+        ] {
+            let recipe = recipe.clone().with_precision(precision);
+            for threads in [Threads::ONE, Threads::Automatic] {
+                let engine = Engine::new(threads).unwrap();
+                let out = engine
+                    .run(Source::bytes(&encoded_webp, ImageFormat::WebP), &recipe)
+                    .unwrap();
+                assert_eq!(out.targets.len(), 4);
+                let flags: Vec<bool> = out
+                    .targets
+                    .iter()
+                    .map(|t| t.report.discarded.contains(Discarded::HiddenColor))
+                    .collect();
+                assert_eq!(
+                    flags,
+                    [true, true, false, false],
+                    "{precision:?} {threads:?}"
+                );
+            }
         }
 
         // Hidden color inside the union bounding box but outside both diagonal

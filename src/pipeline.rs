@@ -2523,6 +2523,7 @@ pub(crate) struct PreparedSource<'a> {
     pub(crate) color_signal: ColorSignal,
     pub(crate) base_discarded: DiscardedSet,
     pub(crate) hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) hidden_color_crops: crate::discarded::HiddenColorCropProbes,
     pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
     pub(crate) hdr: HdrSourceContext,
 }
@@ -2550,6 +2551,7 @@ fn apply_color_and_hdr_stack<'a>(
     options: SourceStackOptions<'a>,
     mut base_discarded: DiscardedSet,
     hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hidden_color_crops: crate::discarded::HiddenColorCropProbes,
     hdr_metadata: crate::hdr::SourceHdrMetadata,
 ) -> Result<PreparedSource<'a>, ProcessingError> {
     let mut color_signal = ColorSignal::Cicp;
@@ -2652,6 +2654,7 @@ fn apply_color_and_hdr_stack<'a>(
         color_signal,
         base_discarded,
         hidden_color,
+        hidden_color_crops,
         hdr_tone_mapping,
         hdr: HdrSourceContext {
             metadata: hdr_metadata,
@@ -2685,13 +2688,15 @@ pub(crate) fn prepare_source_stack<'a>(
     let base_discarded = source.discarded();
     let hdr_metadata = source.hdr_metadata();
     let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hidden_color_crops = std::sync::Arc::new(std::sync::OnceLock::new());
     let source: Box<dyn DecodeSource + 'a> = if matches!(
         source.info().layout,
         crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
     ) {
-        Box::new(crate::discarded::HiddenColorProbe::new(
+        Box::new(crate::discarded::HiddenColorProbe::with_crop_probes(
             source,
             hidden_color.clone(),
+            hidden_color_crops.clone(),
         ))
     } else {
         source
@@ -2715,7 +2720,14 @@ pub(crate) fn prepare_source_stack<'a>(
             ),
         ));
     }
-    apply_color_and_hdr_stack(source, options, base_discarded, hidden_color, hdr_metadata)
+    apply_color_and_hdr_stack(
+        source,
+        options,
+        base_discarded,
+        hidden_color,
+        hidden_color_crops,
+        hdr_metadata,
+    )
 }
 
 /// Combine source-level discards with per-target `HdrMetadata`,
@@ -2894,15 +2906,26 @@ fn run(
                 // linear sRGB) as the general path so acceptance never depends
                 // on native YUV plan eligibility (ADR-0043 D1, issue #540).
                 Some(ColorSignal::Cicp)
+            } else if options.profile_policy == InputProfilePolicy::UseRenderedIcc {
+                #[cfg(feature = "icc")]
+                {
+                    return Err(ProcessingError::refused(
+                        ProcessingErrorKind::UnsupportedColor,
+                        Some(RefusalReason::RenderedIccMissing),
+                        "unsupported or ambiguous rendered color profile; a color-management transform is required",
+                    ));
+                }
+                #[cfg(not(feature = "icc"))]
+                {
+                    return Err(ProcessingError::new(
+                        ProcessingErrorKind::FeatureDisabled,
+                        "enable the icc Cargo feature",
+                    ));
+                }
             } else {
-                let reason = if options.profile_policy == InputProfilePolicy::UseRenderedIcc {
-                    RefusalReason::RenderedIccMissing
-                } else {
-                    RefusalReason::UnsupportedColorEncoding
-                };
                 return Err(ProcessingError::refused(
                     ProcessingErrorKind::UnsupportedColor,
-                    Some(reason),
+                    Some(RefusalReason::UnsupportedColorEncoding),
                     "unsupported or ambiguous rendered color profile; a color-management transform is required",
                 ));
             }
@@ -3020,6 +3043,7 @@ fn run(
         color_signal,
         base_discarded,
         hidden_color,
+        hidden_color_crops: _,
         hdr_tone_mapping,
         hdr,
     } = prepare_source_stack(
