@@ -26,6 +26,13 @@
 //! channel. Errors, including a cancelling sink, close the queue, drop
 //! unstarted jobs, wake all workers, and `std::thread::scope` joins them
 //! before returning.
+//!
+//! When driving a streaming parallel JPEG source (`JpegSource`), the decoder
+//! may also run its own scoped workers (`(threads - 1).clamp(1, 4)` for
+//! non-DRI baseline, up to `threads` per band for DRI) alongside this pool;
+//! live OS threads can therefore exceed `threads` during streaming JPEG
+//! decode while both pools alternate/park rather than thrashing (ADR-0022,
+//! 2026-12-16 amendment).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};

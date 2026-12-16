@@ -45,4 +45,15 @@ include!("modules.rs");
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 include!("linux_profiles.rs");
 
+#[warn(
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 pub mod safe;

@@ -423,24 +423,32 @@ enum FrameBuffer {
 impl FrameBuffer {
     fn allocated_bytes(&self) -> usize {
         match self {
-            Self::U8(buf) => std::mem::size_of_val(buf.as_slice()),
-            Self::U16(buf) => std::mem::size_of_val(buf.as_slice()),
+            Self::U8(buf) => buf.reserved_bytes(),
+            Self::U16(buf) => buf.reserved_bytes(),
         }
     }
 }
 
-fn copy_rgba_row_to_rgb<T: Copy>(src: &[T], dst: &mut [T]) {
+fn extend_rgba_row_to_rgb<T: Copy + Default>(
+    src: &[T],
+    dst: &mut ManagedBuffer<T>,
+) -> Result<(), Error> {
+    const CHUNK_PIXELS: usize = 64;
     debug_assert_eq!(src.len() % 4, 0);
-    debug_assert_eq!(dst.len() % 3, 0);
-    debug_assert_eq!(src.len() / 4, dst.len() / 3);
-    for (out, rgba) in dst
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<4>().0)
-    {
-        *out = [rgba[0], rgba[1], rgba[2]];
+    let mut chunk = [T::default(); CHUNK_PIXELS * 3];
+    for pixels in src.as_chunks::<4>().0.chunks(CHUNK_PIXELS) {
+        let out_len = pixels.len() * 3;
+        for (out, rgba) in chunk[..out_len]
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(pixels)
+        {
+            *out = [rgba[0], rgba[1], rgba[2]];
+        }
+        dst.extend_from_slice(&chunk[..out_len])?;
     }
+    Ok(())
 }
 
 pub(crate) fn compact_rgba_to_rgb<T: Copy>(frame: &mut [T], pixels: usize) {
@@ -599,9 +607,9 @@ impl JxlSink {
             .checked_mul(stored_channels)
             .ok_or(Error::GeometryOverflow)?;
         let frame = if depth > 8 {
-            FrameBuffer::U16(budget.allocate_typed::<u16>(samples)?)
+            FrameBuffer::U16(budget.allocate_with_capacity::<u16>(samples)?)
         } else {
-            FrameBuffer::U8(budget.allocate_typed::<u8>(samples)?)
+            FrameBuffer::U8(budget.allocate_with_capacity::<u8>(samples)?)
         };
         Ok(Self {
             width,
@@ -670,36 +678,27 @@ impl JxlSink {
             return Err(Error::IncompleteOutput);
         }
         if !self.may_have_alpha {
-            let dst_samples = self.width.checked_mul(3).ok_or(Error::GeometryOverflow)?;
-            let start = self.next_y * dst_samples;
             match (&mut self.frame, row) {
                 (FrameBuffer::U8(frame), OutputRow::U8(bytes)) if bytes.len() == row_samples => {
-                    copy_rgba_row_to_rgb(
-                        bytes,
-                        &mut frame.as_mut_slice()[start..start + dst_samples],
-                    );
+                    extend_rgba_row_to_rgb(bytes, frame)?;
                 }
                 (FrameBuffer::U16(frame), OutputRow::U16(values))
                     if values.len() == row_samples =>
                 {
-                    copy_rgba_row_to_rgb(
-                        values,
-                        &mut frame.as_mut_slice()[start..start + dst_samples],
-                    );
+                    extend_rgba_row_to_rgb(values, frame)?;
                 }
                 _ => return Err(Error::IncompleteOutput),
             }
             self.next_y += 1;
             return Ok(());
         }
-        let start = self.next_y * row_samples;
         let transparent = match (&mut self.frame, row) {
             (FrameBuffer::U8(frame), OutputRow::U8(bytes)) if bytes.len() == row_samples => {
-                frame.as_mut_slice()[start..start + row_samples].copy_from_slice(bytes);
+                frame.extend_from_slice(bytes)?;
                 !self.has_alpha && bytes.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != 255)
             }
             (FrameBuffer::U16(frame), OutputRow::U16(values)) if values.len() == row_samples => {
-                frame.as_mut_slice()[start..start + row_samples].copy_from_slice(values);
+                frame.extend_from_slice(values)?;
                 let max = crate::output_depth::max_code(self.depth);
                 !self.has_alpha && values.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != max)
             }
