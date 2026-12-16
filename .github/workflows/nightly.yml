@@ -161,7 +161,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci
-      - name: Open or update one issue per failed job
+      - name: Open, update, or close job failure issues
         env:
           GH_TOKEN: ${{ github.token }}
           TIER: ${{ inputs.tier == 'deep' && 'Deep' || 'Nightly' }}
