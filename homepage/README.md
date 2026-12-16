@@ -3,7 +3,7 @@
 The Ardo site takes its header, footer, search, documentation layout, and
 Ferrisma identity assets from the Ferramenta family's Monografie package. The
 package and the root README frame use the same reviewed Ferramenta commit
-(`d9c5b839ea682556107ed45c9a78a4728576aa02`). Use that Git pin until a published
+(`c97d900eadd274527bb308490fc9c3a072643150`). Use that Git pin until a published
 `ferramenta-family` version ships Ferrisma's registry entry and assets. The
 original render recipes and their provenance remain in [artwork/](artwork/README.md).
 
