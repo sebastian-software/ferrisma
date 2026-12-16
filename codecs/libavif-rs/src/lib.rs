@@ -14,7 +14,9 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 #![allow(
     dead_code,
+    unreachable_code,
     unused_assignments,
+    unused_labels,
     unused_mut,
     unused_variables,
     unused_parens,
@@ -46,6 +48,8 @@ include!("modules.rs");
 include!("linux_profiles.rs");
 
 #[warn(
+    unreachable_code,
+    unused_labels,
     unused_variables,
     unused_parens,
     unused_must_use,

@@ -1069,10 +1069,11 @@ impl TransformOptions {
         /// (at most 256), [`Threads::ONE`] the sequential path; an explicit
         /// count above 256 is refused. Streaming parallel JPEG decode also
         /// receives this ceiling for its own scoped decode workers (up to
-        /// `(threads - 1).clamp(1, 4)` for non-DRI or `threads` per band for
-        /// DRI), so total live OS threads can exceed this count during
-        /// streaming JPEG decode. The output is byte-identical for every
-        /// value. (A `usize` with 0 for "automatic" until 2026-11-16.)
+        /// `(threads - 1).clamp(1, 4)` for single-pass non-DRI baseline, or up
+        /// to `threads` per band for DRI and progressive/multiscan JPEG), so
+        /// total live OS threads can exceed this count during streaming JPEG
+        /// decode. The output is byte-identical for every value. (A `usize`
+        /// with 0 for "automatic" until 2026-11-16.)
         transform_threads, with_transform_threads: Threads
     );
     setting!(

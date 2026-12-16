@@ -8,11 +8,12 @@
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Mechanically translated C2Rust units (`include!("modules*.rs")`, ADR 0059 /
-// issue #533). Every `clashing_extern_declarations` hit (6 in this crate) was
-// audited on 2026-12-16 and confirmed to be identical C signatures differing
-// only in C2Rust's per-unit module path; `improper_ctypes` comes from the
-// zero-sized `platform::Align*` markers. Hand-maintained modules (`platform`,
-// `simd`) restore warnings explicitly below.
+// issue #533). Every `clashing_extern_declarations` hit (6 in this crate on
+// `aarch64-apple-darwin`) was audited on 2026-12-16 and confirmed to be
+// identical C signatures differing only in C2Rust's per-unit module path;
+// `improper_ctypes` comes from the zero-sized `platform::Align*` markers.
+// Hand-maintained modules (`platform`, `simd`) restore warnings explicitly
+// below.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 #![allow(
     dead_code,

@@ -105,7 +105,7 @@ impl MemoryBudget {
 
     /// Reserve the full element capacity up front under the budget without
     /// zero-filling it. Callers populate the buffer sequentially with
-    /// [`ManagedBuffer::extend_from_slice`] or [`ManagedBuffer::extend_exact`],
+    /// `ManagedBuffer::extend_from_slice` or `ManagedBuffer::extend_exact`,
     /// which refuse growth beyond the reserved element count.
     #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
     pub(crate) fn allocate_with_capacity<T>(
