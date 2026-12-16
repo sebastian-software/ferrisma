@@ -234,6 +234,8 @@ function fullNightlyJobs() {
     { name: "fuzz-smoke / campaign", status: "completed", conclusion: "skipped" },
     { name: "kernel-bench (ubuntu-24.04)", status: "completed", conclusion: "success" },
     { name: "kernel-bench (ubuntu-24.04-arm)", status: "completed", conclusion: "success" },
+    { name: "advisory-audit", status: "completed", conclusion: "success" },
+    { name: "icc-exhaustive", status: "completed", conclusion: "success" },
     { name: "gate", status: "completed", conclusion: "success" },
   ];
 }
@@ -285,6 +287,22 @@ test("isFullWorkflowRun rejects partial single-component or wrong-tier dispatche
 
   assert.equal(isFullWorkflowRun(nightly, fullNightlyJobs()).ok, true);
   assert.equal(isFullWorkflowRun(deep, fullDeepJobs()).ok, true);
+
+  // Missing, skipped, or failed advisory-audit / icc-exhaustive must fail closed.
+  for (const requiredJob of ["advisory-audit", "icc-exhaustive"]) {
+    const missingJob = fullNightlyJobs().filter((job) => job.name !== requiredJob);
+    assert.equal(isFullWorkflowRun(nightly, missingJob).ok, false, `missing ${requiredJob} must fail`);
+
+    const skippedJob = fullNightlyJobs().map((job) =>
+      job.name === requiredJob ? { ...job, conclusion: "skipped" } : job,
+    );
+    assert.equal(isFullWorkflowRun(nightly, skippedJob).ok, false, `skipped ${requiredJob} must fail`);
+
+    const failedJob = fullNightlyJobs().map((job) =>
+      job.name === requiredJob ? { ...job, conclusion: "failure" } : job,
+    );
+    assert.equal(isFullWorkflowRun(nightly, failedJob).ok, false, `failed ${requiredJob} must fail`);
+  }
 
   // Partial nightly dispatch (component=jpeg): misses other families and workspace/smoke jobs.
   const partialNightly = [
@@ -808,8 +826,26 @@ test("check-conventional-commits validates PR subjects and skips merge commits",
     { sha: "444444444444", parents: [{ sha: "1111" }], subject: "WIP tweak" },
   ]);
   assert.equal(rejected.ok, false);
+  assert.equal(rejected.truncated, false);
   assert.equal(rejected.checkedCount, 2);
   assert.deepEqual(rejected.invalid, [{ sha: "444444444444", subject: "WIP tweak" }]);
+
+  // Truncated GitHub PR commits API response (>250 commits) must fail closed.
+  const truncated = validatePullRequestCommits(
+    [{ sha: "111111111111", parents: [{ sha: "0000" }], subject: "feat(ci): valid subject" }],
+    { expectedCount: 251 },
+  );
+  assert.equal(truncated.ok, false);
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.fetchedCount, 1);
+  assert.equal(truncated.expectedCount, 251);
+
+  const exactCount = validatePullRequestCommits(
+    [{ sha: "111111111111", parents: [{ sha: "0000" }], subject: "feat(ci): valid subject" }],
+    { expectedCount: 1 },
+  );
+  assert.equal(exactCount.ok, true);
+  assert.equal(exactCount.truncated, false);
 });
 
 test("CI hygiene contracts: commit checks, Renovate overrides, smoke permissions, and nightly gates", () => {
@@ -853,7 +889,7 @@ test("CI hygiene contracts: commit checks, Renovate overrides, smoke permissions
   assert.match(nightlyWorkflow, /cargo audit --deny warnings/);
   assert.match(
     nightlyWorkflow,
-    /cargo test --release --locked -p ferrisma --lib --features icc channel_table_exhaustive -- --ignored/,
+    /cargo test --release --locked -p ferrisma --lib --features icc -- --ignored --exact cms::tests::channel_table_exhaustive_deviation/,
   );
   assert.match(nightlyWorkflow, /AUDIT: \$\{\{ needs\.advisory-audit\.result \}\}/);
   assert.match(nightlyWorkflow, /ICC: \$\{\{ needs\.icc-exhaustive\.result \}\}/);

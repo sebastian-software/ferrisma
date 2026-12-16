@@ -40,6 +40,8 @@ export const REQUIRED_WORKFLOWS = [
       "families (avif) / gate",
       "macos-workspace / workspace",
       "performance-smoke / smoke",
+      "advisory-audit",
+      "icc-exhaustive",
       "gate",
     ],
     requiredSuccessPrefixes: ["fuzz-smoke / "],

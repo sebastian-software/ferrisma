@@ -37,11 +37,27 @@ export function isValidConventionalSubject(subject) {
   return CONVENTIONAL_SUBJECT_RE.test(firstLine);
 }
 
-export function validatePullRequestCommits(commits) {
+export function validatePullRequestCommits(commits, { expectedCount = null } = {}) {
+  const list = Array.isArray(commits) ? commits : [];
+  if (
+    expectedCount !== null &&
+    expectedCount !== undefined &&
+    (!Number.isInteger(expectedCount) || expectedCount < 0 || list.length < expectedCount)
+  ) {
+    return {
+      ok: false,
+      truncated: true,
+      expectedCount,
+      fetchedCount: list.length,
+      checkedCount: 0,
+      invalid: [],
+    };
+  }
+
   const checked = [];
   const invalid = [];
 
-  for (const commit of commits) {
+  for (const commit of list) {
     const parents = Array.isArray(commit.parents) ? commit.parents : [];
     if (parents.length >= 2) {
       continue;
@@ -56,9 +72,25 @@ export function validatePullRequestCommits(commits) {
 
   return {
     ok: invalid.length === 0,
+    truncated: false,
+    expectedCount: expectedCount ?? list.length,
+    fetchedCount: list.length,
     checkedCount: checked.length,
     invalid,
   };
+}
+
+function fetchPullRequestCommitCount(repo, prNumber) {
+  const raw = execFileSync(
+    "gh",
+    ["api", `repos/${repo}/pulls/${prNumber}`, "--jq", ".commits"],
+    { encoding: "utf8", maxBuffer: 1024 * 1024 },
+  ).trim();
+  const count = Number(raw);
+  if (!Number.isInteger(count) || count < 0) {
+    throw new Error(`unexpected commit count for PR #${prNumber}: ${JSON.stringify(raw)}`);
+  }
+  return count;
 }
 
 function fetchPullRequestCommits(repo, prNumber) {
@@ -92,8 +124,16 @@ function main() {
     process.exit(2);
   }
 
+  const expectedCount = fetchPullRequestCommitCount(repo, prNumber);
   const commits = fetchPullRequestCommits(repo, prNumber);
-  const result = validatePullRequestCommits(commits);
+  const result = validatePullRequestCommits(commits, { expectedCount });
+
+  if (result.truncated) {
+    console.error(
+      `Refusing incomplete commit list for PR #${prNumber}: fetched ${result.fetchedCount} of ${result.expectedCount} commits (GitHub PR commits API caps at 250).`,
+    );
+    process.exit(1);
+  }
 
   if (!result.ok) {
     console.error(
@@ -109,7 +149,7 @@ function main() {
   }
 
   console.log(
-    `Validated ${result.checkedCount} non-merge commit subject(s) in PR #${prNumber}.`,
+    `Validated ${result.checkedCount} non-merge commit subject(s) in PR #${prNumber} (${result.fetchedCount}/${result.expectedCount} commits fetched).`,
   );
 }
 

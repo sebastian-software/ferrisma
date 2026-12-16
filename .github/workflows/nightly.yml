@@ -120,7 +120,10 @@ jobs:
             nightly-icc-exhaustive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
       - run: cargo fetch --locked
       - name: Run exhaustive ICC channel-table bound test
-        run: cargo test --release --locked -p ferrisma --lib --features icc channel_table_exhaustive -- --ignored
+        run: |
+          listed="$(cargo test --release --locked -p ferrisma --lib --features icc -- --list --ignored --exact cms::tests::channel_table_exhaustive_deviation)"
+          grep -qx 'cms::tests::channel_table_exhaustive_deviation: test' <<< "$listed"
+          cargo test --release --locked -p ferrisma --lib --features icc -- --ignored --exact cms::tests::channel_table_exhaustive_deviation
   # Reports, never blocks (ADR-0027, amendment 2026-11-15): Clippy at the latest
   # stable, while the static stages stay on tools/lint-toolchain. The job is not
   # in the gate's needs and is continue-on-error, so a finding leaves the run
