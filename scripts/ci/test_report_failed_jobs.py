@@ -84,6 +84,41 @@ class Extraction(unittest.TestCase):
     def test_a_green_log_names_nothing(self):
         self.assertEqual(report.failing_tests("test a ... ok\ntest result: ok. 1 passed; 0 failed;\n"), [])
 
+    def test_oversized_context_lines_are_truncated(self):
+        huge = "[" + ", ".join(["68"] * 50000) + "]"
+        log = (
+            "2026-12-13T07:35:59.0000000Z Output of `std::fmt::Debug`:\n"
+            f"2026-12-13T07:35:59.1000000Z \t{huge}\n"
+            "2026-12-13T07:36:00.0000000Z Error: Fuzz target exited with exit status: 70\n"
+            "2026-12-13T07:36:00.1000000Z ##[error]Process completed with exit code 1.\n"
+        )
+        ctx = report.error_context(log)
+        self.assertEqual(len(ctx), 3)
+        self.assertTrue(len(ctx[1]) < report.MAX_CONTEXT_LINE + 60)
+        self.assertIn("[truncated,", ctx[1])
+        self.assertEqual(ctx[2], "Error: Fuzz target exited with exit status: 70")
+
+    def test_github_passes_body_via_stdin(self):
+        calls = []
+        original_gh = report.gh
+        try:
+            def fake_gh(*args, text=True, input_text=None):
+                calls.append((args, text, input_text))
+                return ""
+            report.gh = fake_gh
+            gh_api = report.GitHub("owner/repo")
+            gh_api.create("Title", "body text")
+            gh_api.comment(42, "comment text")
+        finally:
+            report.gh = original_gh
+        self.assertEqual(
+            calls,
+            [
+                (("issue", "create", "--repo", "owner/repo", "--title", "Title", "--body-file", "-"), True, "body text"),
+                (("issue", "comment", "42", "--repo", "owner/repo", "--body-file", "-"), True, "comment text"),
+            ],
+        )
+
 
 class Selection(unittest.TestCase):
     def test_aggregators_only_when_nothing_else_failed(self):

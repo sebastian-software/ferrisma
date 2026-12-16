@@ -16,6 +16,11 @@ from transpile_dav1d import current_variadic
 from root_assertions import LEXEME, delimiters, single_evaluation
 import root_variants
 from aom_codec_features import rewrite_unit as aom_feature_text
+from prefix_c_abi_symbols import (
+    collect_defined_symbols,
+    collect_defined_symbols_in_text,
+    rewrite_text as prefix_c_abi_text,
+)
 from stable_rust import stable_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,7 +203,8 @@ def main():
         raise SystemExit(f'Native root translation failed; inspect {work / "transpile.log"}')
     destination = ROOT / f'src/profiles/{native}/{args.profile}/{args.variant}'
     common = Path(os.path.commonpath([str(Path(entry['file']).parent) for entry in entries]))
-    units, modules, bundled = [], [], []
+    prepared = []
+    defined_symbols = collect_defined_symbols(ROOT)
     for entry in entries:
         source = Path(entry['file'])
         relative = source.relative_to(ROOT / 'upstream/libavif')
@@ -209,10 +215,16 @@ def main():
         text, changes = corrected(source, raw, native)
         name = Path('libyuv') / relative.name if relative.parts[0] == 'third_party' else Path(relative.name)
         output = destination / name.with_suffix('.rs')
-        # The committed units are rewritten for stable Rust (ADR 0060) and AOM
-        # encode/decode feature guards (issue #152).
+        # The committed units are rewritten for stable Rust (ADR 0060), AOM
+        # encode/decode feature guards (issue #152), and C ABI symbol isolation
+        # (issue #497 / PR #580).
         text = stable_text(str(output.relative_to(ROOT)), text)
         text = aom_feature_text(str(output.relative_to(ROOT)), text)
+        defined_symbols |= collect_defined_symbols_in_text(text)
+        prepared.append((source, raw_path, name, output, text, changes))
+    units, modules, bundled = [], [], []
+    for source, raw_path, name, output, text, changes in prepared:
+        text = prefix_c_abi_text(text, output.relative_to(ROOT).as_posix(), defined_symbols, {})
         if args.check:
             if (not output.is_file() or
                     comparable_profile(source, output.read_text()) != comparable_profile(source, text)):

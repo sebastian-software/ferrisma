@@ -98,7 +98,7 @@ def main():
 
     c_objects = rewrite(originals, 'c-objects')
     members = [member for member in subprocess.check_output(['ar', '-t', archive], text=True).splitlines()
-               if member.startswith('dav1d.') and member.endswith('.rcgu.o')]
+               if member.startswith(('dav1d.', 'dav1d-')) and member.endswith('.rcgu.o')]
     if not members:
         raise SystemExit('Missing Rust decoder codegen objects')
     extracted = work / 'rust-original-objects'

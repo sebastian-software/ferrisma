@@ -315,7 +315,7 @@ def main(argv=None):
             raise SystemExit('Incomplete C codec object closure')
 
     members = [name for name in subprocess.check_output(['ar', '-t', archive], text=True).splitlines()
-               if name.startswith('aom.') and name.endswith('.rcgu.o')]
+               if name.startswith(('aom.', 'aom-')) and name.endswith('.rcgu.o')]
     if not members:
         raise SystemExit('Incomplete Rust codec object closure')
     extracted = work / 'rust-original-objects'

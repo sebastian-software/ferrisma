@@ -20,7 +20,7 @@ def main():
     profile = 'debug' if args.debug else 'release'
     archive = ROOT.parents[1] / 'target' / profile / ('libavif.a' if args.root_library else 'libdav1d.a')
     members = subprocess.check_output(['ar', '-t', archive], text=True).splitlines()
-    rust_members = [name for name in members if name.startswith('dav1d.') and name.endswith('.rcgu.o')]
+    rust_members = [name for name in members if name.startswith(('dav1d.', 'dav1d-')) and name.endswith('.rcgu.o')]
     manifest = json.loads((ROOT / 'crates/dav1d/TRANSLATION.json').read_text())
     native_names = {Path(unit['source']).name + '.o' for unit in manifest['units']}
     if not rust_members or any(name in native_names for name in members):

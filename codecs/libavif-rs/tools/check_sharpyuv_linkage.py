@@ -26,7 +26,7 @@ def main():
     members = subprocess.check_output(['ar', '-t', str(archive)], text=True).splitlines()
     if any(re.search(r'sharpyuv[^/]*\.c\.o$', member) for member in members):
         raise SystemExit('Original C SharpYUV object found in the Rust archive')
-    if not any(member.startswith('sharpyuv.') and member.endswith('.rcgu.o') for member in members):
+    if not any(member.startswith(('sharpyuv.', 'sharpyuv-')) and member.endswith('.rcgu.o') for member in members):
         raise SystemExit('Missing Rust SharpYUV code generation unit')
     symbols = subprocess.check_output(['nm', '-gU' if sys.platform == 'darwin' else '-D', str(library)], text=True)
     for name in PUBLIC:

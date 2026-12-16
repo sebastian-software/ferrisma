@@ -47,10 +47,17 @@ PATTERNS = [
     re.compile(r"^(?P<name>(?:lib|doc|(?:bin|test|example|bench):\S+): \d+ tests selected, \d+ reported)$"),
 ]
 LIMIT = 50
+MAX_CONTEXT_LINE = 500
 
 
-def gh(*args, text=True):
-    return subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=text, check=True).stdout
+def gh(*args, text=True, input_text=None):
+    return subprocess.run(
+        ["gh", *args],
+        input=input_text,
+        stdout=subprocess.PIPE,
+        text=text,
+        check=True,
+    ).stdout
 
 
 def failing_tests(log):
@@ -65,13 +72,19 @@ def failing_tests(log):
     return found
 
 
-def error_context(log, lines=6):
+def truncate_line(line, max_len=MAX_CONTEXT_LINE):
+    if len(line) <= max_len:
+        return line
+    return f"{line[:max_len]} ... [truncated, {len(line)} chars total]"
+
+
+def error_context(log, lines=6, max_line_len=MAX_CONTEXT_LINE):
     """The last lines before the first failing step's `##[error]` line."""
     seen = []
     for line in log.splitlines():
         line = ANSI.sub("", TIMESTAMP.sub("", line)).rstrip()
         if line.startswith("##[error]"):
-            return seen[-lines:]
+            return [truncate_line(item, max_line_len) for item in seen[-lines:]]
         if line and not line.startswith("##[") and not line.startswith("[command]"):
             seen.append(line)
     return []
@@ -145,10 +158,10 @@ class GitHub:
         return [json.loads(line) for line in pages.splitlines() if line.strip()]
 
     def comment(self, number, text):
-        gh("issue", "comment", str(number), "--repo", self.repo, "--body", text)
+        gh("issue", "comment", str(number), "--repo", self.repo, "--body-file", "-", input_text=text)
 
     def create(self, issue_title, text):
-        gh("issue", "create", "--repo", self.repo, "--title", issue_title, "--body", text)
+        gh("issue", "create", "--repo", self.repo, "--title", issue_title, "--body-file", "-", input_text=text)
 
 
 def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, strip=""):
