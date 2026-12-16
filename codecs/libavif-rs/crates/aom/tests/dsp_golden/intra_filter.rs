@@ -2828,9 +2828,23 @@ fn run_restoration(rec: &mut GoldenRecorder) {
             i32,
             *const WienerConvolveParams,
         );
-        let kernels: [([i16; 8], [i16; 8]); 2] = [
-            ([3, -7, 15, -22, 15, -7, 3, 0], [-5, 8, -12, 18, -12, 8, -5, 0]),
-            ([0, -7, 15, -16, 15, -7, 0, 0], [0, 8, -10, 4, -10, 8, 0, 0]),
+        // `av1_wiener_convolve_add_src_c` / `av1_highbd_wiener_convolve_add_src_c`
+        // call `get_filter_base` (`filter & !0xff`) and `get_filter_offset`
+        // (`offset_from` in 16-byte `InterpKernel` units); align each kernel to
+        // 256 bytes so the masked base equals the kernel pointer (`x0_q4 == 0`)
+        // under every stack layout, including MSan.
+        #[repr(C, align(256))]
+        struct AlignedKernel([i16; 8]);
+
+        let kernels: [(AlignedKernel, AlignedKernel); 2] = [
+            (
+                AlignedKernel([3, -7, 15, -22, 15, -7, 3, 0]),
+                AlignedKernel([-5, 8, -12, 18, -12, 8, -5, 0]),
+            ),
+            (
+                AlignedKernel([0, -7, 15, -16, 15, -7, 0, 0]),
+                AlignedKernel([0, 8, -10, 4, -10, 8, 0, 0]),
+            ),
         ];
         let eval_lbd = |func: WienerLbd| -> String {
             let mut rnd = ACMRandom::new();
@@ -2842,18 +2856,19 @@ fn run_restoration(rec: &mut GoldenRecorder) {
             let cp = wiener_params(8);
             let mut h = Sha256::new();
             for &(w, bh) in &[(8, 8), (16, 17), (32, 16)] {
-                for &(fx, fy) in &kernels {
+                for (fx, fy) in &kernels {
                     dst.fill(0);
-                    // SAFETY: src + 8*64 + 8 has 8-pixel border; dst holds 64x64.
+                    // SAFETY: src + 8*64 + 8 has 8-pixel border; dst holds 64x64;
+                    // fx/fy are 256-byte aligned 8-tap Wiener kernels.
                     unsafe {
                         func(
                             src.as_ptr().add(8 * 64 + 8),
                             64,
                             dst.as_mut_ptr(),
                             64,
-                            fx.as_ptr(),
+                            fx.0.as_ptr(),
                             16,
-                            fy.as_ptr(),
+                            fy.0.as_ptr(),
                             16,
                             w,
                             bh,
@@ -2908,18 +2923,19 @@ fn run_restoration(rec: &mut GoldenRecorder) {
                 }
                 let cp = wiener_params(bd);
                 for &(w, bh) in &[(8, 8), (16, 17), (32, 16)] {
-                    for &(fx, fy) in &kernels {
+                    for (fx, fy) in &kernels {
                         dst.fill(0);
-                        // SAFETY: CONVERT_TO_BYTEPTR of 64x64 u16 buffers with 8-sample border.
+                        // SAFETY: CONVERT_TO_BYTEPTR of 64x64 u16 buffers with 8-sample border;
+                        // fx/fy are 256-byte aligned 8-tap Wiener kernels.
                         unsafe {
                             func(
                                 to_byteptr_const(src.as_ptr().add(8 * 64 + 8)),
                                 64,
                                 to_byteptr_mut(dst.as_mut_ptr()),
                                 64,
-                                fx.as_ptr(),
+                                fx.0.as_ptr(),
                                 16,
-                                fy.as_ptr(),
+                                fy.0.as_ptr(),
                                 16,
                                 w,
                                 bh,
