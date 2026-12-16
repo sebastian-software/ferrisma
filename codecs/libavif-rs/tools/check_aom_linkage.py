@@ -123,7 +123,7 @@ def main():
                     raise SystemExit(f'Original archive loaded into candidate: {path.name}: {name}')
             for symbol, name in owners.items():
                 if symbol in reference:
-                    if not name.startswith(str(rust_archive) + '(aom.') or not name.endswith('.rcgu.o)'):
+                    if not name.startswith((f'{rust_archive}(aom.', f'{rust_archive}(aom-')) or not name.endswith('.rcgu.o)'):
                         raise SystemExit(f'Loaded original global is supplied outside Rust: {path.name}: {symbol}: {name}')
                     checked.append(symbol)
             if not checked:

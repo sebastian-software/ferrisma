@@ -355,7 +355,7 @@ def main(argv=None):
         mapping = f'-Wl,-map,{linkmap}' if darwin else f'-Wl,-Map,{linkmap}'
         subprocess.run([compiler, caller, *objects, *([archive] if label == 'rust' else []), *native,
                         *runtime, mapping, '-o', work / label], env=environment, check=True)
-        if label == 'rust' and re.search(re.escape(archive.name.encode()) + rb'\(aom\.', linkmap.read_bytes()):
+        if label == 'rust' and re.search(re.escape(archive.name.encode()) + rb'\(aom[.-]', linkmap.read_bytes()):
             raise SystemExit('An unobserved Rust codec member entered the fault oracle')
 
     fixtures = {}

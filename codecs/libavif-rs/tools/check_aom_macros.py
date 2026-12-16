@@ -105,7 +105,7 @@ def main():
     original_globals = definitions(build / 'libaom.a')
     required = set(original_globals) | {EXPORT}
     for name, owner in owners.items():
-        if name in required and (not owner.startswith(str(archive) + '(aom.') or not owner.endswith('.rcgu.o)')):
+        if name in required and (not owner.startswith((f'{archive}(aom.', f'{archive}(aom-')) or not owner.endswith('.rcgu.o)')):
             raise SystemExit(f'Macro consumer global supplied outside Rust: {name}: {owner}')
     if not {EXPORT, 'OD_DIVU_SMALL_CONSTS'} <= owners.keys():
         raise SystemExit('Both the Rust macro and Rust constant table must be loaded')
