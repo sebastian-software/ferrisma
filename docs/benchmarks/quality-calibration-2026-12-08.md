@@ -2,6 +2,19 @@
 
 Measured with `scripts/calibrate-quality.py` using Ferrisma's release encoders (`ferrisma --features cli`) and the independent `scripts/bench/quality-match` (`ssimulacra2 0.5.1`) harness, per [ADR-0045](../adr/0045-recipe-api.md) Decisions 5 and 6.
 
+## Provenance
+
+- **Commit:** recorded in commit `060b508a` (`feat(recipe): calibrate Quality scale with SSIMULACRA 2 across 5 classes and densities`, 2026-12-08), measured against parent tree `f633bac9` with the `scripts/bench/quality-match` decoder additions from `060b508a`.
+- **Toolchain:** workspace pinned `rust-toolchain.toml` (`nightly-2026-09-07`, `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`), release builds of `ferrisma --features cli` and `scripts/bench/quality-match`, scoring with `ssimulacra2 0.5.1`.
+- **Host:** exact host hardware and OS version were not captured in the 2026-12-08 calibration output (the run records deterministic encoder byte sizes and SSIMULACRA 2 scores rather than wall-clock timings).
+- **Raw data:** [`quality-calibration-2026-12-08.json`](quality-calibration-2026-12-08.json) (801 encodes across 9 corpus images in 5 classes).
+- **Reproduction:** requires `python3`, `cwebp`, `dwebp`, and `ffmpeg` on `PATH` alongside the two release binaries:
+  ```sh
+  cargo build --release -p ferrisma --features cli --bin ferrisma
+  cargo build --release --manifest-path scripts/bench/quality-match/Cargo.toml
+  python3 scripts/calibrate-quality.py
+  ```
+
 ## Corpus (9 images, 5 classes, 768×512)
 
 | ID | Class | Description | Source |

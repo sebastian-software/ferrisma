@@ -1,6 +1,6 @@
 # Patched C reference series for libaom (`crates/aom/patches`)
 
-Under [ADR 0059](../../docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md),
+Under [ADR 0059](../../../docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md),
 the bit-exact reference for `crates/aom` is a declared C reference: the pinned
 upstream `libaom 3.15.2` snapshot (`upstream/aom`, verified by
 `tools/verify_upstream.py` against `provenance/aom-source.json`) plus any

@@ -3,8 +3,12 @@
 This port is maintained in the [Ferrisma workspace](../../README.md). See the
 [project status](../../docs/status.md) and [codec guide](../../docs/codecs.md)
 for integration and checks; local porting contracts and licenses still apply.
-The separate [ferrisma-libavif adapter](../../crates/ferrisma-libavif/README.md)
-connects its AOM encoder to Ferrisma; it is not Ferrisma's built-in AVIF backend.
+This package is the published `ferrisma-libavif` crate; Ferrisma's built-in
+`avif-read` and `avif-write` features use it through the safe
+`ferrisma-avif-read` and `ferrisma-avif-write` wrappers, while the separate
+unpublished [`ferrisma-avif-adapter`](../../crates/ferrisma-libavif/README.md)
+package (`crates/ferrisma-libavif`) exposes its AOM encoder through the
+external `EncoderBackend` trait.
 
 A mechanical Rust port of [libavif](https://github.com/AOMediaCodec/libavif).
 

@@ -48,7 +48,7 @@ revisions come from each workspace port's provenance manifest (`upstream.json`,
 | JPEG decode | `ferrisma-libjpeg-turbo` `0.2.0` | `libjpeg-turbo` `3.2.1` (`7b4993786d85`) | Default (`jpeg-read`) |
 | WebP decode & encode | `ferrisma-libwebp` `0.2.0` (`ferrisma-sharpyuv` `0.2.0`) | `libwebp` `v1.6.0` (`4fa219123383`) | Default (`webp-read`, `webp-write`) |
 | AVIF container / bridge | `ferrisma-avif-read` `0.2.0`, `ferrisma-libavif` `0.2.0` | `libavif` `1.4.2` (`9b07a9d7a874`) | Default (`avif-read`) |
-| AVIF AV1 decode (default) | `ferrisma-dav1d` `0.2.0`, `ferrisma-dav1d-kernels` `0.2.0` | `dav1d` `1.5.4` (`54706fc6bc0c`) | Default since 2026-11-22 ([ADR-0031](../adr/0031-avif-input-through-the-workspace-libavif-port.md)) |
+| AVIF AV1 decode (default) | `ferrisma-dav1d` `0.2.0`, `ferrisma-dav1d-kernels` `0.2.0` | `dav1d` `1.5.4` (`54706fc6bc0c`) | Default since 2026-11-22 ([ADR-0031](../adr/0031-workspace-libavif-input-experiment.md)) |
 | AVIF AV1 decode (reference) | `ferrisma-libaom` `0.2.0` | `libaom` `v3.15.2` (`af3dc9aadc79`) | Selectable via `--avif-decoder=libaom` |
 | JPEG XL decode (default) | `ferrisma-jxl-decoder` `0.2.0`, `ferrisma-libjxl` `0.2.0` | `libjxl` (`a16d32d0ac11`) | Sole engine reader since 2026-11-15 ([ADR-0032](../adr/0032-jpeg-xl-workspace-decoder-input.md), [ADR-0041](../adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md)) |
 | JPEG XL decode (comparison) | `jxl-oxide` `0.12.6` (`default-features = false`) | crates.io `0.12.6` | Dev-dependency only; not a runtime feature; compared via `jxl_decode_compare` |

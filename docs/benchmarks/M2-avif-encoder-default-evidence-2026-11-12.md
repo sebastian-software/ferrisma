@@ -21,7 +21,7 @@ Independent tools: FFmpeg 9.0.2 with libdav1d, libheif 1.23.7 (C libaom
 Both writers receive the same straight-alpha sRGB8 RGBA rows after
 Ferrisma's decode, color, crop and resample. Observed with `ffprobe`,
 `heif-info` and the source code
-([`src/avif_sink.rs`](../../src/avif_sink.rs),
+(`src/avif_sink.rs` — removed with `rav1e` on 2026-11-15 and superseded by [`src/own_avif.rs`](../../src/own_avif.rs),
 [`crates/ferrisma-avif-write`](../../crates/ferrisma-avif-write/src/lib.rs));
 outputs and fields are in [encoder-semantics.json](evidence-2026-11-12-avif/encoder-semantics.json).
 

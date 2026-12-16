@@ -13,7 +13,7 @@ reservation #223, the libjxl-rs decoder's run-time SIMD selection). The
 are at the end. This page is the single place that says what
 Ferrisma accepts, what it rejects, which backend does the work, and which
 build provides it. It does not promise a stable API: the stability tiers come
-from the *proposed* [ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)
+from [ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)
 and the [compatibility guide](compatibility.md).
 
 What a *successful* transcode leaves out is named in the result
@@ -55,7 +55,7 @@ with patches off is the confirmed JPEG XL output default (owner decision
 one adapter. Since 2026-11-15 every format has one reader and one writer
 (ADR-0043 D5), so no backend follows feature unification any more.
 
-| Feature | Provides | Backend | Default role | Toolchain | Extra prerequisites | Proposed tier (ADR-0040) |
+| Feature | Provides | Backend | Default role | Toolchain | Extra prerequisites | Tier (ADR-0040) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `jpeg-read` | JPEG input | workspace `ferrisma-libjpeg-turbo` | only JPEG reader | stable 1.99 | none | Stable |
 | `webp-read` | still WebP input | workspace `ferrisma-libwebp` | only WebP reader | stable 1.99 | none | Stable |

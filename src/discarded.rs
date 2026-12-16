@@ -35,7 +35,7 @@ pub enum Discarded {
     IccProfile,
     /// Container data the format lets a reader ignore and the engine does
     /// not interpret: unknown non-essential AVIF properties or `colr` types
-    /// on an item the reader uses (for example `pasp`, `clli`, custom
+    /// on an item the reader uses (for example `pasp` or custom
     /// properties), unknown WebP chunks, unknown JPEG XL boxes.
     UnknownContainerData,
     /// JPEG XL JPEG-reconstruction data (`jbrd`): the pixels were decoded;
