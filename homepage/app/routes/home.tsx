@@ -31,9 +31,9 @@ function Opening() {
       product={PRODUCT}
       photo={opening}
       instrumentLabel={opening.alt}
-      kicker={`Ferrisma / Image processing for Rust · Preview ${RELEASE}`}
-      title="Decode once."
-      subtitle="Make six images."
+      kicker={`Image processing for Rust · Preview ${RELEASE}`}
+      title="Ferrisma"
+      subtitle="Six images from a single decode."
       actions={
         <>
           <MonoAction href="#use" primary>
@@ -44,12 +44,9 @@ function Opening() {
       }
     >
       <p>
-        One photo for a story. Three widths for different screens. Two formats for the browser to
-        choose from.
-      </p>
-      <p>
-        Give Ferrisma the whole list up front. It decodes the source once and resizes each image
-        directly from the original.
+        Give the same photo a full spread on a laptop and a quick download on a phone. One Rust
+        recipe makes three widths in WebP and AVIF. Ferrisma decodes the photo once and resizes each
+        version in linear light from the original pixels.
       </p>
     </MonoMagazineHero>
   );
