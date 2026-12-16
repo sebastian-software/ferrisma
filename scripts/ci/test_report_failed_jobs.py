@@ -33,13 +33,15 @@ def job(number, name, conclusion):
 
 
 class FakeApi:
-    def __init__(self, jobs, issues=(), logs=None):
+    def __init__(self, jobs, issues=(), logs=None, comments_by_issue=None, head_sha="abc123"):
         self._jobs, self._issues, self._logs = jobs, list(issues), logs or {}
-        self.created, self.comments = [], []
+        self._comments_by_issue = dict(comments_by_issue or {})
+        self._head_sha = head_sha
+        self.created, self.comments, self.closed = [], [], []
 
     def run(self, run_id):
         return {"html_url": f"https://github.com/o/r/actions/runs/{run_id}", "run_attempt": 2,
-                "event": "schedule", "head_sha": "abc123", "head_branch": "main"}
+                "event": "schedule", "head_sha": self._head_sha, "head_branch": "main"}
 
     def jobs(self, run_id, attempt):
         self.attempt = attempt
@@ -53,11 +55,17 @@ class FakeApi:
     def open_issues(self):
         return self._issues
 
+    def issue_comments(self, number):
+        return list(self._comments_by_issue.get(number, []))
+
     def comment(self, number, text):
         self.comments.append((number, text))
 
     def create(self, title, text):
         self.created.append((title, text))
+
+    def close(self, number, text, reason="completed"):
+        self.closed.append((number, reason, text))
 
 
 class Extraction(unittest.TestCase):
@@ -104,18 +112,26 @@ class Extraction(unittest.TestCase):
         try:
             def fake_gh(*args, text=True, input_text=None):
                 calls.append((args, text, input_text))
+                if args[:2] == ("api", "--paginate") and "/comments?" in args[2]:
+                    return '"first line\\nsecond line"\n"comment two"\n'
                 return ""
             report.gh = fake_gh
             gh_api = report.GitHub("owner/repo")
             gh_api.create("Title", "body text")
             gh_api.comment(42, "comment text")
+            gh_api.close(43, "closing text", reason="completed")
+            comments = gh_api.issue_comments(44)
         finally:
             report.gh = original_gh
+        self.assertEqual(comments, ["first line\nsecond line", "comment two"])
         self.assertEqual(
             calls,
             [
                 (("issue", "create", "--repo", "owner/repo", "--title", "Title", "--body-file", "-"), True, "body text"),
                 (("issue", "comment", "42", "--repo", "owner/repo", "--body-file", "-"), True, "comment text"),
+                (("issue", "comment", "43", "--repo", "owner/repo", "--body-file", "-"), True, "closing text"),
+                (("issue", "close", "43", "--repo", "owner/repo", "--reason", "completed"), True, None),
+                (("api", "--paginate", "repos/owner/repo/issues/44/comments?per_page=100", "--jq", ".[].body | @json"), True, None),
             ],
         )
 
@@ -218,6 +234,119 @@ class Reporting(unittest.TestCase):
         text = report.body("Nightly", job(1, "x", "failure"), FakeApi([]).run(3) | {"run_attempt": 1}, tests, None)
         self.assertIn(f"({report.LIMIT + 5}, first {report.LIMIT})", text)
         self.assertNotIn(f"`t{report.LIMIT}`", text)
+
+    def test_auto_closes_recovered_jobs_and_ignores_skipped_or_other_tier(self):
+        jobs = [
+            job(1, "families (jxl) / jxl / JXL: Tests (ubuntu-latest, ordinary oracle, nightly 1/4)", "success"),
+            job(2, "families (avif) / avif / dav1d / AVIF dav1d: parity", "skipped"),
+            job(3, "gate", "success"),
+            job(4, "clippy-canary", "success"),
+        ]
+        issues = [
+            {"number": 569, "title": "Nightly: families (jxl) / jxl / JXL: Tests (ubuntu-latest, ordinary oracle, nightly 1/4) failed", "body": ""},
+            {"number": 570, "title": "Nightly: families (avif) / avif / dav1d / AVIF dav1d: parity failed", "body": ""},
+            {"number": 571, "title": "Deep: families (jxl) / jxl / JXL: Tests (ubuntu-latest, ordinary oracle, nightly 1/4) failed", "body": ""},
+            {"number": 572, "title": "Nightly: gate failed", "body": ""},
+            {"number": 573, "title": "Nightly: clippy-canary failed", "body": ""},
+        ]
+        api = FakeApi(jobs, issues)
+        out = io.StringIO()
+        actions = report.report(
+            api, 99, 1, "Nightly", dry_run=False, out=out, ignore=r"(^|/ )clippy-canary$"
+        )
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions], [("close", 569), ("close", 572)])
+        self.assertEqual([num for num, _, _ in api.closed], [569, 572])
+        self.assertEqual([reason for _, reason, _ in api.closed], ["completed", "completed"])
+        self.assertIn("succeeded again", api.closed[0][2])
+        self.assertIn("`abc123`", api.closed[0][2])
+        self.assertIn("No failed job", out.getvalue())
+
+    def test_dedup_skips_same_signature_across_commits_and_comments_on_new_signature(self):
+        j = job(11, "families (jxl) / jxl / JXL: Tests (1/4)", "failure")
+        t = "Nightly: families (jxl) / jxl / JXL: Tests (1/4) failed"
+        initial_body = report.body(
+            "Nightly",
+            j,
+            {"html_url": "https://github.com/o/r/actions/runs/1", "run_attempt": 1, "event": "schedule", "head_sha": "sha1", "head_branch": "main"},
+            report.failing_tests(LOG),
+            None,
+        )
+        # Same failure signature on a newer commit -> skip comment.
+        api_same = FakeApi([j], [{"number": 10, "title": t, "body": initial_body}], {11: LOG}, head_sha="sha2")
+        actions_same = report.report(api_same, 2, 1, "Nightly", dry_run=False, out=io.StringIO())
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions_same], [("skip", 10)])
+        self.assertEqual(api_same.comments, [])
+
+        # Different failing test on a newer commit -> post update comment.
+        new_log = "2026-12-16T02:00:00Z test jxl::new_regression ... FAILED\n"
+        api_diff = FakeApi([j], [{"number": 10, "title": t, "body": initial_body}], {11: new_log}, head_sha="sha3")
+        actions_diff = report.report(api_diff, 3, 1, "Nightly", dry_run=False, out=io.StringIO())
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions_diff], [("comment", 10)])
+        self.assertEqual(len(api_diff.comments), 1)
+        self.assertIn("jxl::new_regression", api_diff.comments[0][1])
+
+        # Legacy issue without fingerprint marker skips repeat on same commit.
+        legacy_body = "The nightly job failed.\n\n- Commit: `sha1` on `main`\n"
+        api_legacy = FakeApi([j], [{"number": 11, "title": t, "body": legacy_body}], {11: LOG}, head_sha="sha1")
+        actions_legacy = report.report(api_legacy, 4, 1, "Nightly", dry_run=False, out=io.StringIO())
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions_legacy], [("skip", 11)])
+        self.assertEqual(api_legacy.comments, [])
+
+    def test_dedup_normalizes_sanitizer_pid_and_addresses_in_context(self):
+        j = job(20, "families (avif) / avif / dav1d / ASan", "failure")
+        t = "Nightly: families (avif) / avif / dav1d / ASan failed"
+        log1 = (
+            "2026-12-15T02:00:00Z ==12345==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018\n"
+            "2026-12-15T02:00:00Z ##[error]Process completed with exit code 1.\n"
+        )
+        log2 = (
+            "2026-12-16T02:00:00Z ==99887==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x7f9a12345678\n"
+            "2026-12-16T02:00:00Z ##[error]Process completed with exit code 1.\n"
+        )
+        body1 = report.body(
+            "Nightly",
+            j,
+            {"html_url": "https://github.com/o/r/actions/runs/1", "run_attempt": 1, "event": "schedule", "head_sha": "sha1", "head_branch": "main"},
+            [],
+            None,
+            report.error_context(log1),
+        )
+        api = FakeApi([j], [{"number": 30, "title": t, "body": body1}], {20: log2}, head_sha="sha2")
+        actions = report.report(api, 2, 1, "Nightly", dry_run=False, out=io.StringIO())
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions], [("skip", 30)])
+        self.assertEqual(api.comments, [])
+
+    def test_closes_duplicate_open_issues_sharing_exact_title(self):
+        j = job(11, "families (jpeg) / jpeg / JPEG: Oracle", "failure")
+        t = "Nightly: families (jpeg) / jpeg / JPEG: Oracle failed"
+        body1 = report.body(
+            "Nightly",
+            j,
+            {"html_url": "https://github.com/o/r/actions/runs/1", "run_attempt": 1, "event": "schedule", "head_sha": "sha1", "head_branch": "main"},
+            report.failing_tests(LOG),
+            None,
+        )
+        issues = [
+            {"number": 25, "title": t, "body": body1},
+            {"number": 12, "title": t, "body": body1},
+        ]
+        api = FakeApi([j], issues, {11: LOG}, head_sha="sha2")
+        actions = report.report(api, 2, 1, "Nightly", dry_run=False, out=io.StringIO())
+        self.assertEqual(
+            [(kind, num) for kind, _, num, _ in actions],
+            [("skip", 12), ("close_duplicate", 25)],
+        )
+        self.assertEqual(api.closed, [(25, "not planned", "Duplicate of #12; tracking this failure there.\n")])
+
+    def test_dry_run_does_not_close_or_comment(self):
+        jobs = [job(1, "families (jxl) / jxl / JXL: Tests", "success")]
+        issues = [{"number": 50, "title": "Nightly: families (jxl) / jxl / JXL: Tests failed", "body": ""}]
+        api = FakeApi(jobs, issues)
+        out = io.StringIO()
+        actions = report.report(api, 5, 1, "Nightly", dry_run=True, out=out)
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions], [("close", 50)])
+        self.assertEqual(api.closed, [])
+        self.assertIn("Would close #50", out.getvalue())
 
 
 if __name__ == "__main__":

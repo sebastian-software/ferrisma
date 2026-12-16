@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-11
+- **Last reviewed:** 2026-12-16
 - **Supersedes:** The cadence requirement in [0026](0026-codecs-in-one-repository-and-workspace.md), decision 7; the ordinary PR C++ oracle and every-change local macOS requirements in JXL's imported ADR-0002 and PR #61, as described below
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the binding platforms for the v1.0 quality gate)
 - **Related:** [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -330,3 +330,20 @@ measured, a supported host changes, or fixture and live oracle results diverge.
     `avif-sanitizers.yml` stay in bounded `smoke` mode, and
     `avif-sanitizers.yml`'s `linux-msan-deep` job remains deep/dispatch-only
     because `-Zbuild-std` MSan exceeds ordinary PR budgets.
+- 2026-12-16 — Owner decision on D5 failure reporting (`scripts/ci/report_failed_jobs.py`):
+  add automatic recovery closing and duplicate suppression so the tracker stays
+  actionable without manual cleanup:
+  - **Auto-close on recovery:** When any non-ignored job ends with
+    `conclusion == "success"` in the same tier (`Nightly` or `Deep`) and has
+    no failing sibling under the same title, the reporter posts a short
+    recovery comment naming the passing job, run, and commit, and closes all
+    matching open `<Tier>: <job> failed` issues as `completed`. Skipped or
+    unexecuted jobs never close open issues.
+  - **Duplicate suppression:** Every failure body/comment carries a
+    deterministic HTML fingerprint (`sha` and normalized failure signature over
+    conclusion, failing test names, or PID/address-normalized error context).
+    If an open issue's latest recorded signature already matches (or, for
+    legacy issues without a marker, the same commit was already reported), the
+    reporter skips posting a redundant comment; a changed failure signature
+    still posts an update. If multiple open issues share the exact same title,
+    the oldest stays canonical and duplicates are closed as `not planned`.
