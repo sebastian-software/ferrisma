@@ -40,8 +40,10 @@ doc = false
 bench = false
 
 # Mirror the root workspace's generated-code profile settings so tests and
-# cargo-fuzz keep C wrapping arithmetic in the translated decoder and avoid
-# overflowing dav1d's 1 MB worker-thread stacks in debug builds.
+# cargo-fuzz keep C wrapping arithmetic in the translated decoder and build/run
+# the fearless_simd kernels faster in dev builds (compile-time/speed only;
+# opt-level-0 stack frames stay around 104 KiB after e80d0713 / adcde4dc,
+# see libavif-rs ADR 0062).
 [profile.dev.package.ferrisma-dav1d]
 overflow-checks = false
 [profile.dev.package.ferrisma-dav1d-kernels]

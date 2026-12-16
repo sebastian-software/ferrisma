@@ -3,8 +3,12 @@
 This port is maintained in the [Ferrisma workspace](../../README.md). See the
 [project status](../../docs/status.md) and [codec guide](../../docs/codecs.md)
 for integration and checks; local porting contracts and licenses still apply.
-Ferrisma currently uses `jxl-oxide` for JPEG XL input, not this port
-([ADR-0025](../../docs/adr/0025-codec-selection-reference-conformance-and-image-scope.md)).
+Ferrisma uses this port as its sole JPEG XL reader (`jpeg-xl-read` through
+`ferrisma-jxl-decoder`) and writer (`jpeg-xl-write` through
+`ferrisma-jxl-encoder`); `jxl-oxide` remains a dev-dependency for test
+cross-checks only
+([ADR-0032](../../docs/adr/0032-jpeg-xl-workspace-decoder-input.md),
+[ADR-0039](../../docs/adr/0039-jpeg-xl-output-through-the-workspace-encoder.md)).
 
 A mechanical Rust port of the JPEG XL reference implementation, starting from
 the pinned [libjxl](https://github.com/libjxl/libjxl) source. Phase one preserves

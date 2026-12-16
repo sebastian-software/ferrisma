@@ -35,24 +35,24 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0015](0015-typed-output-color-signals.md) | Inspect CICP and ICC output evidence; describe required conversions | Accepted |
 | [0016](0016-working-color-space-and-transform-boundaries.md) | Region-capable working-color transform and output semantics | Accepted |
 | [0017](0017-minimal-public-facade-and-cli.md) | Minimal `pipeline::transcode` facade and feature-gated CLI; partially supersedes 0008 | Accepted |
-| [0018](0018-optional-codec-and-cms-dependencies.md) | Interim codec/CMS dependencies and port adoption gates; JPEG input-only; MSRV 1.98; committed lockfile | Accepted |
+| [0018](0018-optional-codec-and-cms-dependencies.md) | Interim codec/CMS dependencies and port adoption gates; JPEG input-only; MSRV 1.99; committed lockfile | Accepted |
 | [0019](0019-source-side-orientation.md) | Apply EXIF/AVIF orientation through an explicit, budgeted source-side materialization | Accepted |
 | [0020](0020-kernel-crate-and-isa-dispatch.md) | Separate `ferrisma-kernels` crate, `std::arch` intrinsics behind a safe API, runtime ISA dispatch reported in the plan, scalar/SIMD differential tests | Accepted |
 | [0021](0021-working-precision-policy.md) | Working precision: `f32` filtering with exact 8-bit LUTs, `f64`-lane SIMD transfer kernels for `F32` inputs and deeper outputs, 1:1 sRGB callback-thread identity pass-through, single-pass tap planning and a testable error bound against the `f64` oracle; the Q1.14 path was measured and dropped | Accepted |
 | [0022](0022-parallel-row-pipeline-and-engine.md) | Parallel row pipeline with ordered emission (byte-identical to the sequential executor, standard library only) and an `Engine` for batches | Accepted |
 | [0023](0023-decode-side-work-and-scaling-policy.md) | Full-resolution decode by default, opt-in JPEG half-scale IDCT, decoder SIMD, extended-range linear ICC matrix-shaper output, cheaper orientation, and opt-in native AVIF YUV (0046) | Accepted |
-| [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) | Pluggable row-level encoder backends; libavif-rs (Rust AOM) as an isolated adapter crate (workspace placement superseded by 0026), `rav1e` stays the default | Accepted |
+| [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) | Pluggable row-level encoder backends; libavif-rs (Rust AOM) as an isolated adapter crate (workspace placement superseded by 0026); `rav1e` was removed on 2026-11-15 and the workspace AOM port is the only AVIF writer | Accepted |
 | [0025](0025-codec-selection-reference-conformance-and-image-scope.md) | Codec selection: reference implementation or proven conformance, ports reduced to the still-image scope, deviations and removals only after measurement, mechanical oracle for later optimization; JPEG decode before encode | Accepted |
 | [0026](0026-codecs-in-one-repository-and-workspace.md) | One repository and Cargo workspace for the engine, adapter and four codec ports; imported PRs, common verification entry point and early SharpYUV consolidation review | Accepted |
 | [0027](0027-tiered-validation-and-rust-test-orchestration.md) | Scoped PR checks, deep validation cadence and Rust orchestration | Accepted |
 | [0028](0028-ardo-documentation-site.md) | Ardo website with the shared Ferramenta theme and canonical repository Markdown | Accepted |
 | [0029](0029-webp-still-input.md) | Still WebP input through the workspace port with explicit crop cost, color, orientation and memory limits | Accepted |
 | [0030](0030-still-webp-output-and-format-neutral-encoder-result.md) | Still WebP output, format-tagged encoder results, and backend use without `avif-write` | Accepted |
-| [0031](0031-workspace-libavif-input-experiment.md) | Experimental AVIF input through an isolated safe reader: the workspace dav1d port by default since 2026-11-22, the libaom reference decoder selectable | Accepted |
+| [0031](0031-workspace-libavif-input-experiment.md) | AVIF input through an isolated safe reader: the workspace dav1d port by default since 2026-11-22, the libaom reference decoder selectable | Accepted |
 | [0032](0032-jpeg-xl-workspace-decoder-input.md) | JPEG XL input through the workspace decoder, with full-frame reconstruction and region-sized crop buffers | Accepted |
 | [0033](0033-shared-sharpyuv-conversion-core.md) | One safe SharpYUV conversion core with WebP and AVIF boundary adapters | Accepted |
 | [0034](0034-thumbnail-geometry.md) | Upright thumbnail geometry, cover anchors, explicit no-enlargement behavior and bounded JPEG/WebP header inspection | Accepted |
-| [0037](0037-selectable-workspace-avif-encoder.md) | Explicit workspace libavif/AOM output selection through an independent writer boundary; Rav1e remains default | Accepted |
+| [0037](0037-selectable-workspace-avif-encoder.md) | Workspace libavif/AOM AVIF writer through an independent writer boundary; sole AVIF writer since 2026-11-15 (`rav1e` removed; `--avif-encoder=` refused) | Accepted |
 | [0038](0038-ferrisma-project-name.md) | Ferrisma project identity, technical rename, ferrisma.dev, and published placeholder packages | Accepted |
 | [0039](0039-jpeg-xl-output-through-the-workspace-encoder.md) | JPEG XL output through the workspace libjxl-rs encoder: lossy VarDCT by default (straight alpha, patches off, optional parallel tile analysis) and the verified lossless profile; explicit output semantics and license gate; `jxl-encoder` stays excluded | Accepted |
 | [0040](0040-stable-public-contract-and-compatibility-policy.md) | Stable 1.0 public contract tiers, SemVer, Rust version, deprecation and upgrade policy; facade review recommendations | Accepted (tiers bind from 1.0.0; undecided tiers are experimental) |
@@ -65,6 +65,8 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md) | Opt-in HDR (BT.2100 PQ and HLG) tone mapping and ITU-R BT.2408 reference white into linear-light sRGB, preserving default fail-closed refusal (`HdrTransfer`) and reporting `Discarded::HdrDynamicRange` | Accepted |
 | [0048](0048-gpu-resampling-execution-policy.md) | GPU resampling execution policy: defer GPU backend based on `wgpu`/Metal measurements (CPU NEON wins single-target latency and batch throughput; transfer/sync dominate; 2.1×–2.6× memory footprint; `f16` intermediate fails ADR-0021); keep `wgpu` excluded from root workspace | Accepted |
 | [0049](0049-hardware-codec-adapters-policy.md) | Hardware codec adapters policy: defer VideoToolbox and VA-API adapters for M2 and v1.0 based on measured software port parity (`0.90×–1.35×` stock C, JPEG faster on 13/14 workloads, AVIF 10-bit 4:4:4 encode at `1.05×`), hardware/determinism/FFI gaps, and CPU-only resampling (ADR-0048); keep zero-assembly software ports as sole default path | Accepted |
+
+*Numbering note:* numbers 0035 and 0036 belong to imported `libavif-rs` codec ADRs (commits `d9ef39e5` and `54f07bb1`, now [`codecs/libavif-rs/docs/adr/0035-retain-libaom-vmaf-modes-during-the-codec-port.md`](../../codecs/libavif-rs/docs/adr/0035-retain-libaom-vmaf-modes-during-the-codec-port.md) and [`0036-map-libaom-nonlocal-errors-to-rust-unwinding.md`](../../codecs/libavif-rs/docs/adr/0036-map-libaom-nonlocal-errors-to-rust-unwinding.md)) and were not reused in this directory.
 
 ## Changing an ADR
 

@@ -118,9 +118,9 @@ export const PORTS: Port[] = [
  * Speed against the originals: port time ÷ the original's SIMD build, one
  * thread (column (b)). Above 1 the port is slower.
  *
- * Source: docs/benchmarks/v1.0-three-column-2026-11-17.md, summary table,
+ * Source: docs/benchmarks/v1.0-three-column-2026-12-09.md, summary table,
  * 12 MP inputs, GitHub-hosted ubuntu-24.04 (x86-64) and macos-15 (ARM64),
- * run 43978421716 on main at f4be1596.
+ * run 48389718822 on main at fbfa026e.
  */
 export type SpeedRow = {
   operation: string;
@@ -130,30 +130,30 @@ export type SpeedRow = {
 };
 
 export const SPEED_RECORD = {
-  title: "Three-column record of November 17, 2026",
-  href: blob("docs/benchmarks/v1.0-three-column-2026-11-17.md"),
+  title: "Three-column record of December 9, 2026",
+  href: blob("docs/benchmarks/v1.0-three-column-2026-12-09.md"),
 };
 
 /** The range and the outliers the record states, for the homepage. */
 export const SPEED_SUMMARY = {
   cells: 104,
   machines: "five",
-  min: "0.91",
-  max: "1.63",
-  atOrBelow: "1.35",
-  countAtOrBelow: 91,
+  min: "0.80",
+  max: "1.44",
+  atOrBelow: "1.25",
+  countAtOrBelow: 92,
 };
 
 export const SPEED: SpeedRow[] = [
-  { operation: "JPEG decode", x86: "1.01×", arm: "0.91×" },
-  { operation: "WebP lossy decode", x86: "1.35×", arm: "1.33×" },
-  { operation: "WebP lossless decode", x86: "1.28×", arm: "1.22×" },
-  { operation: "WebP lossless encode", x86: "1.17×", arm: "1.08×" },
-  { operation: "WebP lossy encode", x86: "1.42×", arm: "1.16×" },
-  { operation: "JPEG XL decode (VarDCT)", x86: "1.23×", arm: "1.17×" },
-  { operation: "JPEG XL lossless decode", x86: "1.25×", arm: "1.39×" },
-  { operation: "JPEG XL lossless encode", x86: "1.13×", arm: "1.18×" },
-  { operation: "JPEG XL lossy encode", x86: "1.31×", arm: "0.99×" },
-  { operation: "AVIF decode through libaom", x86: "1.17×", arm: "1.33×" },
-  { operation: "AVIF encode, 10-bit", x86: "1.25×", arm: "1.40×" },
+  { operation: "JPEG decode", x86: "0.86×", arm: "0.95×" },
+  { operation: "WebP lossy decode", x86: "1.25×", arm: "1.25×" },
+  { operation: "WebP lossless decode", x86: "1.16×", arm: "1.20×" },
+  { operation: "WebP lossless encode", x86: "1.14×", arm: "1.27×" },
+  { operation: "WebP lossy encode", x86: "1.09×", arm: "1.32×" },
+  { operation: "JPEG XL decode (VarDCT)", x86: "1.22×", arm: "1.44×" },
+  { operation: "JPEG XL lossless decode", x86: "1.09×", arm: "1.09×" },
+  { operation: "JPEG XL lossless encode", x86: "1.12×", arm: "1.10×" },
+  { operation: "JPEG XL lossy encode", x86: "1.23×", arm: "1.05×" },
+  { operation: "AVIF decode through libaom", x86: "1.09×", arm: "1.20×" },
+  { operation: "AVIF encode, 10-bit", x86: "1.01×", arm: "1.10×" },
 ];

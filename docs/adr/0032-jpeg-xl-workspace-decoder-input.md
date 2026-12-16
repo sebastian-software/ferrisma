@@ -13,7 +13,7 @@ The local libjxl-rs port implements the pinned reference decoder and retained C+
 
 ## Decision
 
-*The default selection in this paragraph was replaced on 2026-11-12; see [Default switch](#default-switch-2026-11-12-pending-owner-confirmation). The wrapper, rejection, color and memory rules stand.*
+*The default selection in this paragraph was replaced on 2026-11-12; see [Default switch](#default-switch-2026-11-12-confirmed-2026-11-13-superseded-by-the-only-reader-decision). The wrapper, rejection, color and memory rules stand.*
 
 Use a separate, private `ferrisma-jxl-decoder` crate to own libjxl's raw decoder pointer and input/output lifetimes. The workspace decoder is the only JPEG XL reader (`jpeg-xl-read`); the interim `jxl-oxide` backend and its selectors (`JpegXlDecoder`, `--jxl-decoder`) were dropped on 2026-11-15, and `jxl-oxide` remains a test cross-check. The selection text that follows is historical. The selection does not change when both features compile, including `--all-features`; requesting a backend whose feature is missing yields `FeatureDisabled`. The engine remains `unsafe`-free and holds only a safe slice API. Inspect basic info and the `DATA` output ICC before allocating pixels; reject animation, unknown layouts, other extra channels, float/HDR exponent channels, zero or excessive dimensions, and profiles above 16 MiB. Preserve the decoder's default upright orientation. Report the emitted F32 color samples using the `DATA` ICC, not the codestream's `ORIGINAL` profile. Report alpha association from basic info. Existing color/HDR gates decide whether those samples can enter a requested transform; no ICC header is treated as a conversion.
 

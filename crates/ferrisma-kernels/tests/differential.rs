@@ -239,7 +239,7 @@ fn vertical_rgba_add_is_bit_identical_to_axpy_and_supports_chunking() {
 }
 
 #[test]
-fn horizontal_matches_the_scalar_body_within_four_ulp() {
+fn horizontal_matches_scalar_within_reassociation_bound() {
     let scalar = Kernels::for_level(IsaLevel::Scalar).unwrap();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     for (source_pixels, outputs, max_taps) in [
