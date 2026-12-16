@@ -20,6 +20,9 @@ struct TestEntry {
 enum Token {
     Ident(String),
     Hash,
+    Bang,
+    Colon,
+    Comma,
     LBracket,
     RBracket,
     LParen,
@@ -171,6 +174,9 @@ fn tokenize_rust(source: &str) -> Vec<Token> {
         } else {
             let tok = match bytes[i] {
                 b'#' => Token::Hash,
+                b'!' => Token::Bang,
+                b':' => Token::Colon,
+                b',' => Token::Comma,
                 b'[' => Token::LBracket,
                 b']' => Token::RBracket,
                 b'(' => Token::LParen,
@@ -187,26 +193,64 @@ fn tokenize_rust(source: &str) -> Vec<Token> {
     tokens
 }
 
+fn is_test_attr_path(tokens: &[Token]) -> bool {
+    // Matches `test` or `a::b::test` (with optional leading `::`), with no args.
+    let mut i = 0;
+    if tokens.get(0..2) == Some(&[Token::Colon, Token::Colon]) {
+        i = 2;
+    }
+    let mut last_ident: Option<&str> = None;
+    while i < tokens.len() {
+        let Some(Token::Ident(seg)) = tokens.get(i) else {
+            return false;
+        };
+        last_ident = Some(seg.as_str());
+        i += 1;
+        if i == tokens.len() {
+            break;
+        }
+        if tokens.get(i..i + 2) != Some(&[Token::Colon, Token::Colon]) {
+            return false;
+        }
+        i += 2;
+        if i == tokens.len() {
+            return false;
+        }
+    }
+    last_ident == Some("test")
+}
+
 fn attr_is_test(attr_tokens: &[Token]) -> bool {
-    // Matches `#[test]`, `#[core::prelude::v1::test]`, `#[cfg_attr(..., test)]`.
-    let idents: Vec<&str> = attr_tokens
-        .iter()
-        .filter_map(|t| match t {
-            Token::Ident(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .collect();
-    if idents.is_empty() {
+    if is_test_attr_path(attr_tokens) {
+        return true;
+    }
+    // Structurally match `cfg_attr(<predicate>, <attr1>, <attr2>, ...)`:
+    // recursively inspect only the top-level attribute items after the first comma.
+    if !matches!(attr_tokens.first(), Some(Token::Ident(kw)) if kw == "cfg_attr")
+        || attr_tokens.get(1) != Some(&Token::LParen)
+        || attr_tokens.last() != Some(&Token::RParen)
+    {
         return false;
     }
-    if idents.first() == Some(&"cfg_attr") {
-        return idents.last() == Some(&"test");
+    let inner = &attr_tokens[2..attr_tokens.len() - 1];
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    let mut item_idx = 0_usize;
+    for (idx, tok) in inner.iter().enumerate() {
+        match tok {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                if item_idx >= 1 && attr_is_test(&inner[start..idx]) {
+                    return true;
+                }
+                start = idx + 1;
+                item_idx += 1;
+            }
+            _ => {}
+        }
     }
-    // Reject `#[cfg(test)]` (which gates a module/item, not a test function).
-    if idents.first() == Some(&"cfg") {
-        return false;
-    }
-    idents.last() == Some(&"test")
+    item_idx >= 1 && start < inner.len() && attr_is_test(&inner[start..])
 }
 
 fn skip_balanced(tokens: &[Token], open_idx: usize, open: &Token, close: &Token) -> usize {
@@ -241,6 +285,22 @@ fn extract_test_fns(source: &str) -> Vec<(Vec<String>, String)> {
                     pending_test_attr = true;
                 }
                 i = end;
+            }
+            Token::Ident(kw) if kw == "macro_rules" && tokens.get(i + 1) == Some(&Token::Bang) => {
+                pending_test_attr = false;
+                let body_idx = i + 3;
+                match tokens.get(body_idx) {
+                    Some(Token::LBrace) => {
+                        i = skip_balanced(&tokens, body_idx, &Token::LBrace, &Token::RBrace);
+                    }
+                    Some(Token::LParen) => {
+                        i = skip_balanced(&tokens, body_idx, &Token::LParen, &Token::RParen);
+                    }
+                    Some(Token::LBracket) => {
+                        i = skip_balanced(&tokens, body_idx, &Token::LBracket, &Token::RBracket);
+                    }
+                    _ => i += 2,
+                }
             }
             Token::Ident(kw) if kw == "mod" => {
                 pending_test_attr = false;
@@ -610,6 +670,16 @@ fn citation_parser_ignores_comments_strings_and_helpers_and_checks_full_module_p
 
         fn helper_not_a_test() {}
 
+        #[cfg_attr(test, cfg(test))]
+        fn cfg_attr_non_test_helper() {}
+
+        macro_rules! unused_test_macro {
+            () => {
+                #[test]
+                fn macro_definition_only_test() {}
+            };
+        }
+
         #[cfg(test)]
         mod avif {
             fn inner_helper() {}
@@ -621,6 +691,9 @@ fn citation_parser_ignores_comments_strings_and_helpers_and_checks_full_module_p
 
         #[cfg_attr(feature = "avif-read", test)]
         pub fn gated_test() {}
+
+        #[core::prelude::v1::test]
+        fn qualified_test() {}
     "##;
 
     let extracted = extract_test_fns(fixture);
@@ -632,6 +705,7 @@ fn citation_parser_ignores_comments_strings_and_helpers_and_checks_full_module_p
                 "deeper_input_keeps_its_depth_and_an_explicit_lower_depth_is_reported".to_string(),
             ),
             (vec![], "gated_test".to_string()),
+            (vec![], "qualified_test".to_string()),
         ]
     );
 
