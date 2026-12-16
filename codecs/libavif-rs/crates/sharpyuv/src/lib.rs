@@ -25,10 +25,13 @@ mod sharpyuv;
 #[cfg(target_arch = "aarch64")]
 mod sharpyuv_cpu;
 #[cfg(target_arch = "x86_64")]
+#[allow(unused_unsafe)]
 #[path = "sharpyuv_cpu_x86_64.rs"]
 mod sharpyuv_cpu;
 pub mod sharpyuv_csp;
 mod sharpyuv_dsp;
+// Mechanically translated C2Rust ternary expressions retain extra parens (#533).
+#[allow(unused_parens)]
 mod sharpyuv_gamma;
 mod sharpyuv_neon;
 mod sharpyuv_sse2;

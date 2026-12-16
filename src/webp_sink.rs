@@ -251,7 +251,7 @@ impl WebpSink {
             width,
             height,
             next_y: 0,
-            frame: budget.allocate_typed::<u32>(pixels)?,
+            frame: budget.allocate_with_capacity::<u32>(pixels)?,
             budget: budget.clone(),
             config,
             lossy: matches!(webp, WebpOptions::Lossy(_)),
@@ -267,14 +267,13 @@ impl WebpSink {
         {
             return Err(Error::IncompleteOutput);
         }
-        let start = self.next_y * self.width;
-        for (out, rgba) in self.frame.as_mut_slice()[start..start + self.width]
-            .iter_mut()
-            .zip(bytes.as_chunks::<4>().0)
-        {
-            self.has_alpha |= rgba[3] != 255;
-            *out = u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]]);
-        }
+        let mut row_has_alpha = false;
+        self.frame
+            .extend_exact(bytes.as_chunks::<4>().0.iter().map(|rgba| {
+                row_has_alpha |= rgba[3] != 255;
+                u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]])
+            }))?;
+        self.has_alpha |= row_has_alpha;
         self.next_y += 1;
         Ok(())
     }

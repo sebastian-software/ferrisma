@@ -26,6 +26,13 @@
 //! channel. Errors, including a cancelling sink, close the queue, drop
 //! unstarted jobs, wake all workers, and `std::thread::scope` joins them
 //! before returning.
+//!
+//! When driving a streaming parallel JPEG source (`JpegSource`), the decoder
+//! may also run its own scoped workers (`(threads - 1).clamp(1, 4)` for
+//! non-DRI baseline, up to `threads` per band for DRI) alongside this pool;
+//! live OS threads can therefore exceed `threads` during streaming JPEG
+//! decode while both pools alternate/park rather than thrashing (ADR-0022,
+//! 2026-12-16 amendment).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -247,8 +254,13 @@ enum WorkerState {
 ///
 /// Resize workers are started lazily on the first needed row emitted by
 /// `source`, so full-frame multithreaded decoders (such as JPEG XL) finish and
-/// join their own decode pool before any resize worker exists. Peak live OS
-/// threads therefore stay bounded by `threads` rather than `2 * threads`.
+/// join their own decode pool before any resize worker exists. Streaming
+/// parallel JPEG decoders (`JpegSource`) can still run their own scoped decode
+/// workers alongside or between row callbacks — up to `(threads - 1).clamp(1, 4)`
+/// for single-pass non-DRI baseline, or up to `threads` per band for DRI and
+/// progressive/multiscan JPEG (joined before each band's rows are emitted) — so
+/// peak live OS threads can exceed `threads` during streaming JPEG decode
+/// (ADR-0022, 2026-12-16 amendment).
 pub(crate) fn run<const C: usize>(
     plan: &RowPlan,
     source: &mut dyn DecodeSource,

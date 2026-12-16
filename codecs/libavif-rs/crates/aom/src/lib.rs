@@ -7,8 +7,29 @@
 //! headers in `upstream/aom`. These entry points retain those unsafe caller
 //! contracts.
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
+// Mechanically translated C2Rust units (`include!("modules.rs")`, ADR 0059 /
+// issue #533). Every `clashing_extern_declarations` hit (213 in this crate on
+// `aarch64-apple-darwin`) was audited on 2026-12-16 and confirmed to be
+// identical C signatures differing only in C2Rust's per-unit module path;
+// `improper_ctypes` comes from the zero-sized `platform::Align*` markers;
+// `useless_ptr_null_checks` from translated `assert(x && "msg")`.
+// Hand-maintained modules (`platform`, `jump`, `simd`) restore warnings
+// explicitly below.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(dead_code, unused_assignments, unused_mut, clashing_extern_declarations)]
+#![allow(
+    dead_code,
+    unused_assignments,
+    unused_mut,
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 
 #[cfg(panic = "abort")]
 compile_error!("libaom's mapped nonlocal error handling requires panic=unwind");
@@ -20,8 +41,41 @@ compile_error!("ferrisma-libaom requires at least one of the `encode` or `decode
               all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))))]
 compile_error!("The libaom translation profiles target macOS ARM64 and GNU Linux x86-64");
 
+#[warn(
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 mod platform;
+#[warn(
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 mod jump;
+#[warn(
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 pub mod simd;
 #[cfg(feature = "port-macro-tests")]
 mod test_macros;

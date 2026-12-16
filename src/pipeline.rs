@@ -1067,8 +1067,13 @@ impl TransformOptions {
         /// Threads for the decode-transform row pipeline (ADR-0022):
         /// [`Threads::Automatic`] (the default) means all available cores
         /// (at most 256), [`Threads::ONE`] the sequential path; an explicit
-        /// count above 256 is refused. The output is byte-identical for
-        /// every value. (A `usize` with 0 for "automatic" until 2026-11-16.)
+        /// count above 256 is refused. Streaming parallel JPEG decode also
+        /// receives this ceiling for its own scoped decode workers (up to
+        /// `(threads - 1).clamp(1, 4)` for single-pass non-DRI baseline, or up
+        /// to `threads` per band for DRI and progressive/multiscan JPEG), so
+        /// total live OS threads can exceed this count during streaming JPEG
+        /// decode. The output is byte-identical for every value. (A `usize`
+        /// with 0 for "automatic" until 2026-11-16.)
         transform_threads, with_transform_threads: Threads
     );
     setting!(
@@ -1377,8 +1382,10 @@ pub struct ProcessingReport {
     /// limited to two for built-in WebP. Built-in JPEG XL reports the
     /// number of runner workers started, or one for caller-thread encoding.
     pub encoder_threads: usize,
-    /// Transform pipeline threads actually used; 1 for the sequential path
-    /// and the `f64` reference.
+    /// Row-pipeline transform worker threads actually used; 1 for the
+    /// sequential path and the `f64` reference. Streaming parallel JPEG
+    /// decode may run its own scoped decode workers alongside these workers
+    /// (ADR-0022, 2026-12-16 amendment).
     pub transform_threads: usize,
     /// The decoder that read the input and produced the source pixels
     /// (issue #217). Built-in readers: `"libjpeg-turbo"` (JPEG),

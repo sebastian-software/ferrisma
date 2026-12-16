@@ -14,7 +14,9 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 #![allow(
     dead_code,
+    unreachable_code,
     unused_assignments,
+    unused_labels,
     unused_mut,
     unused_variables,
     unused_parens,
@@ -45,4 +47,17 @@ include!("modules.rs");
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 include!("linux_profiles.rs");
 
+#[warn(
+    unreachable_code,
+    unused_labels,
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 pub mod safe;

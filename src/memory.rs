@@ -103,6 +103,33 @@ impl MemoryBudget {
         Ok(ManagedBuffer { data, reservation })
     }
 
+    /// Reserve the full element capacity up front under the budget without
+    /// zero-filling it. Callers populate the buffer sequentially with
+    /// `ManagedBuffer::extend_from_slice` or `ManagedBuffer::extend_exact`,
+    /// which refuse growth beyond the reserved element count.
+    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    pub(crate) fn allocate_with_capacity<T>(
+        &self,
+        capacity: usize,
+    ) -> Result<ManagedBuffer<T>, Error> {
+        if std::mem::size_of::<T>() == 0 {
+            return Err(Error::PlanInvariant);
+        }
+        let bytes = capacity
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or(Error::GeometryOverflow)?;
+        let reservation = self.reserve_bytes(bytes)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(capacity)
+            .map_err(|_| Error::AllocationFailed)?;
+        self.state.allocations.0.fetch_add(1, Ordering::Relaxed);
+        self.state
+            .allocated_bytes
+            .0
+            .fetch_add(bytes, Ordering::Relaxed);
+        Ok(ManagedBuffer { data, reservation })
+    }
+
     /// Allocate a budgeted buffer initialized directly from `src`, avoiding a
     /// redundant zero-fill before copying.
     pub(crate) fn allocate_copied<T: Copy>(&self, src: &[T]) -> Result<ManagedBuffer<T>, Error> {
@@ -224,6 +251,62 @@ impl<T> ManagedBuffer<T> {
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.data
     }
+
+    /// Exact byte count charged to the owning [`MemoryBudget`].
+    #[cfg(any(test, feature = "jpeg-xl-write"))]
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.reservation.bytes
+    }
+
+    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    fn reserved_elements(&self) -> usize {
+        let elem_size = std::mem::size_of::<T>();
+        if elem_size == 0 {
+            return 0;
+        }
+        self.reservation.bytes / elem_size
+    }
+
+    /// Append `slice` into capacity already charged to [`MemoryBudget`].
+    /// Refuses growth past the reserved element count so the underlying
+    /// vector can never reallocate beyond its budget reservation.
+    #[cfg(any(test, feature = "jpeg-xl-write"))]
+    pub(crate) fn extend_from_slice(&mut self, slice: &[T]) -> Result<(), Error>
+    where
+        T: Copy,
+    {
+        if self
+            .data
+            .len()
+            .checked_add(slice.len())
+            .is_none_or(|next| next > self.reserved_elements())
+        {
+            return Err(Error::PlanInvariant);
+        }
+        self.data.extend_from_slice(slice);
+        Ok(())
+    }
+
+    /// Append an exact-size iterator into capacity already charged to
+    /// [`MemoryBudget`], failing closed if it would exceed the reserved
+    /// element count.
+    #[cfg(any(test, feature = "webp-write"))]
+    pub(crate) fn extend_exact<I>(&mut self, iter: I) -> Result<(), Error>
+    where
+        I: ExactSizeIterator<Item = T>,
+    {
+        let add = iter.len();
+        if self
+            .data
+            .len()
+            .checked_add(add)
+            .is_none_or(|next| next > self.reserved_elements())
+        {
+            return Err(Error::PlanInvariant);
+        }
+        self.data.extend(iter);
+        Ok(())
+    }
 }
 
 impl<T> std::fmt::Debug for ManagedBuffer<T> {
@@ -261,6 +344,35 @@ mod tests {
         drop(buf);
         assert_eq!(budget.snapshot().live, 0);
         assert_eq!(budget.snapshot().peak, 5);
+    }
+
+    #[test]
+    fn allocate_with_capacity_charges_upfront_and_enforces_reserved_bound() {
+        let budget = MemoryBudget::new(1024);
+        let mut buf = budget.allocate_with_capacity::<u32>(4).unwrap();
+        assert_eq!(buf.as_slice().len(), 0);
+        assert_eq!(buf.reserved_bytes(), 16);
+        let snap = budget.snapshot();
+        assert_eq!(snap.live, 16);
+        assert_eq!(snap.peak, 16);
+        assert_eq!(snap.allocations, 1);
+        assert_eq!(snap.allocated_bytes, 16);
+
+        buf.extend_from_slice(&[1, 2]).unwrap();
+        buf.extend_exact([3_u32, 4].into_iter()).unwrap();
+        assert_eq!(buf.as_slice(), &[1, 2, 3, 4]);
+        assert!(matches!(
+            buf.extend_from_slice(&[5]),
+            Err(crate::error::Error::PlanInvariant)
+        ));
+        assert!(matches!(
+            buf.extend_exact([5_u32].into_iter()),
+            Err(crate::error::Error::PlanInvariant)
+        ));
+        assert_eq!(buf.as_slice(), &[1, 2, 3, 4]);
+        drop(buf);
+        assert_eq!(budget.snapshot().live, 0);
+        assert_eq!(budget.snapshot().peak, 16);
     }
 
     #[test]
