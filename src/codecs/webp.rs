@@ -88,7 +88,25 @@ impl<'a> WebpSource<'a> {
         } else {
             DecodeAccess::FullFrameFallback
         };
-        let discarded = chunk_discards(bytes);
+        let (discarded, has_iccp_chunk, has_exif_chunk) = scan_riff_chunks(bytes);
+        // Issue #517: libwebp's demuxer exposes `ICCP` and `EXIF` chunks only
+        // when the corresponding VP8X flag is set. A non-conformant container
+        // carrying an unflagged `ICCP` or `EXIF` chunk must fail closed rather
+        // than silently ignoring the metadata while reporting it as discarded.
+        if (has_iccp_chunk && container.icc_profile().is_none())
+            || (has_exif_chunk && container.exif().is_none())
+        {
+            return Err(CodecFailure::Malformed.into());
+        }
+        // Issue #518: enforce the same 16 MiB reader cap before copy as AVIF
+        // and JPEG XL so oversized ICC profiles fail identically across formats.
+        let rendered_icc = match container.icc_profile() {
+            Some(profile) if profile.len() > super::MAX_ICC_BYTES => {
+                return Err(CodecFailure::ProfileTooLarge.into());
+            }
+            Some(profile) => Some(profile.to_vec()),
+            None => None,
+        };
         Ok(Self {
             bytes,
             features,
@@ -110,7 +128,7 @@ impl<'a> WebpSource<'a> {
                 } else {
                     AlphaMode::Opaque
                 },
-                rendered_icc: container.icc_profile().map(<[u8]>::to_vec),
+                rendered_icc,
                 rendered_cicp: None,
             },
         })
@@ -298,18 +316,27 @@ impl DecodeSource for WebpSource<'_> {
 
 /// The RIFF chunks the output will not carry (ADR-0042 D2): `EXIF`,
 /// `XMP `, `ICCP` (converted, see [`Discarded::IccProfile`]) and chunks
-/// the format lets a reader ignore. The container was validated by the
-/// decoder; a walk that stops early reports what it saw.
-fn chunk_discards(bytes: &[u8]) -> DiscardedSet {
+/// the format lets a reader ignore. Also reports whether raw `ICCP` or `EXIF`
+/// chunks appeared in the container so unflagged chunks can be rejected
+/// instead of silently ignored (issue #517).
+fn scan_riff_chunks(bytes: &[u8]) -> (DiscardedSet, bool, bool) {
     let mut discarded = DiscardedSet::default();
+    let mut has_iccp = false;
+    let mut has_exif = false;
     let mut at = 12;
     while let Some(header) = bytes.get(at..at + 8) {
         let kind = &header[..4];
         let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         match kind {
-            b"EXIF" => discarded.insert(Discarded::Exif),
+            b"EXIF" => {
+                has_exif = true;
+                discarded.insert(Discarded::Exif);
+            }
             b"XMP " => discarded.insert(Discarded::Xmp),
-            b"ICCP" => discarded.insert(Discarded::IccProfile),
+            b"ICCP" => {
+                has_iccp = true;
+                discarded.insert(Discarded::IccProfile);
+            }
             b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" => {}
             _ => discarded.insert(Discarded::UnknownContainerData),
         }
@@ -321,7 +348,7 @@ fn chunk_discards(bytes: &[u8]) -> DiscardedSet {
         };
         at = next;
     }
-    discarded
+    (discarded, has_iccp, has_exif)
 }
 
 /// VP8 and VP8L both decode from the first row and across the full width:

@@ -353,6 +353,7 @@ fn run_recipe_inner(
             decoder_internal_memory,
             base_discarded,
             &hidden_color,
+            None,
             open_duration,
             decode_threads,
             None,
@@ -1103,7 +1104,7 @@ fn encode_from_shared(
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
-    hidden_color: &AtomicBool,
+    has_hidden_color: bool,
     open_duration: Duration,
     decode_duration: Duration,
 ) -> Result<TargetOutput, ProcessingError> {
@@ -1261,7 +1262,7 @@ fn encode_from_shared(
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
-        hidden_color,
+        has_hidden_color,
     );
 
     let report = ProcessingReport {
@@ -1460,6 +1461,20 @@ fn execute_cached_targets(
     engine_threads: usize,
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
     let groups = build_geometry_groups(planned, &cached, recipe.precision);
+    // Issue #516: scope `Discarded::HiddenColor` to each target's own crop
+    // instead of the union bounding box decoded across all variants. When the
+    // union decode saw no hidden color at all, skip rescanning completely.
+    let union_has_hidden_color = hidden_color.load(Ordering::Relaxed);
+    let mut target_hidden_color = vec![false; planned.len()];
+    if union_has_hidden_color {
+        for group in &groups {
+            if cached.crop_has_hidden_color(group.crop) {
+                for &target_idx in &group.target_indices {
+                    target_hidden_color[target_idx] = true;
+                }
+            }
+        }
+    }
     let tracker = Arc::new(SharedIntermediateTracker::new());
 
     if workers <= 1 {
@@ -1499,6 +1514,7 @@ fn execute_cached_targets(
                         decoder_internal_memory,
                         base_discarded,
                         hidden_color,
+                        Some(target_hidden_color[target_idx]),
                         open_duration,
                         1,
                         Some(decode_duration),
@@ -1564,7 +1580,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
-                                    hidden_color,
+                                    target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
                                 )?;
@@ -1597,6 +1613,7 @@ fn execute_cached_targets(
                                     decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
+                                    Some(target_hidden_color[target_idx]),
                                     open_duration,
                                     1,
                                     Some(decode_duration),
@@ -1823,7 +1840,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
-                                    hidden_color,
+                                    target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
                                 )
@@ -1868,6 +1885,7 @@ fn execute_cached_targets(
                                     decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
+                                    Some(target_hidden_color[target_idx]),
                                     open_duration,
                                     1,
                                     Some(decode_duration),
@@ -1952,6 +1970,7 @@ fn execute_single_target(
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
+    hidden_color_override: Option<bool>,
     open_duration: Duration,
     transform_threads: usize,
     shared_decode_duration: Option<Duration>,
@@ -2131,7 +2150,7 @@ fn execute_single_target(
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
-        hidden_color,
+        hidden_color_override.unwrap_or_else(|| hidden_color.load(Ordering::Relaxed)),
     );
 
     let report = ProcessingReport {
@@ -2226,6 +2245,45 @@ impl CachedRegion {
             CachedPixels::U8(buf) => buf.as_slice().len(),
             CachedPixels::F32(buf) => std::mem::size_of_val(buf.as_slice()),
         }
+    }
+
+    fn crop_has_hidden_color(&self, crop: Rect) -> bool {
+        if !matches!(self.channels, 2 | 4) {
+            return false;
+        }
+        let Ok(x_off) = usize::try_from(crop.x.saturating_sub(self.region.x))
+            .ok()
+            .and_then(|x| x.checked_mul(self.channels))
+            .ok_or(())
+        else {
+            return false;
+        };
+        let Ok(row_len) = usize::try_from(crop.width)
+            .ok()
+            .and_then(|w| w.checked_mul(self.channels))
+            .ok_or(())
+        else {
+            return false;
+        };
+        for y in crop.y..crop.bottom() {
+            let local_y = (y - self.region.y) as usize;
+            let start = local_y * self.row_stride + x_off;
+            let end = start + row_len;
+            let found = match &self.pixels {
+                CachedPixels::U8(buf) => crate::discarded::has_hidden_color(
+                    DecodedRow::U8(&buf.as_slice()[start..end]),
+                    self.channels,
+                ),
+                CachedPixels::F32(buf) => crate::discarded::has_hidden_color(
+                    DecodedRow::F32(&buf.as_slice()[start..end]),
+                    self.channels,
+                ),
+            };
+            if found {
+                return true;
+            }
+        }
+        false
     }
 
     fn decode_once(

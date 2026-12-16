@@ -231,7 +231,7 @@ fn has_hidden_color_f32<const N: usize>(samples: &[f32]) -> bool {
 
 /// A pixel of an RGBA (`channels == 4`) or gray-with-alpha (2) row whose
 /// alpha is exactly zero while a color sample is not.
-fn has_hidden_color(row: crate::decoder::DecodedRow<'_>, channels: usize) -> bool {
+pub(crate) fn has_hidden_color(row: crate::decoder::DecodedRow<'_>, channels: usize) -> bool {
     use crate::decoder::DecodedRow;
     match (row, channels) {
         (DecodedRow::U8(samples), 4) => has_hidden_color_u8::<4>(samples),

@@ -2725,14 +2725,11 @@ pub(crate) fn finalize_target_discarded(
     discard_hdr_metadata: bool,
     input_depth: u8,
     output_depth: u8,
-    hidden_color: &std::sync::atomic::AtomicBool,
+    has_hidden_color: bool,
 ) -> DiscardedSet {
     base_discarded.insert_if(discard_hdr_metadata, Discarded::HdrMetadata);
     base_discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
-    base_discarded.insert_if(
-        hidden_color.load(std::sync::atomic::Ordering::Relaxed),
-        Discarded::HiddenColor,
-    );
+    base_discarded.insert_if(has_hidden_color, Discarded::HiddenColor);
     base_discarded
 }
 
@@ -2892,15 +2889,20 @@ fn run(
                     ));
                 }
                 None
-            } else if crate::color_contract::is_typed_working_family(cicp) || cicp == [1, 1, 0, 1] {
-                // Admit typed SDR working family (sRGB, Display P3, linear sRGB)
-                // plus standard BT.709 SDR (`[1, 1, 0, 1]`) for native YUV CICP
-                // preservation; refuse all other unknown SDR encodings.
+            } else if crate::color_contract::is_typed_working_family(cicp) {
+                // Admit the same typed SDR working family (sRGB, Display P3,
+                // linear sRGB) as the general path so acceptance never depends
+                // on native YUV plan eligibility (ADR-0043 D1, issue #540).
                 Some(ColorSignal::Cicp)
             } else {
+                let reason = if options.profile_policy == InputProfilePolicy::UseRenderedIcc {
+                    RefusalReason::RenderedIccMissing
+                } else {
+                    RefusalReason::UnsupportedColorEncoding
+                };
                 return Err(ProcessingError::refused(
                     ProcessingErrorKind::UnsupportedColor,
-                    Some(RefusalReason::UnsupportedColorEncoding),
+                    Some(reason),
                     "unsupported or ambiguous rendered color profile; a color-management transform is required",
                 ));
             }
@@ -3298,7 +3300,7 @@ fn run(
         discard_hdr_metadata,
         input_depth,
         output_depth,
-        &hidden_color,
+        hidden_color.load(std::sync::atomic::Ordering::Relaxed),
     );
     let report = ProcessingReport {
         input_access,
