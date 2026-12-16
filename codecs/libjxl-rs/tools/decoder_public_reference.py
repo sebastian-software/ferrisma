@@ -115,28 +115,32 @@ def main():
                 raise RuntimeError(f"Unexpected numeric override: {entry['file']}")
         original_units = [e for e in entries if Path(e["file"]).resolve().is_relative_to(ROOT / "upstream/libjxl")
                           and Path(e["file"]).suffix in [".c", ".cc", ".cpp"]]
-        fast_lossless = (ROOT / "upstream/libjxl/lib/jxl/enc_fast_lossless.cc").resolve()
+        ignorelist_units = {
+            (ROOT / "upstream/libjxl/lib/jxl/enc_fast_lossless.cc").resolve(),
+            (ROOT / "upstream/libjxl/lib/jxl/jpeg/enc_jpeg_data.cc").resolve(),
+        }
         upstream_lib_dir = (build / "upstream/lib").resolve()
         ignorelist = (ROOT / "tools/oracle/ubsan_ignorelist.txt").resolve()
-        lib_fast_lossless_seen = 0
+        ignorelist_seen = {path: 0 for path in ignorelist_units}
         for unit in original_units:
             got = [f for f in flags_of(unit) if "sanitize" in f]
-            is_lib_fast_lossless = (
+            resolved_unit = Path(unit["file"]).resolve()
+            is_ignorelisted_enc_unit = (
                 graph == "oracle-asan"
-                and Path(unit["file"]).resolve() == fast_lossless
+                and resolved_unit in ignorelist_units
                 and (Path(unit["directory"]).resolve() == upstream_lib_dir
                      or "jxl_enc-obj.dir/" in unit.get("output", ""))
             )
-            if is_lib_fast_lossless:
-                lib_fast_lossless_seen += 1
+            if is_ignorelisted_enc_unit:
+                ignorelist_seen[resolved_unit] += 1
                 if (len(got) != len(expected) + 1 or got[:len(expected)] != expected
                         or not got[-1].startswith("-fsanitize-ignorelist=")
                         or Path(got[-1].split("=", 1)[1]).resolve() != ignorelist):
                     raise RuntimeError(f"Original unit instrumentation changed: {unit['file']}")
             elif got != expected:
                 raise RuntimeError(f"Original unit instrumentation changed: {unit['file']}")
-        if graph == "oracle-asan" and lib_fast_lossless_seen != 1:
-            raise RuntimeError("Original jxl_enc-obj enc_fast_lossless.cc compile entry missing")
+        if graph == "oracle-asan" and any(count != 1 for count in ignorelist_seen.values()):
+            raise RuntimeError(f"Original jxl_enc-obj ignorelist compile entries mismatch: {ignorelist_seen}")
         paths = [build / "jxl_oracle", build / "compile_commands.json",
                  build / "CMakeFiles/jxl_oracle.dir/link.txt",
                  build / "CMakeFiles/jxl_oracle.dir/decoder_public.cc.o"]

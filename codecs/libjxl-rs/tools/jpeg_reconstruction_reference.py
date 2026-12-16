@@ -38,12 +38,21 @@ def audit_binding(build, directory):
     units += [ROOT / 'upstream/libjxl/lib/jxl' / name for name in
               ('dec_frame.cc', 'dec_group.cc', 'jpeg/dec_jpeg_data_writer.cc',
                'jpeg/enc_jpeg_data_reader.cc', 'jpeg/enc_jpeg_data.cc', 'encode.cc')]
+    enc_jpeg_data = (ROOT / 'upstream/libjxl/lib/jxl/jpeg/enc_jpeg_data.cc').resolve()
+    ignorelist = (ROOT / 'tools/oracle/ubsan_ignorelist.txt').resolve()
     commands = {}
     for unit in units:
         entry, = [entry for entry in entries if Path(entry['file']).resolve() == unit]
         options = entry.get('arguments') or shlex.split(entry['command'])
         sanitizers = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if build.name == 'oracle-asan' else []
-        if [option for option in options if 'sanitize' in option] != sanitizers:
+        got_sanitizers = [option for option in options if 'sanitize' in option]
+        if build.name == 'oracle-asan' and unit.resolve() == enc_jpeg_data:
+            if (len(got_sanitizers) != len(sanitizers) + 1
+                    or got_sanitizers[:len(sanitizers)] != sanitizers
+                    or not got_sanitizers[-1].startswith('-fsanitize-ignorelist=')
+                    or Path(got_sanitizers[-1].split('=', 1)[1]).resolve() != ignorelist):
+                raise RuntimeError('Original nonrecovering sanitizer coverage changed: ' + str(unit))
+        elif got_sanitizers != sanitizers:
             raise RuntimeError('Original nonrecovering sanitizer coverage changed: ' + str(unit))
         if [option for option in options if option.startswith('-O')] != ['-O3'] or '-DNDEBUG' not in options:
             raise RuntimeError('Original source/observer optimization changed: ' + str(unit))

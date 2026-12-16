@@ -336,10 +336,13 @@ fn fixed_profile_color_copy_matches_original_buffer_views_conversion_gray_replic
                 cases.push(format!("fb-color 5 4 {gray} 8 4 {dtype} 2 16 0 0 512 {rx} {ry} {rw} {rh} 3 2 -1 0 0 0 {}",hex(&payload(dtype))));
             }
         }
-        // Undersized lengths (0, 17 < 18 = 3*2*3) are rejected by SetFromBuffer;
-        // compare their binding result through fb-bind instead of invoking
-        // copy_color_channels on an undersized channel (which would over-read
-        // past `size` in C++).
+        // Undersized lengths (0, 17 < 18 = 3*2*3) are rejected by SetFromBuffer.
+        // Since #538 (`encode_internal.rs`), Rust bounds the borrowed slice to
+        // the declared `size` so it can never read past `size`, whereas C++'s
+        // EFCopyThunderColorChannels reads 18 bytes past `size` into `payload`'s
+        // 512-byte backing allocation when a caller ignores `SetFromBuffer() ==
+        // false`. Compare the rejection through `fb-bind` instead of exercising
+        // that post-rejection out-of-bounds read.
         for size in [0, 17] {
             let data = payload(size);
             cases.push(format!("fb-bind 3 2 0 0 0 {size} 3 2 0 0 {}", hex(&data)));
