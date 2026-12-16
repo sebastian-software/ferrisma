@@ -892,14 +892,14 @@ fn corrupt_huffman_warning_count_matches_serial_in_pipelined_path() {
             let mut buf = vec![0u8; s.info().row_bytes() * s.info().height as usize];
             let n = s.read_rows(&mut buf).unwrap();
             let report = s.finish().unwrap();
-            (n, buf, report.warning_count)
+            (n, buf, report)
         };
-        let (sn, sbuf, sw) = run(1);
-        let (pn, pbuf, pw) = run(4);
+        let (sn, sbuf, sreport) = run(1);
+        let (pn, pbuf, preport) = run(4);
         assert_eq!(pn, sn, "{name}: row count mismatch");
         assert_eq!(
-            pw, sw,
-            "{name}: warning count mismatch (serial={sw}, parallel={pw})"
+            preport, sreport,
+            "{name}: report mismatch (serial={sreport:?}, parallel={preport:?})"
         );
         assert_eq!(pbuf, sbuf, "{name}: pixel mismatch");
     }

@@ -3756,8 +3756,11 @@ fn entropy_decode_imcu_row(
     dst_blocks.resize(start_len + row_blocks, [0; DCTSIZE2]);
 
     let mut write_pos = start_len;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut resume_yoffset = 0usize;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut resume_col: JDIMENSION = 0;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut fast_done = false;
 
     // Register-resident 64-bit MSB fast loop sharing `jdhuff::FastMcuPlan` with
