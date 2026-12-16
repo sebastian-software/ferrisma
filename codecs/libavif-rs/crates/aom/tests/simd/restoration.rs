@@ -127,8 +127,12 @@ fn convert_to_byteptr<T>(p: *const T) -> *mut u8 {
     ((p as usize) >> 1) as *mut u8
 }
 
-#[repr(C, align(16))]
-struct Aligned16<T>(T);
+// `av1_wiener_convolve_add_src_c` / `av1_highbd_wiener_convolve_add_src_c`
+// mask kernel pointers down to a 256-byte boundary (`get_filter_base`) and
+// compute `offset_from` in 16-byte `InterpKernel` units; 256-byte alignment
+// keeps the masked base equal to the kernel pointer (`x0_q4 == 0`).
+#[repr(C, align(256))]
+struct Aligned256<T>(T);
 
 /// generate_kernels (test/hiprec_convolve_test_util.cc).
 fn generate_kernels(rnd: &mut ACMRandom, hkernel: &mut [i16; 8], vkernel: &mut [i16; 8],
@@ -256,8 +260,8 @@ fn hiprec_check_output(out_w: i32, out_h: i32, num_iters: i32,
     let output_n = (align_power_of_two(out_w, 4) * out_h) as usize;
     let mut output = vec![0u8; output_n];
     let mut output2 = vec![0u8; output_n];
-    let mut hkernel = Aligned16([0i16; 8]);
-    let mut vkernel = Aligned16([0i16; 8]);
+    let mut hkernel = Aligned256([0i16; 8]);
+    let mut vkernel = Aligned256([0i16; 8]);
     let mut blocks = 0;
     for kernel_type in 0..6 {
         generate_kernels(&mut rnd, &mut hkernel.0, &mut vkernel.0, kernel_type);
@@ -300,8 +304,8 @@ fn highbd_hiprec_check_output(out_w: i32, out_h: i32, num_iters: i32, bd: i32,
     let output_n = (align_power_of_two(out_w, 4) * out_h) as usize;
     let mut output = vec![0u16; output_n];
     let mut output2 = vec![0u16; output_n];
-    let mut hkernel = Aligned16([0i16; 8]);
-    let mut vkernel = Aligned16([0i16; 8]);
+    let mut hkernel = Aligned256([0i16; 8]);
+    let mut vkernel = Aligned256([0i16; 8]);
 
     for v in input.iter_mut() {
         *v = rnd.rand16() & ((1u16 << bd) - 1);
