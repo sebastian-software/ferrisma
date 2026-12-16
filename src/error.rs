@@ -75,6 +75,9 @@ pub(crate) enum Error {
     InvalidEncodeOptions,
     /// A sink received fewer rows, or rows of another depth, than its plan.
     IncompleteOutput,
+    /// An engine-internal invariant failed during planning, scheduling, or
+    /// kernel dispatch (not caused by malformed input; issue #514).
+    PlanInvariant,
     /// A request outside the admitted JPEG XL encoder profile (ADR-0039).
     UnsupportedEncoderProfile(&'static str),
     EncodeFailed,
@@ -196,6 +199,7 @@ impl fmt::Display for Error {
                 write!(f, "encoder settings or output dimensions are invalid")
             }
             Self::IncompleteOutput => write!(f, "output sink has not received every scanline"),
+            Self::PlanInvariant => write!(f, "internal execution plan invariant failed"),
             Self::UnsupportedEncoderProfile(reason) => {
                 write!(f, "JPEG XL encoder profile: {reason}")
             }

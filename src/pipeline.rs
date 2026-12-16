@@ -1710,7 +1710,7 @@ impl From<Error> for ProcessingError {
             Error::OutputLimitExceeded { .. } => Kind::OutputLimitExceeded,
             Error::Cancelled | Error::CallerCancelled | Error::DeadlineExceeded => Kind::Cancelled,
             Error::EncodeFailed => Kind::EncodeFailed,
-            Error::IncompleteOutput => Kind::Internal,
+            Error::IncompleteOutput | Error::PlanInvariant => Kind::Internal,
             Error::UnsupportedEncoderProfile(_) => Kind::InvalidOptions,
             Error::UnknownNode
             | Error::PixelFormatMismatch
@@ -3571,6 +3571,18 @@ impl Engine {
     /// Targets paired with [`Sink::Memory`](crate::recipe::Sink::Memory) keep
     /// their bytes in [`TargetOutput::bytes`](crate::recipe::TargetOutput::bytes);
     /// targets written to a file or writer sink return an empty `bytes` vector.
+    ///
+    /// # Delivery semantics
+    ///
+    /// Every [`Sink::File`](crate::recipe::Sink::File) output is staged and
+    /// synced in a private sibling directory before any file is published, and
+    /// [`Sink::Writer`](crate::recipe::Sink::Writer) sinks are written and
+    /// flushed before staged files are renamed into place. If staging a file
+    /// sink or writing a writer sink fails, earlier file destinations remain
+    /// untouched and all staged temporary files are removed. Publication across
+    /// multiple file renames or multiple arbitrary `Writer` streams is still
+    /// not globally transactional: an error during a later rename or a second
+    /// writer cannot roll back an already-published rename or an earlier writer.
     ///
     /// # Errors
     /// As [`Engine::run`], plus [`ProcessingErrorKind::InvalidOptions`] when

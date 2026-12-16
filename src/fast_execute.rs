@@ -430,7 +430,7 @@ impl TapTable {
             for tap in &scratch {
                 table
                     .index
-                    .push(tap.index.checked_sub(origin).ok_or(Error::OutOfBounds)?);
+                    .push(tap.index.checked_sub(origin).ok_or(Error::PlanInvariant)?);
                 #[allow(clippy::cast_possible_truncation)]
                 table.weight.push(tap.weight as f32);
             }
@@ -453,8 +453,8 @@ impl TapTable {
         let mut offsets = try_vec(outputs.checked_add(1).ok_or(Error::GeometryOverflow)?)?;
         let weight_count = (0..outputs).try_fold(0_usize, |total, position| {
             let (indices, _) = self.taps(position);
-            let first = indices.first().ok_or(Error::IncompleteDecoderOutput)?;
-            let last = indices.last().ok_or(Error::IncompleteDecoderOutput)?;
+            let first = indices.first().ok_or(Error::PlanInvariant)?;
+            let last = indices.last().ok_or(Error::PlanInvariant)?;
             let span = usize::try_from(last - first + 1).map_err(|_| Error::GeometryOverflow)?;
             total.checked_add(span).ok_or(Error::GeometryOverflow)
         })?;
@@ -462,7 +462,7 @@ impl TapTable {
         offsets.push(0_u32);
         for position in 0..outputs {
             let (indices, values) = self.taps(position);
-            let first = *indices.first().ok_or(Error::IncompleteDecoderOutput)?;
+            let first = *indices.first().ok_or(Error::PlanInvariant)?;
             starts.push(first);
             let mut next = first;
             for (&index, &weight) in indices.iter().zip(values) {
@@ -481,11 +481,10 @@ impl TapTable {
 
 pub(crate) fn kernel_error(error: KernelError) -> Error {
     match error {
-        KernelError::InvalidTaps => Error::OutOfBounds,
         KernelError::NonFiniteSample => Error::NonFinitePixelSample,
-        KernelError::LengthMismatch | KernelError::UnsupportedLevel(_) => {
-            Error::IncompleteDecoderOutput
-        }
+        KernelError::InvalidTaps
+        | KernelError::LengthMismatch
+        | KernelError::UnsupportedLevel(_) => Error::PlanInvariant,
     }
 }
 
@@ -1283,7 +1282,7 @@ impl RowPlan {
             .iter()
             .any(|&x| usize::try_from(x).map_or(true, |x| x >= source_width))
         {
-            return Err(Error::OutOfBounds);
+            return Err(Error::PlanInvariant);
         }
         let column_taps = columns.contiguous(source_width)?;
         let lines = TapTable::build(
@@ -1300,11 +1299,7 @@ impl RowPlan {
         needed.extend_from_slice(&lines.index);
         needed.sort_unstable();
         needed.dedup();
-        let rank = |y: u32| {
-            needed
-                .binary_search(&y)
-                .map_err(|_| Error::IncompleteDecoderOutput)
-        };
+        let rank = |y: u32| needed.binary_search(&y).map_err(|_| Error::PlanInvariant);
         let mut line_ranks = try_vec(lines.index.len())?;
         for &y in &lines.index {
             line_ranks.push(rank(y)?);
@@ -1317,7 +1312,7 @@ impl RowPlan {
         let mut running_max = 0_u32;
         for row in 0..output_rows {
             let (indices, _) = lines.taps(row);
-            let last = *indices.iter().max().ok_or(Error::IncompleteDecoderOutput)?;
+            let last = *indices.iter().max().ok_or(Error::PlanInvariant)?;
             running_max = running_max.max(last);
             ready.push(running_max);
         }
@@ -1327,7 +1322,7 @@ impl RowPlan {
         )?;
         for row in (0..output_rows).rev() {
             let (indices, _) = lines.taps(row);
-            let first = *indices.iter().min().ok_or(Error::IncompleteDecoderOutput)?;
+            let first = *indices.iter().min().ok_or(Error::PlanInvariant)?;
             future_min[row] = first.min(future_min[row + 1]);
         }
         let mut capacity = 1_usize;
@@ -1863,7 +1858,7 @@ impl<'a> RingView<'a> {
     fn row(self, row_rank: usize) -> Result<&'a [f32], Error> {
         let slot = row_rank % self.capacity;
         if self.ranks[slot] != row_rank {
-            return Err(Error::IncompleteDecoderOutput);
+            return Err(Error::PlanInvariant);
         }
         Ok(&self.samples[slot * self.row_samples..(slot + 1) * self.row_samples])
     }

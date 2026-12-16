@@ -748,7 +748,7 @@ fn emit_blocks<T: RowSample>(
                 block: submitted,
                 buffer,
             })
-            .map_err(|()| Error::IncompleteDecoderOutput)?;
+            .map_err(|()| Error::PlanInvariant)?;
         submitted += 1;
     }
     let mut finished = BTreeMap::new();
@@ -757,7 +757,7 @@ fn emit_blocks<T: RowSample>(
             if let Some(rows) = finished.remove(&next) {
                 break rows;
             }
-            let (block, rows) = done.recv().map_err(|_| Error::IncompleteDecoderOutput)??;
+            let (block, rows) = done.recv().map_err(|_| Error::PlanInvariant)??;
             finished.insert(block, rows);
         };
         let (first, count) = block_rows(layout, next)?;
@@ -765,7 +765,7 @@ fn emit_blocks<T: RowSample>(
             .ok()
             .and_then(|rows| rows.checked_mul(layout.row_len))
             .ok_or(Error::GeometryOverflow)?;
-        let slice = rows.as_slice().get(..len).ok_or(Error::OutOfBounds)?;
+        let slice = rows.as_slice().get(..len).ok_or(Error::PlanInvariant)?;
         for (y, row) in (first..).zip(slice.chunks_exact(layout.row_len)) {
             sink(y, T::wrap(row))?;
         }
@@ -778,7 +778,7 @@ fn emit_blocks<T: RowSample>(
                     block: submitted,
                     buffer: rows,
                 })
-                .map_err(|()| Error::IncompleteDecoderOutput)?;
+                .map_err(|()| Error::PlanInvariant)?;
             submitted += 1;
         }
     }

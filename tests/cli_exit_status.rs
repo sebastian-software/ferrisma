@@ -141,6 +141,12 @@ fn usage_errors_exit_with_status_2() {
             "error: input byte/pixel limits must be nonzero\n\
              failure: kind=invalid-options reason=none\n",
         ),
+        (
+            webp,
+            &["--assume-srgb", "--max-input-mb=0"],
+            "error: input byte/pixel limits must be nonzero\n\
+             failure: kind=invalid-options reason=none\n",
+        ),
     ] {
         let mut args = vec![jpeg.as_str(), output, "8", "8"];
         args.extend_from_slice(flags);
@@ -212,6 +218,21 @@ fn processing_errors_exit_with_status_1() {
         "{}",
         text(&exhausted.stderr)
     );
+    // Over-limit compressed input exits 1 with `failure: kind=input-limit-exceeded`.
+    let oversized = temp("oversized.jpg");
+    std::fs::write(&oversized, vec![0_u8; 1024 * 1024 + 1]).unwrap();
+    let too_large = run(
+        oversized.to_str().unwrap(),
+        "8",
+        &["--assume-srgb", "--max-input-mb=1"],
+    );
+    assert_eq!(too_large.status.code(), Some(1));
+    assert!(
+        text(&too_large.stderr).ends_with("\nfailure: kind=input-limit-exceeded reason=none\n"),
+        "{}",
+        text(&too_large.stderr)
+    );
+    std::fs::remove_file(oversized).unwrap();
     // An unreadable input is a processing error without a `failure:` line.
     let missing = temp("missing.jpg");
     let unreadable = run(missing.to_str().unwrap(), "8", &["--assume-srgb"]);
