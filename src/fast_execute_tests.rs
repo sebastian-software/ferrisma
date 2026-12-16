@@ -6550,3 +6550,35 @@ fn needed_rows_at_least_matches_tap_table_and_predicts_without_unbudgeted_heap_a
         .unwrap()
     );
 }
+
+#[test]
+fn engine_internal_plan_and_kernel_invariants_map_to_internal_kind() {
+    use crate::pipeline::{ProcessingError, ProcessingErrorKind};
+    use ferrisma_kernels::{IsaLevel, KernelError};
+
+    assert_eq!(
+        crate::fast_execute::kernel_error(KernelError::InvalidTaps),
+        Error::PlanInvariant
+    );
+    assert_eq!(
+        crate::fast_execute::kernel_error(KernelError::LengthMismatch),
+        Error::PlanInvariant
+    );
+    assert_eq!(
+        crate::fast_execute::kernel_error(KernelError::UnsupportedLevel(IsaLevel::Avx512)),
+        Error::PlanInvariant
+    );
+    assert_eq!(
+        crate::fast_execute::kernel_error(KernelError::NonFiniteSample),
+        Error::NonFinitePixelSample
+    );
+
+    assert_eq!(
+        ProcessingError::from(Error::PlanInvariant).kind(),
+        ProcessingErrorKind::Internal
+    );
+    assert_eq!(
+        ProcessingError::from(Error::IncompleteDecoderOutput).kind(),
+        ProcessingErrorKind::MalformedInput
+    );
+}

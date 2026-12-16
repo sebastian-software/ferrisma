@@ -792,6 +792,104 @@ mod webp_execution {
     }
 
     #[test]
+    fn failing_later_sink_leaves_earlier_file_sinks_untouched_and_cleans_staging() {
+        use std::io;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct FailWriter;
+        impl io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let unique = format!(
+            "recipe-staging-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let temp_root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(unique);
+        std::fs::create_dir_all(&temp_root).unwrap();
+        let _cleanup = CleanupDir(temp_root.clone());
+
+        let engine = Engine::new(Threads::ONE).unwrap();
+        let recipe3 = Recipe::new()
+            .variant(Crop::full())
+            .widths([32, 32, 32])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+        // Case 1: third file sink fails (missing parent) -> first new file is
+        // never created, second existing file retains its original bytes, and
+        // no `.ferrisma-output-*` staging directories are left behind (#513).
+        let new_file = temp_root.join("new.webp");
+        let existing_file = temp_root.join("existing.webp");
+        std::fs::write(&existing_file, b"previous-contents").unwrap();
+        let missing_parent = temp_root.join("no-such-dir").join("third.webp");
+        let mut sinks = [
+            Sink::file(&new_file),
+            Sink::file(&existing_file),
+            Sink::file(&missing_parent),
+        ];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe3,
+                &mut sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert!(
+            !new_file.exists(),
+            "new file must not be published on error"
+        );
+        assert_eq!(
+            std::fs::read(&existing_file).unwrap(),
+            b"previous-contents",
+            "existing file must stay untouched on error"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&temp_root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("existing.webp")]);
+
+        // Case 2: a failing writer sink also prevents staged file publication.
+        let recipe2 = Recipe::new()
+            .variant(Crop::full())
+            .widths([32, 32])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+        let mut fail_writer = FailWriter;
+        let mut mixed_sinks = [Sink::file(&new_file), Sink::Writer(&mut fail_writer)];
+        let err = engine
+            .run_into(
+                Source::bytes(SAMPLE_JPEG, ImageFormat::Jpeg),
+                &recipe2,
+                &mut mixed_sinks,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Io, "{err}");
+        assert!(!new_file.exists());
+        let entries: Vec<_> = std::fs::read_dir(&temp_root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("existing.webp")]);
+    }
+
+    #[test]
     fn max_output_pixels_limit_refuses_before_decoding() {
         let engine = Engine::new(Threads::ONE).unwrap();
         let recipe = Recipe::new()

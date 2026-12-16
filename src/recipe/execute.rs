@@ -427,36 +427,40 @@ fn run_recipe_inner(
         (target_outputs, decoder_work, stats)
     };
 
-    // 6. Deliver outputs to caller-provided sinks when using `run_into`.
+    // 6. Deliver outputs to caller-provided sinks when using `run_into` (issue #513).
+    // Stage and sync all `Sink::File` outputs before writing writers or publishing
+    // any destination file, so an unwritable directory, missing parent, disk-full
+    // write, or failing writer leaves existing file destinations untouched and
+    // cleans up temporary staging directories automatically on drop.
     if let Some(sinks) = sinks {
+        let mut staged_files = Vec::new();
         for (target, sink) in outputs.iter_mut().zip(sinks.iter_mut()) {
-            match sink {
-                Sink::Memory => {}
-                Sink::File(path) => {
-                    crate::cli::destination::replace(path, |file| {
-                        std::io::Write::write_all(file, &target.bytes)
-                    })
-                    .map_err(|error| {
-                        ProcessingError::io(
-                            format!("cannot write {}: {error}", path.display()),
-                            error,
-                        )
-                    })?;
-                    target.bytes.clear();
-                }
-                Sink::Writer(writer) => {
-                    writer
-                        .write_all(&target.bytes)
-                        .and_then(|()| writer.flush())
-                        .map_err(|error| {
-                            ProcessingError::io(
-                                format!("cannot write to output sink: {error}"),
-                                error,
-                            )
-                        })?;
-                    target.bytes.clear();
-                }
+            if let Sink::File(path) = sink {
+                let staged = crate::cli::destination::StagedReplacement::stage(path, |file| {
+                    std::io::Write::write_all(file, &target.bytes)
+                })
+                .map_err(|error| {
+                    ProcessingError::io(format!("cannot write {}: {error}", path.display()), error)
+                })?;
+                target.bytes.clear();
+                staged_files.push((path.clone(), staged));
             }
+        }
+        for (target, sink) in outputs.iter_mut().zip(sinks.iter_mut()) {
+            if let Sink::Writer(writer) = sink {
+                writer
+                    .write_all(&target.bytes)
+                    .and_then(|()| writer.flush())
+                    .map_err(|error| {
+                        ProcessingError::io(format!("cannot write to output sink: {error}"), error)
+                    })?;
+                target.bytes.clear();
+            }
+        }
+        for (path, staged) in staged_files {
+            staged.publish().map_err(|error| {
+                ProcessingError::io(format!("cannot write {}: {error}", path.display()), error)
+            })?;
         }
     }
 

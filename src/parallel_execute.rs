@@ -408,7 +408,7 @@ fn batch_row_slice(rows: &[Option<Row>], base_rank: usize, rank: usize) -> Resul
     rows.get(rank.wrapping_sub(base_rank))
         .and_then(Option::as_ref)
         .map(|row| row.as_slice())
-        .ok_or(Error::IncompleteDecoderOutput)
+        .ok_or(Error::PlanInvariant)
 }
 
 fn vertical_rows_chunked(
@@ -763,7 +763,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                         continue;
                     }
                     if self.outstanding > 0 {
-                        let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+                        let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                         self.absorb(result)?;
                         self.emit_finished(sink)?;
                         self.clear_idle_pools();
@@ -954,7 +954,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                         continue;
                     }
                     if self.outstanding > 0 {
-                        let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+                        let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                         self.absorb(result)?;
                         self.emit_finished(sink)?;
                         self.source_pool.clear();
@@ -1037,14 +1037,14 @@ impl<'p, 'q> Driver<'p, 'q> {
                 }
                 TryPush::Full(returned) => {
                     job = returned;
-                    let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+                    let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                     self.absorb(result)?;
                     while let Ok(more) = done.try_recv() {
                         self.absorb(more)?;
                     }
                     self.emit_finished(sink)?;
                 }
-                TryPush::Closed => return Err(Error::IncompleteDecoderOutput),
+                TryPush::Closed => return Err(Error::PlanInvariant),
             }
         }
     }
@@ -1109,7 +1109,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                 }
                 return Ok(());
             }
-            let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+            let result = done.recv().map_err(|_| Error::PlanInvariant)?;
             self.absorb(result)?;
             self.advance(budget, done, sink, too_many_rows)?;
         }
@@ -1249,7 +1249,7 @@ impl<'p, 'q> Driver<'p, 'q> {
             while (self.next_vertical - self.next_emit).saturating_add(ready_count)
                 > self.max_vertical_in_flight
             {
-                let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+                let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                 self.absorb(result)?;
                 while let Ok(more) = done.try_recv() {
                     self.absorb(more)?;
@@ -1280,9 +1280,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                 for &rank in ranks {
                     let slot = &mut batch_rows[rank - min_rank];
                     if slot.is_none() {
-                        let row = self.rows[rank]
-                            .clone()
-                            .ok_or(Error::IncompleteDecoderOutput)?;
+                        let row = self.rows[rank].clone().ok_or(Error::PlanInvariant)?;
                         *slot = Some(row);
                     }
                 }
@@ -1407,7 +1405,7 @@ fn drive<const C: usize>(
             // deliver every row the plan needs.
             return Err(Error::IncompleteDecoderOutput);
         }
-        let result = done.recv().map_err(|_| Error::IncompleteDecoderOutput)?;
+        let result = done.recv().map_err(|_| Error::PlanInvariant)?;
         driver.absorb(result)?;
         driver.drain_ready(budget, done, sink, true)?;
     }

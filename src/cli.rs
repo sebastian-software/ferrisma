@@ -52,18 +52,25 @@ where
         .map_err(|error| format!("invalid value in {option}: {error}").into())
 }
 
+#[derive(Debug)]
+enum ReadInputError {
+    LimitExceeded { limit: usize },
+    Io(io::Error),
+}
+
 // Bound the stream itself: file metadata can be absent or change after opening.
-fn read_input(mut reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+fn read_input(mut reader: impl Read, limit: usize) -> Result<Vec<u8>, ReadInputError> {
     let mut data = Vec::new();
-    reader.by_ref().take(limit as u64).read_to_end(&mut data)?;
+    reader
+        .by_ref()
+        .take(limit as u64)
+        .read_to_end(&mut data)
+        .map_err(ReadInputError::Io)?;
     let mut sentinel = [0];
     match reader.read_exact(&mut sentinel) {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(data),
-        Err(error) => Err(error),
-        Ok(()) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("compressed input exceeds the {limit}-byte limit; increase --max-input-mb"),
-        )),
+        Err(error) => Err(ReadInputError::Io(error)),
+        Ok(()) => Err(ReadInputError::LimitExceeded { limit }),
     }
 }
 
@@ -651,9 +658,23 @@ pub fn run(
         given.push(name);
     }
     let format = parse_format(input_path)?;
-    let data = std::fs::File::open(input_path)
-        .and_then(|file| read_input(file, options.max_input_bytes()))
+    if options.max_input_bytes() == 0 {
+        return Err(Box::new(ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "input byte/pixel limits must be nonzero",
+        )));
+    }
+    let file = std::fs::File::open(input_path)
         .map_err(|error| format!("cannot read {}: {error}", input_path.display()))?;
+    let data = read_input(file, options.max_input_bytes()).map_err(|error| match error {
+        ReadInputError::LimitExceeded { limit } => Box::new(ProcessingError::new(
+            ProcessingErrorKind::InputLimitExceeded,
+            format!("compressed input exceeds the {limit}-byte limit; increase --max-input-mb"),
+        )) as Box<dyn Error>,
+        ReadInputError::Io(error) => {
+            format!("cannot read {}: {error}", input_path.display()).into()
+        }
+    })?;
     let output = match backend {
         None => transcode(&data, format, &options)?,
         Some(backend) => transcode_with(&data, format, &options, backend)?,
@@ -1010,16 +1031,24 @@ mod tests {
     fn accepts_input_at_the_limit_and_rejects_one_byte_more() {
         assert_eq!(read_input(Cursor::new(b"abc"), 3).unwrap(), b"abc");
         let error = read_input(Cursor::new(b"abcd"), 3).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("--max-input-mb"));
+        assert!(matches!(
+            error,
+            super::ReadInputError::LimitExceeded { limit: 3 }
+        ));
         assert_eq!(read_input(Cursor::new(b""), 0).unwrap(), [] as [u8; 0]);
-        assert!(read_input(Cursor::new(b"a"), 0).is_err());
+        assert!(matches!(
+            read_input(Cursor::new(b"a"), 0),
+            Err(super::ReadInputError::LimitExceeded { limit: 0 })
+        ));
     }
 
     #[test]
     fn bounds_streams_without_metadata_to_the_limit_plus_one_byte() {
         let mut reader = io::repeat(42).take(1_000_000);
-        assert!(read_input(&mut reader, 3).is_err());
+        assert!(matches!(
+            read_input(&mut reader, 3),
+            Err(super::ReadInputError::LimitExceeded { limit: 3 })
+        ));
         assert_eq!(reader.limit(), 999_996);
     }
 
@@ -1031,10 +1060,12 @@ mod tests {
                 Err(io::Error::other("failed input"))
             }
         }
-        assert_eq!(
-            read_input(Broken, 3).unwrap_err().kind(),
-            io::ErrorKind::Other
-        );
+        match read_input(Broken, 3).unwrap_err() {
+            super::ReadInputError::Io(error) => assert_eq!(error.kind(), io::ErrorKind::Other),
+            other @ super::ReadInputError::LimitExceeded { .. } => {
+                panic!("expected io error, got {other:?}")
+            }
+        }
     }
 
     /// `--avif-decoder=` chooses the AV1 decoder of AVIF input (since

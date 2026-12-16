@@ -723,7 +723,7 @@ fn kernel_error(error: KernelError) -> Error {
         KernelError::NonFiniteSample => Error::NonFinitePixelSample,
         KernelError::UnsupportedLevel(_)
         | KernelError::InvalidTaps
-        | KernelError::LengthMismatch => Error::IncompleteDecoderOutput,
+        | KernelError::LengthMismatch => Error::PlanInvariant,
     }
 }
 

@@ -631,9 +631,10 @@ pub enum KernelLevelReason {
     /// the machine supports an implemented level above it, which runs only
     /// on explicit request.
     DefaultCeiling,
-    /// The 1:1 sRGB identity pass-through ran without invoking the resample
-    /// kernels; [`ProcessingReport::kernel_level`] is [`KernelLevel::Scalar`]
-    /// and the CLI prints `kernel_level=none`.
+    /// The execution path ran without invoking the `ferrisma-kernels`
+    /// resamplers (the 1:1 sRGB identity pass-through, or the opt-in native
+    /// AVIF YUV crop/planar-resize paths); [`ProcessingReport::kernel_level`]
+    /// is [`KernelLevel::Scalar`] and the CLI prints `kernel_level=none`.
     Bypassed,
 }
 
@@ -1710,7 +1711,7 @@ impl From<Error> for ProcessingError {
             Error::OutputLimitExceeded { .. } => Kind::OutputLimitExceeded,
             Error::Cancelled | Error::CallerCancelled | Error::DeadlineExceeded => Kind::Cancelled,
             Error::EncodeFailed => Kind::EncodeFailed,
-            Error::IncompleteOutput => Kind::Internal,
+            Error::IncompleteOutput | Error::PlanInvariant => Kind::Internal,
             Error::UnsupportedEncoderProfile(_) => Kind::InvalidOptions,
             Error::UnknownNode
             | Error::PixelFormatMismatch
@@ -3571,6 +3572,20 @@ impl Engine {
     /// Targets paired with [`Sink::Memory`](crate::recipe::Sink::Memory) keep
     /// their bytes in [`TargetOutput::bytes`](crate::recipe::TargetOutput::bytes);
     /// targets written to a file or writer sink return an empty `bytes` vector.
+    ///
+    /// # Delivery semantics
+    ///
+    /// Every [`Sink::File`](crate::recipe::Sink::File) output is staged and
+    /// synced in a private sibling directory before any file is published, and
+    /// [`Sink::Writer`](crate::recipe::Sink::Writer) sinks are written and
+    /// flushed before staged files are renamed into place. If staging a file
+    /// sink or writing a writer sink fails, earlier file destinations remain
+    /// untouched and all staged temporary files are removed. Publication across
+    /// multiple file renames or multiple arbitrary `Writer` streams is still
+    /// not globally transactional: an error during a later rename or a second
+    /// writer cannot roll back an already-published rename or an earlier writer.
+    /// If multiple sinks point to the same file path, they are published in
+    /// target order so the last matching target wins.
     ///
     /// # Errors
     /// As [`Engine::run`], plus [`ProcessingErrorKind::InvalidOptions`] when

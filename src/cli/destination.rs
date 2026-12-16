@@ -7,29 +7,59 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
+pub(crate) struct StagedReplacement {
+    _staging: StagingDirectory,
+    staged_path: PathBuf,
+    destination: PathBuf,
+}
+
+impl StagedReplacement {
+    pub(crate) fn stage(
+        destination: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let (destination, permissions) = resolve(destination)?;
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Resolve the parent to an absolute path so staging cleanup and final
+        // publication remain immune to working-directory changes (issue #513).
+        let parent = fs::canonicalize(parent)?;
+        let file_name = destination.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name")
+        })?;
+        let destination = parent.join(file_name);
+
+        let staging = StagingDirectory::create(&parent)?;
+        let staged_path = staging.0.join("output");
+        let mut staged_file = File::create_new(&staged_path)?;
+        write(&mut staged_file)?;
+        if let Some(permissions) = permissions {
+            // Carry over the ordinary read, write, and execute bits.
+            #[cfg(unix)]
+            let permissions = Permissions::from_mode(permissions.mode() & 0o777);
+            staged_file.set_permissions(permissions)?;
+        }
+        staged_file.sync_all()?;
+        drop(staged_file);
+        Ok(Self {
+            _staging: staging,
+            staged_path,
+            destination,
+        })
+    }
+
+    pub(crate) fn publish(self) -> io::Result<()> {
+        fs::rename(&self.staged_path, &self.destination)
+    }
+}
+
 pub(crate) fn replace(
     destination: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (destination, permissions) = resolve(destination)?;
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-
-    let staging = StagingDirectory::create(parent)?;
-    let staged_path = staging.0.join("output");
-    let mut staged_file = File::create_new(&staged_path)?;
-    write(&mut staged_file)?;
-    if let Some(permissions) = permissions {
-        // Carry over the ordinary read, write, and execute bits.
-        #[cfg(unix)]
-        let permissions = Permissions::from_mode(permissions.mode() & 0o777);
-        staged_file.set_permissions(permissions)?;
-    }
-    staged_file.sync_all()?;
-    drop(staged_file);
-    fs::rename(staged_path, destination)
+    StagedReplacement::stage(destination, write)?.publish()
 }
 
 fn resolve(destination: &Path) -> io::Result<(Cow<'_, Path>, Option<Permissions>)> {

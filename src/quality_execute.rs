@@ -456,10 +456,7 @@ pub(crate) fn execute_quality_with_transfer(
         u32::MAX,
     )?;
     for index in (0..lines.len()).rev() {
-        let earliest = lines[index]
-            .first()
-            .ok_or(Error::IncompleteDecoderOutput)?
-            .index;
+        let earliest = lines[index].first().ok_or(Error::PlanInvariant)?.index;
         future_min_source[index] = earliest.min(future_min_source[index + 1]);
     }
 
@@ -497,7 +494,7 @@ pub(crate) fn execute_quality_with_transfer(
                     let source_x = usize::try_from(
                         tap.index
                             .checked_sub(plan.footprint.x)
-                            .ok_or(Error::OutOfBounds)?,
+                            .ok_or(Error::PlanInvariant)?,
                     )
                     .map_err(|_| Error::GeometryOverflow)?;
                     let pixel = sample_rgba(row, source_x, channels, &info.semantics().color)?;
@@ -524,7 +521,7 @@ pub(crate) fn execute_quality_with_transfer(
                     let data = cache
                         .iter()
                         .find(|row| row.y == tap.index)
-                        .ok_or(Error::IncompleteDecoderOutput)?;
+                        .ok_or(Error::PlanInvariant)?;
                     for (channel, value) in acc.iter_mut().enumerate() {
                         *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
                     }

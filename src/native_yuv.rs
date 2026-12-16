@@ -651,9 +651,11 @@ pub(crate) fn execute_native_yuv(
             ExecutionPath::NativeYuvCropPassthrough,
             KernelLevelReason::Bypassed,
         ),
+        // The planar resampler runs a dedicated scalar loop and does not
+        // dispatch `ferrisma-kernels` (issue #515).
         NativeYuvMode::PlanarResize => (
             ExecutionPath::NativeYuvPlanarResize,
-            KernelLevelReason::Ceiling,
+            KernelLevelReason::Bypassed,
         ),
     };
 

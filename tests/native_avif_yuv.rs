@@ -427,6 +427,8 @@ fn chroma_aware_planar_resize_preserves_constant_color_siting_range_and_alpha() 
             out.report.execution_path,
             ExecutionPath::NativeYuvPlanarResize
         );
+        assert_eq!(out.report.kernel_level, KernelLevel::Scalar);
+        assert_eq!(out.report.kernel_level_reason, KernelLevelReason::Bypassed);
         assert_eq!(out.report.decoder_full_frame_buffers, 0);
         assert!(out.report.avoided_rgb_materialization_bytes > 0);
         assert_eq!((out.width, out.height), (31, 23));
