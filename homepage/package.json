@@ -14,7 +14,7 @@
   "dependencies": {
     "@ferrigura/core": "^0.11.0",
     "ardo": "^6.10.1",
-    "ferramenta-family": "github:sebastian-software/ferramenta#d9c5b839ea682556107ed45c9a78a4728576aa02&path:/packages/family"
+    "ferramenta-family": "github:sebastian-software/ferramenta#c97d900eadd274527bb308490fc9c3a072643150&path:/packages/family"
   },
   "devDependencies": {
     "typescript": "npm:@typescript/typescript6@^6.0.2",
