@@ -9,6 +9,14 @@
     ".": {
       "component": "ferrisma",
       "changelog-path": "CHANGELOG.md",
+      "exclude-paths": [
+        "homepage",
+        "docs",
+        ".github",
+        "scripts/bench",
+        "scripts/ci",
+        "experiments"
+      ],
       "extra-files": [
         {
           "type": "toml",

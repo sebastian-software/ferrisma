@@ -82,6 +82,48 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo run -p ferrisma-kernels --example detect
       - run: cargo run --release -p ferrisma-kernels --example bench
+  # RustSec advisory and yank gate on the workspace lockfile (issue #531).
+  advisory-audit:
+    if: (inputs.component == '' || inputs.component == 'all') && (inputs.tier == '' || inputs.tier == 'nightly')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore cached cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-v1-${{ runner.os }}-${{ runner.arch }}-0.22.2
+      - name: Install pinned cargo-audit
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-audit --version 0.22.2
+      - name: Audit Cargo.lock for RustSec advisories and yanked crates
+        run: cargo audit --deny warnings
+  # Exhaustive 2^24 ICC channel-table deviation bound check (issue #532).
+  icc-exhaustive:
+    if: (inputs.component == '' || inputs.component == 'all') && (inputs.tier == '' || inputs.tier == 'nightly')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore icc-exhaustive build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: nightly-icc-exhaustive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            nightly-icc-exhaustive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+      - run: cargo fetch --locked
+      - name: Run exhaustive ICC channel-table bound test
+        run: |
+          listed="$(cargo test --release --locked -p ferrisma --lib --features icc -- --list --ignored --exact cms::tests::channel_table_exhaustive_deviation)"
+          grep -qx 'cms::tests::channel_table_exhaustive_deviation: test' <<< "$listed"
+          cargo test --release --locked -p ferrisma --lib --features icc -- --ignored --exact cms::tests::channel_table_exhaustive_deviation
   # Reports, never blocks (ADR-0027, amendment 2026-11-15): Clippy at the latest
   # stable, while the static stages stay on tools/lint-toolchain. The job is not
   # in the gate's needs and is continue-on-error, so a finding leaves the run
@@ -117,12 +159,14 @@ jobs:
           echo 'Clippy at the latest stable reports findings the pinned version does not. This is not a gate failure; raise tools/lint-toolchain deliberately, with the fixes.' | tee -a "$GITHUB_STEP_SUMMARY"
   gate:
     if: always()
-    needs: [families, macos-workspace, kernel-bench, fuzz-smoke, performance-smoke, fuzz-campaign]
+    needs: [families, macos-workspace, kernel-bench, advisory-audit, icc-exhaustive, fuzz-smoke, performance-smoke, fuzz-campaign]
     runs-on: ubuntu-24.04
     env:
       FAMILIES: ${{ needs.families.result }}
       WORKSPACE: ${{ needs.macos-workspace.result }}
       BENCH: ${{ needs.kernel-bench.result }}
+      AUDIT: ${{ needs.advisory-audit.result }}
+      ICC: ${{ needs.icc-exhaustive.result }}
       FUZZ: ${{ needs.fuzz-smoke.result }}
       PERFORMANCE: ${{ needs.performance-smoke.result }}
       CAMPAIGN: ${{ needs.fuzz-campaign.result }}
@@ -130,7 +174,7 @@ jobs:
       TIER: ${{ inputs.tier || 'nightly' }}
     steps:
       - run: |
-          printf 'Tier: %s\nCodec families: %s\nmacOS workspace: %s\nKernel benchmark: %s\nFuzz smoke: %s\nPerformance smoke: %s\nFuzz campaign: %s\n' "$TIER" "$FAMILIES" "$WORKSPACE" "$BENCH" "$FUZZ" "$PERFORMANCE" "$CAMPAIGN" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Tier: %s\nCodec families: %s\nmacOS workspace: %s\nKernel benchmark: %s\nAdvisory audit: %s\nICC exhaustive: %s\nFuzz smoke: %s\nPerformance smoke: %s\nFuzz campaign: %s\n' "$TIER" "$FAMILIES" "$WORKSPACE" "$BENCH" "$AUDIT" "$ICC" "$FUZZ" "$PERFORMANCE" "$CAMPAIGN" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$FAMILIES" = success ] || exit 1
           all=false; if [ -z "$COMPONENT" ] || [ "$COMPONENT" = all ]; then all=true; fi
           # Each job ran and passed where its tier and the component select it,
@@ -138,7 +182,7 @@ jobs:
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
           nightly=false; deep=false
           case "$TIER" in nightly) nightly=$all ;; deep) deep=$all ;; *) exit 1 ;; esac
-          check "$nightly" "$WORKSPACE" && check "$nightly" "$BENCH" && check "$nightly" "$FUZZ" && check "$nightly" "$PERFORMANCE" && check "$deep" "$CAMPAIGN"
+          check "$nightly" "$WORKSPACE" && check "$nightly" "$BENCH" && check "$nightly" "$AUDIT" && check "$nightly" "$ICC" && check "$nightly" "$FUZZ" && check "$nightly" "$PERFORMANCE" && check "$deep" "$CAMPAIGN"
   # D5 (engine ADR-0027, amendment 2026-11-17): one issue per failed job,
   # opened or commented by exact title, with the failing tests from its log
   # and the links (scripts/ci/report_failed_jobs.py). On for scheduled runs,
@@ -149,7 +193,7 @@ jobs:
   report:
     name: Report failed jobs
     if: always() && (github.event_name == 'schedule' || (inputs.report != '' && inputs.report != 'none'))
-    needs: [families, macos-workspace, kernel-bench, fuzz-smoke, performance-smoke, fuzz-campaign, clippy-canary, gate]
+    needs: [families, macos-workspace, kernel-bench, advisory-audit, icc-exhaustive, fuzz-smoke, performance-smoke, fuzz-campaign, clippy-canary, gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

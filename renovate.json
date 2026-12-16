@@ -7,6 +7,12 @@
     "codecs/**/upstream/**",
     "publishing/**"
   ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on monday"
+    ]
+  },
   "packageRules": [
     {
       "description": "Keep the standalone encoder, precision, and GPU resampling research experiments (ADR-0048) at the dependency versions used for their recorded evidence.",
@@ -36,6 +42,14 @@
         "homepage/pnpm-workspace.yaml"
       ],
       "enabled": false
+    },
+    {
+      "description": "Use ci(deps) for GitHub Actions and mise updates so CI tooling churn never triggers crate releases.",
+      "matchManagers": [
+        "github-actions",
+        "mise"
+      ],
+      "semanticCommitType": "ci"
     },
     {
       "description": "Group non-major GitHub Actions, runner, Node, and mise tooling updates into a single weekly PR.",
@@ -68,6 +82,16 @@
       "schedule": [
         "before 6am on monday"
       ]
+    },
+    {
+      "description": "Use chore(deps) for homepage npm updates so website dependency churn never triggers crate releases.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "homepage/**"
+      ],
+      "semanticCommitType": "chore"
     },
     {
       "description": "Group non-major homepage npm updates into a single weekly PR.",
