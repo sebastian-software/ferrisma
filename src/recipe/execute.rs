@@ -217,6 +217,7 @@ fn run_recipe_inner(
         color_signal,
         base_discarded,
         hidden_color,
+        hidden_color_crops,
         hdr_tone_mapping,
         hdr,
     } = prepare_source_stack(
@@ -353,6 +354,7 @@ fn run_recipe_inner(
             decoder_internal_memory,
             base_discarded,
             &hidden_color,
+            None,
             open_duration,
             decode_threads,
             None,
@@ -367,11 +369,45 @@ fn run_recipe_inner(
         };
         (vec![output], work, stats)
     } else {
+        // Issue #516: register each unique target crop in stored coordinates on
+        // the pre-conversion `HiddenColorProbe` before decoding the union
+        // rectangle, so `Discarded::HiddenColor` is observed on raw decoder
+        // samples per crop under both `F32` and `F64Reference`.
+        let mut unique_crops: Vec<Rect> = Vec::new();
+        let mut target_crop_probe_index: Vec<usize> = Vec::with_capacity(planned.len());
+        for target in &planned {
+            let idx = if let Some(pos) = unique_crops.iter().position(|&c| c == target.crop) {
+                pos
+            } else {
+                unique_crops.push(target.crop);
+                unique_crops.len() - 1
+            };
+            target_crop_probe_index.push(idx);
+        }
+        let stored_probes = unique_crops
+            .iter()
+            .map(|&crop| {
+                let stored_crop = orientation.stored_rect(crop, stored_size)?;
+                Ok((stored_crop, AtomicBool::new(false)))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let _ = hidden_color_crops.set(stored_probes);
+
         let decode_started = Instant::now();
         let cached =
             CachedRegion::decode_once(&mut *actual, union_rect, recipe.precision, &budget)?;
         let decode_duration = decode_started.elapsed();
         control.check()?;
+
+        let target_hidden_color: Vec<bool> = hidden_color_crops.get().map_or_else(
+            || vec![false; planned.len()],
+            |probes| {
+                target_crop_probe_index
+                    .iter()
+                    .map(|&idx| probes[idx].1.load(Ordering::Relaxed))
+                    .collect()
+            },
+        );
 
         let source_buffer_bytes = cached.buffer_bytes();
         let decoder_work = DecoderWork {
@@ -407,6 +443,7 @@ fn run_recipe_inner(
             decoder_internal_memory,
             base_discarded,
             &hidden_color,
+            &target_hidden_color,
             open_duration,
             decode_duration,
             workers,
@@ -1107,7 +1144,7 @@ fn encode_from_shared(
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
-    hidden_color: &AtomicBool,
+    has_hidden_color: bool,
     open_duration: Duration,
     decode_duration: Duration,
 ) -> Result<TargetOutput, ProcessingError> {
@@ -1265,7 +1302,7 @@ fn encode_from_shared(
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
-        hidden_color,
+        has_hidden_color,
     );
 
     let report = ProcessingReport {
@@ -1458,6 +1495,7 @@ fn execute_cached_targets(
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
+    target_hidden_color: &[bool],
     open_duration: Duration,
     decode_duration: Duration,
     workers: usize,
@@ -1503,6 +1541,7 @@ fn execute_cached_targets(
                         decoder_internal_memory,
                         base_discarded,
                         hidden_color,
+                        Some(target_hidden_color[target_idx]),
                         open_duration,
                         1,
                         Some(decode_duration),
@@ -1568,7 +1607,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
-                                    hidden_color,
+                                    target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
                                 )?;
@@ -1601,6 +1640,7 @@ fn execute_cached_targets(
                                     decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
+                                    Some(target_hidden_color[target_idx]),
                                     open_duration,
                                     1,
                                     Some(decode_duration),
@@ -1827,7 +1867,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
-                                    hidden_color,
+                                    target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
                                 )
@@ -1872,6 +1912,7 @@ fn execute_cached_targets(
                                     decoder_internal_memory,
                                     base_discarded,
                                     hidden_color,
+                                    Some(target_hidden_color[target_idx]),
                                     open_duration,
                                     1,
                                     Some(decode_duration),
@@ -1956,6 +1997,7 @@ fn execute_single_target(
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
     hidden_color: &AtomicBool,
+    hidden_color_override: Option<bool>,
     open_duration: Duration,
     transform_threads: usize,
     shared_decode_duration: Option<Duration>,
@@ -2135,7 +2177,7 @@ fn execute_single_target(
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
-        hidden_color,
+        hidden_color_override.unwrap_or_else(|| hidden_color.load(Ordering::Relaxed)),
     );
 
     let report = ProcessingReport {

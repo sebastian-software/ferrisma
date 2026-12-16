@@ -1782,19 +1782,14 @@ fn oversized_icc_above_cms_cap_is_refused_alike_in_every_format() {
     );
 }
 
-/// Pins today's cross-format drift for ICC profiles above 16 MiB (tracked
-/// defect #518, NOT an endorsement per ADR-0042 D5 / ADR-0043 D5; see
-/// `docs/supported-matrix.md`, Format parity "Oversized ICC profile (> 16 MiB)").
+/// An embedded ICC profile above the 16 MiB reader cap is refused before copy
+/// with `UnsupportedColor` and no refusal reason under every policy in every
+/// format that can represent it (WebP, JPEG XL, and AVIF; #518).
 ///
-/// - JPEG cannot represent > 16 MiB in APP2 (`255 * 65_519 = 16,707,345` B < 16 MiB;
-///   format reason).
-/// - AVIF and JPEG XL both reject at open before copy with `UnsupportedColor`,
-///   `None` via `CodecFailure::ProfileTooLarge` (unified in #543).
-/// - WebP has no reader cap (remaining drift under #518), so
-///   `Strict`/`AssumeSrgbIfMissing` return `RenderedIccRequiresOptIn` and
-///   `UseRenderedIcc` hits the CMS 4 MiB cap (`UnsupportedColor`, `None`).
+/// JPEG cannot represent > 16 MiB in APP2 (`255 * 65_519 = 16,707,345` B < 16 MiB;
+/// format reason).
 #[test]
-fn oversized_icc_above_reader_cap_pins_current_format_drift() {
+fn oversized_icc_above_reader_cap_is_refused_alike_in_every_format() {
     let over_16_mib = synthetic_icc(16 * 1024 * 1024 + 1);
     let webp = with_webp_extended(
         &read("tests/fixtures/webp/reference-lossy.webp"),
@@ -1804,8 +1799,10 @@ fn oversized_icc_above_reader_cap_pins_current_format_drift() {
     );
     let jxl = with_jxl_icc(&read("tests/fixtures/orientation/jxl-1.jxl"), &over_16_mib);
     #[allow(unused_mut)]
-    let mut capped_readers: Vec<(&str, ImageFormat, &[u8])> =
-        vec![("JXL > 16 MiB ICC", ImageFormat::JpegXl, &jxl)];
+    let mut capped_readers: Vec<(&str, ImageFormat, &[u8])> = vec![
+        ("WebP > 16 MiB ICC", ImageFormat::WebP, &webp),
+        ("JXL > 16 MiB ICC", ImageFormat::JpegXl, &jxl),
+    ];
     #[cfg(feature = "avif-read")]
     let avif = with_avif_icc(
         &read("tests/fixtures/avif-color/icc-nclx-1-13-6.avif"),
@@ -1822,22 +1819,140 @@ fn oversized_icc_above_reader_cap_pins_current_format_drift() {
             &refused_no_reason(ProcessingErrorKind::UnsupportedColor),
         );
     }
-    // Known drift (#518): WebP copies the `ICCP` chunk without a reader cap.
-    for policy in [STRICT, ASSUME] {
-        assert_eq!(
-            outcome(&webp, ImageFormat::WebP, policy, &[]),
-            refused(
-                ProcessingErrorKind::UnsupportedColor,
-                RefusalReason::RenderedIccRequiresOptIn,
-            ),
-            "WebP > 16 MiB ICC under {policy:?}"
+}
+
+/// Issue #517: an extended WebP carrying an `ICCP` or `EXIF` chunk with the
+/// corresponding `VP8X` flag cleared must be refused as malformed rather than
+/// silently ignoring the metadata while reporting it as discarded.
+#[test]
+fn webp_unflagged_iccp_or_exif_chunks_are_refused_as_malformed() {
+    let base = read("tests/fixtures/webp/reference-lossy.webp");
+    let fake_icc = synthetic_icc(256);
+    let unflagged_icc = with_webp_extended(&base, 0x00, &[(*b"ICCP", &fake_icc)], &[]);
+    // Minimal TIFF-LE header with orientation tag = 6 (90° CW).
+    let minimal_exif: [u8; 26] = [
+        b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let unflagged_exif = with_webp_extended(&base, 0x00, &[], &[(*b"EXIF", &minimal_exif)]);
+    let cases: [(&str, ImageFormat, &[u8]); 2] = [
+        ("WebP unflagged ICCP", ImageFormat::WebP, &unflagged_icc),
+        ("WebP unflagged EXIF", ImageFormat::WebP, &unflagged_exif),
+    ];
+    for policy in POLICIES {
+        assert_row(
+            "WebP unflagged ICCP/EXIF (#517)",
+            &cases,
+            policy,
+            &[],
+            &refused_no_reason(ProcessingErrorKind::MalformedInput),
         );
     }
+
+    // Trailing bytes past the declared RIFF container boundary resembling an
+    // `ICCP` or `EXIF` chunk must NOT trigger a spurious `MalformedInput`
+    // because libwebp bounds parsing to the declared RIFF size (#517).
+    let mut trailing = base.clone();
+    trailing.extend_from_slice(b"ICCP\x04\x00\x00\x00junkEXIF\x04\x00\x00\x00junk");
     assert_eq!(
-        outcome(&webp, ImageFormat::WebP, RENDERED, &[]),
-        refused_no_reason(ProcessingErrorKind::UnsupportedColor),
-        "WebP > 16 MiB ICC under UseRenderedIcc"
+        outcome(&trailing, ImageFormat::WebP, ASSUME, &[]),
+        accepted(ColorSignal::AssumedSrgb, &[], false),
+        "trailing bytes past RIFF size must not be mistaken for unflagged chunks"
     );
+}
+
+/// Issue #540 (ADR-0043 D1): CICP `[1, 1, 0, 1]` (BT.709 primaries & transfer)
+/// is outside `is_typed_working_family` and must be refused identically under
+/// every `NativeYuvPolicy` whether the crop/output plan would have been native
+/// YUV eligible or not.
+#[cfg(all(feature = "avif-read", feature = "avif-write"))]
+#[test]
+fn bt709_cicp_is_refused_regardless_of_native_yuv_eligibility() {
+    use ferrisma::pipeline::{
+        AvifOptions, ChromaSubsampling, Crop, NativeYuvPolicy, OutputFormat, OutputGeometry,
+        OutputSettings, TransformOptions, transcode,
+    };
+    use ferrisma_avif_write::{
+        Chroma as WriteChroma, ChromaSamplePosition, YuvConfig, YuvFrame, YuvRange,
+    };
+
+    let mut frame = YuvFrame::new(YuvConfig {
+        width: 16,
+        height: 16,
+        has_alpha: false,
+        quality: 100,
+        alpha_quality: 100,
+        speed: 10,
+        threads: 1,
+        chroma: WriteChroma::Yuv420,
+        depth: 8,
+        range: YuvRange::Full,
+        chroma_sample_position: ChromaSamplePosition::Unknown,
+        color_primaries: 1,
+        transfer_characteristics: 1,
+        matrix_coefficients: 1,
+    })
+    .unwrap();
+    let y_row = [128_u8; 16];
+    let uv_row = [128_u8; 8];
+    for y in 0..16 {
+        frame.write_y_row_bytes(y, &y_row).unwrap();
+    }
+    for cy in 0..8 {
+        frame.write_u_row_bytes(cy, &uv_row).unwrap();
+        frame.write_v_row_bytes(cy, &uv_row).unwrap();
+    }
+    let avif_bt709 = frame.finish().unwrap();
+
+    for native_policy in [
+        NativeYuvPolicy::Disabled,
+        NativeYuvPolicy::GammaDomainStrict,
+        NativeYuvPolicy::GammaDomainOrFallback,
+    ] {
+        for profile_policy in POLICIES {
+            let expected_reason = if profile_policy == RENDERED {
+                RefusalReason::RenderedIccMissing
+            } else {
+                RefusalReason::UnsupportedColorEncoding
+            };
+            // Eligible native YUV crop-passthrough plan (even 0,0,16,16 AVIF 4:2:0)
+            // and ineligible plan (odd 1,1,14,14 crop) must refuse identically.
+            for (label, crop, size) in [
+                ("eligible", Crop::new(0, 0, 16, 16), (16, 16)),
+                ("ineligible", Crop::new(1, 1, 14, 14), (14, 14)),
+            ] {
+                let opts = TransformOptions::new(OutputGeometry::Exact {
+                    width: size.0,
+                    height: size.1,
+                })
+                .with_crop(Some(crop))
+                .with_profile_policy(profile_policy)
+                .with_native_yuv_policy(native_policy)
+                .with_output(OutputSettings::Avif(
+                    AvifOptions::default()
+                        .with_chroma(ChromaSubsampling::Yuv420)
+                        .with_speed(10),
+                ));
+                let err = transcode(&avif_bt709, ImageFormat::Avif, &opts).unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    ProcessingErrorKind::UnsupportedColor,
+                    "{label} {native_policy:?} {profile_policy:?}: {err}"
+                );
+                assert_eq!(
+                    err.refusal_reason(),
+                    Some(expected_reason),
+                    "{label} {native_policy:?} {profile_policy:?}: {err}"
+                );
+                // Sanity: general WebP output matches too.
+                let webp_opts = opts
+                    .with_native_yuv_policy(NativeYuvPolicy::Disabled)
+                    .with_output(OutputSettings::default_for(OutputFormat::WebP));
+                let webp_err = transcode(&avif_bt709, ImageFormat::Avif, &webp_opts).unwrap_err();
+                assert_eq!(webp_err.kind(), err.kind());
+                assert_eq!(webp_err.refusal_reason(), err.refusal_reason());
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

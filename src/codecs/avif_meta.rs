@@ -96,7 +96,7 @@ mod oracle {
         pub unknown_properties: bool,
     }
 
-    pub(crate) const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
+    pub(crate) use super::super::MAX_ICC_BYTES;
 
     struct Reader<'a> {
         data: &'a [u8],

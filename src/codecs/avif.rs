@@ -103,6 +103,15 @@ fn rendered_cicp_from_signals(
     if primaries == 2 && transfer == 2 {
         return Ok(None);
     }
+    // Issue #519 (ADR-0043): monochrome samples have no chromaticity primaries.
+    // With a D65 white point (H.273 primaries 1, 5, 6, 7, 9, 12, 22) or
+    // unspecified primaries (2) beside an explicit transfer, R = G = B in any
+    // D65 RGB space, so normalize primaries to sRGB (1) just like gray JPEG XL.
+    let primaries = if sequence.monochrome && matches!(primaries, 1 | 2 | 5 | 6 | 7 | 9 | 12 | 22) {
+        1
+    } else {
+        primaries
+    };
     // Emitted samples are RGB (identity matrix) at full range.
     Ok(Some([primaries, transfer, 0, 1]))
 }
@@ -1033,6 +1042,58 @@ mod single_parse_tests {
         assert_eq!(
             ProcessingError::from(corrupt).kind(),
             ProcessingErrorKind::MalformedInput
+        );
+    }
+
+    #[test]
+    fn monochrome_d65_and_unspecified_primaries_normalize_to_srgb_primaries() {
+        use super::{Nclx, SequenceColor};
+
+        let seq = |monochrome, primaries, transfer| SequenceColor {
+            bit_depth: 8,
+            primaries,
+            transfer,
+            matrix: 1,
+            full_range: true,
+            monochrome,
+        };
+        let nclx = |primaries, transfer| {
+            Some(Nclx {
+                primaries,
+                transfer,
+                matrix: 1,
+                full_range: true,
+            })
+        };
+
+        // Monochrome with BT.2020 D65 primaries + sRGB transfer normalizes to sRGB primaries (#519).
+        assert_eq!(
+            super::rendered_cicp_from_signals(nclx(9, 13), seq(true, 2, 2)).unwrap(),
+            Some([1, 13, 0, 1])
+        );
+        // Monochrome with unspecified primaries + sRGB or PQ transfer normalizes to sRGB primaries.
+        assert_eq!(
+            super::rendered_cicp_from_signals(None, seq(true, 2, 13)).unwrap(),
+            Some([1, 13, 0, 1])
+        );
+        assert_eq!(
+            super::rendered_cicp_from_signals(None, seq(true, 2, 16)).unwrap(),
+            Some([1, 16, 0, 1])
+        );
+        // Untagged monochrome (2/2) stays untagged.
+        assert_eq!(
+            super::rendered_cicp_from_signals(None, seq(true, 2, 2)).unwrap(),
+            None
+        );
+        // Non-D65 primaries (e.g. DCI white point 11) are NOT normalized.
+        assert_eq!(
+            super::rendered_cicp_from_signals(nclx(11, 13), seq(true, 2, 2)).unwrap(),
+            Some([11, 13, 0, 1])
+        );
+        // Non-monochrome color images keep their declared primaries unchanged.
+        assert_eq!(
+            super::rendered_cicp_from_signals(nclx(9, 13), seq(false, 2, 2)).unwrap(),
+            Some([9, 13, 0, 1])
         );
     }
 }

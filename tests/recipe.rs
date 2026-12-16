@@ -903,6 +903,119 @@ mod webp_execution {
             .unwrap_err();
         assert_eq!(err.kind(), ProcessingErrorKind::ResourceExhausted);
     }
+
+    #[cfg(feature = "webp-read")]
+    #[test]
+    fn multi_target_recipe_scopes_hidden_color_per_target_crop() {
+        use ferrisma::pipeline::Discarded;
+        use webp::api::encode::{
+            Config, Encoder, Picture, PixelLayout, PixelRows, Preset, SampleForm,
+        };
+
+        let encode_lossless_exact = |width: u32, height: u32, rgba: &[u8]| {
+            let config = Config::preset(Preset::Default, 70.0)
+                .unwrap()
+                .lossless(true)
+                .exact(true);
+            let mut picture = Picture::import(
+                PixelRows {
+                    layout: PixelLayout::Rgba,
+                    width,
+                    height,
+                    stride: (width * 4) as usize,
+                    data: rgba,
+                },
+                SampleForm::Argb,
+            )
+            .unwrap();
+            Encoder::new(&config).encode(&mut picture).unwrap()
+        };
+
+        let (w, h) = (32_u32, 16_u32);
+        let mut rgba = vec![80_u8; (w * h * 4) as usize];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[80, 120, 160, 255]);
+        }
+        // Left half (x < 16) has hidden color; right half (x >= 16) has only
+        // clean transparent black (0, 0, 0, 0) and opaque pixels.
+        let left_idx = ((2 * w + 2) * 4) as usize;
+        rgba[left_idx..left_idx + 4].copy_from_slice(&[255, 0, 0, 0]);
+        let right_idx = ((4 * w + 20) * 4) as usize;
+        rgba[right_idx..right_idx + 4].copy_from_slice(&[0, 0, 0, 0]);
+        let encoded_webp = encode_lossless_exact(w, h, &rgba);
+
+        let recipe = Recipe::new()
+            .variant(Crop::rect(0, 0, 16, 16))
+            .widths([8, 12])
+            .formats([OutputFormat::WebP])
+            .variant(Crop::rect(16, 0, 16, 16))
+            .widths([8, 12])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+        for precision in [
+            ferrisma::pipeline::WorkingPrecision::F32,
+            ferrisma::pipeline::WorkingPrecision::F64Reference,
+        ] {
+            let recipe = recipe.clone().with_precision(precision);
+            for threads in [Threads::ONE, Threads::Automatic] {
+                let engine = Engine::new(threads).unwrap();
+                let out = engine
+                    .run(Source::bytes(&encoded_webp, ImageFormat::WebP), &recipe)
+                    .unwrap();
+                assert_eq!(out.targets.len(), 4);
+                let flags: Vec<bool> = out
+                    .targets
+                    .iter()
+                    .map(|t| t.report.discarded.contains(Discarded::HiddenColor))
+                    .collect();
+                assert_eq!(
+                    flags,
+                    [true, true, false, false],
+                    "{precision:?} {threads:?}"
+                );
+            }
+        }
+
+        // Hidden color inside the union bounding box but outside both diagonal
+        // crops must not be reported on either target (while full-frame transcode sees it).
+        let mut diag_rgba = vec![80_u8; (w * h * 4) as usize];
+        for px in diag_rgba.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        let idx = ((2 * w + 24) * 4) as usize;
+        diag_rgba[idx..idx + 4].copy_from_slice(&[200, 100, 50, 0]);
+        let diag_webp = encode_lossless_exact(w, h, &diag_rgba);
+        let full_check = transcode(
+            &diag_webp,
+            ImageFormat::WebP,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
+        )
+        .unwrap();
+        assert!(full_check.report.discarded.contains(Discarded::HiddenColor));
+        let diag_recipe = Recipe::new()
+            .variant(Crop::rect(0, 0, 8, 8))
+            .widths([8])
+            .formats([OutputFormat::WebP])
+            .variant(Crop::rect(24, 8, 8, 8))
+            .widths([8])
+            .formats([OutputFormat::WebP])
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+        let diag_out = Engine::new(Threads::ONE)
+            .unwrap()
+            .run(Source::bytes(&diag_webp, ImageFormat::WebP), &diag_recipe)
+            .unwrap();
+        assert!(
+            diag_out
+                .targets
+                .iter()
+                .all(|t| !t.report.discarded.contains(Discarded::HiddenColor))
+        );
+    }
 }
 
 /// ADR-0045 Validation 1 exact prototype: 2 aspect crops × 3 widths × 2 formats

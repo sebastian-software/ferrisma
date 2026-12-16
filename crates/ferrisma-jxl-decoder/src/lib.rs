@@ -955,10 +955,7 @@ impl<'a> Decoder<'a> {
             Some(&mut size),
         ) != Status::SUCCESS
         {
-            if self.memory_manager.manager().allocation_failed() {
-                return Err(Error::Allocation);
-            }
-            return Err(Error::ProfileTooLarge);
+            return Err(self.decode_error());
         }
         if size > 16 * 1024 * 1024 {
             return Err(Error::ProfileTooLarge);

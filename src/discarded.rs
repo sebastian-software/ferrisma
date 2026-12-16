@@ -158,6 +158,12 @@ impl FromIterator<Discarded> for DiscardedSet {
     }
 }
 
+/// Optional per-crop hidden-color probes registered by multi-target recipes
+/// before decoding the union region (issue #516).
+pub(crate) type HiddenColorCropProbes = std::sync::Arc<
+    std::sync::OnceLock<Vec<(crate::geometry::Rect, std::sync::atomic::AtomicBool)>>,
+>;
+
 /// A pass-through source that notices input pixels whose alpha is exactly
 /// zero while a color sample is not, in the rows it delivers: their color
 /// is cleared to transparent black on output ([`Discarded::HiddenColor`]).
@@ -167,14 +173,32 @@ impl FromIterator<Discarded> for DiscardedSet {
 pub(crate) struct HiddenColorProbe<'a> {
     source: Box<dyn crate::decoder::DecodeSource + 'a>,
     found: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crop_probes: HiddenColorCropProbes,
 }
 
 impl<'a> HiddenColorProbe<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         source: Box<dyn crate::decoder::DecodeSource + 'a>,
         found: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
-        Self { source, found }
+        Self::with_crop_probes(
+            source,
+            found,
+            std::sync::Arc::new(std::sync::OnceLock::new()),
+        )
+    }
+
+    pub(crate) fn with_crop_probes(
+        source: Box<dyn crate::decoder::DecodeSource + 'a>,
+        found: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        crop_probes: HiddenColorCropProbes,
+    ) -> Self {
+        Self {
+            source,
+            found,
+            crop_probes,
+        }
     }
 }
 
@@ -294,9 +318,39 @@ impl crate::decoder::DecodeSource for HiddenColorProbe<'_> {
         ) -> Result<(), crate::error::Error>,
     ) -> Result<crate::decoder::DecodeReport, crate::error::Error> {
         let found = &self.found;
+        let crop_probes = self.crop_probes.get();
         let channels = usize::from(self.source.info().layout.channels());
         self.source.read_region(region, budget, &mut |y, row| {
-            if !found.load(std::sync::atomic::Ordering::Relaxed) && has_hidden_color(row, channels)
+            if let Some(crops) = crop_probes {
+                for (crop, crop_found) in crops {
+                    if crop_found.load(std::sync::atomic::Ordering::Relaxed)
+                        || y < crop.y
+                        || y >= crop.bottom()
+                    {
+                        continue;
+                    }
+                    let x0 = crop.x.max(region.x);
+                    let x1 = crop.right().min(region.right());
+                    if x0 >= x1 {
+                        continue;
+                    }
+                    let start = (x0 - region.x) as usize * channels;
+                    let end = (x1 - region.x) as usize * channels;
+                    let sub_row = match row {
+                        crate::decoder::DecodedRow::U8(samples) => {
+                            samples.get(start..end).map(crate::decoder::DecodedRow::U8)
+                        }
+                        crate::decoder::DecodedRow::F32(samples) => {
+                            samples.get(start..end).map(crate::decoder::DecodedRow::F32)
+                        }
+                    };
+                    if sub_row.is_some_and(|sub| has_hidden_color(sub, channels)) {
+                        crop_found.store(true, std::sync::atomic::Ordering::Relaxed);
+                        found.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            } else if !found.load(std::sync::atomic::Ordering::Relaxed)
+                && has_hidden_color(row, channels)
             {
                 found.store(true, std::sync::atomic::Ordering::Relaxed);
             }
