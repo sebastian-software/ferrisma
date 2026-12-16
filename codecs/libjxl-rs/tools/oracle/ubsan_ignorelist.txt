@@ -1,11 +1,14 @@
 # Upstream libjxl enc_fast_lossless.cc:974 calls
 # memcpy(output, writer.data.get() + bw_pos, full_byte_count) when a BitWriter
-# has bytes_written == 0 and data == nullptr (full_byte_count == 0). On glibc,
+# has bytes_written == 0 and data == nullptr (full_byte_count == 0), and
+# jpeg/enc_jpeg_data.cc:388,400 calls memcpy(blobs->exif/xmp.data(), ..., 0)
+# when an APP1 EXIF/XMP marker has an empty payload after the tag. On glibc,
 # memcpy declares __attribute__((nonnull)), which trips UBSan's
 # nonnull-attribute check even for a 0-byte copy.
 #
-# Scope the suppression to nonnull-attribute in JxlFastLosslessWriteOutput
+# Scope the suppression to nonnull-attribute in those two upstream functions
 # only; every other ASan and UBSan check stays active and non-recovering across
-# the entire oracle, including the rest of enc_fast_lossless.cc.
+# the entire oracle, including the rest of both translation units.
 [nonnull-attribute]
 fun:*JxlFastLosslessWriteOutput*
+fun:*SetBlobsFromJpegData*

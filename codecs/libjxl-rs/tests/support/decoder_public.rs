@@ -313,7 +313,7 @@ fn parse_encoding(token: &str) -> JxlColorEncoding {
 pub struct Driver {
     file: Vec<u8>,
     out: String,
-    allocator: Box<Allocator>,
+    allocator: *mut Allocator,
     dec: *mut JxlDecoder,
     pos: usize,
     set_len: usize,
@@ -352,9 +352,10 @@ impl Drop for Driver {
             unsafe { api::jxl_decoder_destroy(self.dec) };
         }
         self.destroy_runner();
-        // SAFETY: The cell from Box::into_raw is released once, after the
-        // decoder that could call into it.
+        // SAFETY: The cells from Box::into_raw are released once, after the
+        // decoder that could call into them.
         drop(unsafe { Box::from_raw(self.cb) });
+        drop(unsafe { Box::from_raw(self.allocator) });
     }
 }
 
@@ -363,13 +364,13 @@ impl Driver {
         Self {
             file,
             out: String::new(),
-            allocator: Box::new(Allocator {
+            allocator: Box::into_raw(Box::new(Allocator {
                 calls: 0,
                 fail: 0,
                 next: 0,
                 live: BTreeMap::new(),
                 events: Vec::new(),
-            }),
+            })),
             dec: std::ptr::null_mut(),
             pos: 0,
             set_len: 0,
@@ -422,13 +423,19 @@ impl Driver {
         unsafe { &mut *self.dec }
     }
 
+    fn allocator_mut(&mut self) -> &mut Allocator {
+        // SAFETY: Owned by Driver through Box::into_raw; never called while a
+        // decoder memory-manager callback is active on this thread.
+        unsafe { &mut *self.allocator }
+    }
+
     /// mm 0: default manager; 1: custom manager with its event log; 2: custom
     /// manager without the log, for owners whose allocation paths differ.
     pub fn create(&mut self, mm: i32, fail: usize) -> bool {
-        self.allocator.fail = fail;
+        self.allocator_mut().fail = fail;
         self.print_events = mm == 1;
         let manager = JxlMemoryManager {
-            opaque: std::ptr::from_mut(&mut *self.allocator).cast(),
+            opaque: self.allocator.cast(),
             alloc: Some(allocate),
             free: Some(release),
         };
@@ -445,21 +452,22 @@ impl Driver {
     /// checkpoint are compared in ascending allocation order, as the oracle
     /// observer does; the decoder object's own release stays last.
     fn sort_releases(&mut self, begin: usize, end: usize) {
-        self.allocator.events[begin..end].sort_by_key(|e| e[1..].parse::<usize>().unwrap());
+        self.allocator_mut().events[begin..end].sort_by_key(|e| e[1..].parse::<usize>().unwrap());
     }
 
     pub fn destroy(&mut self) -> String {
-        let begin = self.allocator.events.len();
+        let begin = self.allocator_mut().events.len();
         // SAFETY: The driver's own live decoder, not used afterwards.
         unsafe { api::jxl_decoder_destroy(self.dec) };
-        let end = self.allocator.events.len();
+        let end = self.allocator_mut().events.len();
         if end > begin {
             self.sort_releases(begin, end - 1);
         }
         self.dec = std::ptr::null_mut();
         self.out.push_str(" E");
         if self.print_events {
-            for e in &self.allocator.events {
+            // SAFETY: The decoder has been destroyed; no allocator callbacks can run.
+            for e in &unsafe { &*self.allocator }.events {
                 write!(self.out, " {e}").unwrap();
             }
         }
@@ -533,17 +541,17 @@ impl Driver {
             'O' => self.set_box(arg.parse().unwrap()),
             'o' => self.release_box(),
             'w' => {
-                let begin = self.allocator.events.len();
+                let begin = self.allocator_mut().events.len();
                 api::jxl_decoder_rewind(self.dec());
-                let end = self.allocator.events.len();
+                let end = self.allocator_mut().events.len();
                 self.sort_releases(begin, end);
                 self.restart();
                 self.out.push('0');
             }
             'x' => {
-                let begin = self.allocator.events.len();
+                let begin = self.allocator_mut().events.len();
                 api::jxl_decoder_reset(self.dec());
-                let end = self.allocator.events.len();
+                let end = self.allocator_mut().events.len();
                 self.sort_releases(begin, end);
                 self.restart();
                 self.out.push('0');

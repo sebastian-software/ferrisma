@@ -1292,7 +1292,8 @@ pub mod neon {
         }
     }
 
-    #[cfg(test)]
+    // Miri does not emulate target-specific SIMD intrinsics.
+    #[cfg(all(test, not(miri)))]
     mod tests {
         use super::*;
         use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -2761,7 +2762,8 @@ pub mod avx2 {
         }
     }
 
-    #[cfg(test)]
+    // Miri does not emulate target-specific SIMD intrinsics.
+    #[cfg(all(test, not(miri)))]
     mod tests {
         use super::*;
         use std::panic::{AssertUnwindSafe, catch_unwind};

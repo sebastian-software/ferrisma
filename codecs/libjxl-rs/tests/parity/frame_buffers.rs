@@ -336,7 +336,15 @@ fn fixed_profile_color_copy_matches_original_buffer_views_conversion_gray_replic
                 cases.push(format!("fb-color 5 4 {gray} 8 4 {dtype} 2 16 0 0 512 {rx} {ry} {rw} {rh} 3 2 -1 0 0 0 {}",hex(&payload(dtype))));
             }
         }
-        for size in [0, 17, 18, 512, 513] {
+        // Undersized lengths (0, 17 < 18 = 3*2*3) are rejected by SetFromBuffer;
+        // compare their binding result through fb-bind instead of invoking
+        // copy_color_channels on an undersized channel (which would over-read
+        // past `size` in C++).
+        for size in [0, 17] {
+            let data = payload(size);
+            cases.push(format!("fb-bind 3 2 0 0 0 {size} 3 2 0 0 {}", hex(&data)));
+        }
+        for size in [18, 512, 513] {
             let mut data = payload(size);
             if size > data.len() {
                 data.resize(size, 0);
