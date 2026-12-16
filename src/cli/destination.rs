@@ -23,8 +23,15 @@ impl StagedReplacement {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        // Resolve the parent to an absolute path so staging cleanup and final
+        // publication remain immune to working-directory changes (issue #513).
+        let parent = fs::canonicalize(parent)?;
+        let file_name = destination.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name")
+        })?;
+        let destination = parent.join(file_name);
 
-        let staging = StagingDirectory::create(parent)?;
+        let staging = StagingDirectory::create(&parent)?;
         let staged_path = staging.0.join("output");
         let mut staged_file = File::create_new(&staged_path)?;
         write(&mut staged_file)?;
@@ -39,7 +46,7 @@ impl StagedReplacement {
         Ok(Self {
             _staging: staging,
             staged_path,
-            destination: destination.into_owned(),
+            destination,
         })
     }
 

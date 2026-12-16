@@ -332,8 +332,9 @@ Cargo does not apply Ferrisma's workspace profiles to dependents.
   Since 2026-11-16 every name taken from an enum is the command's own
   lower-case, hyphenated value, so renaming a Rust variant cannot change it:
   `precision=` `f32` or `f64-reference`; `kernel_level=` `scalar`, `neon`,
-  `avx2`, `avx512`, or `none` when the 1:1 sRGB identity pass-through bypassed
-  the resample kernels (the level names match `--kernel-level=`; `sve2`, which
+  `avx2`, `avx512`, or `none` when the path bypassed the `ferrisma-kernels`
+  resamplers (the 1:1 sRGB identity pass-through or the opt-in native AVIF YUV
+  crop/planar-resize paths; the level names match `--kernel-level=`; `sve2`, which
   no run reported, is no longer a value since 2026-11-16); `color_signal=`
   `cicp`, `assumed-srgb`, `rendered-icc`, `rendered-icc-with-agreeing-cicp`;
   `execution_path=` `linear-rgb`, `native-yuv-crop`, or `native-yuv-resize`;
