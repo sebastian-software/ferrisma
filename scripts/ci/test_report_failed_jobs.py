@@ -385,6 +385,14 @@ class Reporting(unittest.TestCase):
         sig2 = report.failure_signature("failure", ["b::two", "a::one"], None)
         self.assertEqual(sig1, sig2)
 
+    def test_combined_signature_distinguishes_swapped_job_failures(self):
+        fail_sig = report.failure_signature("failure", [], "exit 1")
+        cancel_sig = report.failure_signature("cancelled", [], "exit 1")
+        sig_a = report.combined_signature([("deep / gate", fail_sig), ("gate", cancel_sig)])
+        sig_b = report.combined_signature([("deep / gate", cancel_sig), ("gate", fail_sig)])
+        self.assertNotEqual(sig_a, sig_b)
+        self.assertEqual(report.combined_signature([("gate", fail_sig)]), fail_sig)
+
 
 if __name__ == "__main__":
     unittest.main()

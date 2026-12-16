@@ -147,11 +147,11 @@ def failure_signature(conclusion, tests, log_error, context=()):
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def combined_signature(signatures):
-    """Combine one or more per-job failure signatures deterministically."""
-    if len(signatures) == 1:
-        return signatures[0]
-    raw = json.dumps(sorted(signatures), separators=(",", ":")).encode("utf-8")
+def combined_signature(job_signatures):
+    """Combine one or more `(job_name, signature)` pairs deterministically."""
+    if len(job_signatures) == 1:
+        return job_signatures[0][1]
+    raw = json.dumps(sorted(job_signatures), separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
@@ -346,7 +346,7 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
             except subprocess.CalledProcessError as error:
                 tests, log_error = [], f"exit {error.returncode}"
             entries.append((job, tests, log_error, context))
-            sigs.append(failure_signature(job["conclusion"], tests, log_error, context))
+            sigs.append((job["name"], failure_signature(job["conclusion"], tests, log_error, context)))
             for name in tests:
                 if name not in all_tests:
                     all_tests.append(name)
