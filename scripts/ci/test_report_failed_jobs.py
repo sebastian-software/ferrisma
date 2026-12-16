@@ -348,6 +348,43 @@ class Reporting(unittest.TestCase):
         self.assertEqual(api.closed, [])
         self.assertIn("Would close #50", out.getvalue())
 
+    def test_suppressed_failed_aggregator_blocks_auto_close_by_passing_sibling(self):
+        jobs = [
+            job(1, "deep / families (jxl) / jxl / JXL: Tests", "failure"),
+            job(2, "deep / gate", "failure"),
+            job(3, "gate", "success"),
+        ]
+        issues = [{"number": 70, "title": "Deep: gate failed", "body": ""}]
+        api = FakeApi(jobs, issues, {1: LOG})
+        actions = report.report(api, 10, 1, "Deep", dry_run=False, out=io.StringIO(), strip="deep / ")
+        self.assertEqual(api.closed, [])
+        self.assertEqual([(kind, num) for kind, _, num, _ in actions], [("create", None)])
+
+    def test_failed_jobs_sharing_normalized_title_open_single_combined_issue(self):
+        jobs = [
+            job(1, "deep / gate", "failure"),
+            job(2, "gate", "failure"),
+        ]
+        logs = {
+            1: "2026-12-16T02:00:00Z test a::first ... FAILED\n",
+            2: "2026-12-16T02:00:00Z test b::second ... FAILED\n",
+        }
+        api = FakeApi(jobs, [], logs)
+        actions = report.report(api, 11, 1, "Deep", dry_run=False, out=io.StringIO(), strip="deep / ")
+        self.assertEqual([(kind, title, tests) for kind, title, _, tests in actions], [
+            ("create", "Deep: gate failed", ["a::first", "b::second"]),
+        ])
+        self.assertEqual(len(api.created), 1)
+        self.assertIn("**deep / gate**", api.created[0][1])
+        self.assertIn("**gate**", api.created[0][1])
+        self.assertIn("- `a::first`", api.created[0][1])
+        self.assertIn("- `b::second`", api.created[0][1])
+
+    def test_failure_signature_ignores_failing_test_order(self):
+        sig1 = report.failure_signature("failure", ["a::one", "b::two"], None)
+        sig2 = report.failure_signature("failure", ["b::two", "a::one"], None)
+        self.assertEqual(sig1, sig2)
+
 
 if __name__ == "__main__":
     unittest.main()

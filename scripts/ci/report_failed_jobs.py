@@ -23,10 +23,11 @@ closed automatically.
 - Open issues are matched by exact title through the REST API (all pages),
   not by search, so a new issue is not opened beside an unindexed one.
 - Deduplication: each issue body and comment carries a deterministic
-  fingerprint (`sha` + normalized failure signature). If an open issue for
-  the same job already records the same commit or the same latest failure
-  signature, no repeat comment is posted; if multiple open issues share the
-  exact same title, the oldest stays canonical and duplicates are closed.
+  fingerprint (`sha` + normalized failure signature). If an open issue's
+  latest recorded failure signature already matches (or, for legacy issues
+  without a marker, the same commit was already reported), no repeat comment
+  is posted; if multiple open issues share the exact same title, the oldest
+  stays canonical and duplicates are closed.
 - Auto-close: any job in the run whose conclusion is `success` (and not
   ignored) closes open issues matching `<Tier>: <job name> failed` with a
   comment naming the passing job, run, and commit. Skipped or unexecuted
@@ -137,12 +138,20 @@ def failure_signature(conclusion, tests, log_error, context=()):
     if log_error:
         payload = ["log_error", conclusion, str(log_error)]
     elif tests:
-        payload = ["tests", conclusion, list(tests)]
+        payload = ["tests", conclusion, sorted(tests)]
     elif context:
         payload = ["context", conclusion, [normalize_context_line(line) for line in context]]
     else:
         payload = ["empty", conclusion]
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def combined_signature(signatures):
+    """Combine one or more per-job failure signatures deterministically."""
+    if len(signatures) == 1:
+        return signatures[0]
+    raw = json.dumps(sorted(signatures), separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
@@ -251,6 +260,49 @@ class GitHub:
         gh("issue", "close", str(number), "--repo", self.repo, "--reason", reason)
 
 
+def group_body(tier, entries, run, sig):
+    """Build one issue/comment body for one or more failed jobs sharing a normalized title."""
+    if len(entries) == 1:
+        job, tests, log_error, context = entries[0]
+        return body(tier, job, run, tests, log_error, context)
+    lines = [
+        f"Multiple {tier.lower()} jobs mapped to this title failed:",
+        "",
+    ]
+    for job, _, _, _ in entries:
+        lines.append(f"- Job: **{job['name']}** (`{job['conclusion']}`): {job['html_url']}")
+    lines += [
+        f"- Run: {run['html_url']} (attempt {run['run_attempt']}, `{run['event']}`)",
+        f"- Commit: `{run['head_sha']}` on `{run['head_branch']}`",
+        "",
+    ]
+    all_tests = []
+    for _, tests, _, _ in entries:
+        for name in tests:
+            if name not in all_tests:
+                all_tests.append(name)
+    if all_tests:
+        shown = all_tests[:LIMIT]
+        lines.append(
+            f"Failing tests in the log ({len(all_tests)}"
+            + (f", first {LIMIT}" if len(all_tests) > LIMIT else "")
+            + "):"
+        )
+        lines.append("")
+        lines += [f"- `{name}`" for name in shown]
+    for job, tests, log_error, context in entries:
+        if log_error:
+            lines += ["", f"Job **{job['name']}** log could not be read ({log_error}); see the job link."]
+        elif not tests and context:
+            lines += ["", f"The last lines before the error in **{job['name']}**:", "", "```", *context, "```"]
+    lines += [
+        "",
+        "Opened by the failure report of engine ADR-0027 (amendment 2026-11-17, decision D5).",
+        f"<!-- ci-failure-fingerprint: sha={run['head_sha']} sig={sig} -->",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, strip=""):
     """Report failed jobs and auto-close recovered job issues for one run attempt."""
     run = api.run(run_id)
@@ -260,6 +312,14 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
     all_jobs = api.jobs(run_id, attempt)
     failed = failed_jobs(all_jobs, ignore_re)
     succeeded = succeeded_jobs(all_jobs, ignore_re)
+    # Exclude every non-ignored failed job (including suppressed aggregators)
+    # from auto-closing so a passing sibling under the same normalized title
+    # cannot close an issue while a matching job failed.
+    all_failed_titles = {
+        title(tier, job, strip)
+        for job in all_jobs
+        if job.get("conclusion") in FAILED and not (ignore_re and ignore_re.search(job["name"]))
+    }
 
     issues_by_title = {}
     for issue in api.open_issues():
@@ -267,20 +327,31 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
     for matches in issues_by_title.values():
         matches.sort(key=lambda item: item["number"])
 
-    actions = []
-    failed_titles = set()
-    closed_duplicates = set()
+    grouped_failed = {}
     for job in failed:
-        log_error, context = None, []
-        try:
-            log = api.log(job["id"])
-            tests, context = failing_tests(log), error_context(log)
-        except subprocess.CalledProcessError as error:
-            tests, log_error = [], f"exit {error.returncode}"
         issue_title = title(tier, job, strip)
-        failed_titles.add(issue_title)
-        text = body(tier, job, run, tests, log_error, context)
-        sig = failure_signature(job["conclusion"], tests, log_error, context)
+        grouped_failed.setdefault(issue_title, []).append(job)
+
+    actions = []
+    closed_duplicates = set()
+    for issue_title, group_jobs in grouped_failed.items():
+        entries = []
+        sigs = []
+        all_tests = []
+        for job in group_jobs:
+            log_error, context = None, []
+            try:
+                log = api.log(job["id"])
+                tests, context = failing_tests(log), error_context(log)
+            except subprocess.CalledProcessError as error:
+                tests, log_error = [], f"exit {error.returncode}"
+            entries.append((job, tests, log_error, context))
+            sigs.append(failure_signature(job["conclusion"], tests, log_error, context))
+            for name in tests:
+                if name not in all_tests:
+                    all_tests.append(name)
+        sig = combined_signature(sigs)
+        text = group_body(tier, entries, run, sig)
         matches = issues_by_title.get(issue_title, [])
         if matches:
             canonical = matches[0]
@@ -288,16 +359,16 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
             existing_texts = [canonical.get("body", "")]
             existing_texts.extend(api.issue_comments(number))
             if is_duplicate_report(run["head_sha"], sig, existing_texts):
-                actions.append(("skip", issue_title, number, tests))
+                actions.append(("skip", issue_title, number, all_tests))
                 print(
                     f"{'Would skip' if dry_run else 'Skip'} duplicate on #{number}: "
-                    f"{issue_title} ({len(tests)} failing tests)",
+                    f"{issue_title} ({len(all_tests)} failing tests)",
                     file=out,
                 )
             else:
-                actions.append(("comment", issue_title, number, tests))
+                actions.append(("comment", issue_title, number, all_tests))
                 print(
-                    f"{'Would ' if dry_run else ''}comment on #{number}: {issue_title} ({len(tests)} failing tests)",
+                    f"{'Would ' if dry_run else ''}comment on #{number}: {issue_title} ({len(all_tests)} failing tests)",
                     file=out,
                 )
                 if dry_run:
@@ -318,8 +389,8 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
                 if not dry_run:
                     api.close(dup_number, dup_text, reason="not planned")
         else:
-            actions.append(("create", issue_title, None, tests))
-            print(f"{'Would ' if dry_run else ''}open: {issue_title} ({len(tests)} failing tests)", file=out)
+            actions.append(("create", issue_title, None, all_tests))
+            print(f"{'Would ' if dry_run else ''}open: {issue_title} ({len(all_tests)} failing tests)", file=out)
             if dry_run:
                 print("".join(f"    {line}\n" for line in text.splitlines()), file=out)
             else:
@@ -328,7 +399,7 @@ def report(api, run_id, attempt, tier, dry_run, out=sys.stdout, ignore=None, str
     closed_titles = set()
     for job in succeeded:
         issue_title = title(tier, job, strip)
-        if issue_title in failed_titles or issue_title in closed_titles:
+        if issue_title in all_failed_titles or issue_title in closed_titles:
             continue
         matches = issues_by_title.get(issue_title, [])
         if not matches:
