@@ -1145,6 +1145,69 @@ impl<'a> FastMcuPlan<'a> {
         *last_dc_val = cur_dc;
         true
     }
+
+    /// Decodes one MCU straight into `out_blocks[..self.blocks_in_mcu]` (or
+    /// discards coefficients when `out_blocks` is `None`), matching
+    /// [`Self::decode_mcu`] and [`decode_mcu_fast`] on markers, short tails,
+    /// and corrupt `>16`-bit Huffman codes. On `false`, `pos`/`bit_buf`/
+    /// `bits_left`/`last_dc_val` are left untouched and `out_blocks` is zeroed
+    /// so the caller can fall back to `decode_mcu`.
+    #[inline]
+    pub(crate) fn decode_mcu_slice(
+        &self,
+        src_bytes: &[JOCTET],
+        pos: &mut usize,
+        bit_buf: &mut u64,
+        bits_left: &mut u32,
+        last_dc_val: &mut [i32; MAX_COMPS_IN_SCAN],
+        mut out_blocks: Option<&mut [JBLOCK]>,
+    ) -> bool {
+        let mut cur_pos = *pos;
+        let mut cur_buf = *bit_buf;
+        let mut cur_bits = *bits_left;
+        let mut cur_dc = *last_dc_val;
+        let mut unread_marker = 0i32;
+
+        for blkn in 0..self.blocks_in_mcu {
+            let ac_needed = self.ac_needed[blkn];
+            let block = out_blocks.as_deref_mut().map(|blocks| {
+                if ac_needed {
+                    blocks[blkn] = [0; DCTSIZE2];
+                }
+                &mut blocks[blkn]
+            });
+            decode_block_msb(
+                src_bytes,
+                &mut cur_pos,
+                &mut cur_buf,
+                &mut cur_bits,
+                &mut unread_marker,
+                self.dc_tbls[blkn],
+                self.ac_tbls[blkn],
+                self.dc_needed[blkn],
+                ac_needed,
+                self.ci[blkn],
+                &mut cur_dc,
+                block,
+            );
+        }
+
+        if unread_marker != 0
+            && ((unread_marker & !BAD_CODE_FLAG) != 0
+                || src_bytes.len() - *pos < BUFSIZE * self.blocks_in_mcu)
+        {
+            if let Some(blocks) = out_blocks {
+                blocks[..self.blocks_in_mcu].fill([0; DCTSIZE2]);
+            }
+            return false;
+        }
+
+        *pos = cur_pos;
+        *bit_buf = cur_buf;
+        *bits_left = cur_bits;
+        *last_dc_val = cur_dc;
+        true
+    }
 }
 
 /// Cold fallback for [`exact_refill_msb`] delegating to upstream

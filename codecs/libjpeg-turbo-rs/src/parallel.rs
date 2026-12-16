@@ -34,9 +34,11 @@ use crate::jdapistd::{jpeg_read_scanlines, jpeg_skip_scanlines};
 use crate::jdcoefct::{decompress_smooth_data, start_iMCU_row};
 use crate::jdcolor::my_color_deconverter;
 use crate::jddctmgr::my_idct_controller;
-#[cfg(target_pointer_width = "64")]
-use crate::jdhuff::FAST_LOOKAHEAD;
 use crate::jdhuff::{BIT_BUF_SIZE, HUFF_EXTEND, HUFF_LOOKAHEAD, bit_buf_type, d_derived_tbl};
+#[cfg(target_pointer_width = "64")]
+use crate::jdhuff::{
+    FAST_LOOKAHEAD, FAST_MIN_BYTES_PER_BLOCK, FastMcuPlan, bitbuf_from_msb, bitbuf_to_msb,
+};
 use crate::jdmainct::{CTX_POSTPONED_ROW, set_wraparound_pointers};
 use crate::jdmaster::my_decomp_master;
 use crate::jdmerge::my_merged_upsampler;
@@ -3731,115 +3733,6 @@ struct PipelineQueues {
     cancelled: bool,
 }
 
-/// Attempts to decode one MCU using only the fast register-resident path of
-/// `IntervalBitReader`. Returns `false` (leaving `br` and `last_dc` untouched
-/// and `out_blocks` zeroed) if a marker or bad code is encountered.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "hot Huffman fast MCU decode matching jdhuff::decode_mcu_fast"
-)]
-fn try_decode_mcu_fast(
-    br: &mut IntervalBitReader<'_>,
-    tables: &HuffWorkerTables,
-    last_dc: &mut [i32; MAX_COMPS_IN_SCAN],
-    mut out_blocks: Option<&mut [JBLOCK]>,
-) -> bool {
-    let blocks_in_mcu = tables.blocks_in_mcu;
-    if br.unread_marker != 0
-        || br.bytes.len().saturating_sub(br.pos) < HUFF_FAST_BUFSIZE * blocks_in_mcu
-    {
-        return false;
-    }
-    let saved_pos = br.pos;
-    let saved_buf = br.get_buffer;
-    let saved_bits = br.bits_left;
-    let mut state_dc = *last_dc;
-
-    for blkn in 0..blocks_in_mcu {
-        let dctbl = tables.dc_derived[tables.dc_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
-            .as_ref()
-            .expect("DC table derived");
-        let actbl = tables.ac_derived[tables.ac_cur_tbls[blkn] & (NUM_HUFF_TBLS - 1)]
-            .as_ref()
-            .expect("AC table derived");
-
-        let mut s = br.decode_fast(dctbl);
-        if s != 0 {
-            br.fill_fast();
-            br.bits_left -= s;
-            let r = ((br.get_buffer >> br.bits_left) as i32) & ((1 << s) - 1);
-            s = HUFF_EXTEND(r, s);
-        }
-        if tables.dc_needed[blkn] {
-            let ci = tables.mcu_membership[blkn] & 3;
-            s = s.wrapping_add(state_dc[ci]);
-            state_dc[ci] = s;
-            if let Some(blocks) = out_blocks.as_deref_mut() {
-                blocks[blkn][0] = s as JCOEF;
-            }
-        }
-        if tables.ac_needed[blkn]
-            && let Some(blocks) = out_blocks.as_deref_mut()
-        {
-            let block = &mut blocks[blkn];
-            let mut k: usize = 1;
-            while k < DCTSIZE2 {
-                let mut sym = br.decode_fast(actbl);
-                let r = ((sym >> 4) & 15) as usize;
-                sym &= 15;
-                if sym != 0 {
-                    k += r;
-                    br.fill_fast();
-                    br.bits_left -= sym;
-                    let bits = ((br.get_buffer >> br.bits_left) as i32) & ((1 << sym) - 1);
-                    sym = HUFF_EXTEND(bits, sym);
-                    block[(jpeg_natural_order[k] & 63) as usize] = sym as JCOEF;
-                } else {
-                    if r != 15 {
-                        break;
-                    }
-                    k += 15;
-                }
-                k += 1;
-            }
-        } else {
-            let mut k: usize = 1;
-            while k < DCTSIZE2 {
-                let mut sym = br.decode_fast(actbl);
-                let r = ((sym >> 4) & 15) as usize;
-                sym &= 15;
-                if sym != 0 {
-                    k += r;
-                    br.fill_fast();
-                    br.bits_left -= sym;
-                } else {
-                    if r != 15 {
-                        break;
-                    }
-                    k += 15;
-                }
-                k += 1;
-            }
-        }
-    }
-
-    if br.bad_stream || br.unread_marker != 0 {
-        br.pos = saved_pos;
-        br.get_buffer = saved_buf;
-        br.bits_left = saved_bits;
-        br.unread_marker = 0;
-        br.bad_stream = false;
-        if let Some(blocks) = out_blocks {
-            blocks[..blocks_in_mcu].fill([0; DCTSIZE2]);
-        }
-        return false;
-    }
-    *last_dc = state_dc;
-    true
-}
-
 /// Entropy-decodes one iMCU row directly into `dst_blocks` (keeping only MCU
 /// columns in `first_iMCU_col..=last_iMCU_col`).
 #[expect(
@@ -3849,7 +3742,6 @@ fn try_decode_mcu_fast(
 fn entropy_decode_imcu_row(
     cinfo: j_decompress_ptr<'_, '_>,
     ctx: &RenderContext,
-    fast_tables: Option<&HuffWorkerTables>,
     imcu_row: JDIMENSION,
     dst_blocks: &mut Vec<JBLOCK>,
 ) -> Result<bool, ErrorExit> {
@@ -3864,69 +3756,97 @@ fn entropy_decode_imcu_row(
     dst_blocks.resize(start_len + row_blocks, [0; DCTSIZE2]);
 
     let mut write_pos = start_len;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut resume_yoffset = 0usize;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut resume_col: JDIMENSION = 0;
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut fast_done = false;
 
-    // Register-resident fast batch loop when decoding sequential non-DRI
-    // Huffman from a memory slice with enough bytes ahead (avoids per-MCU
-    // `Option::take`, state load/save, and stack dummy arrays).
+    // Register-resident 64-bit MSB fast loop sharing `jdhuff::FastMcuPlan` with
+    // `jdcoefct::decompress_onepass` so marker handling, `BAD_CODE_FLAG`
+    // suppression, and the `BUFSIZE * blocks_in_MCU` tail boundary match serial
+    // decoding identically.
+    #[cfg(target_pointer_width = "64")]
     if cinfo.restart_interval == 0
         && cinfo.unread_marker == 0
         && !cinfo.entropy().insufficient_data
-        && let Some(tables) = fast_tables
-        && let crate::jpeglib::InputBuffer::Borrowed(slice) = cinfo.src().buffer
+        && matches!(
+            cinfo.entropy.as_deref(),
+            Some(jpeg_entropy_decoder_impl::huff_entropy_decoder(_))
+        )
     {
+        let min_bytes = FAST_MIN_BYTES_PER_BLOCK * blocks_in_mcu;
+        let avail = cinfo.src().bytes_in_buffer;
         let start_pos = cinfo.src().next_input_byte;
-        let bytes_avail = cinfo.src().bytes_in_buffer;
-        if start_pos + bytes_avail <= slice.len()
-            && let Some(jpeg_entropy_decoder_impl::huff_entropy_decoder(huff)) =
-                cinfo.entropy.as_deref_mut()
-        {
-            let mut br = IntervalBitReader {
-                bytes: &slice[..start_pos + bytes_avail],
-                pos: start_pos,
-                get_buffer: huff.bitstate.get_buffer,
-                bits_left: huff.bitstate.bits_left,
-                unread_marker: 0,
-                bad_stream: false,
-            };
-            let mut last_dc = huff.saved.last_dc_val;
-            let mut hit_slow = false;
+        if avail >= min_bytes && start_pos + avail <= cinfo.src().buffer.bytes().len() {
+            let mut slot = cinfo.entropy.take().expect("cinfo->entropy is NULL");
+            let mut consumed = 0usize;
+            let mut entered_fast = false;
+            if let jpeg_entropy_decoder_impl::huff_entropy_decoder(huff) = &mut *slot
+                && let Some((mut bit_buf, mut bits_left)) =
+                    bitbuf_to_msb(huff.bitstate.get_buffer, huff.bitstate.bits_left)
+            {
+                entered_fast = true;
+                let plan = FastMcuPlan::new(huff, &cinfo.MCU_membership, blocks_in_mcu);
+                let src_bytes = &cinfo.src().buffer.bytes()[start_pos..start_pos + avail];
+                let mut pos = 0usize;
+                let mut last_dc = huff.saved.last_dc_val;
+                let mut hit_slow = false;
 
-            'outer: for yoffset in 0..mcu_rows {
-                for mcu_col in 0..mcus_per_row {
-                    let ok = if mcu_col >= first_col && mcu_col <= last_col {
-                        let ok = try_decode_mcu_fast(
-                            &mut br,
-                            tables,
-                            &mut last_dc,
-                            Some(&mut dst_blocks[write_pos..write_pos + blocks_in_mcu]),
-                        );
-                        if ok {
-                            write_pos += blocks_in_mcu;
+                'outer: for yoffset in 0..mcu_rows {
+                    for mcu_col in 0..mcus_per_row {
+                        if src_bytes.len() - pos < min_bytes {
+                            resume_yoffset = yoffset;
+                            resume_col = mcu_col;
+                            hit_slow = true;
+                            break 'outer;
                         }
-                        ok
-                    } else {
-                        try_decode_mcu_fast(&mut br, tables, &mut last_dc, None)
-                    };
-                    if !ok {
-                        resume_yoffset = yoffset;
-                        resume_col = mcu_col;
-                        hit_slow = true;
-                        break 'outer;
+                        let ok = if mcu_col >= first_col && mcu_col <= last_col {
+                            let ok = plan.decode_mcu_slice(
+                                src_bytes,
+                                &mut pos,
+                                &mut bit_buf,
+                                &mut bits_left,
+                                &mut last_dc,
+                                Some(&mut dst_blocks[write_pos..write_pos + blocks_in_mcu]),
+                            );
+                            if ok {
+                                write_pos += blocks_in_mcu;
+                            }
+                            ok
+                        } else {
+                            plan.decode_mcu_slice(
+                                src_bytes,
+                                &mut pos,
+                                &mut bit_buf,
+                                &mut bits_left,
+                                &mut last_dc,
+                                None,
+                            )
+                        };
+                        if !ok {
+                            resume_yoffset = yoffset;
+                            resume_col = mcu_col;
+                            hit_slow = true;
+                            break 'outer;
+                        }
                     }
                 }
-            }
 
-            let consumed = br.pos - start_pos;
-            huff.bitstate.get_buffer = br.get_buffer;
-            huff.bitstate.bits_left = br.bits_left;
-            huff.saved.last_dc_val = last_dc;
-            cinfo.src_mut().next_input_byte = br.pos;
-            cinfo.src_mut().bytes_in_buffer -= consumed;
-            cinfo.master_mut().pub_.last_good_iMCU_row = imcu_row;
-            fast_done = !hit_slow;
+                let (get_buffer, bl) = bitbuf_from_msb(bit_buf, bits_left);
+                huff.bitstate.get_buffer = get_buffer;
+                huff.bitstate.bits_left = bl;
+                huff.saved.last_dc_val = last_dc;
+                consumed = pos;
+                fast_done = !hit_slow;
+            }
+            cinfo.entropy = Some(slot);
+            if entered_fast {
+                cinfo.src_mut().next_input_byte = start_pos + consumed;
+                cinfo.src_mut().bytes_in_buffer -= consumed;
+                cinfo.master_mut().pub_.last_good_iMCU_row = imcu_row;
+            }
         }
     }
 
@@ -4090,11 +4010,6 @@ fn run_pipelined_onepass<E>(
         };
     }
     let num_slots = max_slots.min(imcu_count.div_ceil(strip_imcus) + 1).max(2);
-    let fast_tables = if cinfo.restart_interval == 0 {
-        HuffWorkerTables::from_cinfo(cinfo)
-    } else {
-        None
-    };
 
     let mut free_pool: Vec<PipelineSlot> = (0..num_slots)
         .map(|_| PipelineSlot {
@@ -4258,13 +4173,7 @@ fn run_pipelined_onepass<E>(
                 for i in 0..count {
                     let imcu_row = next_imcu + i as JDIMENSION;
                     slot.imcu_block_offsets.push(slot.blocks.len());
-                    match entropy_decode_imcu_row(
-                        cinfo,
-                        ctx,
-                        fast_tables.as_ref(),
-                        imcu_row,
-                        &mut slot.blocks,
-                    ) {
+                    match entropy_decode_imcu_row(cinfo, ctx, imcu_row, &mut slot.blocks) {
                         Ok(true) => {}
                         Ok(false) => {
                             decode_err = Some(ErrorExit);

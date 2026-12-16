@@ -825,3 +825,82 @@ fn arithmetic_coded_fixture_falls_back_cleanly() {
     let par_pixels = decode_read_rows(&data, &OutputOptions::default(), None, 4, None);
     assert_eq!(par_pixels, ref_pixels);
 }
+
+#[test]
+fn corrupt_huffman_warning_count_matches_serial_in_pipelined_path() {
+    // 640x512 4:2:0 baseline JPEG whose DC and AC tables contain only the 1-bit
+    // code `0 -> 0` (so any `1` bit produces a >16-bit corrupt Huffman code).
+    // Regression for #599 and #600 where `parallel.rs`'s 48-bit fast bit reader
+    // drifted from `jdhuff.rs`'s 64-bit MSB `FastMcuPlan` around `0xFF` markers
+    // and the `BUFSIZE * blocks_in_MCU` tail window.
+    #[rustfmt::skip]
+    const HEADER: [u8; 148] = [
+        255, 216,
+        255, 219, 0, 67, 0,
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+        255, 196, 0, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        255, 192, 0, 17, 8, 2, 0, 2, 128, 3, 1, 34, 0, 2, 17, 0, 3, 17, 0,
+        255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0,
+    ];
+
+    let build_case = |scan_len: usize, patches: &[(usize, &[u8])]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER.len() + scan_len + 2);
+        out.extend_from_slice(&HEADER);
+        let base = out.len();
+        out.resize(base + scan_len, 0);
+        for &(offset, bytes) in patches {
+            out[base + offset..base + offset + bytes.len()].copy_from_slice(bytes);
+        }
+        out.extend_from_slice(&[255, 217]);
+        out
+    };
+
+    // Case 1: exact reproducer from #600 (serial_warnings=2, parallel_warnings=1).
+    let case_600 = build_case(
+        3622,
+        &[(386, &[246, 255, 255, 255]), (2062, &[246, 255, 255, 255])],
+    );
+    // Case 2: corrupt >16-bit Huffman codes well before, right across, and
+    // inside the `BUFSIZE * 6 = 3072` tail window (covering #599 as well).
+    let case_boundary = build_case(
+        4096,
+        &[
+            (114, &[8]),
+            (286, &[2]),
+            (443, &[149; 16]),
+            (1011, &[250, 255, 255, 255, 255, 255, 255, 255]),
+            (1024, &[0x80]),
+            (1030, &[0xFF, 0x00, 0x80]),
+        ],
+    );
+
+    let opts = OutputOptions {
+        dct_method: DctMethod::IntFast,
+        fancy_upsampling: false,
+        block_smoothing: false,
+        ..OutputOptions::default()
+    };
+
+    for (name, data) in [("issue-600", &case_600), ("huff-boundary", &case_boundary)] {
+        let run = |threads: usize| {
+            let mut s = Decoder::new(data).unwrap().start(&opts).unwrap();
+            s.set_threads(threads);
+            let mut buf = vec![0u8; s.info().row_bytes() * s.info().height as usize];
+            let n = s.read_rows(&mut buf).unwrap();
+            let report = s.finish().unwrap();
+            (n, buf, report)
+        };
+        let (sn, sbuf, sreport) = run(1);
+        let (pn, pbuf, preport) = run(4);
+        assert_eq!(pn, sn, "{name}: row count mismatch");
+        assert_eq!(
+            preport, sreport,
+            "{name}: report mismatch (serial={sreport:?}, parallel={preport:?})"
+        );
+        assert_eq!(pbuf, sbuf, "{name}: pixel mismatch");
+    }
+}
