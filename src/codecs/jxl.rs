@@ -24,6 +24,7 @@ pub(crate) struct JxlSource<'a> {
     info: DecoderInfo,
     max_pixels: u64,
     discarded: DiscardedSet,
+    xmp: Option<super::jxl_container::JxlXmp<'a>>,
     decode_threads: usize,
 }
 
@@ -96,7 +97,8 @@ impl<'a> JxlSource<'a> {
         };
         // `Discarded::IccProfile` is recorded once during source normalization
         // via `DecodeSource::has_embedded_icc` (`image.original_icc`, ADR-0042 D2).
-        let mut discarded = super::jxl_container::container_discards(bytes);
+        let container = super::jxl_container::scan_container(bytes);
+        let mut discarded = container.discarded;
         discarded.insert_if(image.have_preview, Discarded::Preview);
         discarded.insert_if(image.alpha_premultiplied, Discarded::Unpremultiplied);
         Ok(Self {
@@ -105,6 +107,7 @@ impl<'a> JxlSource<'a> {
             info,
             max_pixels,
             discarded,
+            xmp: container.xmp,
             decode_threads: 1,
         })
     }
@@ -188,6 +191,31 @@ impl DecodeSource for JxlSource<'_> {
         // ADR-0042 D2: report only an embedded input profile, not a
         // synthesized `rendered_icc` produced for custom enum encodings.
         self.image.original_icc
+    }
+
+    fn xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
+        const MAX_BROB_XMP_BYTES: usize = 1024 * 1024;
+        let Some(xmp) = self.xmp else {
+            return Ok(None);
+        };
+        match xmp {
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                Ok(Some(crate::decoder::XmpPacket::Borrowed(raw)))
+            }
+            super::jxl_container::JxlXmp::Brotli(compressed) => {
+                let Some(bytes) =
+                    ferrisma_jxl_decoder::decompress_brob_payload(compressed, MAX_BROB_XMP_BYTES)
+                        .map_err(map_decode_error)?
+                else {
+                    return Ok(None);
+                };
+                let managed = budget.allocate_copied(&bytes)?;
+                Ok(Some(crate::decoder::XmpPacket::Owned(managed)))
+            }
+        }
     }
 
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
@@ -384,5 +412,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn jxl_source_exposes_raw_and_brob_xmp_packets_for_focus() {
+        use crate::discarded::Discarded;
+
+        fn iso_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+            let size = u32::try_from(body.len() + 8).unwrap();
+            let mut out = size.to_be_bytes().to_vec();
+            out.extend_from_slice(&kind);
+            out.extend_from_slice(body);
+            out
+        }
+
+        // Encode an RFC 7932 uncompressed Brotli meta-block followed by an
+        // empty last meta-block (`0x03`) for payloads of 1..=65536 bytes.
+        fn brotli_uncompressed(payload: &[u8]) -> Vec<u8> {
+            assert!(!payload.is_empty() && payload.len() <= 65536);
+            let mlen_minus_1 = u32::try_from(payload.len() - 1).unwrap();
+            // bit 0: WBITS=16 (0)
+            // bit 1: ISLAST=0 (0)
+            // bits 2..3: MNIBBLES=0 (00 -> 4 nibbles = 16 bits)
+            // bits 4..19: MLEN-1
+            // bit 20: ISUNCOMPRESSED=1
+            // bits 21..23: zero padding to byte boundary
+            let header = (mlen_minus_1 << 4) | (1_u32 << 20);
+            let mut out = Vec::with_capacity(3 + payload.len() + 1);
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.extend_from_slice(payload);
+            // Final empty last meta-block: ISLAST=1, ISLASTEMPTY=1 (0b11).
+            out.push(0x03);
+            out
+        }
+
+        let codestream = include_bytes!("../../tests/fixtures/sample.jxl");
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+                                 xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+                    <mwg-rs:RegionList>
+                        <rdf:Bag>
+                            <rdf:li stArea:x="0.25" stArea:y="0.75" stArea:w="0.2" stArea:h="0.2"/>
+                        </rdf:Bag>
+                    </mwg-rs:RegionList>
+                </rdf:Description>
+            </rdf:RDF>
+        </x:xmpmeta>"#;
+
+        let mut base = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+        base.extend(iso_box(*b"ftyp", b"jxl \0\0\0\0jxl "));
+
+        // 1. Uncompressed `xml ` box (borrowed; zero managed-budget usage).
+        let mut raw_container = base.clone();
+        raw_container.extend(iso_box(*b"xml ", xmp));
+        raw_container.extend(iso_box(*b"jxlc", codestream));
+        let raw_source = JxlSource::new_bounded(&raw_container, 1 << 20).unwrap();
+        assert!(raw_source.discarded().contains(Discarded::Xmp));
+        let raw_budget = MemoryBudget::new(64);
+        let raw_packet = raw_source
+            .xmp_packet(&raw_budget)
+            .unwrap()
+            .expect("raw xml box XMP");
+        assert_eq!(&*raw_packet, xmp);
+        assert_eq!(raw_budget.snapshot().peak, 0);
+
+        // 2. Brotli-compressed `brob` wrapping `xml ` (accounted in `MemoryBudget`).
+        let mut brob_body = b"xml ".to_vec();
+        brob_body.extend(brotli_uncompressed(xmp));
+        let mut brob_container = base;
+        brob_container.extend(iso_box(*b"brob", &brob_body));
+        brob_container.extend(iso_box(*b"jxlc", codestream));
+        let brob_source = JxlSource::new_bounded(&brob_container, 1 << 20).unwrap();
+        assert!(brob_source.discarded().contains(Discarded::Xmp));
+        let brob_budget = MemoryBudget::new(64 << 10);
+        {
+            let brob_packet = brob_source
+                .xmp_packet(&brob_budget)
+                .unwrap()
+                .expect("brob xml box XMP");
+            assert_eq!(&*brob_packet, xmp);
+            assert!(brob_budget.snapshot().live >= xmp.len());
+        }
+        assert_eq!(brob_budget.snapshot().live, 0);
+        assert!(brob_budget.snapshot().peak >= xmp.len());
+
+        // Tight budget fails with `BudgetExceeded` instead of returning `Ok(None)`.
+        let tiny_budget = MemoryBudget::new(16);
+        assert!(matches!(
+            brob_source.xmp_packet(&tiny_budget),
+            Err(crate::error::Error::BudgetExceeded { .. })
+        ));
     }
 }

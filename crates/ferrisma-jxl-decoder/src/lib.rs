@@ -10,6 +10,12 @@
 //! problem 7).
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use jxl::brotli::compound_dictionary::CompoundDictionaryBindings;
+use jxl::brotli::instance::DecoderInstance as BrotliDecoderInstance;
+use jxl::brotli::status::{
+    BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT, BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT,
+    BROTLI_DECODER_RESULT_SUCCESS,
+};
 use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader};
 use jxl::jxl::color_encoding::{self as enc, JxlColorEncoding, TransferFunction as RawTransfer};
 use jxl::jxl::decode::{
@@ -30,6 +36,107 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// workspace encoder bridges and keeping `num_worker_threads` safely within
 /// libjxl's `i32` constructor parameter.
 const MAX_THREADS: usize = 256;
+
+/// Bounded streaming Brotli decompression for a JPEG XL `brob` metadata box
+/// payload (such as a Brotli-compressed `xml ` XMP box, #546).
+///
+/// Both the decompressed output (`<= max_bytes`) and Brotli's own internal
+/// allocations (decoder state, Huffman tables, and ringbuffer) are bounded:
+/// internal allocations run through [`CappedMemoryManager`] with a live cap of
+/// `2 * max_bytes.next_power_of_two() + 512 KiB` (enough for any valid stream
+/// up to `max_bytes` even with a 24-bit window via canny ringbuffer sizing,
+/// while refusing streams that attempt to allocate multi-megabyte ringbuffers
+/// ahead of output).
+///
+/// - `Ok(Some(bytes))`: valid Brotli stream whose full output fits in
+///   `max_bytes`.
+/// - `Ok(None)`: empty, malformed, truncated, or decompressed output exceeding
+///   `max_bytes` (deterministic input properties).
+/// - `Err(Error::Allocation)`: OS OOM or internal allocation cap exceeded
+///   (never downgraded to `Ok(None)`, ADR-0042 D3).
+pub fn decompress_brob_payload(
+    compressed: &[u8],
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, Error> {
+    if compressed.is_empty() || max_bytes == 0 {
+        return Ok(None);
+    }
+    let ring_budget = (max_bytes as u64)
+        .checked_next_power_of_two()
+        .unwrap_or(u64::MAX)
+        .saturating_mul(2);
+    let in_use_cap = ring_budget.saturating_add(512 * 1024);
+    let total_cap = in_use_cap.saturating_mul(4);
+    // Declared first so `decoder` drops strictly before `memory_manager` on
+    // every exit path (reverse declaration order).
+    let memory_manager = MemoryManagerGuard::new(in_use_cap, total_cap);
+    let opaque = memory_manager.as_jxl().opaque;
+    // SAFETY: `capped_alloc`/`capped_free` satisfy Brotli's allocator contract
+    // (non-unwinding, atomic-only, heap-pinned `CappedMemoryManager`), and
+    // `decoder` is dropped strictly before `memory_manager`.
+    let Some(mut decoder) =
+        (unsafe { BrotliDecoderInstance::create(Some(capped_alloc), Some(capped_free), opaque) })
+    else {
+        return Err(Error::Allocation);
+    };
+
+    let bindings = CompoundDictionaryBindings::default();
+    let mut available_in = compressed.len();
+    let mut next_in = compressed.as_ptr();
+    let mut total_out = 0usize;
+
+    let mut out = Vec::new();
+    let mut cap = compressed.len().saturating_mul(4).max(4096).min(max_bytes);
+    out.try_reserve_exact(cap).map_err(|_| Error::Allocation)?;
+    out.resize(cap, 0);
+    let mut written = 0usize;
+
+    loop {
+        let mut available_out = out.len() - written;
+        // SAFETY: `written <= out.len()`, so `add(written)` stays within the
+        // live `out` allocation.
+        let mut next_out = unsafe { out.as_mut_ptr().add(written) };
+        // SAFETY: `next_in`/`available_in` stay within `compressed`,
+        // `next_out`/`available_out` stay within the writable tail of `out`,
+        // all cursor cells are distinct locals, and no callbacks are installed.
+        let result = unsafe {
+            decoder.decompress_stream_raw(
+                &bindings,
+                &mut available_in,
+                &mut next_in,
+                &mut available_out,
+                &mut next_out,
+                &mut total_out,
+            )
+        };
+        written = out.len() - available_out;
+
+        match result {
+            BROTLI_DECODER_RESULT_SUCCESS => {
+                out.truncate(written);
+                return Ok(Some(out));
+            }
+            BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT => {
+                if out.len() >= max_bytes {
+                    return Ok(None);
+                }
+                let next_cap = cap.saturating_mul(2).min(max_bytes);
+                let extra = next_cap - out.len();
+                out.try_reserve_exact(extra)
+                    .map_err(|_| Error::Allocation)?;
+                out.resize(next_cap, 0);
+                cap = next_cap;
+            }
+            BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT => return Ok(None),
+            _ => {
+                if memory_manager.manager().allocation_failed() {
+                    return Err(Error::Allocation);
+                }
+                return Ok(None);
+            }
+        }
+    }
+}
 
 /// Maximum internal frames allowed in a single still JPEG XL image (regular
 /// layers, hidden reference-only frames, DC frames). Bounds zero-duration
@@ -2840,5 +2947,128 @@ mod tests {
             let on_disk = std::fs::read(&path).unwrap();
             assert_eq!(on_disk, bytes, "{name}");
         }
+    }
+
+    #[test]
+    fn decompress_brob_payload_handles_valid_growth_cap_and_invalid_inputs() {
+        use super::{LAST_PEAK_CODEC_BYTES, TEST_OS_OOM_AFTER, decompress_brob_payload};
+        use jxl::brotli::enc::{
+            BrotliEncoderMode, brotli_compress_box, brotli_encoder_compress,
+            brotli_encoder_max_compressed_size,
+        };
+
+        // Small payload.
+        let small = b"<x:xmpmeta>hello focus</x:xmpmeta>";
+        let small_compressed = brotli_compress_box(5, small).unwrap();
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, 1024)
+                .unwrap()
+                .as_deref(),
+            Some(small.as_slice())
+        );
+        // `max_bytes < 4096` must not panic and must enforce exact bounds.
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, small.len())
+                .unwrap()
+                .as_deref(),
+            Some(small.as_slice())
+        );
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, small.len() - 1),
+            Ok(None)
+        );
+
+        // Trailing garbage bytes after Brotli EOS are ignored, matching
+        // RFC 7932 stream termination.
+        let mut with_trailing = small_compressed.clone();
+        with_trailing.extend_from_slice(b"trailing garbage bytes");
+        assert_eq!(
+            decompress_brob_payload(&with_trailing, 1024)
+                .unwrap()
+                .as_deref(),
+            Some(small.as_slice())
+        );
+
+        // Truncated Brotli stream returns Ok(None) (not an allocation error).
+        assert_eq!(
+            decompress_brob_payload(&small_compressed[..small_compressed.len() - 1], 1024),
+            Ok(None)
+        );
+
+        // Payload larger than the initial 4096-byte buffer to exercise streaming growth.
+        let large: Vec<u8> = b"<x:xmpmeta>"
+            .iter()
+            .copied()
+            .cycle()
+            .take(12_000)
+            .collect();
+        let large_compressed = brotli_compress_box(5, &large).unwrap();
+        assert!(large_compressed.len() * 4 < large.len());
+        assert_eq!(
+            decompress_brob_payload(&large_compressed, 64 * 1024)
+                .unwrap()
+                .as_deref(),
+            Some(large.as_slice())
+        );
+        assert_eq!(
+            decompress_brob_payload(&large_compressed, 8 * 1024),
+            Ok(None)
+        );
+
+        // Large-window (WBITS=24, 16 MiB window) stream with small output
+        // succeeds under canny ringbuffer sizing without allocating 16 MiB.
+        let mut w24_buf = vec![0u8; brotli_encoder_max_compressed_size(small.len()).max(64)];
+        let w24_len =
+            brotli_encoder_compress(5, 24, BrotliEncoderMode::Generic, small, &mut w24_buf)
+                .expect("WBITS=24 compress");
+        let w24_compressed = &w24_buf[..w24_len];
+        assert_eq!(
+            decompress_brob_payload(w24_compressed, 1024)
+                .unwrap()
+                .as_deref(),
+            Some(small.as_slice())
+        );
+        let w24_peak = LAST_PEAK_CODEC_BYTES.with(std::cell::Cell::get);
+        assert!(
+            w24_peak < 512 * 1024,
+            "WBITS=24 small-output stream should stay well below 512 KiB internal peak, got {w24_peak}"
+        );
+
+        // Hostile WBITS=24 stream declaring an 8 MiB meta-block hits the
+        // internal CappedMemoryManager limit and returns Err(Error::Allocation)
+        // instead of allocating 8 MiB or silently returning Ok(None).
+        // Header bits (LSB-first, RFC 7932 Section 9.1–9.2):
+        //   WBITS=24: 4 bits `0b1111` (bit 0 = 1, bits 1..3 = 111 -> 17 + 7 = 24)
+        //   ISLAST=0 (1 bit): 0
+        //   MNIBBLES=2 (2 bits `10` -> 6 nibbles = 24 bits for MLEN-1)
+        //   MLEN-1 = 0x7F_FFFF (8 MiB - 1, 24 bits)
+        //   ISUNCOMPRESSED=1 (1 bit)
+        let header_bits: u32 = 0b1111_u32 | (0b10_u32 << 5) | (0x7F_FFFF_u32 << 7) | (1_u32 << 31);
+        let hostile_w24 = header_bits.to_le_bytes().to_vec();
+        assert_eq!(
+            decompress_brob_payload(&hostile_w24, 64 * 1024),
+            Err(Error::Allocation)
+        );
+
+        // Simulated OS OOM propagates Err(Error::Allocation) rather than Ok(None) (ADR-0042 D3).
+        TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(0)));
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, 1024),
+            Err(Error::Allocation)
+        );
+        TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(1)));
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, 1024),
+            Err(Error::Allocation)
+        );
+        TEST_OS_OOM_AFTER.with(|cell| cell.set(None));
+
+        // Empty / zero cap / corrupt streams return Ok(None).
+        assert_eq!(decompress_brob_payload(b"", 1024), Ok(None));
+        assert_eq!(decompress_brob_payload(&small_compressed, 0), Ok(None));
+        assert_eq!(
+            decompress_brob_payload(&[0xff, 0xff, 0xff, 0xff], 1024),
+            Ok(None)
+        );
     }
 }

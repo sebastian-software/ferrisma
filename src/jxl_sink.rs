@@ -36,7 +36,7 @@ use ferrisma_jxl_encoder as bridge;
 use jxl::jxl::enc_frame::{LosslessSampleDepth, LosslessThunderConfig};
 
 use crate::codecs::CodecFailure;
-use crate::encoder_backend::EncodedImage;
+use crate::encoder_backend::{EncodedImage, FrameIntake};
 use crate::error::Error;
 use crate::geometry::Size;
 use crate::memory::{ExternalReservation, ManagedBuffer, MemoryBudget};
@@ -479,9 +479,7 @@ pub(crate) fn compact_rgba_to_rgb<T: Copy>(frame: &mut [T], pixels: usize) {
 }
 
 pub(crate) struct JxlSink {
-    width: usize,
-    height: usize,
-    next_y: usize,
+    intake: FrameIntake,
     /// Output bits per sample, 8 to 16 (ADR-0021 amendment of 2026-11-15).
     depth: u8,
     /// `true` when the input layout carries an alpha channel and the frame
@@ -491,10 +489,9 @@ pub(crate) struct JxlSink {
     may_have_alpha: bool,
     /// RGB (when `!may_have_alpha`) or straight-alpha RGBA rows (`u8` at 8
     /// bits, native `u16` above 8 bits), compacted to RGB in place when
-    /// `may_have_alpha && !has_alpha`.
+    /// `may_have_alpha && !intake.has_alpha()`.
     frame: FrameBuffer,
     budget: MemoryBudget,
-    has_alpha: bool,
     mode: Mode,
     encoder_threads: usize,
     max_output_bytes: usize,
@@ -568,9 +565,10 @@ impl JxlSink {
         }
         Self::validate(options)?;
         let mode = Self::mode(options)?;
-        let width = usize::try_from(size.width).map_err(|_| Error::GeometryOverflow)?;
-        let height = usize::try_from(size.height).map_err(|_| Error::GeometryOverflow)?;
-        let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
+        let intake = FrameIntake::new(size)?;
+        let width = intake.width();
+        let height = intake.height();
+        let pixels = intake.pixels();
         if width > MAX_LEVEL5_DIMENSION
             || height > MAX_LEVEL5_DIMENSION
             || pixels > MAX_LEVEL5_PIXELS
@@ -596,14 +594,11 @@ impl JxlSink {
             FrameBuffer::U8(budget.allocate_with_capacity::<u8>(samples)?)
         };
         Ok(Self {
-            width,
-            height,
-            next_y: 0,
+            intake,
             depth,
             may_have_alpha,
             frame,
             budget: budget.clone(),
-            has_alpha: false,
             mode,
             encoder_threads: 1,
             max_output_bytes: options.max_output_bytes(),
@@ -655,41 +650,38 @@ impl JxlSink {
 
     /// One row at the sink's depth.
     pub(crate) fn write_output_row(&mut self, y: u32, row: OutputRow<'_>) -> Result<(), Error> {
-        let row_samples = self.width.checked_mul(4).ok_or(Error::GeometryOverflow)?;
-        if usize::try_from(y).map_err(|_| Error::GeometryOverflow)? != self.next_y
-            || self.next_y >= self.height
-        {
-            return Err(Error::IncompleteOutput);
-        }
+        let row_len = match row {
+            OutputRow::U8(bytes) => bytes.len(),
+            OutputRow::U16(values) => values.len(),
+        };
+        self.intake.check_next_row(y, row_len)?;
         if !self.may_have_alpha {
             match (&mut self.frame, row) {
-                (FrameBuffer::U8(frame), OutputRow::U8(bytes)) if bytes.len() == row_samples => {
+                (FrameBuffer::U8(frame), OutputRow::U8(bytes)) => {
                     extend_rgba_row_to_rgb(bytes, frame)?;
                 }
-                (FrameBuffer::U16(frame), OutputRow::U16(values))
-                    if values.len() == row_samples =>
-                {
+                (FrameBuffer::U16(frame), OutputRow::U16(values)) => {
                     extend_rgba_row_to_rgb(values, frame)?;
                 }
                 _ => return Err(Error::IncompleteOutput),
             }
-            self.next_y += 1;
+            self.intake.advance_row(false);
             return Ok(());
         }
+        let already_has_alpha = self.intake.has_alpha();
         let transparent = match (&mut self.frame, row) {
-            (FrameBuffer::U8(frame), OutputRow::U8(bytes)) if bytes.len() == row_samples => {
+            (FrameBuffer::U8(frame), OutputRow::U8(bytes)) => {
                 frame.extend_from_slice(bytes)?;
-                !self.has_alpha && bytes.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != 255)
+                !already_has_alpha && bytes.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != 255)
             }
-            (FrameBuffer::U16(frame), OutputRow::U16(values)) if values.len() == row_samples => {
+            (FrameBuffer::U16(frame), OutputRow::U16(values)) => {
                 frame.extend_from_slice(values)?;
                 let max = crate::output_depth::max_code(self.depth);
-                !self.has_alpha && values.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != max)
+                !already_has_alpha && values.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != max)
             }
             _ => return Err(Error::IncompleteOutput),
         };
-        self.has_alpha |= transparent;
-        self.next_y += 1;
+        self.intake.advance_row(transparent);
         Ok(())
     }
 
@@ -699,12 +691,11 @@ impl JxlSink {
     }
 
     pub(crate) fn finish_with_threads(mut self) -> Result<(EncodedImage, usize, usize), Error> {
-        if self.next_y != self.height {
-            return Err(Error::IncompleteOutput);
-        }
-        let pixels = self.width * self.height;
-        let channels = if self.has_alpha { 4 } else { 3 };
-        if self.may_have_alpha && !self.has_alpha {
+        self.intake.ensure_complete()?;
+        let pixels = self.intake.pixels();
+        let has_alpha = self.intake.has_alpha();
+        let channels = if has_alpha { 4 } else { 3 };
+        if self.may_have_alpha && !has_alpha {
             match &mut self.frame {
                 FrameBuffer::U8(frame) => compact_rgba_to_rgb(frame.as_mut_slice(), pixels),
                 FrameBuffer::U16(frame) => compact_rgba_to_rgb(frame.as_mut_slice(), pixels),
@@ -720,21 +711,18 @@ impl JxlSink {
     }
 
     fn finish_lossless(&self, samples: usize) -> Result<(EncodedImage, usize), Error> {
+        let width = self.intake.width();
+        let height = self.intake.height();
+        let has_alpha = self.intake.has_alpha();
         let codec_bytes = lossless_codec_reservation_bytes_for_frame(
-            self.width,
-            self.height,
-            self.has_alpha,
+            width,
+            height,
+            has_alpha,
             self.depth,
             self.frame.allocated_bytes(),
         )?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
-        let image = bridge_image_with_hdr(
-            self.width,
-            self.height,
-            self.has_alpha,
-            self.depth,
-            self.hdr_output,
-        )?;
+        let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
         let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
         let mut bytes = Vec::new();
         let result = match &self.frame {
@@ -776,20 +764,17 @@ impl JxlSink {
         samples: usize,
         distance: f32,
     ) -> Result<(EncodedImage, usize, usize), Error> {
-        let image = bridge_image_with_hdr(
-            self.width,
-            self.height,
-            self.has_alpha,
-            self.depth,
-            self.hdr_output,
-        )?;
+        let width = self.intake.width();
+        let height = self.intake.height();
+        let has_alpha = self.intake.has_alpha();
+        let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
         let parallel_bytes = image
             .estimated_parallel_lossy_bytes(self.encoder_threads)
             .ok_or(Error::GeometryOverflow)?;
         let codec_bytes = lossy_codec_reservation_bytes_for_frame(
-            self.width,
-            self.height,
-            self.has_alpha,
+            width,
+            height,
+            has_alpha,
             self.depth,
             self.frame.allocated_bytes(),
         )?;

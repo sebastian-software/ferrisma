@@ -312,3 +312,112 @@ pub trait EncoderBackend: Sync {
     /// The transcode fails with the returned error before decoding.
     fn begin(&self, request: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError>;
 }
+
+/// Shared row-order, row-length, completion, and alpha-seen tracker for
+/// built-in full-frame output sinks (`WebpSink`, `JxlSink`, #544).
+#[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameIntake {
+    width: usize,
+    height: usize,
+    pixels: usize,
+    row_samples: usize,
+    next_y: usize,
+    has_alpha: bool,
+}
+
+#[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+impl FrameIntake {
+    pub(crate) fn new(size: crate::geometry::Size) -> Result<Self, crate::error::Error> {
+        let width =
+            usize::try_from(size.width).map_err(|_| crate::error::Error::GeometryOverflow)?;
+        let height =
+            usize::try_from(size.height).map_err(|_| crate::error::Error::GeometryOverflow)?;
+        let pixels = width
+            .checked_mul(height)
+            .ok_or(crate::error::Error::GeometryOverflow)?;
+        let row_samples = width
+            .checked_mul(4)
+            .ok_or(crate::error::Error::GeometryOverflow)?;
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            row_samples,
+            next_y: 0,
+            has_alpha: false,
+        })
+    }
+
+    pub(crate) const fn width(&self) -> usize {
+        self.width
+    }
+
+    pub(crate) const fn height(&self) -> usize {
+        self.height
+    }
+
+    pub(crate) const fn pixels(&self) -> usize {
+        self.pixels
+    }
+
+    pub(crate) const fn has_alpha(&self) -> bool {
+        self.has_alpha
+    }
+
+    pub(crate) fn check_next_row(&self, y: u32, row_len: usize) -> Result<(), crate::error::Error> {
+        if usize::try_from(y).map_err(|_| crate::error::Error::GeometryOverflow)? != self.next_y
+            || self.next_y >= self.height
+            || row_len != self.row_samples
+        {
+            return Err(crate::error::Error::IncompleteOutput);
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn advance_row(&mut self, row_has_alpha: bool) {
+        self.has_alpha |= row_has_alpha;
+        self.next_y += 1;
+    }
+
+    pub(crate) const fn ensure_complete(&self) -> Result<(), crate::error::Error> {
+        if self.next_y != self.height {
+            return Err(crate::error::Error::IncompleteOutput);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frame_intake_tests {
+    use super::FrameIntake;
+    use crate::error::Error;
+    use crate::geometry::Size;
+
+    #[test]
+    fn tracks_row_order_length_completion_and_alpha() {
+        let mut intake = FrameIntake::new(Size::new(3, 2).unwrap()).unwrap();
+        assert_eq!(intake.width(), 3);
+        assert_eq!(intake.height(), 2);
+        assert_eq!(intake.pixels(), 6);
+        assert!(!intake.has_alpha());
+        assert_eq!(intake.ensure_complete(), Err(Error::IncompleteOutput));
+
+        // Wrong row index and wrong length are rejected without advancing.
+        assert_eq!(intake.check_next_row(1, 12), Err(Error::IncompleteOutput));
+        assert_eq!(intake.check_next_row(0, 8), Err(Error::IncompleteOutput));
+
+        intake.check_next_row(0, 12).unwrap();
+        intake.advance_row(false);
+        assert!(!intake.has_alpha());
+        assert_eq!(intake.ensure_complete(), Err(Error::IncompleteOutput));
+
+        intake.check_next_row(1, 12).unwrap();
+        intake.advance_row(true);
+        assert!(intake.has_alpha());
+        intake.ensure_complete().unwrap();
+
+        // Extra row after completion is rejected.
+        assert_eq!(intake.check_next_row(2, 12), Err(Error::IncompleteOutput));
+    }
+}

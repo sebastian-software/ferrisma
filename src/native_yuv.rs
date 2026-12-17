@@ -61,8 +61,8 @@ use crate::memory::MemoryBudget;
 use crate::pipeline::{
     AvifOptions, ChromaSubsampling, ColorSignal, DecodeScaling, DecoderWork, ExecutionPath,
     ImageFormat, KernelLevel, KernelLevelReason, Output, OutputFormat, ProcessingError,
-    ProcessingErrorKind, ProcessingReport, RefusalReason, SourceAccess, StageTimings,
-    TransformOptions, WorkingPrecision, decoder_backend, public_rect,
+    ProcessingErrorKind, ProcessingReportParams, RefusalReason, SourceAccess, StageTimings,
+    TransformOptions, WorkingPrecision, build_processing_report, decoder_backend, public_rect,
 };
 
 /// AV1 / H.273 chroma sample siting along horizontal and vertical subsampled
@@ -654,7 +654,7 @@ pub(crate) fn execute_native_yuv(
         ),
     };
 
-    let report = ProcessingReport {
+    let report = build_processing_report(ProcessingReportParams {
         input_access: SourceAccess::FullFrameFallback,
         decoder_requests: 1,
         decoder_full_frame_buffers: 0,
@@ -662,7 +662,6 @@ pub(crate) fn execute_native_yuv(
         orientation_buffer_bytes: 0,
         encoder_output_frame_bytes: encoder_yuv_bytes,
         peak_managed_bytes: budget.snapshot().peak,
-        batch_icc_cache_peak_bytes: 0,
         opaque_decoder_memory: true,
         opaque_encoder_memory: true,
         decoder_internal_memory,
@@ -704,7 +703,7 @@ pub(crate) fn execute_native_yuv(
             encode: encode_time,
             total: started.elapsed(),
         },
-    };
+    });
 
     Ok(Output {
         format: OutputFormat::Avif,

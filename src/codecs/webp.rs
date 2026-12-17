@@ -25,6 +25,7 @@ pub(crate) struct WebpSource<'a> {
     info: DecoderInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    xmp: Option<&'a [u8]>,
     multithreaded: bool,
 }
 
@@ -80,13 +81,13 @@ impl<'a> WebpSource<'a> {
         } else {
             DecodeAccess::FullFrameFallback
         };
-        let (discarded, has_iccp_chunk, has_exif_chunk) = scan_riff_chunks(bytes);
+        let metadata = scan_riff_metadata(bytes);
         // Issue #517: libwebp's demuxer exposes `ICCP` and `EXIF` chunks only
         // when the corresponding VP8X flag is set. A non-conformant container
         // carrying an unflagged `ICCP` or `EXIF` chunk must fail closed rather
         // than silently ignoring the metadata while reporting it as discarded.
-        if (has_iccp_chunk && container.icc_profile().is_none())
-            || (has_exif_chunk && container.exif().is_none())
+        if (metadata.has_iccp && container.icc_profile().is_none())
+            || (metadata.has_exif && container.exif().is_none())
         {
             return Err(CodecFailure::Malformed.into());
         }
@@ -104,7 +105,8 @@ impl<'a> WebpSource<'a> {
             bytes,
             features,
             orientation,
-            discarded,
+            discarded: metadata.discarded,
+            xmp: metadata.xmp,
             multithreaded: false,
             info: DecoderInfo {
                 depth: 8,
@@ -189,6 +191,13 @@ impl DecodeSource for WebpSource<'_> {
 
     fn discarded(&self) -> DiscardedSet {
         self.discarded
+    }
+
+    fn xmp_packet(
+        &self,
+        _budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
+        Ok(self.xmp.map(crate::decoder::XmpPacket::Borrowed))
     }
 
     fn set_decode_threads(&mut self, threads: usize) {
@@ -284,32 +293,58 @@ impl DecodeSource for WebpSource<'_> {
     }
 }
 
+/// Metadata extracted in one bounded pass over WebP RIFF chunks (#517, #546).
+pub(crate) struct WebpMetadata<'a> {
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) xmp: Option<&'a [u8]>,
+    pub(crate) has_iccp: bool,
+    pub(crate) has_exif: bool,
+}
+
 /// The RIFF chunks the output will not carry (ADR-0042 D2): `EXIF`,
 /// `XMP `, `ICCP` (converted, see [`Discarded::IccProfile`]) and chunks
-/// the format lets a reader ignore. Also reports whether raw `ICCP` or `EXIF`
-/// chunks appeared inside the declared RIFF payload so unflagged chunks can be
-/// rejected instead of silently ignored (issue #517).
-fn scan_riff_chunks(bytes: &[u8]) -> (DiscardedSet, bool, bool) {
+/// the format lets a reader ignore, plus the first `XMP ` payload for recipe
+/// focus (#546). Also reports whether raw `ICCP` or `EXIF` chunks appeared
+/// inside the declared RIFF payload so unflagged chunks can be rejected
+/// instead of silently ignored (issue #517).
+pub(crate) fn scan_riff_metadata(bytes: &[u8]) -> WebpMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut xmp = None;
     let mut has_iccp = false;
     let mut has_exif = false;
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return WebpMetadata {
+            discarded,
+            xmp,
+            has_iccp,
+            has_exif,
+        };
+    }
     // Bound the walk to the declared RIFF container length (matching libwebp's
     // demuxer) so trailing bytes past EOF cannot trigger false hits (#517).
-    let limit = bytes.get(4..8).map_or(bytes.len(), |size| {
-        let riff_size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
-        8_usize.saturating_add(riff_size).min(bytes.len())
-    });
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let limit = 8_usize.saturating_add(riff_size).min(bytes.len());
     let mut at = 12_usize;
     while at.checked_add(8).is_some_and(|end| end <= limit) {
         let header = &bytes[at..at + 8];
         let kind = &header[..4];
         let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let payload_start = at + 8;
+        let payload_end = payload_start.checked_add(size).filter(|&end| end <= limit);
         match kind {
             b"EXIF" => {
                 has_exif = true;
                 discarded.insert(Discarded::Exif);
             }
-            b"XMP " => discarded.insert(Discarded::Xmp),
+            b"XMP " => {
+                discarded.insert(Discarded::Xmp);
+                if xmp.is_none()
+                    && size > 0
+                    && let Some(end) = payload_end
+                {
+                    xmp = Some(&bytes[payload_start..end]);
+                }
+            }
             b"ICCP" => {
                 // `Discarded::IccProfile` is recorded once during source
                 // normalization via `DecodeSource::has_embedded_icc` (#545).
@@ -318,15 +353,20 @@ fn scan_riff_chunks(bytes: &[u8]) -> (DiscardedSet, bool, bool) {
             b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" => {}
             _ => discarded.insert(Discarded::UnknownContainerData),
         }
-        let Some(next) = at
-            .checked_add(8)
-            .and_then(|end| end.checked_add(size.next_multiple_of(2)))
+        let Some(next) = size
+            .checked_add(size & 1)
+            .and_then(|padded| payload_start.checked_add(padded))
         else {
             break;
         };
         at = next;
     }
-    (discarded, has_iccp, has_exif)
+    WebpMetadata {
+        discarded,
+        xmp,
+        has_iccp,
+        has_exif,
+    }
 }
 
 /// VP8 and VP8L both decode from the first row and across the full width:

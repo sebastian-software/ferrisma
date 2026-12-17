@@ -1379,3 +1379,147 @@ fn tight_budget_gracefully_falls_back_from_shared_intermediate_and_stays_bit_ide
         .unwrap_err();
     assert_eq!(err.kind(), ProcessingErrorKind::ResourceExhausted);
 }
+
+#[cfg(all(feature = "jpeg-xl-read", feature = "webp-write"))]
+#[test]
+fn focus_metadata_reads_jxl_raw_and_brob_xmp_and_respects_budget() {
+    use ferrisma::pipeline::{Discarded, InputProfilePolicy};
+    use ferrisma::recipe::{RecipeLimits, ResolvedFocus};
+
+    fn iso_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(body.len() + 8).unwrap();
+        let mut out = size.to_be_bytes().to_vec();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    // RFC 7932 uncompressed Brotli meta-block followed by empty last block (`0x03`).
+    fn brotli_uncompressed(payload: &[u8]) -> Vec<u8> {
+        let mlen_minus_1 = u32::try_from(payload.len() - 1).unwrap();
+        let header = (mlen_minus_1 << 4) | (1_u32 << 20);
+        let mut out = Vec::with_capacity(3 + payload.len() + 1);
+        out.extend_from_slice(&header.to_le_bytes()[..3]);
+        out.extend_from_slice(payload);
+        out.push(0x03);
+        out
+    }
+
+    // 300x260 landscape-ish JXL codestream so a 1:2 portrait aspect crop has
+    // horizontal freedom to shift left/right when metadata focus is applied.
+    let codestream = include_bytes!("fixtures/jxl-lossless/rgb-300x260.jxl");
+    let right_iptc_xmp = br#"<x:xmpmeta><rdf:RDF><rdf:Description>
+        <Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" Iptc4xmpExt:rbUnit="relative"
+            Iptc4xmpExt:rbX="0.80" Iptc4xmpExt:rbY="0.10" Iptc4xmpExt:rbW="0.15" Iptc4xmpExt:rbH="0.20"/>
+    </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::aspect(1, 2).focus(Focus::Metadata))
+        .widths([64])
+        .formats([OutputFormat::WebP])
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    // Bare codestream without XMP falls back to center.
+    let plain = engine
+        .run(Source::bytes(codestream, ImageFormat::JpegXl), &recipe)
+        .unwrap();
+    assert_eq!(
+        plain.targets[0].focus_used,
+        ResolvedFocus::MetadataFallbackCenter
+    );
+    assert!(!plain.targets[0].report.discarded.contains(Discarded::Xmp));
+
+    let mut base = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+    base.extend(iso_box(*b"ftyp", b"jxl \0\0\0\0jxl "));
+
+    // Uncompressed `xml ` box shifts crop right and still reports Discarded::Xmp.
+    let mut raw_jxl = base.clone();
+    raw_jxl.extend(iso_box(*b"xml ", right_iptc_xmp));
+    raw_jxl.extend(iso_box(*b"jxlc", codestream));
+    let raw_out = engine
+        .run(Source::bytes(&raw_jxl, ImageFormat::JpegXl), &recipe)
+        .unwrap();
+    assert_eq!(raw_out.targets[0].focus_used, ResolvedFocus::MetadataIptc);
+    assert!(raw_out.targets[0].crop.x() > plain.targets[0].crop.x());
+    assert!(raw_out.targets[0].report.discarded.contains(Discarded::Xmp));
+
+    // Brotli-compressed `brob`/`xml ` box produces the exact same shifted crop
+    // and still reports Discarded::Xmp.
+    let mut brob_body = b"xml ".to_vec();
+    brob_body.extend(brotli_uncompressed(right_iptc_xmp));
+    let mut brob_jxl = base;
+    brob_jxl.extend(iso_box(*b"brob", &brob_body));
+    brob_jxl.extend(iso_box(*b"jxlc", codestream));
+    let brob_out = engine
+        .run(Source::bytes(&brob_jxl, ImageFormat::JpegXl), &recipe)
+        .unwrap();
+    assert_eq!(brob_out.targets[0].focus_used, ResolvedFocus::MetadataIptc);
+    assert_eq!(brob_out.targets[0].crop, raw_out.targets[0].crop);
+    assert!(
+        brob_out.targets[0]
+            .report
+            .discarded
+            .contains(Discarded::Xmp)
+    );
+
+    // A managed budget smaller than the decompressed `brob` XMP must fail with
+    // ResourceExhausted rather than silently falling back to center (ADR-0042 D3).
+    let tiny_budget_recipe = recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(32));
+    let err = engine
+        .run(
+            Source::bytes(&brob_jxl, ImageFormat::JpegXl),
+            &tiny_budget_recipe,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::ResourceExhausted);
+}
+
+#[cfg(all(feature = "avif-read", feature = "webp-write", feature = "icc"))]
+#[test]
+fn focus_metadata_reads_avif_xmp_item_via_decoder() {
+    use ferrisma::pipeline::{Discarded, InputProfilePolicy};
+    use ferrisma::recipe::ResolvedFocus;
+
+    let mut avif =
+        std::fs::read("codecs/libavif-rs/upstream/libavif/tests/data/paris_icc_exif_xmp.avif")
+            .unwrap();
+    let start = avif
+        .windows(9)
+        .position(|w| w == b"<?xpacket")
+        .expect("XMP packet start in paris_icc_exif_xmp.avif");
+    let end_tag = b"</x:xmpmeta>";
+    let end = avif[start..]
+        .windows(end_tag.len())
+        .position(|w| w == end_tag)
+        .map(|off| start + off + end_tag.len())
+        .expect("XMP packet end");
+    let slot_len = end - start;
+
+    let left_mwg_xmp = br#"<x:xmpmeta><rdf:RDF><rdf:Description>
+        <mwg-rs:RegionList><rdf:Bag><rdf:li>
+            <mwg-rs:Type>Face</mwg-rs:Type>
+            <mwg-rs:Area stArea:x="0.10" stArea:y="0.50" stArea:w="0.10" stArea:h="0.10" stArea:unit="normalized"/>
+        </rdf:li></rdf:Bag></mwg-rs:RegionList>
+    </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    assert!(left_mwg_xmp.len() <= slot_len);
+    let mut patched_xmp = vec![b' '; slot_len];
+    patched_xmp[..left_mwg_xmp.len()].copy_from_slice(left_mwg_xmp);
+    avif[start..end].copy_from_slice(&patched_xmp);
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::aspect(1, 2).focus(Focus::Metadata))
+        .widths([64])
+        .formats([OutputFormat::WebP])
+        .with_profile_policy(InputProfilePolicy::UseRenderedIcc);
+
+    let out = engine
+        .run(Source::bytes(&avif, ImageFormat::Avif), &recipe)
+        .unwrap();
+    assert_eq!(out.targets[0].focus_used, ResolvedFocus::MetadataMwg);
+    assert_eq!(out.targets[0].crop.x(), 0);
+    assert!(out.targets[0].report.discarded.contains(Discarded::Xmp));
+}

@@ -2382,6 +2382,356 @@ impl Sink<'_> {
     }
 }
 
+/// Parameters for opening an output sink for one target (`transcode` or `recipe`, #544).
+#[derive(Clone, Copy)]
+pub(crate) struct OutputSinkRequest<'a, 'b> {
+    pub(crate) options: &'a TransformOptions,
+    pub(crate) target_size: Size,
+    pub(crate) output_depth: u8,
+    pub(crate) transparent: bool,
+    pub(crate) encoder_threads: usize,
+    pub(crate) concurrent_row_producer: bool,
+    pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    pub(crate) backend: Option<&'b dyn EncoderBackend>,
+    pub(crate) budget: &'a MemoryBudget,
+}
+
+/// Human-readable backend name for reports and encoder memory estimates (#544).
+pub(crate) fn encoder_backend_name(
+    format: OutputFormat,
+    backend: Option<&dyn EncoderBackend>,
+) -> &'static str {
+    backend.map_or(
+        match format {
+            OutputFormat::Avif => "libavif/aom",
+            OutputFormat::WebP => "libwebp",
+            OutputFormat::JpegXl => "libjxl",
+        },
+        EncoderBackend::name,
+    )
+}
+
+/// Open the output sink for one target, reserving any known backend frame
+/// materialization under `request.budget` before decoding begins (#544).
+pub(crate) fn open_output_sink<'b>(
+    request: OutputSinkRequest<'_, 'b>,
+) -> Result<Sink<'b>, ProcessingError> {
+    let output_format = request.options.output.format();
+    match request.backend {
+        None => match output_format {
+            // With `avif-write` the AOM writer is the backend above.
+            OutputFormat::Avif => Err(ProcessingError::new(
+                ProcessingErrorKind::FeatureDisabled,
+                "enable the avif-write Cargo feature",
+            )),
+            OutputFormat::WebP => {
+                #[cfg(feature = "webp-write")]
+                {
+                    Ok(Sink::WebP(Box::new(WebpSink::new(
+                        request.target_size,
+                        request.options,
+                        request.encoder_threads,
+                        request.budget,
+                    )?)))
+                }
+                #[cfg(not(feature = "webp-write"))]
+                {
+                    Err(ProcessingError::new(
+                        ProcessingErrorKind::FeatureDisabled,
+                        "enable the webp-write Cargo feature",
+                    ))
+                }
+            }
+            OutputFormat::JpegXl => {
+                #[cfg(feature = "jpeg-xl-write")]
+                {
+                    Ok(Sink::JpegXl(Box::new(
+                        JxlSink::with_depth(
+                            request.target_size,
+                            request.options,
+                            request.budget,
+                            request.output_depth,
+                            request.transparent,
+                        )?
+                        .with_encoder_threads(request.encoder_threads)
+                        .with_hdr_output(request.hdr_output),
+                    )))
+                }
+                #[cfg(not(feature = "jpeg-xl-write"))]
+                {
+                    Err(ProcessingError::new(
+                        ProcessingErrorKind::FeatureDisabled,
+                        "enable the jpeg-xl-write Cargo feature",
+                    ))
+                }
+            }
+        },
+        Some(backend) => {
+            let encode_request = EncodeRequest {
+                output: request.options.output.clone(),
+                width: request.target_size.width,
+                height: request.target_size.height,
+                has_alpha: request.transparent,
+                depth: request.output_depth,
+                threads: request.encoder_threads,
+                max_output_bytes: request.options.max_output_bytes,
+                concurrent_row_producer: request.concurrent_row_producer,
+                hdr_output: request.hdr_output,
+            };
+            let frame_reservation = request
+                .budget
+                .reserve_external(backend.required_frame_bytes(&encode_request)?)?;
+            Ok(Sink::Backend {
+                encoder: backend.begin(&encode_request)?,
+                failure: None,
+                frame_reservation,
+            })
+        }
+    }
+}
+
+/// Parameters for finalizing an output sink and enforcing format and byte
+/// limits (#544).
+#[derive(Clone, Copy)]
+pub(crate) struct FinishSinkParams<'a> {
+    pub(crate) output: &'a OutputSettings,
+    pub(crate) encoder_backend: &'static str,
+    pub(crate) target_size: Size,
+    pub(crate) transparent: bool,
+    pub(crate) output_depth: u8,
+    pub(crate) encoder_threads: usize,
+    pub(crate) max_output_bytes: usize,
+    pub(crate) control: &'a ProcessingControl<'a>,
+}
+
+/// Validated output produced by [`finish_output_sink`] (#544).
+pub(crate) struct CompletedEncode {
+    pub(crate) image: EncodedImage,
+    pub(crate) encoder_threads: usize,
+    pub(crate) encoder_internal_memory: CodecMemoryEstimate,
+    pub(crate) encode_elapsed: Duration,
+}
+
+/// Finalize `output_sink`, estimate codec-internal encoder memory, check
+/// cancellation, and verify output format and `max_output_bytes` (#544).
+pub(crate) fn finish_output_sink(
+    output_sink: Sink<'_>,
+    params: FinishSinkParams<'_>,
+) -> Result<CompletedEncode, ProcessingError> {
+    let encode_started = Instant::now();
+    let finished_encode = output_sink.finish(params.encoder_threads)?;
+    let encoder_internal_memory = estimate_encoder_internal_memory(EncoderMemoryContext {
+        output: params.output,
+        encoder_backend: params.encoder_backend,
+        is_builtin: finished_encode.is_builtin,
+        width: params.target_size.width,
+        height: params.target_size.height,
+        has_alpha: finished_encode
+            .actual_has_alpha
+            .unwrap_or(params.transparent),
+        depth: params.output_depth,
+        encoder_threads: finished_encode.encoder_threads,
+        jxl_codec_internal_bytes: finished_encode.jxl_codec_internal_bytes,
+    });
+    let encoded_image = finished_encode.image;
+    let encoder_threads = finished_encode.encoder_threads;
+    params.control.check()?;
+    if encoded_image.format != params.output.format() {
+        return Err(ProcessingError::new(
+            ProcessingErrorKind::EncodeFailed,
+            "encoder backend returned a different output format",
+        ));
+    }
+    if encoded_image.bytes.len() > params.max_output_bytes {
+        return Err(Error::OutputLimitExceeded {
+            needed: encoded_image.bytes.len(),
+            limit: params.max_output_bytes,
+        }
+        .into());
+    }
+    Ok(CompletedEncode {
+        image: encoded_image,
+        encoder_threads,
+        encoder_internal_memory,
+        encode_elapsed: encode_started.elapsed(),
+    })
+}
+
+/// Shared fields for constructing a [`ProcessingReport`] across `transcode`,
+/// `recipe`, and `native_yuv` (#544).
+pub(crate) struct ProcessingReportParams {
+    pub(crate) input_access: SourceAccess,
+    pub(crate) decoder_requests: u32,
+    pub(crate) decoder_full_frame_buffers: u32,
+    pub(crate) engine_full_frame_intermediates: u32,
+    pub(crate) orientation_buffer_bytes: usize,
+    pub(crate) encoder_output_frame_bytes: usize,
+    pub(crate) peak_managed_bytes: usize,
+    pub(crate) opaque_decoder_memory: bool,
+    pub(crate) opaque_encoder_memory: bool,
+    pub(crate) decoder_internal_memory: CodecMemoryEstimate,
+    pub(crate) encoder_internal_memory: CodecMemoryEstimate,
+    pub(crate) decoder_work: DecoderWork,
+    pub(crate) color_signal: ColorSignal,
+    pub(crate) working_precision: WorkingPrecision,
+    pub(crate) kernel_level: KernelLevel,
+    pub(crate) kernel_level_reason: KernelLevelReason,
+    pub(crate) encoder_threads: usize,
+    pub(crate) transform_threads: usize,
+    pub(crate) decoder_backend: &'static str,
+    pub(crate) encoder_backend: &'static str,
+    pub(crate) input_depth: u8,
+    pub(crate) output_depth: u8,
+    pub(crate) native_yuv_policy: NativeYuvPolicy,
+    pub(crate) execution_path: ExecutionPath,
+    pub(crate) avoided_rgb_materialization_bytes: usize,
+    pub(crate) hdr_policy: HdrPolicy,
+    pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
+    pub(crate) hdr_output: Option<HdrOutputReport>,
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) timings: StageTimings,
+}
+
+/// Construct a [`ProcessingReport`] from explicit fields (single constructor
+/// shared by `transcode`, `recipe`, and `native_yuv`, #544).
+pub(crate) fn build_processing_report(params: ProcessingReportParams) -> ProcessingReport {
+    ProcessingReport {
+        input_access: params.input_access,
+        decoder_requests: params.decoder_requests,
+        decoder_full_frame_buffers: params.decoder_full_frame_buffers,
+        engine_full_frame_intermediates: params.engine_full_frame_intermediates,
+        orientation_buffer_bytes: params.orientation_buffer_bytes,
+        encoder_output_frame_bytes: params.encoder_output_frame_bytes,
+        peak_managed_bytes: params.peak_managed_bytes,
+        batch_icc_cache_peak_bytes: 0,
+        opaque_decoder_memory: params.opaque_decoder_memory,
+        opaque_encoder_memory: params.opaque_encoder_memory,
+        decoder_internal_memory: params.decoder_internal_memory,
+        encoder_internal_memory: params.encoder_internal_memory,
+        decoder_work: params.decoder_work,
+        color_signal: params.color_signal,
+        working_precision: params.working_precision,
+        kernel_level: params.kernel_level,
+        kernel_level_reason: params.kernel_level_reason,
+        encoder_threads: params.encoder_threads,
+        transform_threads: params.transform_threads,
+        decoder_backend: params.decoder_backend,
+        encoder_backend: params.encoder_backend,
+        input_depth: params.input_depth,
+        output_depth: params.output_depth,
+        native_yuv_policy: params.native_yuv_policy,
+        execution_path: params.execution_path,
+        avoided_rgb_materialization_bytes: params.avoided_rgb_materialization_bytes,
+        hdr_policy: params.hdr_policy,
+        hdr_tone_mapping: params.hdr_tone_mapping,
+        hdr_output: params.hdr_output,
+        discarded: params.discarded,
+        timings: params.timings,
+    }
+}
+
+/// Parameters for building a linear-RGB [`ProcessingReport`] from a
+/// [`DecodeReport`] and [`CompletedEncode`] (#544).
+pub(crate) struct LinearProcessingReportParams<'a> {
+    pub(crate) crop: Rect,
+    pub(crate) decoder: &'a crate::decoder::DecodeReport,
+    pub(crate) decoder_requests: u32,
+    pub(crate) engine_full_frame_intermediates: u32,
+    pub(crate) completed: &'a CompletedEncode,
+    pub(crate) peak_managed_bytes: usize,
+    pub(crate) decoder_internal_memory: CodecMemoryEstimate,
+    pub(crate) decode_scaling_requested: DecodeScaling,
+    pub(crate) decode_scaling_achieved: DecodeScaling,
+    pub(crate) color_signal: ColorSignal,
+    pub(crate) working_precision: WorkingPrecision,
+    pub(crate) kernel_level: KernelLevel,
+    pub(crate) kernel_level_reason: KernelLevelReason,
+    pub(crate) transform_threads: usize,
+    pub(crate) decoder_backend: &'static str,
+    pub(crate) encoder_backend: &'static str,
+    pub(crate) input_depth: u8,
+    pub(crate) output_depth: u8,
+    pub(crate) native_yuv_policy: NativeYuvPolicy,
+    pub(crate) hdr_policy: HdrPolicy,
+    pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
+    pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) timings: StageTimings,
+}
+
+/// Build [`DecoderWork`] from a [`DecodeReport`] and crop/scaling metadata (#544).
+pub(crate) fn build_decoder_work(
+    crop: Rect,
+    decoder: &crate::decoder::DecodeReport,
+    decode_scaling_requested: DecodeScaling,
+    decode_scaling_achieved: DecodeScaling,
+) -> DecoderWork {
+    DecoderWork {
+        crop: public_rect(crop),
+        requested: public_rect(decoder.requested),
+        codec_request: public_rect(decoder.work.request),
+        codec_output: public_rect(decoder.work.codec_output),
+        overfetch_pixels: decoder.work.overfetch_pixels(),
+        reconstructed_pixels: decoder.work.reconstructed_pixels,
+        entropy_rows: decoder.work.entropy_rows,
+        delivered_rows: decoder.rows,
+        wrapper_copied_bytes: decoder.engine_copied_bytes,
+        decode_scaling_requested,
+        decode_scaling_achieved,
+    }
+}
+
+/// Build a linear-RGB [`ProcessingReport`] shared by `transcode` and both
+/// `recipe` execution paths (#544).
+pub(crate) fn build_linear_processing_report(
+    params: LinearProcessingReportParams<'_>,
+) -> ProcessingReport {
+    let input_access = match params.decoder.access {
+        DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
+        DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
+    };
+    let decoder_work = build_decoder_work(
+        params.crop,
+        params.decoder,
+        params.decode_scaling_requested,
+        params.decode_scaling_achieved,
+    );
+    build_processing_report(ProcessingReportParams {
+        input_access,
+        decoder_requests: params.decoder_requests,
+        decoder_full_frame_buffers: params.decoder.known_full_frame_buffers,
+        engine_full_frame_intermediates: params.engine_full_frame_intermediates,
+        orientation_buffer_bytes: params.decoder.engine_buffer_bytes,
+        encoder_output_frame_bytes: params.completed.image.frame_materialization_bytes,
+        peak_managed_bytes: params.peak_managed_bytes,
+        opaque_decoder_memory: params.decoder.opaque_codec_memory_unbounded,
+        opaque_encoder_memory: params.completed.image.opaque_memory,
+        decoder_internal_memory: params.decoder_internal_memory,
+        encoder_internal_memory: params.completed.encoder_internal_memory,
+        decoder_work,
+        color_signal: params.color_signal,
+        working_precision: params.working_precision,
+        kernel_level: params.kernel_level,
+        kernel_level_reason: params.kernel_level_reason,
+        encoder_threads: params.completed.encoder_threads,
+        transform_threads: params.transform_threads,
+        decoder_backend: params.decoder_backend,
+        encoder_backend: params.encoder_backend,
+        input_depth: params.input_depth,
+        output_depth: params.output_depth,
+        native_yuv_policy: params.native_yuv_policy,
+        execution_path: ExecutionPath::LinearRgb,
+        avoided_rgb_materialization_bytes: 0,
+        hdr_policy: params.hdr_policy,
+        hdr_tone_mapping: params.hdr_tone_mapping,
+        hdr_output: params
+            .hdr_output
+            .map(crate::hdr::HdrOutputSignal::to_report),
+        discarded: params.discarded,
+        timings: params.timings,
+    })
+}
+
 pub(crate) fn admitted_output_depths(
     backend: Option<&dyn EncoderBackend>,
     output_format: OutputFormat,
@@ -3100,108 +3450,44 @@ fn run(
     );
     let request_rect = Rect::new(0, 0, target_size.width, target_size.height)?;
     control.check()?;
-    let mut output_sink = match backend {
-        None => match output_format {
-            // With `avif-write` the AOM writer is the backend above.
-            OutputFormat::Avif => {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::FeatureDisabled,
-                    "enable the avif-write Cargo feature",
-                ));
-            }
-            OutputFormat::WebP => {
-                #[cfg(feature = "webp-write")]
-                {
-                    Sink::WebP(Box::new(WebpSink::new(
-                        target_size,
-                        options,
-                        encoder_threads,
-                        &budget,
-                    )?))
-                }
-                #[cfg(not(feature = "webp-write"))]
-                {
-                    return Err(ProcessingError::new(
-                        ProcessingErrorKind::FeatureDisabled,
-                        "enable the webp-write Cargo feature",
-                    ));
-                }
-            }
-            OutputFormat::JpegXl => {
-                #[cfg(feature = "jpeg-xl-write")]
-                {
-                    Sink::JpegXl(Box::new(
-                        JxlSink::with_depth(
-                            target_size,
-                            options,
-                            &budget,
-                            output_depth,
-                            transparent,
-                        )?
-                        .with_encoder_threads(encoder_threads)
-                        .with_hdr_output(hdr_output),
-                    ))
-                }
-                #[cfg(not(feature = "jpeg-xl-write"))]
-                {
-                    return Err(ProcessingError::new(
-                        ProcessingErrorKind::FeatureDisabled,
-                        "enable the jpeg-xl-write Cargo feature",
-                    ));
-                }
-            }
-        },
-        Some(backend) => {
-            let has_deferred_conversion = matches!(
-                color_signal,
-                ColorSignal::RenderedIcc | ColorSignal::RenderedIccWithAgreeingCicp
-            ) || hdr_tone_mapping.is_some()
-                || hdr_output.is_some();
-            let concurrent_row_producer = crate::fast_execute::has_concurrent_row_producer(
-                &graph,
-                finished,
-                input,
-                &*actual,
-                request_rect,
-                has_deferred_conversion,
-                options.precision == WorkingPrecision::F32,
-                actual.has_transposing_orientation(),
-                transform_threads,
-            )?;
-            let request = EncodeRequest {
-                output: options.output.clone(),
-                width: target_size.width,
-                height: target_size.height,
-                has_alpha: transparent,
-                depth: output_depth,
-                threads: encoder_threads,
-                max_output_bytes: options.max_output_bytes,
-                concurrent_row_producer,
-                hdr_output,
-            };
-            let frame_reservation =
-                budget.reserve_external(backend.required_frame_bytes(&request)?)?;
-            Sink::Backend {
-                encoder: backend.begin(&request)?,
-                failure: None,
-                frame_reservation,
-            }
-        }
+    let concurrent_row_producer = if backend.is_some() {
+        let has_deferred_conversion = matches!(
+            color_signal,
+            ColorSignal::RenderedIcc | ColorSignal::RenderedIccWithAgreeingCicp
+        ) || hdr_tone_mapping.is_some()
+            || hdr_output.is_some();
+        crate::fast_execute::has_concurrent_row_producer(
+            &graph,
+            finished,
+            input,
+            &*actual,
+            request_rect,
+            has_deferred_conversion,
+            options.precision == WorkingPrecision::F32,
+            actual.has_transposing_orientation(),
+            transform_threads,
+        )?
+    } else {
+        false
     };
+    let mut output_sink = open_output_sink(OutputSinkRequest {
+        options,
+        target_size,
+        output_depth,
+        transparent,
+        encoder_threads,
+        concurrent_row_producer,
+        hdr_output,
+        backend,
+        budget: &budget,
+    })?;
     // All request, crop, resize, depth, and encoder options have now been
     // validated; prepare any deferred ICC lookup tables under the image budget.
     control.check()?;
     let crop_pixels = u64::from(crop.width).saturating_mul(u64::from(crop.height));
     actual.prepare_conversion(crop_pixels, &budget)?;
     control.check()?;
-    let encoder_backend = backend.map_or(
-        match output_format {
-            OutputFormat::Avif => "libavif/aom",
-            OutputFormat::WebP => "libwebp",
-            OutputFormat::JpegXl => "libjxl",
-        },
-        EncoderBackend::name,
-    );
+    let encoder_backend = encoder_backend_name(output_format, backend);
     let open = started.elapsed();
     let request = request_rect;
     let kernels = match options.kernel_level_ceiling {
@@ -3273,44 +3559,24 @@ fn run(
         } else {
             (kernel_level, kernel_level_reason)
         };
-    let encode_started = Instant::now();
-    let finished_encode = output_sink.finish(encoder_threads)?;
-    let encoder_internal_memory = estimate_encoder_internal_memory(EncoderMemoryContext {
-        output: &options.output,
-        encoder_backend,
-        is_builtin: finished_encode.is_builtin,
-        width: target_size.width,
-        height: target_size.height,
-        has_alpha: finished_encode.actual_has_alpha.unwrap_or(transparent),
-        depth: output_depth,
-        encoder_threads: finished_encode.encoder_threads,
-        jxl_codec_internal_bytes: finished_encode.jxl_codec_internal_bytes,
-    });
-    let encoded_image = finished_encode.image;
-    let encoder_threads = finished_encode.encoder_threads;
-    control.check()?;
-    if encoded_image.format != output_format {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::EncodeFailed,
-            "encoder backend returned a different output format",
-        ));
-    }
-    if encoded_image.bytes.len() > options.max_output_bytes {
-        return Err(Error::OutputLimitExceeded {
-            needed: encoded_image.bytes.len(),
-            limit: options.max_output_bytes,
-        }
-        .into());
-    }
+    let completed = finish_output_sink(
+        output_sink,
+        FinishSinkParams {
+            output: &options.output,
+            encoder_backend,
+            target_size,
+            transparent,
+            output_depth,
+            encoder_threads,
+            max_output_bytes: options.max_output_bytes,
+            control: &control,
+        },
+    )?;
     let (transform, encode) = attribute_stage_timings(
         processed.transform_time,
         sink_time,
-        encode_started.elapsed(),
+        completed.encode_elapsed,
     );
-    let input_access = match processed.decoder.access {
-        DecodeAccess::FullFrameFallback => SourceAccess::FullFrameFallback,
-        DecodeAccess::CodecRegionRequest => SourceAccess::CodecRegionRequest,
-    };
     let discarded = finalize_target_discarded(
         base_discarded,
         discard_hdr_metadata,
@@ -3318,56 +3584,35 @@ fn run(
         output_depth,
         hidden_color.load(std::sync::atomic::Ordering::Relaxed),
     );
-    let report = ProcessingReport {
-        input_access,
+    let report = build_linear_processing_report(LinearProcessingReportParams {
+        crop: half_scale
+            .as_ref()
+            .map_or(crop, |scale| scale.original_crop),
+        decoder: &processed.decoder,
         decoder_requests: processed.decoder_requests,
-        decoder_full_frame_buffers: processed.decoder.known_full_frame_buffers,
         engine_full_frame_intermediates: processed.explicit_full_frame_intermediates,
-        orientation_buffer_bytes: processed.decoder.engine_buffer_bytes,
-        encoder_output_frame_bytes: encoded_image.frame_materialization_bytes,
+        completed: &completed,
         peak_managed_bytes: budget.snapshot().peak,
-        batch_icc_cache_peak_bytes: 0,
-        opaque_decoder_memory: processed.decoder.opaque_codec_memory_unbounded,
-        opaque_encoder_memory: encoded_image.opaque_memory,
         decoder_internal_memory,
-        encoder_internal_memory,
-        decoder_work: DecoderWork {
-            crop: public_rect(
-                half_scale
-                    .as_ref()
-                    .map_or(crop, |scale| scale.original_crop),
-            ),
-            requested: public_rect(processed.decoder.requested),
-            codec_request: public_rect(processed.decoder.work.request),
-            codec_output: public_rect(processed.decoder.work.codec_output),
-            overfetch_pixels: processed.decoder.work.overfetch_pixels(),
-            reconstructed_pixels: processed.decoder.work.reconstructed_pixels,
-            entropy_rows: processed.decoder.work.entropy_rows,
-            delivered_rows: processed.decoder.rows,
-            wrapper_copied_bytes: processed.decoder.engine_copied_bytes,
-            decode_scaling_requested: options.decode_scaling,
-            decode_scaling_achieved: if half_scale.is_some() {
-                DecodeScaling::JpegHalf
-            } else {
-                DecodeScaling::FullResolution
-            },
+        decode_scaling_requested: options.decode_scaling,
+        decode_scaling_achieved: if half_scale.is_some() {
+            DecodeScaling::JpegHalf
+        } else {
+            DecodeScaling::FullResolution
         },
         color_signal,
         working_precision: options.precision,
         kernel_level,
         kernel_level_reason,
-        encoder_threads,
         transform_threads: processed.transform_threads,
         decoder_backend,
         encoder_backend,
         input_depth,
         output_depth,
         native_yuv_policy: options.native_yuv_policy,
-        execution_path: ExecutionPath::LinearRgb,
-        avoided_rgb_materialization_bytes: 0,
         hdr_policy: options.hdr_policy,
         hdr_tone_mapping,
-        hdr_output: hdr_output.map(crate::hdr::HdrOutputSignal::to_report),
+        hdr_output,
         discarded,
         timings: StageTimings {
             open,
@@ -3376,10 +3621,10 @@ fn run(
             encode,
             total: started.elapsed(),
         },
-    };
+    });
     Ok(Output {
         format: output_format,
-        bytes: encoded_image.bytes,
+        bytes: completed.image.bytes,
         width: target_size.width,
         height: target_size.height,
         report,

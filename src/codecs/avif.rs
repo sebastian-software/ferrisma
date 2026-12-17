@@ -361,6 +361,13 @@ impl DecodeSource for AvifSource<'_> {
         self.discarded
     }
 
+    fn xmp_packet(
+        &self,
+        _budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
+        Ok(self.decoder.xmp().map(crate::decoder::XmpPacket::Borrowed))
+    }
+
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
         self.hdr_metadata
     }

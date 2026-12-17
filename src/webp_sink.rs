@@ -8,7 +8,7 @@ use webp::webp::mux::{WebPMuxError, webp_mux_new};
 use webp::webp::mux_types::WebPData;
 
 use crate::codecs::CodecFailure;
-use crate::encoder_backend::EncodedImage;
+use crate::encoder_backend::{EncodedImage, FrameIntake};
 use crate::error::Error;
 use crate::geometry::Size;
 use crate::memory::{ExternalReservation, ManagedBuffer, MemoryBudget};
@@ -187,14 +187,11 @@ pub(crate) fn encode_webp_chunks_for_test(
 }
 
 pub(crate) struct WebpSink {
-    width: usize,
-    height: usize,
-    next_y: usize,
+    intake: FrameIntake,
     frame: ManagedBuffer<u32>,
     budget: MemoryBudget,
     config: Config,
     lossy: bool,
-    has_alpha: bool,
     max_output_bytes: usize,
 }
 
@@ -226,9 +223,7 @@ impl WebpSink {
         {
             return Err(CodecFailure::InvalidEncodeOptions.into());
         }
-        let width = usize::try_from(size.width).map_err(|_| Error::GeometryOverflow)?;
-        let height = usize::try_from(size.height).map_err(|_| Error::GeometryOverflow)?;
-        let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
+        let intake = FrameIntake::new(size)?;
         let config = match webp {
             WebpOptions::Lossless(lossless) if lossless.level() <= 9 => {
                 Config::new().lossless_level(lossless.level())
@@ -248,33 +243,24 @@ impl WebpSink {
         .exact(true)
         .multithreaded(threads > 1);
         Ok(Self {
-            width,
-            height,
-            next_y: 0,
-            frame: budget.allocate_with_capacity::<u32>(pixels)?,
+            frame: budget.allocate_with_capacity::<u32>(intake.pixels())?,
+            intake,
             budget: budget.clone(),
             config,
             lossy: matches!(webp, WebpOptions::Lossy(_)),
-            has_alpha: false,
             max_output_bytes: options.max_output_bytes(),
         })
     }
 
     pub(crate) fn write_row(&mut self, y: u32, bytes: &[u8]) -> Result<(), Error> {
-        if usize::try_from(y).map_err(|_| Error::GeometryOverflow)? != self.next_y
-            || self.next_y >= self.height
-            || bytes.len() != self.width.checked_mul(4).ok_or(Error::GeometryOverflow)?
-        {
-            return Err(Error::IncompleteOutput);
-        }
+        self.intake.check_next_row(y, bytes.len())?;
         let mut row_has_alpha = false;
         self.frame
             .extend_exact(bytes.as_chunks::<4>().0.iter().map(|rgba| {
                 row_has_alpha |= rgba[3] != 255;
                 u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]])
             }))?;
-        self.has_alpha |= row_has_alpha;
-        self.next_y += 1;
+        self.intake.advance_row(row_has_alpha);
         Ok(())
     }
 
@@ -285,27 +271,24 @@ impl WebpSink {
 
     #[allow(clippy::too_many_lines)] // Reservations, encode, and mux stay in one lifetime scope.
     pub(crate) fn finish_with_alpha(mut self) -> Result<(EncodedImage, bool), Error> {
-        if self.next_y != self.height {
-            return Err(Error::IncompleteOutput);
-        }
-        let input_bytes = self
-            .width
-            .checked_mul(self.height)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or(Error::GeometryOverflow)?;
+        self.intake.ensure_complete()?;
+        let width = self.intake.width();
+        let height = self.intake.height();
+        let pixels = self.intake.pixels();
+        let has_alpha = self.intake.has_alpha();
+        let input_bytes = pixels.checked_mul(4).ok_or(Error::GeometryOverflow)?;
         // libwebp converts ARGB to YUV420(A) for lossy output. Reserve those
         // predictable owned planes before asking the codec to allocate them.
         let converted_bytes = if self.lossy {
-            let pixels = self.width * self.height;
             pixels
                 .checked_add(
-                    self.width
+                    width
                         .div_ceil(2)
-                        .checked_mul(self.height.div_ceil(2))
+                        .checked_mul(height.div_ceil(2))
                         .and_then(|chroma| chroma.checked_mul(2))
                         .ok_or(Error::GeometryOverflow)?,
                 )
-                .and_then(|samples| samples.checked_add(if self.has_alpha { pixels } else { 0 }))
+                .and_then(|samples| samples.checked_add(if has_alpha { pixels } else { 0 }))
                 .ok_or(Error::GeometryOverflow)?
         } else {
             0
@@ -313,9 +296,9 @@ impl WebpSink {
         let _converted: ExternalReservation = self.budget.reserve_external(converted_bytes)?;
         let mut picture = Picture::from_argb(
             self.frame.as_mut_slice(),
-            u32::try_from(self.width).map_err(|_| Error::GeometryOverflow)?,
-            u32::try_from(self.height).map_err(|_| Error::GeometryOverflow)?,
-            self.width,
+            u32::try_from(width).map_err(|_| Error::GeometryOverflow)?,
+            u32::try_from(height).map_err(|_| Error::GeometryOverflow)?,
+            width,
         )
         .map_err(map_encode_error)?;
         let bytes = encode_webp_chunks_observed(
@@ -365,7 +348,7 @@ impl WebpSink {
                 input_bytes + actual_converted,
                 true,
             ),
-            self.has_alpha,
+            has_alpha,
         ))
     }
 }
