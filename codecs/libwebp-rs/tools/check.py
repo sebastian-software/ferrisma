@@ -44,11 +44,11 @@ x86_64 variant, and ROSETTA_ADVERTISE_AVX=1 lets Rosetta report AVX2.
 --msrv adds a build and test run with the toolchain named by rust-version.
 
 --partition K/N runs only the K-th of N disjoint shares of the test targets of
-every `cargo test` invocation (tools/partition.py), so that the hosted oracle jobs
+every `cargo test` invocation (`cargo xtask partition`), so that the hosted oracle jobs
 stay within the nightly tier's 60 minutes per job (engine ADR-0027, amendment
 2026-11-17); the N partitions together run every test once, and each writes a
-record under build/partitions/ that `tools/partition.py verify` checks for
-completeness. With --baseline, tools/oracle_baseline.py runs in the last
+record under build/partitions/ that `cargo xtask partition verify --granularity target`
+checks for completeness. With --baseline, tools/oracle_baseline.py runs in the last
 partition only.
 """
 
@@ -63,7 +63,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_oracle  # noqa: E402
-import partition  # noqa: E402
 import units  # noqa: E402
 
 CARGO = ["--locked", "--offline"]
@@ -79,7 +78,7 @@ SIMD_VARIABLES = ["LIBWEBP_SIMD_LEVEL"]
 # 2026-11-17: macOS with the asan-ubsan oracle, then Linux), slowest first.
 # --partition deals them out before the other targets, so that no partition
 # gets several of them; the list only orders the deal, and a target that no
-# longer exists fails the stage (tools/partition.py).
+# longer exists fails the stage (`cargo xtask partition check-heavy`).
 HEAVY_TARGETS = [
     "test:wp13_tools",
     "test:wp12_tools",
@@ -125,23 +124,13 @@ def check_provenance():
 
 
 def check_docs():
-    documents = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "AGENTS.md")]
-    documents.extend(sorted((ROOT / "docs").rglob("*.md")))
-    for document in documents:
-        for target in re.findall(r"\[[^\]]*\]\(([^)\s]+)\)", document.read_text()):
-            if "://" in target or target.startswith("#"):
-                continue
-            path = target.split("#", 1)[0]
-            if not (document.parent / path).exists():
-                raise SystemExit(f"Broken local link in {document.relative_to(ROOT)}: {target}")
-    print("Local documentation links verified", flush=True)
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "docs-links", "--codec", "webp", env=xtask_env())
 
 
 def check_static(msrv, arch=None):
     check_provenance()
     check_docs()
     target = build_oracle.cargo_target(arch)
-    run(sys.executable, "-I", ROOT / "tools/partition_test.py")
     run(
         "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
         "lint", "--codec", "webp", *(["--msrv"] if msrv else []), *target,
@@ -160,11 +149,11 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
     # tests the scalar translation (ADR 0008), and the default the SIMD build
     # at the level the host reports.
     runs = []
-    shard = None
+    shard_group = None
+    shard_runs = 0
     if part is not None:
-        group = "+".join(oracle_variants) or "no-oracle"
-        group += ("-no-simd" if no_simd else "") + (f"-{arch}" if arch else "")
-        shard = partition.Partition(*part, HEAVY_TARGETS, ROOT, group)
+        shard_group = "+".join(oracle_variants) or "no-oracle"
+        shard_group += ("-no-simd" if no_simd else "") + (f"-{arch}" if arch else "")
     if oracle_variants:
         jobs = str(os.cpu_count() or 4)
         for variant in oracle_variants:
@@ -174,7 +163,7 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
                                            arch=arch)
             run(sys.executable, ROOT / "tools/unit_dependencies.py", "--check", "--variant",
                 directory.name)
-            if baseline and not simd and (shard is None or shard.index == shard.count):
+            if baseline and not simd and (part is None or part[0] == part[1]):
                 run(sys.executable, ROOT / "tools/oracle_baseline.py", "--variant", directory.name)
             variant_env = {**env, "LIBWEBP_ORACLE_DIR": str(directory)}
             if simd:
@@ -194,13 +183,40 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
         for profile in PROFILES:
             for package in PACKAGES:
                 arguments = [*CARGO, "-p", package, *target, *profile, *features]
-                if shard is None:
+                if part is None:
                     run("cargo", "test", *arguments, env=run_env)
                 else:
+                    index, count = part
                     label = f"{description}, {' '.join(profile) or 'dev profile'}, {package}"
-                    problems += shard.test(label, arguments, run_env)
-    if shard is not None:
-        shard.check_heavy()
+                    cmd = [
+                        "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+                        "partition", "run", "--granularity", "target",
+                        "--partition", f"{index}/{count}",
+                        "--group", shard_group,
+                        "--label", label,
+                        "--rotation", str(shard_runs),
+                        "--root", str(ROOT),
+                        *(["--append"] if shard_runs > 0 else []),
+                        *[arg for target_name in HEAVY_TARGETS for arg in ("--heavy", target_name)],
+                        "--", *arguments,
+                    ]
+                    shard_runs += 1
+                    print("+ " + " ".join(map(str, cmd)), flush=True)
+                    result = subprocess.run(cmd, cwd=ROOT, env=run_env, check=False)
+                    if result.returncode != 0:
+                        problems.append(f"{label}: partition {index}/{count} failed")
+    if part is not None:
+        index, count = part
+        if shard_runs > 0:
+            run(
+                "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+                "partition", "check-heavy",
+                "--root", str(ROOT),
+                "--group", shard_group,
+                "--partition", f"{index}/{count}",
+                *[arg for target_name in HEAVY_TARGETS for arg in ("--heavy", target_name)],
+                env=xtask_env(),
+            )
         if problems:
             raise SystemExit("Partition failed:\n" + "\n".join(problems))
     if msrv:
@@ -212,10 +228,10 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
 
 
 def partition_argument(value):
-    try:
-        return partition.parse(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", value)
+    if not match or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError(f"expected K/N with 1 <= K <= N, not {value!r}")
+    return int(match[1]), int(match[2])
 
 
 def main():
@@ -235,7 +251,7 @@ def main():
                         help="also build and test with the toolchain named by rust-version")
     parser.add_argument("--partition", type=partition_argument, metavar="K/N",
                         help="test stage: run only the K-th of N disjoint shares of the tests "
-                             "(tools/partition.py)")
+                             "(cargo xtask partition)")
     parser.add_argument("--no-simd", action="store_true",
                         help="test only the scalar translation without the SIMD modules "
                              "(--no-default-features, ADR 0008); with --oracle, only the "

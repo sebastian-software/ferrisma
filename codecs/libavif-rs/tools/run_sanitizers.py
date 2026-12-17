@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,22 @@ import time
 TOOLS_DIR = Path(__file__).resolve().parent
 ROOT = TOOLS_DIR.parent
 WORKSPACE_ROOT = ROOT.parents[1]
+
+
+def _load_sanitizer_helpers():
+    path = WORKSPACE_ROOT / "scripts" / "ci" / "sanitizer_helpers.py"
+    spec = importlib.util.spec_from_file_location("_ferrisma_sanitizer_helpers", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_HELPERS = _load_sanitizer_helpers()
+_SUPPORTED_HOSTS = {
+    ("Darwin", "arm64"): ("macos", "aarch64-apple-darwin"),
+    ("Linux", "x86_64"): ("linux", "x86_64-unknown-linux-gnu"),
+}
 
 ALL_SANITIZERS = ("thread", "leak", "memory", "undefined")
 ALL_CRATES = ("aom", "dav1d", "sharpyuv")
@@ -144,15 +161,11 @@ def detect_host_target(
     system: str | None = None,
     machine: str | None = None,
 ) -> tuple[str, str]:
-    host_system = platform.system() if system is None else system
-    host_machine = platform.machine() if machine is None else machine
-    if (host_system, host_machine) == ("Darwin", "arm64"):
-        return "macos", "aarch64-apple-darwin"
-    if (host_system, host_machine) == ("Linux", "x86_64"):
-        return "linux", "x86_64-unknown-linux-gnu"
-    raise ValueError(
-        f"Unsupported native host {host_system}/{host_machine}; "
-        "libavif-rs sanitizer checks require macOS ARM64 or GNU Linux x86-64"
+    return _HELPERS.detect_host_target(
+        _SUPPORTED_HOSTS,
+        "libavif-rs sanitizer checks require macOS ARM64 or GNU Linux x86-64",
+        system=system,
+        machine=machine,
     )
 
 
@@ -161,26 +174,7 @@ def _expand_csv_items(
     allowed: tuple[str, ...],
     label: str,
 ) -> list[str]:
-    if not raw_items:
-        return list(allowed)
-    parsed: list[str] = []
-    for raw in raw_items:
-        for part in raw.split(","):
-            token = part.strip().lower()
-            if not token:
-                continue
-            if token == "all":
-                parsed.extend(allowed)
-            elif token in allowed:
-                parsed.append(token)
-            else:
-                raise ValueError(
-                    f"Unknown {label} {token!r}; expected one of: {', '.join((*allowed, 'all'))}"
-                )
-    deduped = list(dict.fromkeys(parsed))
-    if not deduped:
-        raise ValueError(f"No {label} selected")
-    return deduped
+    return _HELPERS.expand_csv_items(raw_items, allowed, label)
 
 
 def resolve_sanitizers(requested: list[str] | None = None) -> list[str]:
@@ -245,22 +239,9 @@ def build_rustflags(sanitizer: str, host_name: str) -> list[str]:
     supported, reason = sanitizer_supported_on_host(host_name, sanitizer)
     if not supported:
         raise ValueError(reason or f"{sanitizer} is unsupported on {host_name}")
-    if sanitizer == "thread":
-        return ["-Zsanitizer=thread", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "leak":
-        return ["-Zsanitizer=leak", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "memory":
-        return [
-            "-Zsanitizer=memory",
-            "-Zsanitizer-memory-track-origins=2",
-            "-Cforce-frame-pointers=yes",
-        ]
-    if sanitizer == "undefined":
-        # Respect workspace Cargo.toml's C2Rust overflow-checks=false contract
-        # while enabling Rust runtime UB checks (alignment, null deref, enum/bool
-        # validity, unsafe precondition checks) plus full frame pointers.
-        return ["-Zub-checks=yes", "-Cforce-frame-pointers=yes"]
-    raise ValueError(f"Unsupported sanitizer: {sanitizer}")
+    # For `undefined`, -Zub-checks=yes respects workspace Cargo.toml's C2Rust
+    # overflow-checks=false contract while enabling Rust runtime UB checks.
+    return _HELPERS.build_rustflags(sanitizer)
 
 
 def build_c_flags(
@@ -357,21 +338,14 @@ def format_linux_invocation(
     mode: str = "smoke",
     include_vmaf: bool = False,
 ) -> str:
-    parts = [
-        "python3",
+    return _HELPERS.format_linux_invocation(
         "codecs/libavif-rs/tools/run_sanitizers.py",
-        "--sanitizer",
         sanitizer,
-        "--crate",
-        ",".join(crates),
-        "--profile",
-        profile,
-        "--mode",
-        mode,
-    ]
-    if include_vmaf:
-        parts.append("--vmaf")
-    return shlex.join(parts)
+        profile=profile,
+        mode=mode,
+        before_profile=("--crate", ",".join(crates)),
+        trailing_args=("--vmaf",) if include_vmaf else (),
+    )
 
 
 def build_cargo_test_commands(
@@ -714,15 +688,7 @@ def extract_avif_mdat_to_ivf(
 
 def parse_cargo_test_counts(output: str) -> dict[str, int]:
     """Sum `test result: ... X passed; Y failed; Z ignored` lines from cargo test output."""
-    totals = {"passed": 0, "failed": 0, "ignored": 0}
-    pattern = re.compile(
-        r"test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
-    )
-    for match in pattern.finditer(output):
-        totals["passed"] += int(match.group(1))
-        totals["failed"] += int(match.group(2))
-        totals["ignored"] += int(match.group(3))
-    return totals
+    return _HELPERS.parse_cargo_test_counts(output)
 
 
 def _parse_macho_dynamic_info(binary_path: Path) -> tuple[list[str], list[str]]:
@@ -967,13 +933,7 @@ def summarize_run(
 
 
 def _ensure_within_workspace(path: Path, workspace_root: Path = WORKSPACE_ROOT) -> Path:
-    resolved = path.resolve()
-    root_resolved = workspace_root.resolve()
-    try:
-        resolved.relative_to(root_resolved)
-    except ValueError as exc:
-        raise ValueError(f"Path must stay inside repository checkout ({root_resolved}): {resolved}") from exc
-    return resolved
+    return _HELPERS.ensure_within_workspace(path, workspace_root)
 
 
 def parse_args(

@@ -16,7 +16,7 @@ closed automatically.
 - Failing tests are read from the job log: libtest's `test NAME ... FAILED`,
   cargo's `error: test failed, to rerun pass ...`, unittest's
   `FAIL: test (case)` / `ERROR: ...`, and a partition's `N tests selected`
-  problems (tools/partition.py). Without them, the issue quotes the last
+  problems (`cargo xtask partition`). Without them, the issue quotes the last
   lines before the failing step's `##[error]` (a tool's own message, such
   as a partition record problem). A log that cannot be fetched (a cancelled
   job may have none) is said so in the issue.

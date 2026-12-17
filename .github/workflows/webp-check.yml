@@ -60,7 +60,7 @@ jobs:
     # The nightly tier allows 60 minutes per job (engine ADR-0027, amendments
     # 2026-11-17 and 2026-12-08). Each oracle variant runs in its own jobs, and
     # its tests in disjoint partitions (tools/check.py --partition,
-    # tools/partition.py); oracle-complete checks that the partitions ran
+    # cargo xtask partition); oracle-complete checks that the partitions ran
     # every test. Each variant's baseline runs in its last partition. The ARM64
     # C oracle suite (release, asan-ubsan, release-simd/NEON, debug) runs on
     # ubuntu-24.04-arm while macos-latest stays on `checks` (NEON + scalar Rust
@@ -150,7 +150,6 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-        sparse-checkout: codecs/libwebp-rs/tools
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: webp-partitions-*
@@ -160,7 +159,7 @@ jobs:
         EXPECTED: >-
           linux-x86_64-release,linux-x86_64-release-no-simd,linux-x86_64-asan-ubsan,linux-x86_64-release-simd,
           linux-aarch64-release,linux-aarch64-asan-ubsan,linux-aarch64-release-simd
-      run: python3 -I codecs/libwebp-rs/tools/partition.py verify --expect "$EXPECTED" "$RUNNER_TEMP/partitions"
+      run: cargo run --locked -p ferrisma-xtask -- partition verify --granularity target --expect "$EXPECTED" "$RUNNER_TEMP/partitions"
   bench:
     name: 'WEBP: Bench (ubuntu)'
     runs-on: ubuntu-latest

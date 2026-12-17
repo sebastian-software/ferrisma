@@ -38,11 +38,11 @@ builds for x86_64-apple-darwin, the oracle is tools/build_oracle.py's
 --arch x86_64 variant, and ROSETTA_ADVERTISE_AVX=1 lets Rosetta report AVX2.
 
 --partition K/N runs only the K-th of N disjoint shares of the test targets of
-every `cargo test` invocation (tools/partition.py), so that the hosted oracle jobs
+every `cargo test` invocation (`cargo xtask partition`), so that the hosted oracle jobs
 stay within the nightly tier's 60 minutes per job (engine ADR-0027, amendment
 2026-11-17); the N partitions together run every test once, and each writes a
-record under build/partitions/ that `tools/partition.py verify` checks for
-completeness. Every partition runs the in-scope bit tests
+record under build/partitions/ that `cargo xtask partition verify --granularity target`
+checks for completeness. Every partition runs the in-scope bit tests
 (tools/bittests.py --check --run): they write bittests-port.txt, the input of
 tests/wp7_bittests.rs.
 """
@@ -59,7 +59,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_oracle  # noqa: E402
 import fetch_t83  # noqa: E402
-import partition  # noqa: E402
 import pools  # noqa: E402
 import units  # noqa: E402
 
@@ -77,7 +76,7 @@ SIMD_VARIABLES = ["JSIMD_FORCENONE", "JSIMD_FORCESSE2", "LIBJPEG_EXPECT_SIMD"]
 # 2026-11-17, macOS with the asan-ubsan oracle), slowest first. --partition
 # deals them out before the other targets, so that no partition gets several
 # of them; the list only orders the deal, and a target that no longer exists
-# fails the stage (tools/partition.py).
+# fails the stage (`cargo xtask partition check-heavy`).
 HEAVY_TARGETS = [
     "test:wp2_header",
     "test:wp6_api",
@@ -135,16 +134,7 @@ def check_pools():
 
 
 def check_docs():
-    documents = [ROOT / name for name in ("README.md", "AGENTS.md")]
-    documents.extend(sorted((ROOT / "docs").rglob("*.md")))
-    for document in documents:
-        for target in re.findall(r"\[[^\]]*\]\(([^)\s]+)\)", document.read_text()):
-            if "://" in target or target.startswith(("#", "mailto:")):
-                continue
-            path = target.split("#", 1)[0]
-            if not (document.parent / path).exists():
-                raise SystemExit(f"Broken local link in {document.relative_to(ROOT)}: {target}")
-    print("Local documentation links verified", flush=True)
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "docs-links", "--codec", "jpeg", env=xtask_env())
 
 
 def cargo_target(arch):
@@ -160,7 +150,6 @@ def check_static(msrv, arch):
     check_pools()
     check_docs()
     target = cargo_target(arch)
-    run(sys.executable, "-I", ROOT / "tools/partition_test.py")
     run(
         "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
         "lint", "--codec", "jpeg", *(["--msrv"] if msrv else []), *target,
@@ -177,10 +166,10 @@ def check_tests(oracle_variant, msrv, arch, part=None):
         env["ROSETTA_ADVERTISE_AVX"] = "1"
     features = []
     modes = [(None, env)]
-    shard = None
+    shard_group = None
+    shard_runs = 0
     if part is not None:
-        group = (oracle_variant or "no-oracle") + (f"-{arch}" if arch else "")
-        shard = partition.Partition(*part, HEAVY_TARGETS, ROOT, group)
+        shard_group = (oracle_variant or "no-oracle") + (f"-{arch}" if arch else "")
     if oracle_variant:
         jobs = str(os.cpu_count() or 4)
         directory = build_oracle.build(oracle_variant, jobs, fresh=False, arch=arch)
@@ -201,10 +190,28 @@ def check_tests(oracle_variant, msrv, arch, part=None):
     problems = []
 
     def test(label, cargo_args, run_env):
-        if shard is None:
+        nonlocal shard_runs
+        if part is None:
             run("cargo", "test", *cargo_args, env=run_env)
-        else:
-            problems.extend(shard.test(label, cargo_args, run_env))
+            return
+        index, count = part
+        cmd = [
+            "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+            "partition", "run", "--granularity", "target",
+            "--partition", f"{index}/{count}",
+            "--group", shard_group,
+            "--label", label,
+            "--rotation", str(shard_runs),
+            "--root", str(ROOT),
+            *(["--append"] if shard_runs > 0 else []),
+            *[arg for target_name in HEAVY_TARGETS for arg in ("--heavy", target_name)],
+            "--", *cargo_args,
+        ]
+        shard_runs += 1
+        print("+ " + " ".join(map(str, cmd)), flush=True)
+        result = subprocess.run(cmd, cwd=ROOT, env=run_env, check=False)
+        if result.returncode != 0:
+            problems.append(f"{label}: partition {index}/{count} failed")
 
     for expected, mode in modes:
         settings = []
@@ -216,8 +223,18 @@ def check_tests(oracle_variant, msrv, arch, part=None):
             test(label, [*CARGO, *target, *profile, *features], mode)
     if not oracle_variant:
         test("no default features, dev profile", [*CARGO, *target, "--no-default-features"], env)
-    if shard is not None:
-        shard.check_heavy()
+    if part is not None:
+        index, count = part
+        if shard_runs > 0:
+            run(
+                "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+                "partition", "check-heavy",
+                "--root", str(ROOT),
+                "--group", shard_group,
+                "--partition", f"{index}/{count}",
+                *[arg for target_name in HEAVY_TARGETS for arg in ("--heavy", target_name)],
+                env=xtask_env(),
+            )
         if problems:
             raise SystemExit("Partition failed:\n" + "\n".join(problems))
     if msrv:
@@ -227,10 +244,10 @@ def check_tests(oracle_variant, msrv, arch, part=None):
 
 
 def partition_argument(value):
-    try:
-        return partition.parse(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", value)
+    if not match or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError(f"expected K/N with 1 <= K <= N, not {value!r}")
+    return int(match[1]), int(match[2])
 
 
 def main():
@@ -247,7 +264,7 @@ def main():
                         help="check this architecture on an ARM64 Mac (Rosetta 2)")
     parser.add_argument("--partition", type=partition_argument, metavar="K/N",
                         help="test stage: run only the K-th of N disjoint shares of the tests "
-                             "(tools/partition.py)")
+                             "(cargo xtask partition)")
     args = parser.parse_args()
     if args.partition is not None and (args.msrv or args.stage != "test"):
         parser.error("--partition applies to --stage test without --msrv")

@@ -9,10 +9,37 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 from brotli_check_support import prepare as prepare_brotli_observers
 
 ROOT = Path(__file__).resolve().parent.parent
+_XTASK_BIN = None
+
+
+def xtask_binary():
+    global _XTASK_BIN
+    if _XTASK_BIN is None:
+        built = subprocess.check_output(
+            ["cargo", "build", "--locked", "-p", "ferrisma-xtask", "--message-format=json"],
+            cwd=ROOT,
+            env=xtask_env(),
+            text=True,
+        )
+        for line in built.splitlines():
+            if not line.startswith("{"):
+                continue
+            msg = json.loads(line)
+            if (
+                msg.get("reason") == "compiler-artifact"
+                and msg.get("target", {}).get("name") == "ferrisma-xtask"
+                and msg.get("executable")
+            ):
+                _XTASK_BIN = msg["executable"]
+                break
+        if _XTASK_BIN is None:
+            raise SystemExit("failed to locate built ferrisma-xtask executable")
+    return _XTASK_BIN
 
 
 def run(*args, env=None):
@@ -44,16 +71,7 @@ def check_source():
 
 
 def check_docs():
-    documents = [ROOT / name for name in ("README.md", "CONTRIBUTING.md", "AGENTS.md")]
-    documents.extend((ROOT / "docs").rglob("*.md"))
-    for document in documents:
-        for target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", document.read_text()):
-            if "://" in target or target.startswith("#"):
-                continue
-            path = target.split("#", 1)[0]
-            if not (document.parent / path).exists():
-                raise SystemExit(f"Broken local link in {document.relative_to(ROOT)}: {target}")
-    print("Local documentation links verified", flush=True)
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "docs-links", "--codec", "jxl", env=xtask_env())
 
 
 def xtask_env():
@@ -468,17 +486,38 @@ def check_tests(env, partition, filter, target=None, keep_going=False, tier=None
 def run_counted(*args, env=None):
     """Run a cargo test invocation like `run`, passing its output through, and
     return libtest's passed and ignored counts along with the process status."""
-    print("+ " + " ".join(map(str, args)), flush=True)
-    passed = ignored = 0
-    with subprocess.Popen(list(map(str, args)), cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
-                          errors="replace") as process:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            result = RESULT_LINE.search(line)
-            if result:
-                passed += int(result[1])
-                ignored += int(result[2])
-    return passed, ignored, process.returncode
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        counts_path = Path(tmp.name)
+    try:
+        cmd = [
+            xtask_binary(),
+            "partition",
+            "run",
+            "--granularity",
+            "name",
+            "--counts-file",
+            str(counts_path),
+            "--root",
+            str(ROOT),
+            "--",
+            *map(str, args),
+        ]
+        with subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        ) as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+        if process.returncode != 0:
+            raise SystemExit(f"xtask partition run failed with exit code {process.returncode}")
+        counts = json.loads(counts_path.read_text())
+        return counts["passed"], counts["ignored"], counts["exit_code"]
+    finally:
+        counts_path.unlink(missing_ok=True)
 
 
 RESULT_LINE = re.compile(r"^test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored;")
@@ -787,15 +826,23 @@ def partition_names(names, index, count):
     """The names of partition `index` of `count`: the HEAVY_TESTS among
     `names` in their order, then the other names, dealt out in alternating
     direction (1..count, count..1, ...)."""
-    order = [*(name for name in HEAVY_TESTS if name in names), *(name for name in names if name not in HEAVY_TESTS)]
-    selected = []
-    for position, name in enumerate(order):
-        slot = position % count
-        if (position // count) % 2:
-            slot = count - 1 - slot
-        if slot == index - 1:
-            selected.append(name)
-    return selected
+    cmd = [
+        xtask_binary(),
+        "partition",
+        "plan",
+        "--granularity",
+        "name",
+        "--partition",
+        f"{index}/{count}",
+        *[arg for name in HEAVY_TESTS for arg in ("--heavy", name)],
+    ]
+    out = subprocess.check_output(
+        cmd,
+        cwd=ROOT,
+        input="\n".join(names) + ("\n" if names else ""),
+        text=True,
+    )
+    return [line for line in out.splitlines() if line]
 
 
 # The photographs of the deep tier (D3): pinned files of the libjxl
@@ -929,39 +976,20 @@ def ci_plan(tier, macos, macos_full=False):
 def verify_records(directory, tier, macos, macos_full=False):
     """The selection records of one hosted run: each planned group has every
     partition, all of them saw the same tier, and together they ran it."""
-    records = {}
-    for path in sorted(Path(directory).rglob("*.json")):
-        record = json.loads(path.read_text())
-        key = (record["group"], record["partition"][0], record["partition"][1])
-        if key in records:
-            raise SystemExit(f"Two selection records for {key}")
-        records[key] = record
-    problems = []
-    groups = {}
-    for job in ci_plan(tier, macos, macos_full=macos_full)["parity"]:
-        groups.setdefault(job["group"], (job["tier"], job["shards"]))
-    for group, (selection, count) in groups.items():
-        parts = [records.pop((group, index, count), None) for index in range(1, count + 1)]
-        if None in parts:
-            problems.append(f"{group}: partitions without a record: "
-                            f"{[index + 1 for index, part in enumerate(parts) if part is None]}")
-            continue
-        names = parts[0]["tier_names"]
-        if any(part["tier"] != selection or part["tier_names"] != names for part in parts):
-            problems.append(f"{group}: the partitions disagree on the tier or its names")
-            continue
-        ran = [name for part in parts for name in part["selected"]]
-        if sorted(ran) != sorted(names):
-            problems.append(f"{group}: the partitions ran {len(ran)} names, the tier has {len(names)}")
-        if any(part["passed"] + part["ignored"] != part["expected"] for part in parts):
-            problems.append(f"{group}: a partition did not account for every selected test")
-        print(f"{group}: tier {selection}, {len(names)} names in {count} partitions, "
-              f"{sum(part['passed'] for part in parts)} passed, {sum(part['ignored'] for part in parts)} ignored",
-              flush=True)
-    if records:
-        problems.append(f"Records outside the plan: {sorted(records)}")
-    if problems:
-        raise SystemExit("Selection records do not cover the tier:\n" + "\n".join(problems))
+    plan = ci_plan(tier, macos, macos_full=macos_full)
+    result = subprocess.run(
+        [xtask_binary(), "partition", "verify", "--granularity", "name", str(directory)],
+        cwd=ROOT,
+        input=json.dumps(plan),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.stdout:
+        print(result.stdout, end="", flush=True)
+    if result.returncode != 0:
+        raise SystemExit(result.stderr.strip() or "Selection records verification failed")
 
 
 def partition(value):
