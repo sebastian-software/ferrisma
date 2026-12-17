@@ -183,6 +183,30 @@ pub(crate) fn lint_toolchain(workspace: &Path) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
+/// Strips an unquoted `# ...` comment from a TOML line while preserving `#`
+/// inside basic (`"..."`) and literal (`'...'`) strings.
+fn strip_toml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(b'"') if b == b'\\' => {
+                i += 2;
+                continue;
+            }
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'#' => return line[..i].trim_end(),
+            None => {}
+        }
+        i += 1;
+    }
+    line.trim_end()
+}
+
 /// Parses `rust-version = "..."` from the `[package]` table of a `Cargo.toml`.
 fn parse_package_rust_version(toml: &str, manifest: &Path) -> Result<String> {
     let mut in_package = false;
@@ -194,9 +218,7 @@ fn parse_package_rust_version(toml: &str, manifest: &Path) -> Result<String> {
             continue;
         }
         if line.starts_with('[') {
-            let header = line
-                .split_once('#')
-                .map_or(line, |(before, _)| before.trim_end());
+            let header = strip_toml_comment(line);
             if header.ends_with(']') {
                 in_package = header == "[package]";
                 continue;
@@ -480,10 +502,16 @@ rust-version = "1.94" # comment
 
 [package.metadata] # another table with comment
 rust-version = "1.80"
+
+[package.metadata."build#1"] # quoted key containing '#'
+rust-version = "1.70"
+
+[package.metadata.'tag#2']
+rust-version = "1.60"
 "#;
         assert_eq!(parse_package_rust_version(valid, manifest).unwrap(), "1.94");
 
-        let single_quoted = "[package]\nrust-version = '1.95' # literal string\n";
+        let single_quoted = "[package]\nrust-version = '1.95' # literal string\n[package.metadata.\"build#1\"]\nrust-version = \"1.70\"\n";
         assert_eq!(
             parse_package_rust_version(single_quoted, manifest).unwrap(),
             "1.95"
