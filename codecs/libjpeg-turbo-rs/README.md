@@ -89,10 +89,10 @@ python3 tools/check.py --stage test --oracle-variant asan-ubsan --partition 2/3 
 ```
 
 `--partition K/N` runs the K-th of N disjoint shares of every `cargo test`
-invocation's tests ([tools/partition.py](tools/partition.py)); the hosted
-nightly runs the macOS asan-ubsan tests in three, and
-`python3 tools/partition.py verify build/partitions` checks that a set of
-shares ran every test exactly once.
+invocation's tests ([`cargo xtask partition`](../../tools/xtask/src/partition.rs));
+the hosted nightly runs the ARM64 oracle tests in two, and
+`cargo xtask partition verify --granularity target build/partitions` checks that
+a set of shares ran every test exactly once.
 
 [AGENTS.md](AGENTS.md) has the rules for working on the port.
 

@@ -72,6 +72,7 @@ name: 'AVIF: Extended Sanitizers'
       - codecs/libavif-rs/tools/run_sanitizers.py
       - codecs/libavif-rs/docs/sanitizers.md
       - crates/libsharpyuv-core/**
+      - scripts/ci/sanitizer_helpers.py
       - .github/workflows/avif-sanitizers.yml
 permissions:
   contents: read

@@ -7,7 +7,10 @@ use std::{
 };
 
 mod assembly;
+mod docs_links;
+mod json;
 mod lint;
+mod partition;
 mod provenance;
 mod unsafe_kernels;
 
@@ -632,9 +635,11 @@ fn main() -> ExitCode {
             validate_args(&args[1..], &[], &[]).and_then(|()| unsafe_kernels::check(&root()))
         }
         Some("aom-unsafe") => aom_unsafe(&args[1..], false),
+        Some("docs-links") => docs_links::run_cli(&root(), &args[1..]),
         Some("lint") => lint::run_cli(&root(), &args[1..]),
+        Some("partition") => partition::run_cli(&args[1..]),
         Some("provenance") => provenance::run_cli(&root(), &args[1..]),
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] [--force-replay] | lint --codec jpeg|webp|jxl|sharpyuv|all [--msrv|--canary] [--target TRIPLE] [--print-msrv|--print-release-tests] | provenance --codec NAME|all [--tracked] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] [--force-replay] | docs-links --codec jpeg|webp|jxl|all | lint --codec jpeg|webp|jxl|sharpyuv|all [--msrv|--canary] [--target TRIPLE] [--print-msrv|--print-release-tests] | partition plan|run|verify|check-heavy --granularity target|name ... | provenance --codec NAME|all [--tracked] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

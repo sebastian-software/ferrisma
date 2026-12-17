@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,24 @@ import time
 TOOLS_DIR = Path(__file__).resolve().parent
 CODEC_ROOT = TOOLS_DIR.parent
 WORKSPACE_ROOT = CODEC_ROOT.parents[1]
+
+
+def _load_sanitizer_helpers():
+    path = WORKSPACE_ROOT / "scripts" / "ci" / "sanitizer_helpers.py"
+    spec = importlib.util.spec_from_file_location("_ferrisma_sanitizer_helpers", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_HELPERS = _load_sanitizer_helpers()
+_SUPPORTED_HOSTS = {
+    ("Darwin", "arm64"): ("macos", "aarch64-apple-darwin"),
+    ("Darwin", "x86_64"): ("macos", "x86_64-apple-darwin"),
+    ("Linux", "x86_64"): ("linux", "x86_64-unknown-linux-gnu"),
+    ("Linux", "aarch64"): ("linux", "aarch64-unknown-linux-gnu"),
+}
 
 ALL_SANITIZERS = ("address", "leak", "thread", "undefined", "miri")
 
@@ -306,19 +325,11 @@ def detect_host_target(
     system: str | None = None,
     machine: str | None = None,
 ) -> tuple[str, str]:
-    host_system = platform.system() if system is None else system
-    host_machine = platform.machine() if machine is None else machine
-    if (host_system, host_machine) == ("Darwin", "arm64"):
-        return "macos", "aarch64-apple-darwin"
-    if (host_system, host_machine) == ("Darwin", "x86_64"):
-        return "macos", "x86_64-apple-darwin"
-    if (host_system, host_machine) == ("Linux", "x86_64"):
-        return "linux", "x86_64-unknown-linux-gnu"
-    if (host_system, host_machine) == ("Linux", "aarch64"):
-        return "linux", "aarch64-unknown-linux-gnu"
-    raise ValueError(
-        f"Unsupported native host {host_system}/{host_machine}; "
-        "libjxl-rs sanitizer checks require macOS (arm64/x86_64) or GNU Linux (x86_64/aarch64)"
+    return _HELPERS.detect_host_target(
+        _SUPPORTED_HOSTS,
+        "libjxl-rs sanitizer checks require macOS (arm64/x86_64) or GNU Linux (x86_64/aarch64)",
+        system=system,
+        machine=machine,
     )
 
 
@@ -327,26 +338,7 @@ def _expand_csv_items(
     allowed: tuple[str, ...],
     label: str,
 ) -> list[str]:
-    if not raw_items:
-        return list(allowed)
-    parsed: list[str] = []
-    for raw in raw_items:
-        for part in raw.split(","):
-            token = part.strip().lower()
-            if not token:
-                continue
-            if token == "all":
-                parsed.extend(allowed)
-            elif token in allowed:
-                parsed.append(token)
-            else:
-                raise ValueError(
-                    f"Unknown {label} {token!r}; expected one of: {', '.join((*allowed, 'all'))}"
-                )
-    deduped = list(dict.fromkeys(parsed))
-    if not deduped:
-        raise ValueError(f"No {label} selected")
-    return deduped
+    return _HELPERS.expand_csv_items(raw_items, allowed, label)
 
 
 def resolve_sanitizers(requested: list[str] | None = None) -> list[str]:
@@ -355,26 +347,12 @@ def resolve_sanitizers(requested: list[str] | None = None) -> list[str]:
 
 def resolve_c_abi_targets(requested: list[str] | None = None) -> list[str]:
     all_targets = tuple(str(spec["target"]) for spec in C_ABI_TARGET_SPECS)
-    if not requested:
-        return list(all_targets)
-    parsed: list[str] = []
-    for raw in requested:
-        for part in raw.split(","):
-            token = part.strip()
-            if not token:
-                continue
-            if token.lower() == "all":
-                parsed.extend(all_targets)
-            elif token in C_ABI_TARGET_BY_NAME:
-                parsed.append(token)
-            else:
-                raise ValueError(
-                    f"Unknown C ABI target {token!r}; expected one of: {', '.join((*all_targets, 'all'))}"
-                )
-    deduped = list(dict.fromkeys(parsed))
-    if not deduped:
-        raise ValueError("No C ABI targets selected")
-    return deduped
+    return _HELPERS.expand_csv_items(
+        requested,
+        all_targets,
+        "C ABI target",
+        case_insensitive=False,
+    )
 
 
 def sanitizer_supported_on_host(host_name: str, sanitizer: str) -> tuple[bool, str | None]:
@@ -394,17 +372,7 @@ def build_rustflags(sanitizer: str, host_name: str) -> list[str]:
     supported, reason = sanitizer_supported_on_host(host_name, sanitizer)
     if not supported:
         raise ValueError(reason or f"{sanitizer} is unsupported on {host_name}")
-    if sanitizer == "address":
-        return ["-Zsanitizer=address", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "leak":
-        return ["-Zsanitizer=leak", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "thread":
-        return ["-Zsanitizer=thread", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "undefined":
-        return ["-Zub-checks=yes", "-Cforce-frame-pointers=yes"]
-    if sanitizer == "miri":
-        return []
-    raise ValueError(f"Unsupported sanitizer: {sanitizer}")
+    return _HELPERS.build_rustflags(sanitizer)
 
 
 def build_env_options(sanitizer: str, host_name: str) -> dict[str, str]:
@@ -465,18 +433,12 @@ def format_linux_invocation(
     profile: str = "release",
     mode: str = "smoke",
 ) -> str:
-    return shlex.join(
-        [
-            "python3",
-            "codecs/libjxl-rs/tools/run_sanitizers.py",
-            "--sanitizer",
-            sanitizer,
-            "--profile",
-            profile,
-            "--mode",
-            mode,
-            "--strict-platform",
-        ]
+    return _HELPERS.format_linux_invocation(
+        "codecs/libjxl-rs/tools/run_sanitizers.py",
+        sanitizer,
+        profile=profile,
+        mode=mode,
+        trailing_args=("--strict-platform",),
     )
 
 
@@ -687,15 +649,7 @@ def build_fuzz_smoke_commands(
 
 def parse_cargo_test_counts(output: str) -> dict[str, int]:
     """Sum `test result: ... X passed; Y failed; Z ignored` lines from cargo test output."""
-    totals = {"passed": 0, "failed": 0, "ignored": 0}
-    pattern = re.compile(
-        r"test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
-    )
-    for match in pattern.finditer(output):
-        totals["passed"] += int(match.group(1))
-        totals["failed"] += int(match.group(2))
-        totals["ignored"] += int(match.group(3))
-    return totals
+    return _HELPERS.parse_cargo_test_counts(output)
 
 
 def inspect_toolchain() -> dict[str, object]:
@@ -749,15 +703,7 @@ def _run_logged(
 
 
 def _ensure_within_workspace(path: Path, workspace_root: Path = WORKSPACE_ROOT) -> Path:
-    resolved = path.resolve()
-    root_resolved = workspace_root.resolve()
-    try:
-        resolved.relative_to(root_resolved)
-    except ValueError as exc:
-        raise ValueError(
-            f"Path must stay inside repository checkout ({root_resolved}): {resolved}"
-        ) from exc
-    return resolved
+    return _HELPERS.ensure_within_workspace(path, workspace_root)
 
 
 def execute_sanitizer(

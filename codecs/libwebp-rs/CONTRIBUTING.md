@@ -101,10 +101,10 @@ with `LIBWEBP_SIMD_LEVEL` capping the CPU query of both sides. Further flags:
   `release`.
 - `--stage static` runs only the checks that need no C compiler.
 - `--partition K/N` (test stage) runs the K-th of N disjoint shares of every
-  `cargo test` invocation's tests ([tools/partition.py](tools/partition.py)),
+  `cargo test` invocation's tests ([`cargo xtask partition`](../../tools/xtask/src/partition.rs)),
   as the hosted nightly's oracle jobs do; `--baseline` then runs in the last
-  share only, and `python3 tools/partition.py verify build/partitions` checks
-  that a set of shares ran every test exactly once.
+  share only, and `cargo xtask partition verify --granularity target build/partitions`
+  checks that a set of shares ran every test exactly once.
 
 Focused commands:
 

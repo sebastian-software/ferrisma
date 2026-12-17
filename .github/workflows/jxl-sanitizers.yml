@@ -55,6 +55,7 @@ name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
     paths:
       - codecs/libjxl-rs/**
       - fuzz/**
+      - scripts/ci/sanitizer_helpers.py
       - .github/workflows/jxl-sanitizers.yml
 permissions:
   contents: read
