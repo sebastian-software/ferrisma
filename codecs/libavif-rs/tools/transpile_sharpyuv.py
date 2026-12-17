@@ -100,7 +100,7 @@ def main():
     parser.add_argument("--clang-include", type=Path,
                         default=ROOT / "build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include")
     args = parser.parse_args()
-    subprocess.run(["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
     entries = [entry for entry in json.loads((ROOT / "build/sharpyuv-reference-debug/compile_commands.json").read_text())
                if "sharpyuv.dir" in entry["command"]]
     if len(entries) != 7:

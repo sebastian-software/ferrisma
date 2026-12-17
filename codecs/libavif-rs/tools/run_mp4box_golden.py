@@ -1247,7 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Upstream golden XML inventory changed: {upstream_goldens} != {expected_goldens}"
         )
 
-    run_cmd(["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"])
+    run_cmd(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"])
 
     cmake_build_dir = Path(str(plan["cmake_build_dir"]))
     staged_source_dir = Path(str(plan["staged_source_dir"]))
@@ -1325,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
                     tail = "\n".join(log_file.read_text(encoding="utf-8").splitlines()[-60:])
                     print(f"--- tail of {log_file} ---\n{tail}\n---", flush=True)
 
-    run_cmd(["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"])
+    run_cmd(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"])
 
     summary = summarize_run(
         host_name=args.host_name,

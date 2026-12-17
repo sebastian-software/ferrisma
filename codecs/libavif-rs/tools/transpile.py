@@ -22,7 +22,7 @@ def main():
     args = parser.parse_args()
     if not (args.clang_include / "stdarg.h").exists():
         raise SystemExit("--clang-include must contain LLVM 16's standard headers")
-    subprocess.run(["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
     entries = [entry for entry in json.loads((args.build / "compile_commands.json").read_text())
                if "avif_obj.dir" in entry.get("command", "")]
     if not entries or any("rust_archive_anchor" in entry["file"] for entry in entries):

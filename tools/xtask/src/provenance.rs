@@ -381,7 +381,7 @@ fn verify_listed_hashes(
 fn verify_gitlink(
     workspace: &Path,
     port_root: &Path,
-    gitmodules: &[String],
+    gitmodules: &[(String, Option<String>)],
     spec: &GitlinkSpec<'_>,
     problems: &mut Vec<String>,
 ) -> Result<()> {
@@ -391,20 +391,37 @@ fn verify_gitlink(
             .strip_prefix(workspace)
             .map_err(|_| format!("{} is outside workspace", checkout.display()))?,
     )?;
-    let expected_path_line = format!("submodule.{workspace_path}.path {workspace_path}");
-    if !gitmodules.iter().any(|line| line == &expected_path_line) {
-        problems.push(format!(
-            "{}: .gitmodules has no submodule at {}",
-            spec.name, spec.path
-        ));
-    }
-    let url_prefix = format!("submodule.{workspace_path}.url ");
-    let matching_urls: Vec<&str> = gitmodules
+    let path_key = format!("submodule.{workspace_path}.path");
+    let matching_paths: Vec<Option<&str>> = gitmodules
         .iter()
-        .filter_map(|line| line.strip_prefix(&url_prefix))
+        .filter(|(k, _)| k == &path_key)
+        .map(|(_, v)| v.as_deref())
+        .collect();
+    match matching_paths.as_slice() {
+        [Some(p)] if *p == workspace_path => {}
+        [..] if matching_paths.len() > 1 => {
+            problems.push(format!(
+                "{}: .gitmodules has {} duplicate path entries for {}",
+                spec.name,
+                matching_paths.len(),
+                spec.path
+            ));
+        }
+        _ => {
+            problems.push(format!(
+                "{}: .gitmodules has no submodule at {}",
+                spec.name, spec.path
+            ));
+        }
+    }
+    let url_key = format!("submodule.{workspace_path}.url");
+    let matching_urls: Vec<Option<&str>> = gitmodules
+        .iter()
+        .filter(|(k, _)| k == &url_key)
+        .map(|(_, v)| v.as_deref())
         .collect();
     match matching_urls.as_slice() {
-        [url] => {
+        [Some(url)] => {
             let url_matches = if spec.exact_gitmodules_url {
                 *url == spec.repository
             } else {
@@ -421,7 +438,7 @@ fn verify_gitlink(
                 ));
             }
         }
-        [] => {
+        [None] | [] => {
             problems.push(format!(
                 "{}: .gitmodules URL differs from {}",
                 spec.name, spec.repository
@@ -549,19 +566,41 @@ fn fail_if_problems(problems: &[String]) -> Result<()> {
     Err(format!("{} upstream provenance problem(s)", problems.len()).into())
 }
 
-fn read_gitmodules(workspace: &Path) -> Result<Vec<String>> {
+fn read_gitmodules(workspace: &Path) -> Result<Vec<(String, Option<String>)>> {
     let gitmodules = workspace.join(".gitmodules");
-    let raw = git_stdout(
-        workspace,
-        &[
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args([
             "config",
+            "--null",
             "--file",
             gitmodules.to_str().ok_or("non-UTF-8 .gitmodules path")?,
             "--get-regexp",
             r"submodule\..*\.(path|url)",
-        ],
-    )?;
-    Ok(raw.lines().map(str::to_owned).collect())
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git config --get-regexp failed in {}: {}",
+            workspace.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    parse_git_config_null(&output.stdout)
+}
+
+fn parse_git_config_null(raw: &[u8]) -> Result<Vec<(String, Option<String>)>> {
+    let mut entries = Vec::new();
+    for record in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let text =
+            std::str::from_utf8(record).map_err(|_| "non-UTF-8 entry in .gitmodules config")?;
+        match text.split_once('\n') {
+            Some((key, val)) => entries.push((key.to_owned(), Some(val.to_owned()))),
+            None => entries.push((text.to_owned(), None)),
+        }
+    }
+    Ok(entries)
 }
 
 fn git_tracked_files(dir: &Path) -> Result<BTreeSet<String>> {
@@ -1576,9 +1615,18 @@ mod tests {
         fs::create_dir_all(&port_root).unwrap();
         init_repo(&dir);
         let gitmodules = vec![
-            "submodule.codecs/demo/upstream/src.path codecs/demo/upstream/src".to_owned(),
-            "submodule.codecs/demo/upstream/src.url https://example.invalid/repo.git".to_owned(),
-            "submodule.codecs/demo/upstream/src.url https://example.invalid/other.git".to_owned(),
+            (
+                "submodule.codecs/demo/upstream/src.path".to_owned(),
+                Some("codecs/demo/upstream/src".to_owned()),
+            ),
+            (
+                "submodule.codecs/demo/upstream/src.url".to_owned(),
+                Some("https://example.invalid/repo.git".to_owned()),
+            ),
+            (
+                "submodule.codecs/demo/upstream/src.url".to_owned(),
+                Some("https://example.invalid/other.git".to_owned()),
+            ),
         ];
         let spec = GitlinkSpec {
             name: "demo",
@@ -1597,11 +1645,44 @@ mod tests {
             "{problems:?}"
         );
 
+        // Duplicate URL where the second entry has an empty or valueless value
+        // must also be caught as a duplicate key.
+        let dup_empty = parse_git_config_null(
+            b"submodule.codecs/demo/upstream/src.path\ncodecs/demo/upstream/src\0\
+              submodule.codecs/demo/upstream/src.url\nhttps://example.invalid/repo.git\0\
+              submodule.codecs/demo/upstream/src.url\n\0",
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        verify_gitlink(&dir, &port_root, &dup_empty, &spec, &mut problems).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("duplicate URL entries")),
+            "{problems:?}"
+        );
+
+        let dup_valueless = parse_git_config_null(
+            b"submodule.codecs/demo/upstream/src.path\ncodecs/demo/upstream/src\0\
+              submodule.codecs/demo/upstream/src.url\nhttps://example.invalid/repo.git\0\
+              submodule.codecs/demo/upstream/src.url\0",
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        verify_gitlink(&dir, &port_root, &dup_valueless, &spec, &mut problems).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("duplicate URL entries")),
+            "{problems:?}"
+        );
+
         // Double `.git.git` must NOT match `.git` (only one trailing `.git` is stripped).
         let double_git = vec![
-            "submodule.codecs/demo/upstream/src.path codecs/demo/upstream/src".to_owned(),
-            "submodule.codecs/demo/upstream/src.url https://example.invalid/repo.git.git"
-                .to_owned(),
+            (
+                "submodule.codecs/demo/upstream/src.path".to_owned(),
+                Some("codecs/demo/upstream/src".to_owned()),
+            ),
+            (
+                "submodule.codecs/demo/upstream/src.url".to_owned(),
+                Some("https://example.invalid/repo.git.git".to_owned()),
+            ),
         ];
         let mut problems = Vec::new();
         verify_gitlink(&dir, &port_root, &double_git, &spec, &mut problems).unwrap();

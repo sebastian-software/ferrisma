@@ -137,7 +137,7 @@ def main():
         raise SystemExit('Generate root profiles on the declared native Linux x86-64 or macOS ARM64 host')
     if not (args.clang_include / 'stdarg.h').is_file():
         parser.error('--clang-include must contain the pinned LLVM 16 standard headers')
-    subprocess.run(['cargo', 'run', '--frozen', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     build = args.build.resolve()
     cache = (build / 'CMakeCache.txt').read_text()
     if f'CMAKE_BUILD_TYPE:STRING={args.profile.title()}\n' not in cache:
