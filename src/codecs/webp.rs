@@ -62,27 +62,19 @@ impl<'a> WebpSource<'a> {
             return Err(CodecFailure::Animation.into());
         }
         let size = Size::new(features.width, features.height)?;
-        let pixels = u64::from(size.width) * u64::from(size.height);
-        if pixels > max_pixels {
-            return Err(CodecFailure::PixelLimit {
-                pixels,
-                limit: max_pixels,
-            }
-            .into());
-        }
+        crate::geometry::check_pixel_limit(
+            u64::from(size.width) * u64::from(size.height),
+            max_pixels,
+        )?;
         let format = features.format.ok_or(CodecFailure::Malformed)?;
         // Container metadata is attached to the image, while the codec's RGB
         // conversion has already produced the samples it describes.
         let container = Container::new(bytes).map_err(map_decode_error)?;
-        let orientation = match container.exif().map(|payload| {
-            super::exif::orientation(payload.strip_prefix(b"Exif\0\0").unwrap_or(payload))
-        }) {
-            None | Some(Ok(None)) => Orientation::IDENTITY,
-            Some(Ok(Some(value))) => {
-                Orientation::from_exif(value).ok_or(CodecFailure::UnsupportedTransform)?
-            }
-            Some(Err(())) => return Err(CodecFailure::Malformed.into()),
-        };
+        let orientation = super::exif::orientation_or_identity(
+            container
+                .exif()
+                .map(|payload| payload.strip_prefix(b"Exif\0\0").unwrap_or(payload)),
+        )?;
         let access = if format == Format::Lossy {
             DecodeAccess::CodecRegionRequest
         } else {
@@ -107,6 +99,7 @@ impl<'a> WebpSource<'a> {
             Some(profile) => Some(profile.to_vec()),
             None => None,
         };
+        let layout = ChannelLayout::from_parts(false, features.has_alpha);
         Ok(Self {
             bytes,
             features,
@@ -116,18 +109,10 @@ impl<'a> WebpSource<'a> {
             info: DecoderInfo {
                 depth: 8,
                 size,
-                layout: if features.has_alpha {
-                    ChannelLayout::Rgba
-                } else {
-                    ChannelLayout::Rgb
-                },
+                layout,
                 sample: SampleType::U8,
                 access,
-                alpha: if features.has_alpha {
-                    AlphaMode::Straight
-                } else {
-                    AlphaMode::Opaque
-                },
+                alpha: AlphaMode::for_layout(layout),
                 rendered_icc,
                 rendered_cicp: None,
             },
@@ -219,9 +204,7 @@ impl DecodeSource for WebpSource<'_> {
         budget: &MemoryBudget,
         sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
     ) -> Result<DecodeReport, Error> {
-        if !region.fits(self.info.size) {
-            return Err(Error::OutOfBounds);
-        }
+        region.ensure_fits(self.info.size)?;
         let lossy = self.features.format == Some(Format::Lossy);
         let window = self.output_window(region, lossy)?;
         let channels = usize::from(self.info.layout.channels());
@@ -242,24 +225,13 @@ impl DecodeSource for WebpSource<'_> {
         } else {
             window
         };
-        let stride = usize::try_from(retained.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
-        let bytes = stride
-            .checked_mul(usize::try_from(retained.height).map_err(|_| Error::GeometryOverflow)?)
-            .ok_or(Error::GeometryOverflow)?;
-        let row_bytes = usize::try_from(region.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
-        let skip_bytes = usize::try_from(region.x - retained.x)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
+        let stride = crate::geometry::row_samples(retained.width, channels)?;
+        let bytes = crate::geometry::sample_count(retained.width, retained.height, channels)?;
+        let row_bytes = crate::geometry::row_samples(region.width, channels)?;
+        let skip_bytes = crate::geometry::row_samples(region.x - retained.x, channels)?;
         let mut decoded = budget.allocate(bytes)?;
         let codec_output = if let Some(scratch_len) = scratch_len {
-            let x = usize::try_from(region.x).map_err(|_| Error::GeometryOverflow)? * channels;
+            let x = crate::geometry::row_samples(region.x, channels)?;
             let mut scratch = budget.allocate(scratch_len)?;
             decode::decode_lossy_rows(
                 self.bytes,
@@ -295,22 +267,20 @@ impl DecodeSource for WebpSource<'_> {
             )?;
             rows += 1;
         }
-        Ok(DecodeReport {
-            requested: region,
-            access: self.info.access,
+        let output_sample_bytes = rows
+            .checked_mul(u64::try_from(row_bytes).map_err(|_| Error::GeometryOverflow)?)
+            .ok_or(Error::GeometryOverflow)?;
+        Ok(DecodeReport::from_codec(
+            region,
+            self.info.access,
             rows,
-            output_sample_bytes: rows
-                .checked_mul(u64::try_from(row_bytes).map_err(|_| Error::GeometryOverflow)?)
-                .ok_or(Error::GeometryOverflow)?,
-            known_full_frame_buffers: u32::from(
+            output_sample_bytes,
+            u32::from(
                 retained.width == self.info.size.width && retained.height == self.info.size.height,
             ),
-            peak_engine_managed_bytes: budget.snapshot().peak,
-            opaque_codec_memory_unbounded: true,
-            engine_buffer_bytes: 0,
-            engine_copied_bytes: 0,
-            work: webp_work(region, self.info.size, codec_output),
-        })
+            budget,
+            webp_work(region, self.info.size, codec_output),
+        ))
     }
 }
 
@@ -341,8 +311,9 @@ fn scan_riff_chunks(bytes: &[u8]) -> (DiscardedSet, bool, bool) {
             }
             b"XMP " => discarded.insert(Discarded::Xmp),
             b"ICCP" => {
+                // `Discarded::IccProfile` is recorded once during source
+                // normalization via `DecodeSource::has_embedded_icc` (#545).
                 has_iccp = true;
-                discarded.insert(Discarded::IccProfile);
             }
             b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" => {}
             _ => discarded.insert(Discarded::UnknownContainerData),
@@ -407,15 +378,7 @@ mod tests {
         }
     }
 
-    fn chunk(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(payload);
-        if !payload.len().is_multiple_of(2) {
-            out.push(0);
-        }
-        out
-    }
+    use crate::test_support::containers::{riff_chunk as chunk, tiff_orientation};
 
     fn extended(image: &[u8], flags: u8, icc: Option<&[u8]>, exif: Option<&[u8]>) -> Vec<u8> {
         let mut body = chunk(*b"VP8X", &[flags, 0, 0, 0, 6, 0, 0, 4, 0, 0]);
@@ -431,19 +394,6 @@ mod tests {
         out.extend_from_slice(b"WEBP");
         out.extend(body);
         out
-    }
-
-    fn tiff_orientation(value: u16) -> Vec<u8> {
-        let mut tiff = b"II".to_vec();
-        tiff.extend_from_slice(&42_u16.to_le_bytes());
-        tiff.extend_from_slice(&8_u32.to_le_bytes());
-        tiff.extend_from_slice(&1_u16.to_le_bytes());
-        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
-        tiff.extend_from_slice(&3_u16.to_le_bytes());
-        tiff.extend_from_slice(&1_u32.to_le_bytes());
-        tiff.extend_from_slice(&value.to_le_bytes());
-        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        tiff
     }
 
     #[test]

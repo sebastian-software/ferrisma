@@ -171,6 +171,9 @@ mod backend_only_tests;
 #[cfg(test)]
 mod hardening_tests;
 
+#[cfg(test)]
+mod test_support;
+
 #[cfg(all(
     test,
     feature = "jpeg-read",

@@ -20,18 +20,15 @@
     feature = "icc"
 ))]
 
-use std::sync::Mutex;
-
 #[cfg(feature = "avif-read")]
 use ferrisma::pipeline::AvifDecoder;
 use ferrisma::pipeline::Threads;
 #[cfg(feature = "jpeg-xl-write")]
 use ferrisma::pipeline::{AvifOptions, BitDepth, JpegXlLossless, JpegXlOptions};
 use ferrisma::pipeline::{
-    ColorSignal, Crop, Discarded, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, Engine,
-    ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat, OutputGeometry,
-    OutputSettings, ProcessingErrorKind, RefusalReason, RowEncoder, TransformOptions, inspect,
-    transcode, transcode_with,
+    ColorSignal, Crop, Discarded, Engine, ImageFormat, InputProfilePolicy, InspectionLimits,
+    OutputFormat, OutputGeometry, OutputSettings, ProcessingErrorKind, RefusalReason,
+    TransformOptions, inspect, transcode, transcode_with,
 };
 use ferrisma::recipe::{Crop as RecipeCrop, Recipe, RecipeLimits, Source};
 
@@ -66,31 +63,9 @@ enum Outcome {
     Refused(ProcessingErrorKind, Option<RefusalReason>),
 }
 
-struct Capture(Mutex<(Vec<u8>, bool)>);
-struct CaptureRows<'a>(&'a Mutex<(Vec<u8>, bool)>);
+mod support;
 
-impl EncoderBackend for Capture {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-parity-capture"
-    }
-    fn begin(&self, request: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        self.0.lock().unwrap().1 = request.has_alpha;
-        Ok(Box::new(CaptureRows(&self.0)))
-    }
-}
-
-impl RowEncoder for CaptureRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().0.extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
+use support::backends::Capture;
 
 /// The straight RGBA8 rows of one transcode with custom `options`, or its error.
 fn rows_with(
@@ -101,10 +76,10 @@ fn rows_with(
     (Vec<u8>, ferrisma::pipeline::ProcessingReport),
     (ProcessingErrorKind, Option<RefusalReason>),
 > {
-    let capture = Capture(Mutex::new((Vec::new(), false)));
+    let capture = Capture::new();
     let output = transcode_with(bytes, format, options, &capture)
         .map_err(|error| (error.kind(), error.refusal_reason()))?;
-    Ok((capture.0.into_inner().unwrap().0, output.report))
+    Ok((capture.into_rows(), output.report))
 }
 
 /// The straight RGBA8 rows of one transcode at `size`, or its error.

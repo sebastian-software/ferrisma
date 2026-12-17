@@ -66,6 +66,14 @@ pub(crate) fn map_bounded_writer_error(error: writer::BoundedEncodeError) -> Enc
     }
 }
 
+const fn map_chroma(chroma: ChromaSubsampling) -> writer::Chroma {
+    match chroma {
+        ChromaSubsampling::Yuv444 => writer::Chroma::Yuv444,
+        ChromaSubsampling::Yuv422 => writer::Chroma::Yuv422,
+        ChromaSubsampling::Yuv420 => writer::Chroma::Yuv420,
+    }
+}
+
 impl LibavifBackend {
     fn config(request: &EncodeRequest) -> Result<writer::Config, EncodeError> {
         let OutputSettings::Avif(avif) = &request.output else {
@@ -80,11 +88,7 @@ impl LibavifBackend {
             alpha_quality: avif.alpha_quality(),
             speed: avif.speed(),
             threads: request.threads,
-            chroma: match avif.chroma() {
-                ChromaSubsampling::Yuv444 => writer::Chroma::Yuv444,
-                ChromaSubsampling::Yuv422 => writer::Chroma::Yuv422,
-                ChromaSubsampling::Yuv420 => writer::Chroma::Yuv420,
-            },
+            chroma: map_chroma(avif.chroma()),
             // The rows arrive at the image depth, quantized by the engine
             // (ADR-0021 amendment of 2026-11-15): libavif converts RGB to
             // YUV at that depth and never scales 8-bit rows up.
@@ -122,15 +126,8 @@ impl EncoderBackend for LibavifBackend {
             None => (writer::ColorSignaling::SRGB, None),
             Some(hdr) => {
                 let color = writer::ColorSignaling {
-                    color_primaries: match hdr.primaries {
-                        crate::hdr::HdrPrimaries::Srgb => 1,
-                        crate::hdr::HdrPrimaries::Bt2020 => 9,
-                        crate::hdr::HdrPrimaries::DisplayP3 => 12,
-                    },
-                    transfer_characteristics: match hdr.transfer {
-                        crate::hdr::HdrTransfer::Pq => 16,
-                        crate::hdr::HdrTransfer::Hlg => 18,
-                    },
+                    color_primaries: hdr.primaries.h273(),
+                    transfer_characteristics: hdr.transfer.h273(),
                     // BT.2100 uses BT.2020 NCL (9) for BT.2020 primaries and
                     // BT.709 (1) for Display P3 / BT.709 primaries.
                     matrix_coefficients: match hdr.primaries {
@@ -214,11 +211,7 @@ pub(crate) fn encode_for_test(
         alpha_quality: quality as u8,
         speed: 10,
         threads: 1,
-        chroma: match chroma {
-            ChromaSubsampling::Yuv444 => writer::Chroma::Yuv444,
-            ChromaSubsampling::Yuv422 => writer::Chroma::Yuv422,
-            ChromaSubsampling::Yuv420 => writer::Chroma::Yuv420,
-        },
+        chroma: map_chroma(chroma),
         depth: 10,
         sample_depth: 8,
     })

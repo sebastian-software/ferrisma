@@ -42,7 +42,6 @@
 //! problem 7).
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use std::ffi::c_void;
 use std::fmt;
 use std::ptr::{self, NonNull};
 
@@ -59,9 +58,7 @@ use jxl::jxl::encode::{
 };
 use jxl::jxl::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
 use jxl::threads::thread_parallel_runner::{
-    RunnerError, jxl_thread_parallel_runner, jxl_thread_parallel_runner_create_lazy,
-    jxl_thread_parallel_runner_destroy, jxl_thread_parallel_runner_last_error,
-    jxl_thread_parallel_runner_spawned_threads,
+    LazyThreadParallelRunner, RunnerError, jxl_thread_parallel_runner,
 };
 
 /// libjxl's `kMinButteraugliDistance`; smaller positive distances are
@@ -221,6 +218,25 @@ pub enum Color {
     SrgbPq,
     /// ARIB STD-B67 / BT.2100 HLG with BT.709 / sRGB D65 primaries (CICP 1/18/0/1).
     SrgbHlg,
+}
+
+impl Color {
+    /// Resolve an enum [`Color`] from ISO/IEC 23091-2 (H.273) primaries and
+    /// transfer characteristics code points.
+    #[must_use]
+    pub const fn from_h273(primaries: u16, transfer: u16) -> Option<Self> {
+        match (primaries, transfer) {
+            (1, 13) => Some(Self::Srgb),
+            (1, 8) => Some(Self::LinearSrgb),
+            (9, 16) => Some(Self::Bt2100Pq),
+            (9, 18) => Some(Self::Bt2100Hlg),
+            (12, 16) => Some(Self::DisplayP3Pq),
+            (12, 18) => Some(Self::DisplayP3Hlg),
+            (1, 16) => Some(Self::SrgbPq),
+            (1, 18) => Some(Self::SrgbHlg),
+            _ => None,
+        }
+    }
 }
 
 /// The image the encoder receives: interleaved integer samples of
@@ -476,42 +492,11 @@ impl Drop for Raw {
     }
 }
 
-/// Sole owner of an optional, lazily started encoder worker pool.
-struct ParallelRunner(NonNull<c_void>);
-
-impl ParallelRunner {
-    fn new(workers: usize) -> Result<Self, Error> {
-        // SAFETY: Null selects libjxl's default memory manager. A successful
-        // call transfers sole ownership to this wrapper.
-        let raw = unsafe { jxl_thread_parallel_runner_create_lazy(ptr::null(), workers) }
-            .map_err(Self::error)?;
-        Ok(Self(NonNull::new(raw).ok_or(Error::OutOfMemory)?))
-    }
-
-    fn error(error: RunnerError) -> Error {
-        match error {
-            RunnerError::Allocation => Error::OutOfMemory,
-            RunnerError::ThreadSpawn => Error::ThreadSpawn,
-            RunnerError::InvalidMemoryManager => Error::Failed(Stage::ParallelRunner),
-        }
-    }
-
-    fn last_error(&self) -> Option<Error> {
-        // SAFETY: The pointer refers to our live runner.
-        unsafe { jxl_thread_parallel_runner_last_error(self.0.as_ptr()) }.map(Self::error)
-    }
-
-    fn spawned_threads(&self) -> usize {
-        // SAFETY: The pointer refers to our live runner.
-        unsafe { jxl_thread_parallel_runner_spawned_threads(self.0.as_ptr()) }
-    }
-}
-
-impl Drop for ParallelRunner {
-    fn drop(&mut self) {
-        // SAFETY: The preceding Encoder::raw field is already dropped,
-        // and the encoder's synchronous runner calls have returned.
-        unsafe { jxl_thread_parallel_runner_destroy(self.0.as_ptr()) };
+fn map_runner_error(error: RunnerError) -> Error {
+    match error {
+        RunnerError::Allocation => Error::OutOfMemory,
+        RunnerError::ThreadSpawn => Error::ThreadSpawn,
+        RunnerError::InvalidMemoryManager => Error::Failed(Stage::ParallelRunner),
     }
 }
 
@@ -521,7 +506,7 @@ pub struct Encoder {
     raw: Raw,
     // Rust drops fields in declaration order. The encoder's retained runner
     // pointer stays valid until Raw has destroyed the encoder.
-    runner: Option<ParallelRunner>,
+    runner: Option<LazyThreadParallelRunner>,
     /// Owned by the encoder; valid until `raw` is dropped.
     settings: NonNull<JxlEncoderFrameSettings>,
     image: Option<ImageInfo>,
@@ -567,7 +552,7 @@ impl Encoder {
             .lossy_workers(requested)
             .ok_or(Error::Misuse("image dimensions overflow"))?;
         let runner = (workers > 1)
-            .then(|| ParallelRunner::new(workers))
+            .then(|| LazyThreadParallelRunner::new(workers).map_err(map_runner_error))
             .transpose()?;
         let mut encoder = Self::new_with_runner(runner)?;
         encoder.set_image_with(image, false, intensity_target)?;
@@ -580,11 +565,11 @@ impl Encoder {
     pub fn encoder_threads(&self) -> usize {
         self.runner
             .as_ref()
-            .map_or(1, ParallelRunner::spawned_threads)
+            .map_or(1, LazyThreadParallelRunner::spawned_threads)
             .max(1)
     }
 
-    fn new_with_runner(runner: Option<ParallelRunner>) -> Result<Self, Error> {
+    fn new_with_runner(runner: Option<LazyThreadParallelRunner>) -> Result<Self, Error> {
         // SAFETY: A null manager selects the default allocator; the returned
         // pointer is uniquely owned by `Raw` and destroyed in its Drop.
         let raw = Raw(
@@ -610,7 +595,7 @@ impl Encoder {
             failed: false,
         };
         if let Some(runner) = encoder.runner.as_ref() {
-            let runner_ptr = runner.0.as_ptr();
+            let runner_ptr = runner.as_ptr();
             // SAFETY: The port's callback obeys the synchronous runner
             // contract. The uniquely owned runner outlives Raw and the
             // borrowed encoder is accessed exclusively.
@@ -648,7 +633,12 @@ impl Encoder {
     /// Record a failed call and classify the port's error code.
     fn fail(&mut self, stage: Stage) -> Error {
         self.failed = true;
-        if let Some(error) = self.runner.as_ref().and_then(ParallelRunner::last_error) {
+        if let Some(error) = self
+            .runner
+            .as_ref()
+            .and_then(LazyThreadParallelRunner::last_error)
+            .map(map_runner_error)
+        {
             return error;
         }
         match api::jxl_encoder_get_error(self.enc()) {

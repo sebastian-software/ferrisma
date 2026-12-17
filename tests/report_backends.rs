@@ -11,37 +11,15 @@
 // shared helpers are compiled but unused.
 #![allow(dead_code, unused_imports)]
 
+mod support;
+
 use ferrisma::pipeline::{AvifDecoder, ProcessingErrorKind, Threads};
 use ferrisma::pipeline::{AvifOptions, OutputGeometry, OutputSettings};
 use ferrisma::pipeline::{
-    EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy,
-    Output, OutputFormat, RowEncoder, TransformOptions, transcode, transcode_with,
+    ImageFormat, InputProfilePolicy, Output, OutputFormat, TransformOptions, transcode,
+    transcode_with,
 };
-
-/// Discards rows, so the readers run without a compiled writer.
-struct Discard;
-struct DiscardRows;
-
-impl EncoderBackend for Discard {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-discard"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(DiscardRows))
-    }
-}
-
-impl RowEncoder for DiscardRows {
-    fn write_row(&mut self, _: u32, _: &[u8]) -> Result<(), EncodeError> {
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
+use support::backends::Discard;
 
 fn read(bytes: &[u8], format: ImageFormat, options: TransformOptions) -> Output {
     transcode_with(

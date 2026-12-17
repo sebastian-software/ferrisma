@@ -18,12 +18,7 @@ use jxl::jxl::decode::{
 };
 use jxl::jxl::memory_manager::JxlMemoryManager;
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
-#[cfg(test)]
-use jxl::threads::thread_parallel_runner::jxl_thread_parallel_runner_spawned_threads;
-use jxl::threads::thread_parallel_runner::{
-    RunnerError, jxl_thread_parallel_runner_create_lazy, jxl_thread_parallel_runner_destroy,
-    jxl_thread_parallel_runner_last_error,
-};
+use jxl::threads::thread_parallel_runner::{LazyThreadParallelRunner, RunnerError};
 use std::alloc::{Layout, alloc, dealloc};
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -623,53 +618,31 @@ fn frame_limits(max_pixels: u64) -> JxlDecoderFrameLimits {
     }
 }
 
-/// Owns a lazy libjxl thread parallel runner created by
-/// `jxl_thread_parallel_runner_create_lazy`. Zero OS threads are spawned at
-/// creation time; single-task ranges run on the calling thread, and multi-task
-/// ranges grow the worker pool on demand up to `min(max_workers, num_tasks)`.
-/// Held as a field of [`Decoder`] so `Decoder::drop` destroys the `JxlDecoder`
-/// before this runner is dropped (Rust runs `Drop::drop` before dropping
-/// struct fields), and strictly before `_memory_manager` drops.
-struct ParallelRunner {
-    raw: NonNull<c_void>,
+fn map_runner_error(err: RunnerError) -> Error {
+    match err {
+        RunnerError::Allocation => Error::Allocation,
+        RunnerError::ThreadSpawn => Error::ThreadSpawn,
+        RunnerError::InvalidMemoryManager => Error::Decode,
+    }
 }
 
-impl ParallelRunner {
-    fn map_runner_error(err: RunnerError) -> Error {
-        match err {
-            RunnerError::Allocation => Error::Allocation,
-            RunnerError::ThreadSpawn => Error::ThreadSpawn,
-            RunnerError::InvalidMemoryManager => Error::Decode,
-        }
-    }
-
-    fn new(threads: usize, memory_manager: &JxlMemoryManager) -> Result<Self, Error> {
-        #[cfg(test)]
-        if let Some(err) = FAIL_RUNNER_CREATE.with(std::cell::Cell::get) {
-            return Err(Self::map_runner_error(err));
-        }
-        let workers = threads.clamp(1, MAX_THREADS);
-        // SAFETY: `memory_manager` points to a valid `JxlMemoryManager` whose
-        // backing `MemoryManagerGuard` outlives this runner. The returned
-        // pointer is uniquely owned here and destroyed in Drop; errors
-        // distinguish allocation failure from OS thread-spawn failure.
-        let raw = unsafe { jxl_thread_parallel_runner_create_lazy(memory_manager, workers) }
-            .map_err(Self::map_runner_error)?;
-        let raw = NonNull::new(raw).ok_or(Error::Allocation)?;
-        Ok(Self { raw })
-    }
-
-    fn last_error(&self) -> Option<Error> {
-        // SAFETY: `self.raw` is a live runner owned by `self`.
-        unsafe { jxl_thread_parallel_runner_last_error(self.raw.as_ptr()) }
-            .map(Self::map_runner_error)
-    }
-
+/// Creates a lazy libjxl parallel runner backed by `memory_manager`.
+///
+/// # Safety
+/// `memory_manager` must obey the `JxlMemoryManager` contract and its backing
+/// `MemoryManagerGuard` must outlive the returned runner.
+unsafe fn create_parallel_runner(
+    threads: usize,
+    memory_manager: &JxlMemoryManager,
+) -> Result<LazyThreadParallelRunner, Error> {
     #[cfg(test)]
-    fn spawned_threads(&self) -> usize {
-        // SAFETY: `self.raw` is a live runner owned by `self`.
-        unsafe { jxl_thread_parallel_runner_spawned_threads(self.raw.as_ptr()) }
+    if let Some(err) = FAIL_RUNNER_CREATE.with(std::cell::Cell::get) {
+        return Err(map_runner_error(err));
     }
+    let workers = threads.clamp(1, MAX_THREADS);
+    // SAFETY: Caller guarantees `memory_manager` outlives the returned runner.
+    unsafe { LazyThreadParallelRunner::new_with_memory_manager(memory_manager, workers) }
+        .map_err(map_runner_error)
 }
 
 #[cfg(test)]
@@ -699,15 +672,6 @@ thread_local! {
     static LAST_CALLBACK_ON_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-impl Drop for ParallelRunner {
-    fn drop(&mut self) {
-        // SAFETY: `self.raw` came from `jxl_thread_parallel_runner_create_lazy`,
-        // is uniquely owned here, and any decoder referencing it has already
-        // been destroyed in `Decoder::drop`.
-        unsafe { jxl_thread_parallel_runner_destroy(self.raw.as_ptr()) };
-    }
-}
-
 /// Owns a decoder while its borrowed encoded input is live. Its Drop runs
 /// before its parallel runner, before its memory manager, and before that
 /// input can be freed; caller pixel buffers are never retained past
@@ -716,7 +680,7 @@ struct Decoder<'a> {
     raw: NonNull<JxlDecoder>,
     /// Kept alive strictly longer than `raw`: `Decoder::drop` destroys `raw`
     /// first, then Rust drops `_runner`, then `memory_manager`.
-    _runner: Option<ParallelRunner>,
+    _runner: Option<LazyThreadParallelRunner>,
     /// Kept alive strictly longer than both `raw` and `_runner` (Rust drops
     /// fields in declaration order after `Drop::drop`).
     memory_manager: MemoryManagerGuard,
@@ -758,7 +722,10 @@ impl<'a> Decoder<'a> {
         let jxl_mm = memory_manager.as_jxl();
         // Avoid spawning a worker pool for single-threaded decodes.
         let runner = if threads > 1 {
-            Some(ParallelRunner::new(threads, &jxl_mm)?)
+            // SAFETY: `memory_manager` is declared before `runner` and stored
+            // after `_runner` in `Decoder`, so it outlives the runner on both
+            // normal and early-return paths.
+            Some(unsafe { create_parallel_runner(threads, &jxl_mm) }?)
         } else {
             None
         };
@@ -768,7 +735,7 @@ impl<'a> Decoder<'a> {
         // destroyed in Drop.
         let raw =
             NonNull::new(unsafe { api::jxl_decoder_create(&jxl_mm) }).ok_or(Error::Allocation)?;
-        let runner_ptr = runner.as_ref().map(|r| r.raw.as_ptr());
+        let runner_ptr = runner.as_ref().map(LazyThreadParallelRunner::as_ptr);
         let mut decoder = Self {
             raw,
             _runner: runner,
@@ -835,7 +802,10 @@ impl<'a> Decoder<'a> {
     }
 
     fn runner_error(&self) -> Option<Error> {
-        self._runner.as_ref().and_then(ParallelRunner::last_error)
+        self._runner
+            .as_ref()
+            .and_then(LazyThreadParallelRunner::last_error)
+            .map(map_runner_error)
     }
 
     /// Classify a `Status::ERROR` from libjxl without masking frame-limit or
@@ -880,7 +850,7 @@ impl<'a> Decoder<'a> {
     fn spawned_threads(&self) -> usize {
         self._runner
             .as_ref()
-            .map_or(0, ParallelRunner::spawned_threads)
+            .map_or(0, LazyThreadParallelRunner::spawned_threads)
     }
 
     fn next(&mut self) -> Status {

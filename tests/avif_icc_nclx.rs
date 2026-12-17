@@ -11,13 +11,10 @@
 //! `tests/fixtures/parity/README.md`.
 #![cfg(all(feature = "avif-read", feature = "icc"))]
 
-use std::sync::Mutex;
-
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
-    ColorSignal, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat,
-    InputProfilePolicy, OutputFormat, ProcessingError, ProcessingErrorKind, RefusalReason,
-    RowEncoder, TransformOptions, transcode_with,
+    ColorSignal, ImageFormat, InputProfilePolicy, OutputFormat, ProcessingError,
+    ProcessingErrorKind, RefusalReason, TransformOptions, transcode_with,
 };
 use ferrisma::pipeline::{OutputGeometry, OutputSettings};
 
@@ -34,30 +31,9 @@ const UNSPECIFIED: &[u8] =
 /// (Display P3) beside the sRGB profile.
 const P3_BESIDE_SRGB: &[u8] = include_bytes!("fixtures/parity/icc-nclx-12-13-6.avif");
 
-struct Discard(Mutex<Vec<u8>>);
-struct DiscardRows<'a>(&'a Mutex<Vec<u8>>);
+mod support;
 
-impl EncoderBackend for Discard {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-discard"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(DiscardRows(&self.0)))
-    }
-}
-
-impl RowEncoder for DiscardRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
+use support::backends::Capture;
 
 /// The color signal and the rows of one transcode.
 fn run(
@@ -71,9 +47,9 @@ fn run(
     .with_output(OutputSettings::default_for(OutputFormat::WebP))
     .with_profile_policy(profile_policy)
     .with_transform_threads(Threads::ONE);
-    let capture = Discard(Mutex::new(Vec::new()));
+    let capture = Capture::new();
     let output = transcode_with(bytes, ImageFormat::Avif, &options, &capture)?;
-    Ok((output.report.color_signal, capture.0.into_inner().unwrap()))
+    Ok((output.report.color_signal, capture.into_rows()))
 }
 
 /// Every `nclx` beside the sRGB profile converts through the profile

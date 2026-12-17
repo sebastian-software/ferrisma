@@ -73,10 +73,7 @@ pub(crate) enum CodecFailure {
     ThreadSpawn,
     /// Declared, rendered, or coded frame area exceeded `max_input_pixels`.
     #[cfg_attr(
-        all(
-            not(test),
-            not(any(feature = "webp-read", feature = "jpeg-xl-read", feature = "avif-read"))
-        ),
+        all(not(test), not(any(feature = "jpeg-xl-read", feature = "avif-read"))),
         allow(
             dead_code,
             reason = "constructed only by pixel-bounded decoder adapters"
@@ -863,34 +860,10 @@ mod tests {
     use super::CodecFailure;
     use crate::error::Error;
     use crate::pipeline::{
-        EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy,
-        OutputFormat, OutputGeometry, OutputSettings, ProcessingError, ProcessingErrorKind,
-        RowEncoder, Threads, TransformOptions, transcode_with,
+        ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings,
+        ProcessingError, ProcessingErrorKind, Threads, TransformOptions, transcode_with,
     };
-
-    struct Discard;
-    struct DiscardRows;
-
-    impl EncoderBackend for Discard {
-        fn format(&self) -> OutputFormat {
-            OutputFormat::WebP
-        }
-        fn name(&self) -> &'static str {
-            "test-resource-parity"
-        }
-        fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-            Ok(Box::new(DiscardRows))
-        }
-    }
-
-    impl RowEncoder for DiscardRows {
-        fn write_row(&mut self, _: u32, _: &[u8]) -> Result<(), EncodeError> {
-            Ok(())
-        }
-        fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-            Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-        }
-    }
+    use crate::test_support::Discard;
 
     /// Cross-format resource-failure parity (#491, #541, ADR-0042 D3, ADR-0043 D3):
     /// every compiled adapter maps both codec allocation failure and worker

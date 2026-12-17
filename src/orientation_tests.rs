@@ -1678,30 +1678,8 @@ fn lossy_webp_orientation_2_crop_fits_tight_budget_without_overlapping_resize() 
         Crop, ImageFormat, InputProfilePolicy, OutputGeometry, OutputSettings, ResizeFilter,
         TransformOptions, WebpOptions, WorkingPrecision, transcode,
     };
+    use crate::test_support::containers::{riff_chunk as chunk, tiff_orientation};
     use webp::api::encode::{PixelLayout, PixelRows, encode_lossy};
-
-    fn chunk(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(payload);
-        if !payload.len().is_multiple_of(2) {
-            out.push(0);
-        }
-        out
-    }
-
-    fn tiff_orientation(value: u16) -> Vec<u8> {
-        let mut tiff = b"II".to_vec();
-        tiff.extend_from_slice(&42_u16.to_le_bytes());
-        tiff.extend_from_slice(&8_u32.to_le_bytes());
-        tiff.extend_from_slice(&1_u16.to_le_bytes());
-        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
-        tiff.extend_from_slice(&3_u16.to_le_bytes());
-        tiff.extend_from_slice(&1_u32.to_le_bytes());
-        tiff.extend_from_slice(&value.to_le_bytes());
-        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        tiff
-    }
 
     let width = 1024_u32;
     let height = 512_u32;

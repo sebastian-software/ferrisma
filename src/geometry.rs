@@ -52,6 +52,14 @@ impl Rect {
         self.right() <= size.width && self.bottom() <= size.height
     }
 
+    pub(crate) fn ensure_fits(self, size: Size) -> Result<(), Error> {
+        if self.fits(size) {
+            Ok(())
+        } else {
+            Err(Error::OutOfBounds)
+        }
+    }
+
     pub(crate) fn translate(self, dx: u32, dy: u32) -> Result<Self, Error> {
         let x = self.x.checked_add(dx).ok_or(Error::GeometryOverflow)?;
         let y = self.y.checked_add(dy).ok_or(Error::GeometryOverflow)?;
@@ -67,4 +75,32 @@ impl Rect {
         let h = usize::try_from(self.height).map_err(|_| Error::GeometryOverflow)?;
         w.checked_mul(h).ok_or(Error::GeometryOverflow)
     }
+}
+
+/// Checked element count `width * channels` for one interleaved row.
+pub(crate) fn row_samples(width: u32, channels: usize) -> Result<usize, Error> {
+    usize::try_from(width)
+        .map_err(|_| Error::GeometryOverflow)?
+        .checked_mul(channels)
+        .ok_or(Error::GeometryOverflow)
+}
+
+/// Checked element count `width * height * channels` for a rectangular buffer.
+#[cfg_attr(
+    not(any(feature = "webp-read", feature = "avif-read")),
+    allow(dead_code, reason = "used by codec decoder adapters")
+)]
+pub(crate) fn sample_count(width: u32, height: u32, channels: usize) -> Result<usize, Error> {
+    row_samples(width, channels)?
+        .checked_mul(usize::try_from(height).map_err(|_| Error::GeometryOverflow)?)
+        .ok_or(Error::GeometryOverflow)
+}
+
+/// Reject an image whose pixel count exceeds `limit` with the single engine
+/// [`Error::InputPixelLimitExceeded`] error and message (ADR-0043).
+pub(crate) fn check_pixel_limit(pixels: u64, limit: u64) -> Result<(), Error> {
+    if pixels > limit {
+        return Err(Error::InputPixelLimitExceeded { pixels, limit });
+    }
+    Ok(())
 }

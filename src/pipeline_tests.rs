@@ -1109,17 +1109,8 @@ fn rgb_icc_conversion_is_invariant_across_crop_size_and_cache_warmth() {
         BatchItem, Crop, Engine, ImageFormat, InputProfilePolicy, OutputGeometry, OutputSettings,
         Threads, TransformOptions, WebpLossless, WebpOptions, transcode,
     };
+    use crate::test_support::containers::riff_chunk as chunk;
     use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
-
-    fn chunk(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(payload);
-        if !payload.len().is_multiple_of(2) {
-            out.push(0);
-        }
-        out
-    }
 
     fn decode_rgb(bytes: &[u8]) -> Vec<u8> {
         let mut src = WebpSource::new_bounded(bytes, 100 * 100).unwrap();

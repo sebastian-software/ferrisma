@@ -4,35 +4,13 @@
 //! accepted. JPEG has no animation; its MPF secondary images are not read.
 #![cfg(any(feature = "webp-read", feature = "jpeg-xl-read", feature = "avif-read"))]
 
+mod support;
+
 use ferrisma::pipeline::{
-    EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy,
-    OutputFormat, ProcessingErrorKind, RefusalReason, RowEncoder, TransformOptions, transcode_with,
+    ImageFormat, InputProfilePolicy, OutputFormat, OutputGeometry, OutputSettings,
+    ProcessingErrorKind, RefusalReason, TransformOptions, transcode_with,
 };
-use ferrisma::pipeline::{OutputGeometry, OutputSettings};
-
-struct Discard;
-struct DiscardRows;
-
-impl EncoderBackend for Discard {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-discard"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(DiscardRows))
-    }
-}
-
-impl RowEncoder for DiscardRows {
-    fn write_row(&mut self, _: u32, _: &[u8]) -> Result<(), EncodeError> {
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
+use support::backends::Discard;
 
 /// Rejects with the public kind, and asserts that the reason is animation
 /// rather than an unrelated unsupported layout: the kind alone

@@ -1,6 +1,25 @@
 //! Minimal, bounds-checked TIFF IFD0 orientation reader shared by the JPEG
 //! and WebP adapters.
 
+use crate::codecs::CodecFailure;
+use crate::error::Error;
+use crate::orientation::Orientation;
+
+/// Resolve an optional EXIF TIFF payload into an [`Orientation`], returning
+/// [`Orientation::IDENTITY`] when absent or when no `Orientation` tag is
+/// present. Unknown values fail closed with
+/// [`CodecFailure::UnsupportedTransform`] and malformed headers with
+/// [`CodecFailure::Malformed`].
+pub(crate) fn orientation_or_identity(tiff: Option<&[u8]>) -> Result<Orientation, Error> {
+    match tiff.map(orientation) {
+        None | Some(Ok(None)) => Ok(Orientation::IDENTITY),
+        Some(Ok(Some(value))) => {
+            Ok(Orientation::from_exif(value).ok_or(CodecFailure::UnsupportedTransform)?)
+        }
+        Some(Err(())) => Err(CodecFailure::Malformed.into()),
+    }
+}
+
 /// Read the IFD0 `Orientation` tag (`0x0112`) from EXIF data starting at its
 /// TIFF header (`II` or `MM`). `Ok(None)` means the tag is absent; `Err` means
 /// the TIFF structure needed to find it is malformed.
@@ -63,6 +82,7 @@ pub(crate) fn orientation(tiff: &[u8]) -> Result<Option<u16>, ()> {
 #[cfg(test)]
 mod tests {
     use super::orientation;
+    use crate::test_support::containers::tiff_single_tag as tiff;
 
     fn put16(data: &mut Vec<u8>, little: bool, value: u16) {
         data.extend_from_slice(&if little {
@@ -78,24 +98,6 @@ mod tests {
         } else {
             value.to_be_bytes()
         });
-    }
-
-    /// Little- or big-endian TIFF with one IFD0 entry.
-    fn tiff(little: bool, tag: u16, kind: u16, count: u32, value: u16) -> Vec<u8> {
-        let mut data = if little {
-            b"II".to_vec()
-        } else {
-            b"MM".to_vec()
-        };
-        put16(&mut data, little, 42);
-        put32(&mut data, little, 8);
-        put16(&mut data, little, 1);
-        put16(&mut data, little, tag);
-        put16(&mut data, little, kind);
-        put32(&mut data, little, count);
-        put16(&mut data, little, value);
-        data.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        data
     }
 
     #[test]
