@@ -68,9 +68,8 @@ import units  # noqa: E402
 
 CARGO = ["--locked", "--offline"]
 # The library and the C ABI crate in abi/ (ADR 0004). Formatting, Clippy and
-# the rust-version check take both at once; the tests run per package.
+# the rust-version check run via `cargo xtask lint`; the tests run per package.
 PACKAGES = ["ferrisma-libwebp", build_oracle.ABI_PACKAGE]
-SELECT = [argument for package in PACKAGES for argument in ("-p", package)]
 PROFILES = [[], ["--release"], ["--profile", "checked"]]
 # The SIMD modes of each architecture: the values of LIBWEBP_SIMD_LEVEL that
 # the release-simd variant is compared in (ADR 0008).
@@ -102,15 +101,19 @@ def run(*args, env=None):
     subprocess.run(list(map(str, args)), cwd=ROOT, env=env, check=True)
 
 
-def lint_toolchain():
-    # The one Rust version Clippy runs at, in CI and locally: tools/lint-toolchain
-    # at the repository root (ADR-0027, amendment 2026-11-15). Raise it only as a
-    # deliberate change together with the lint fixes it needs.
-    return (ROOT.parent.parent / "tools" / "lint-toolchain").read_text().strip()
+def xtask_env():
+    env = dict(os.environ)
+    env.pop("RUSTUP_TOOLCHAIN", None)
+    return env
 
 
 def rust_version():
-    return re.search(r'^rust-version = "([^"]+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    return subprocess.check_output(
+        ["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "lint", "--codec", "webp", "--print-msrv"],
+        cwd=ROOT,
+        env=xtask_env(),
+        text=True,
+    ).strip()
 
 
 def check_provenance():
@@ -139,12 +142,11 @@ def check_static(msrv, arch=None):
     check_docs()
     target = build_oracle.cargo_target(arch)
     run(sys.executable, "-I", ROOT / "tools/partition_test.py")
-    run("cargo", "fmt", *SELECT, "--", "--check")
-    run("cargo", f"+{lint_toolchain()}", "clippy", *CARGO, *SELECT, *target, "--all-targets", "--all-features",
-        "--", "-D", "warnings")
-    if msrv:
-        run("cargo", f"+{rust_version()}", "check", *CARGO, *SELECT, *target, "--all-targets",
-            "--all-features")
+    run(
+        "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+        "lint", "--codec", "webp", *(["--msrv"] if msrv else []), *target,
+        env=xtask_env(),
+    )
 
 
 def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=None):

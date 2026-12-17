@@ -92,8 +92,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
       with:
+        codec: jxl
         msrv: true
         oracle: false
     - name: Install the x86-64 target for the attribute-context check
@@ -120,13 +121,14 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
       with:
+        codec: jxl
         msrv: true
         oracle: false
     - name: Test simd_vardct_lanes8 at the port's rust-version
       run: |
-        msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+        msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec jxl --print-msrv)"
         CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/rust-$msrv" \
           cargo +"$msrv" test --locked --offline -p ferrisma-libjxl --profile checked --test simd_vardct_lanes8
     defaults:
@@ -145,7 +147,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jxl
+        oracle: true
     - name: Install rust-src for ThreadSanitizer std build
       run: |
         nightly="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
@@ -187,8 +192,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
       with:
+        codec: jxl
         oracle: 'false'
     - name: Install Miri for the pinned nightly
       run: |
@@ -241,7 +247,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jxl
+        oracle: true
     - name: Identify the oracle build inputs
       id: inputs
       run: |
@@ -367,7 +376,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jxl
+        oracle: true
     - name: Capture the default CMS and public decoder parity requests
       run: |
         python3 tools/check.py --stage test --filter "default_cms::" $ORACLE_FLAGS
@@ -403,9 +415,11 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libjxl-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
       with:
+        codec: jxl
         msrv: true
+        oracle: true
     - name: Build the ordinary and instrumented oracles
       run: |
         python3 tools/check.py --stage oracle

@@ -1,0 +1,100 @@
+name: Prepare codec checks
+description: Initialize a codec port's pinned references, fetch workspace dependencies, and install its Rust and oracle toolchains.
+inputs:
+  codec:
+    description: Codec port name (jpeg, webp, jxl, or avif).
+    required: true
+  submodules:
+    description: Initialize the codec port's pinned upstream submodules.
+    default: 'true'
+  toolchains:
+    description: Install stable and the pinned lint toolchain (tools/lint-toolchain).
+    default: 'true'
+  msrv:
+    description: Also install the toolchain named by rust-version in the codec's Cargo.toml.
+    default: 'false'
+  oracle:
+    description: Install the Linux C++ standard library needed by the JXL oracle.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs and initialize pinned codec references
+      shell: bash
+      env:
+        CODEC: ${{ inputs.codec }}
+        SUBMODULES: ${{ inputs.submodules }}
+        TOOLCHAINS: ${{ inputs.toolchains }}
+        MSRV: ${{ inputs.msrv }}
+        ORACLE: ${{ inputs.oracle }}
+      run: |
+        case "$CODEC" in
+          jpeg|webp|jxl|avif) ;;
+          *)
+            echo "prepare-codec: invalid codec '$CODEC' (expected jpeg, webp, jxl, or avif)" >&2
+            exit 1
+            ;;
+        esac
+        for pair in "submodules:$SUBMODULES" "toolchains:$TOOLCHAINS" "msrv:$MSRV" "oracle:$ORACLE"; do
+          name="${pair%%:*}"
+          value="${pair#*:}"
+          case "$value" in
+            true|false) ;;
+            *)
+              echo "prepare-codec: invalid boolean for $name: '$value'" >&2
+              exit 1
+              ;;
+          esac
+        done
+        if [ "$MSRV" = true ] && [ "$CODEC" = avif ]; then
+          echo "prepare-codec: msrv is not supported for codec 'avif'" >&2
+          exit 1
+        fi
+        if [ "$ORACLE" = true ] && [ "$CODEC" != jxl ]; then
+          echo "prepare-codec: oracle setup is only supported for codec 'jxl'" >&2
+          exit 1
+        fi
+        if [ "$SUBMODULES" != true ]; then
+          exit 0
+        fi
+        case "$CODEC" in
+          jpeg)
+            git submodule update --init codecs/libjpeg-turbo-rs/upstream/libjpeg-turbo
+            ;;
+          webp)
+            git submodule update --init codecs/libwebp-rs/upstream/libwebp codecs/libwebp-rs/upstream/libwebp-test-data
+            ;;
+          jxl)
+            git submodule update --init --depth 1 codecs/libjxl-rs/upstream/libjxl
+            git -C codecs/libjxl-rs/upstream/libjxl submodule update --init --depth 1 third_party/highway third_party/brotli third_party/skcms
+            ;;
+          avif) ;;
+        esac
+    - name: Install Rust toolchains
+      if: inputs.toolchains == 'true'
+      shell: bash
+      run: |
+        # stable: the latest stable for the test lanes; the pinned lint toolchain
+        # is the one Clippy runs at (tools/lint-toolchain, ADR-0027).
+        rustup toolchain install stable "$(cat tools/lint-toolchain)" --profile minimal --component clippy
+    - name: Fetch the shared lockfile dependencies before offline checks
+      shell: bash
+      run: cargo fetch --locked
+    - name: Install the codec port's rust-version toolchain
+      if: inputs.msrv == 'true'
+      shell: bash
+      env:
+        CODEC: ${{ inputs.codec }}
+      run: |
+        msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec "$CODEC" --print-msrv)"
+        rustup toolchain install "$msrv" --profile minimal --component clippy
+    - name: Install the Linux reference standard library
+      if: inputs.codec == 'jxl' && inputs.oracle == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get -o Acquire::Retries=5 update
+        sudo apt-get -o Acquire::Retries=5 install -y libc++-dev libc++abi-dev
+    - name: Use every runner core for differential tests
+      if: inputs.codec == 'jxl'
+      shell: bash
+      run: echo "RUST_TEST_THREADS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"

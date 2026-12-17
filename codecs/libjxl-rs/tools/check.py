@@ -56,22 +56,31 @@ def check_docs():
     print("Local documentation links verified", flush=True)
 
 
-def lint_toolchain():
-    # The one Rust version Clippy runs at, in CI and locally: tools/lint-toolchain
-    # at the repository root (ADR-0027, amendment 2026-11-15). Raise it only as a
-    # deliberate change together with the lint fixes it needs.
-    return (ROOT.parent.parent / "tools" / "lint-toolchain").read_text().strip()
+def xtask_env():
+    env = dict(os.environ)
+    env.pop("RUSTUP_TOOLCHAIN", None)
+    return env
 
 
 def rust_version():
-    return re.search(r'^rust-version = "([^"]+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    return subprocess.check_output(
+        ["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "lint", "--codec", "jxl", "--print-msrv"],
+        cwd=ROOT,
+        env=xtask_env(),
+        text=True,
+    ).strip()
 
 
 def release_only_tests():
     # Tests compiled only without debug assertions are absent from the checked
     # profile, so their whole binaries also run in an ordinary release build.
-    return sorted(path.stem for path in (ROOT / "tests").glob("*.rs")
-                  if "cfg(not(debug_assertions))" in path.read_text())
+    out = subprocess.check_output(
+        ["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "lint", "--codec", "jxl", "--print-release-tests"],
+        cwd=ROOT,
+        env=xtask_env(),
+        text=True,
+    )
+    return [line for line in out.splitlines() if line]
 
 
 # The library and the C ABI crate in abi/ (owner decision 2026-11-08, issue #496).
@@ -84,10 +93,11 @@ def check_static(msrv):
     check_docs()
     # The tiers, partitions and hosted plan of the test stage (ADR-0027).
     run("python3", "tools/check_test.py")
-    run("cargo", "fmt", *SELECT, "--", "--check")
-    run("cargo", f"+{lint_toolchain()}", "clippy", "--locked", "--offline", *SELECT, "--all-targets", "--all-features", "--", "-D", "warnings")
-    if msrv:
-        run("cargo", f"+{rust_version()}", "check", "--locked", "--offline", *SELECT, "--all-targets", "--all-features")
+    run(
+        "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+        "lint", "--codec", "jxl", *(["--msrv"] if msrv else []),
+        env=xtask_env(),
+    )
     run("cargo", "build", "--locked", "--offline", "--release", *SELECT, "--all-targets", "--all-features")
     for name in release_only_tests():
         run("cargo", "test", "--locked", "--offline", "--release", "-p", "ferrisma-libjxl", "--all-features", "--test", name)

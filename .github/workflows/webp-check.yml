@@ -29,7 +29,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libwebp-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: webp
     - name: Check provenance, skeleton, links, formatting, Clippy and tests
       run: python3 tools/check.py
     - name: Tests of the scalar build (no SIMD modules, ADR 0008)
@@ -44,8 +46,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libwebp-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
       with:
+        codec: webp
         msrv: true
     - name: Build and test with the rust-version toolchain
       run: python3 tools/check.py --stage test --msrv
@@ -96,7 +99,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libwebp-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: webp
     - name: Build the oracle variant
       run: python3 tools/build_oracle.py --variant "$VARIANT"
     - name: Differential tests and baseline against the oracle variant, one partition
@@ -163,7 +168,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: ./codecs/libwebp-rs/.github/actions/prepare
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: webp
     - name: Host
       run: |
         lscpu | grep 'Model name'
