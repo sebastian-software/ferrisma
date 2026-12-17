@@ -59,34 +59,30 @@ impl SimdF32 for Neon {
     }
     #[inline(always)]
     fn load(self, src: &[f32]) -> Self::V {
-        let src = &src[..4];
-        // SAFETY: `src` holds four readable f32 values; vld1q has no alignment
-        // requirement beyond that of f32.
-        unsafe { vld1q_f32(src.as_ptr()) }
+        // SAFETY: NEON is part of the AArch64 baseline; `ferrisma_simd`
+        // enforces the 4-element slice bound.
+        unsafe { ferrisma_simd::neon::vld1q_f32(src) }
     }
     #[inline(always)]
     fn store(self, v: Self::V, dst: &mut [f32]) {
-        let dst = &mut dst[..4];
-        // SAFETY: `dst` holds four writable f32 values, exclusively borrowed.
-        unsafe { vst1q_f32(dst.as_mut_ptr(), v) }
+        // SAFETY: NEON is part of the AArch64 baseline; `ferrisma_simd`
+        // enforces the 4-element slice bound.
+        unsafe { ferrisma_simd::neon::vst1q_f32(dst, v) }
     }
     #[inline(always)]
     fn load_bits(self, src: &[u32]) -> Self::V {
-        let src = &src[..4];
         // SAFETY: as in `load`, for four u32 values.
-        float(unsafe { vld1q_u32(src.as_ptr()) })
+        float(unsafe { ferrisma_simd::neon::vld1q_u32(src) })
     }
     #[inline(always)]
     fn store_bits(self, v: Self::V, dst: &mut [u32]) {
-        let dst = &mut dst[..4];
         // SAFETY: as in `store`, for four u32 values.
-        unsafe { vst1q_u32(dst.as_mut_ptr(), bits(v)) }
+        unsafe { ferrisma_simd::neon::vst1q_u32(dst, bits(v)) }
     }
     #[inline(always)]
     fn store_i32(self, v: Self::I, dst: &mut [i32]) {
-        let dst = &mut dst[..4];
         // SAFETY: as in `store`, for four i32 values.
-        unsafe { vst1q_s32(dst.as_mut_ptr(), v) }
+        unsafe { ferrisma_simd::neon::vst1q_s32(dst, v) }
     }
     #[inline(always)]
     fn get_lane(self, v: Self::V) -> f32 {

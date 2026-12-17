@@ -33,25 +33,23 @@ fn has_avx512_features(features: [bool; 6]) -> bool {
 }
 
 pub(crate) fn supports(level: IsaLevel) -> bool {
+    let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
     match level {
         IsaLevel::Scalar => true,
         #[cfg(target_arch = "aarch64")]
-        IsaLevel::Neon => std::arch::is_aarch64_feature_detected!("neon"),
+        IsaLevel::Neon => cpu.neon,
         #[cfg(target_arch = "aarch64")]
-        IsaLevel::Sve2 => std::arch::is_aarch64_feature_detected!("sve2"),
+        IsaLevel::Sve2 => cpu.sve2,
         #[cfg(target_arch = "x86_64")]
-        IsaLevel::Avx2 => {
-            std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("fma")
-        }
+        IsaLevel::Avx2 => cpu.avx2 && cpu.fma,
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx512 => has_avx512_features([
-            std::arch::is_x86_feature_detected!("avx512f"),
-            std::arch::is_x86_feature_detected!("avx512bw"),
-            std::arch::is_x86_feature_detected!("avx512cd"),
-            std::arch::is_x86_feature_detected!("avx512dq"),
-            std::arch::is_x86_feature_detected!("avx512vl"),
-            std::arch::is_x86_feature_detected!("fma"),
+            cpu.avx512f,
+            cpu.avx512bw,
+            cpu.avx512cd,
+            cpu.avx512dq,
+            cpu.avx512vl,
+            cpu.fma,
         ]),
         #[allow(unreachable_patterns, reason = "the other architecture's levels")]
         _ => false,

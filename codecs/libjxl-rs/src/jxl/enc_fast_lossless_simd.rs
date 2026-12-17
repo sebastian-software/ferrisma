@@ -1390,8 +1390,8 @@ pub mod avx2 {
     impl Avx2Backend {
         /// Creates the capability token after run-time AVX/AVX2 detection.
         pub fn new() -> Option<Self> {
-            (std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("avx2"))
-                .then_some(Self(()))
+            let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
+            (cpu.avx && cpu.avx2).then_some(Self(()))
         }
     }
 

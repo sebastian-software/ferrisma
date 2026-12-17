@@ -29,7 +29,7 @@ Runtime-dispatched SIMD kernels for Ferrisma behind a safe API, as decided in [A
 
 ## `unsafe` budget
 
-`unsafe` is allowed only in `src/lanes.rs` (intrinsics, pointer loads and stores behind length-checked slices) and `src/dispatch.rs` (calling a `#[target_feature]` entry after runtime detection). Every block carries a `SAFETY` comment; `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block` are denied.
+`unsafe` is allowed only in `src/lanes.rs` (intrinsics and `ferrisma-simd` unaligned load/store calls inside trait methods that cannot carry `#[target_feature]`, with zero raw pointer dereferences) and `src/dispatch.rs` (calling a `#[target_feature]` entry after runtime detection via `ferrisma_simd::cpu::CpuFeatures`). Every block carries a `SAFETY` comment; `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block` are denied.
 
 | Date | `unsafe {` blocks | Change |
 | --- | ---: | --- |

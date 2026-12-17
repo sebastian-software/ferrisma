@@ -17,19 +17,20 @@ use core::arch::x86_64::*;
 pub struct Avx2(());
 impl Avx2 {
     pub fn new() -> Option<Self> {
-        let supported = std::is_x86_feature_detected!("sse2")
-            && std::is_x86_feature_detected!("ssse3")
-            && std::is_x86_feature_detected!("sse4.1")
-            && std::is_x86_feature_detected!("sse4.2")
-            && std::is_x86_feature_detected!("pclmulqdq")
-            && std::is_x86_feature_detected!("aes")
-            && std::is_x86_feature_detected!("avx")
-            && std::is_x86_feature_detected!("avx2")
-            && std::is_x86_feature_detected!("bmi1")
-            && std::is_x86_feature_detected!("bmi2")
-            && std::is_x86_feature_detected!("fma")
-            && std::is_x86_feature_detected!("f16c")
-            && std::is_x86_feature_detected!("lzcnt");
+        let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
+        let supported = cpu.sse2
+            && cpu.ssse3
+            && cpu.sse4_1
+            && cpu.sse4_2
+            && cpu.pclmulqdq
+            && cpu.aes
+            && cpu.avx
+            && cpu.avx2
+            && cpu.bmi1
+            && cpu.bmi2
+            && cpu.fma
+            && cpu.f16c
+            && cpu.lzcnt;
         supported.then_some(Self(()))
     }
 }
@@ -77,34 +78,30 @@ impl SimdF32 for Avx2 {
     }
     #[inline(always)]
     fn load(self, src: &[f32]) -> Self::V {
-        let src = &src[..8];
-        // SAFETY: `src` holds eight readable f32 values; loadu has no
-        // alignment requirement; AVX support as for every operation.
-        unsafe { _mm256_loadu_ps(src.as_ptr()) }
+        // SAFETY: AVX support as for every operation; `ferrisma_simd` enforces
+        // the 32-byte slice bound.
+        unsafe { ferrisma_simd::x86::loadu_ps256(src) }
     }
     #[inline(always)]
     fn store(self, v: Self::V, dst: &mut [f32]) {
-        let dst = &mut dst[..8];
-        // SAFETY: `dst` holds eight writable, exclusively borrowed f32 values.
-        unsafe { _mm256_storeu_ps(dst.as_mut_ptr(), v) }
+        // SAFETY: AVX support as for every operation; `ferrisma_simd` enforces
+        // the 32-byte slice bound.
+        unsafe { ferrisma_simd::x86::storeu_ps256(dst, v) }
     }
     #[inline(always)]
     fn load_bits(self, src: &[u32]) -> Self::V {
-        let src = &src[..8];
-        // SAFETY: as in `load`, for eight u32 values.
-        unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(src.as_ptr().cast())) }
+        // SAFETY: as in `load`, for eight u32 values (32 bytes).
+        unsafe { _mm256_castsi256_ps(ferrisma_simd::x86::loadu_si256(src)) }
     }
     #[inline(always)]
     fn store_bits(self, v: Self::V, dst: &mut [u32]) {
-        let dst = &mut dst[..8];
-        // SAFETY: as in `store`, for eight u32 values.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_castps_si256(v)) }
+        // SAFETY: as in `store`, for eight u32 values (32 bytes).
+        unsafe { ferrisma_simd::x86::storeu_si256(dst, _mm256_castps_si256(v)) }
     }
     #[inline(always)]
     fn store_i32(self, v: Self::I, dst: &mut [i32]) {
-        let dst = &mut dst[..8];
-        // SAFETY: as in `store`, for eight i32 values.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) }
+        // SAFETY: as in `store`, for eight i32 values (32 bytes).
+        unsafe { ferrisma_simd::x86::storeu_si256(dst, v) }
     }
     #[inline(always)]
     fn get_lane(self, v: Self::V) -> f32 {

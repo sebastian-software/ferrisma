@@ -184,6 +184,9 @@ dependencies = [
 [[package]]
 name = "ferrisma-kernels"
 version = "0.2.0"
+dependencies = [
+ "ferrisma-simd",
+]
 
 [[package]]
 name = "ferrisma-libwebp"
