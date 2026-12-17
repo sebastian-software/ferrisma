@@ -12,6 +12,7 @@ import { EXACT_PINS } from "./preserve-exact-pins.mjs";
 
 /** Published crates in dependency-first upload order (docs/publishing.md). */
 export const PUBLISHED_CRATES = [
+  "ferrisma-simd",
   "ferrisma-sharpyuv",
   "ferrisma-kernels",
   "ferrisma-libjpeg-turbo",

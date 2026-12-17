@@ -83,7 +83,8 @@ pub fn jpeg_simd_cpu_support() -> u32 {
     simd_support |= JSIMD_SSE;
 
     /* Check for AVX2 instruction support and for AVX2 O/S support */
-    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avx") {
+    let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
+    if cpu.avx2 && cpu.avx {
         simd_support |= JSIMD_AVX2;
     }
 

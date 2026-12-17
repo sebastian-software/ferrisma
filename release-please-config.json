@@ -56,6 +56,11 @@
         {
           "type": "toml",
           "path": "fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-libjpeg-turbo' && !@.source)].version"
         },
         {
@@ -100,6 +105,11 @@
         },
         {
           "type": "toml",
+          "path": "codecs/libjpeg-turbo-rs/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
+        },
+        {
+          "type": "toml",
           "path": "codecs/libwebp-rs/fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-libwebp' && !@.source)].version"
         },
@@ -107,6 +117,11 @@
           "type": "toml",
           "path": "codecs/libwebp-rs/fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "codecs/libwebp-rs/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
         },
         {
           "type": "toml",
@@ -147,6 +162,11 @@
           "type": "toml",
           "path": "experiments/gpu-resample/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "experiments/gpu-resample/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
         },
         {
           "type": "toml",

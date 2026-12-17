@@ -19,6 +19,11 @@ publish = ["crates-io"]
 [lib]
 name = "jpeg"
 
+[dependencies]
+# First-party workspace SIMD load/store and CPU feature snapshot helpers
+# (ADR 0003 amendment, #552). Zero third-party dependencies.
+ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.2.0" }
+
 [features]
 default = ["simd"]
 # WITH_SIMD: upstream's SIMD extensions, on by default as upstream builds them

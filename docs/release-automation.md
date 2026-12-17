@@ -128,9 +128,15 @@ What A implies:
   script refuses a pin whose version disagrees with its package instead of
   repairing it. The other first-party requirements (the ports, which have
   their own SemVer as standalone crates) stay caret.
-- **Publish order.** Each new shared version publishes all 15 crates in the
-  [documented order](publishing.md#packages). A release for a one-line fix
-  therefore also versions unchanged codec crates.
+- **Publish order.** Each new shared version publishes all 16 crates in the
+  [documented order](publishing.md#packages) (`ferrisma-simd` was added after
+  `0.2.0` as the first leaf crate). Because crates.io Trusted Publishing cannot
+  perform a crate's first-ever upload (see the blueprint table above),
+  `ferrisma-simd` requires a one-time authenticated initial upload and
+  per-crate Trusted Publishing configuration on crates.io before the first
+  automated release that includes it; otherwise the publish chain stops at the
+  first package. A release for a one-line fix therefore also versions unchanged
+  codec crates.
 - **SemVer.** A breaking change anywhere bumps everyone's minor (in 0.x),
   including ports whose API did not change. ADR-0040 problem 7
   (`ferrisma-kernels` as a public dependency) is solved by construction.
@@ -424,11 +430,11 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    It enforces the same
    Nightly and Deep validation gate on `source_sha`
    (`verify-release-validation.mjs --mode commit`, covering both automatic
-   releases and `workflow_dispatch` retries), and verifies all 19 workspace
-   manifests, the 15 publishable crates, the 5 exact internal pins, and all 8
+   releases and `workflow_dispatch` retries), and verifies all 22 workspace
+   manifests, the 16 publishable crates, the 5 exact internal pins, and all 8
    secondary `Cargo.lock` files at that exact commit.
 4. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
-   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 15
+   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 16
    crates up front with `cargo package --locked --no-verify --registry
    crates-io`, and publishes them in dependency order through
    `sebastian-software/project-infra/.github/actions/publish-crates` using

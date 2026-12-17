@@ -190,10 +190,15 @@ name = "ferrisma-libwebp"
 version = "0.2.0"
 dependencies = [
  "ferrisma-sharpyuv",
+ "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-sharpyuv"
+version = "0.2.0"
+
+[[package]]
+name = "ferrisma-simd"
 version = "0.2.0"
 
 [[package]]

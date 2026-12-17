@@ -81,11 +81,11 @@ jobs:
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-xl-write -- jxl_output_tests jxl_lossy_tests
       # A consumer outside the test suite exercises the facade's failure kinds and limits.
       - run: cargo run -p ferrisma --example consumer --no-default-features --features jpeg-read,webp-read,webp-write -- --self-check
-      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-targets --all-features
-      - run: cargo test --doc -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-features
+      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-targets --all-features
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-features
       - run: cargo test -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --lib --locked
       # Codec dependencies retain their separate strict stable-Clippy jobs.
-      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-targets --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-targets --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
       - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc --no-deps -- -D warnings
@@ -159,7 +159,7 @@ jobs:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore native adapter build cache
@@ -169,6 +169,7 @@ jobs:
           key: core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
           restore-keys: |
             core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: test "$(uname -m)" = arm64
       - run: cargo fetch --locked
       # Selecting these consumers together also checks that AVIF input and the
@@ -198,6 +199,11 @@ jobs:
       - run: cargo check --workspace --all-targets --locked
       - run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port --test cross_port_cold_threads --profile checked --locked
       - run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port --test cross_port_cold_threads --release --locked
+      - name: Check shared SIMD helpers at their declared rust-version
+        run: |
+          rustup toolchain install 1.93 --profile minimal --component clippy
+          cargo +1.93 test -p ferrisma-simd --all-targets --locked
+          cargo +1.93 clippy -p ferrisma-simd --all-targets --no-deps --locked -- -D warnings
       - name: Check shared SharpYUV core at its declared rust-version
         run: |
           msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec sharpyuv --print-msrv)"

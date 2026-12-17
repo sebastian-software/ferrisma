@@ -118,3 +118,15 @@ dependency is path-only (no `version`) and integration tests are excluded from
 `include`, Cargo strips it on publish; `ferrisma-libwebp` keeps no external
 dependencies. Any other runtime or development dependency still requires an
 amendment of this record.
+
+## First-party `ferrisma-simd` amendment, 2026-12-17
+
+Issue #552 permits a second first-party workspace runtime dependency alongside
+`ferrisma-sharpyuv`: `ferrisma-simd` (`crates/ferrisma-simd`,
+`MIT OR Apache-2.0`, `rust-version = "1.93"`, zero third-party dependencies;
+see [Ferrisma ADR-0020](../../../../docs/adr/0020-kernel-crate-and-isa-dispatch.md)).
+It supplies the release-bounds-checked unaligned slice load/store helpers used
+by `src/dsp/common_sse2.rs`, `src/dsp/lossless_avx2.rs`, and `src/dsp/neon.rs`,
+keeping this port's upstream `src/dsp/cpu.rs` dispatch predicates untouched.
+External dependencies remain none; any other dependency still requires an
+amendment of this record.

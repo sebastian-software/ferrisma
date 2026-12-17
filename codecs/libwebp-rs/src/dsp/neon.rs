@@ -90,10 +90,9 @@ compile_error!(
 );
 
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, int32x4_t, int32x4x4_t, uint8x8_t, uint8x8x2_t, uint8x8x3_t, uint8x8x4_t,
-    uint8x16_t, uint8x16x3_t, uint8x16x4_t, uint16x8_t, uint16x8x4_t, uint32x2_t, uint32x4_t,
-    uint64x2x2_t, vcombine_u64, vget_high_u64, vget_low_u64, vreinterpretq_s32_u64,
-    vreinterpretq_u64_s32, vtrnq_s32,
+    int8x16_t, int32x4x4_t, uint8x8_t, uint8x8x4_t, uint8x16_t, uint8x16x4_t, uint64x2x2_t,
+    vcombine_u64, vget_high_u64, vget_low_u64, vreinterpretq_s32_u64, vreinterpretq_u64_s32,
+    vtrnq_s32,
 };
 
 // upstream: src/dsp/neon.h Transpose4x4_NEON
@@ -132,113 +131,65 @@ pub(crate) fn transpose4x4_neon(rows: int32x4x4_t) -> int32x4x4_t {
 }
 
 //------------------------------------------------------------------------------
-// Bounds-checked loads and stores (ADR 0008, operation 1). No upstream
-// counterpart: C passes pointers to the intrinsics.
+// Bounds-checked loads and stores (ADR 0008, operation 1; ADR 0005
+// ferrisma-simd amendment, #552). No upstream counterpart: C passes pointers
+// to the intrinsics.
 
-/// Defines a load of `$count` elements of type `$elem` from the start of a
-/// slice through the intrinsic of the same name.
-macro_rules! load {
-    ($($name:ident: [$elem:ty; $count:literal] -> $vector:ty;)*) => {$(
-        #[doc = concat!("`", stringify!($name), "` on the first ", stringify!($count),
-            " elements of `src`, which must hold them.")]
-        #[inline]
-        #[must_use]
-        pub fn $name(src: &[$elem]) -> $vector {
-            let src = &src[..$count];
-            // SAFETY: `src` holds the elements that the intrinsic reads (the
-            // slice above checked the length); the load needs no alignment.
-            unsafe { core::arch::aarch64::$name(src.as_ptr()) }
-        }
-    )*};
-}
-
-/// Defines a store of `$count` elements of type `$elem` to the start of a
-/// slice through the intrinsic of the same name.
-macro_rules! store {
-    ($($name:ident: [$elem:ty; $count:literal] <- $vector:ty;)*) => {$(
-        #[doc = concat!("`", stringify!($name), "` to the first ", stringify!($count),
-            " elements of `dst`, which must hold them.")]
-        #[inline]
-        pub fn $name(dst: &mut [$elem], value: $vector) {
-            let dst = &mut dst[..$count];
-            // SAFETY: `dst` holds the elements that the intrinsic writes (the
-            // slice above checked the length); the store needs no alignment.
-            unsafe { core::arch::aarch64::$name(dst.as_mut_ptr(), value) }
-        }
-    )*};
-}
-
-load! {
-    vld1_u8: [u8; 8] -> uint8x8_t;
-    vld1q_u8: [u8; 16] -> uint8x16_t;
-    vld3_u8: [u8; 24] -> uint8x8x3_t;
-    vld4_u8: [u8; 32] -> uint8x8x4_t;
-    vld4q_u8: [u8; 64] -> uint8x16x4_t;
-    vld1_s16: [i16; 4] -> int16x4_t;
-    vld1q_s16: [i16; 8] -> int16x8_t;
-    vld1q_u16: [u16; 8] -> uint16x8_t;
-    vld4q_u16: [u16; 32] -> uint16x8x4_t;
-    vld1_u32: [u32; 2] -> uint32x2_t;
-    vld1q_u32: [u32; 4] -> uint32x4_t;
-    vld1q_s32: [i32; 4] -> int32x4_t;
-}
-
-store! {
-    vst1_u8: [u8; 8] <- uint8x8_t;
-    vst1q_u8: [u8; 16] <- uint8x16_t;
-    vst2_u8: [u8; 16] <- uint8x8x2_t;
-    vst3_u8: [u8; 24] <- uint8x8x3_t;
-    vst3q_u8: [u8; 48] <- uint8x16x3_t;
-    vst4_u8: [u8; 32] <- uint8x8x4_t;
-    vst4q_u8: [u8; 64] <- uint8x16x4_t;
-    vst1_s16: [i16; 4] <- int16x4_t;
-    vst1q_s16: [i16; 8] <- int16x8_t;
-    vst1q_u16: [u16; 8] <- uint16x8_t;
-    vst1_u32: [u32; 2] <- uint32x2_t;
-    vst1q_u32: [u32; 4] <- uint32x4_t;
-    vst1q_s32: [i32; 4] <- int32x4_t;
-}
+pub use ferrisma_simd::neon::{
+    vld1_s16, vld1_u8, vld1_u8_x2, vld1_u32, vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u8_x4,
+    vld1q_u16, vld1q_u32, vld3_u8, vld4_dup_u8, vld4_u8, vld4q_u8, vld4q_u16, vst1_s16, vst1_u8,
+    vst1_u32, vst1q_s16, vst1q_s32, vst1q_u8, vst1q_u16, vst1q_u32, vst2_u8, vst3_u8, vst3q_u8,
+    vst4_u8, vst4q_u8,
+};
 
 /// `vld4_u8` on the bytes of the first 8 words of `src`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the load.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
 pub fn vld4_u8_words(src: &[u32]) -> uint8x8x4_t {
-    let src = &src[..8];
-    // SAFETY: the 8 words of `src` (checked by the slice above) are the 32
-    // bytes that the load reads; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vld4_u8(src.as_ptr().cast::<u8>()) }
+    ferrisma_simd::neon::vld4_u8_bytes(src)
 }
 
 /// `vst4_u8` to the bytes of the first 8 words of `dst`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the store.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4_u8_words(dst: &mut [u32], value: uint8x8x4_t) {
-    let dst = &mut dst[..8];
-    // SAFETY: the 8 words of `dst` (checked by the slice above) are the 32
-    // bytes that the store writes; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vst4_u8(dst.as_mut_ptr().cast::<u8>(), value) }
+    ferrisma_simd::neon::vst4_u8_bytes(dst, value);
 }
 
 /// `vld4q_u8` on the bytes of the first 16 words of `src`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the load.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
 pub fn vld4q_u8_words(src: &[u32]) -> uint8x16x4_t {
-    let src = &src[..16];
-    // SAFETY: the 16 words of `src` (checked by the slice above) are the 64
-    // bytes that the load reads; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vld4q_u8(src.as_ptr().cast::<u8>()) }
+    ferrisma_simd::neon::vld4q_u8_bytes(src)
 }
 
 /// `vst4q_u8` to the bytes of the first 16 words of `dst`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the store.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4q_u8_words(dst: &mut [u32], value: uint8x16x4_t) {
-    let dst = &mut dst[..16];
-    // SAFETY: the 16 words of `dst` (checked by the slice above) are the 64
-    // bytes that the store writes; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vst4q_u8(dst.as_mut_ptr().cast::<u8>(), value) }
+    ferrisma_simd::neon::vst4q_u8_bytes(dst, value);
 }
 
 /// The 4 bytes at the start of `src` as a native-endian word, which is what
@@ -264,50 +215,52 @@ pub fn store_u32_ne(dst: &mut [u8], value: u32) {
 
 /// `vld1q_u8` on the bytes of the first 4 words of `src`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the load.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
-pub fn vld1q_u8_words(src: &[u32]) -> core::arch::aarch64::uint8x16_t {
-    let src = &src[..4];
-    // SAFETY: the 4 words of `src` (checked by the slice above) are the 16
-    // bytes that the load reads; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vld1q_u8(src.as_ptr().cast::<u8>()) }
+pub fn vld1q_u8_words(src: &[u32]) -> uint8x16_t {
+    ferrisma_simd::neon::vld1q_u8_bytes(src)
 }
 
 /// `vst1q_u8` to the bytes of the first 4 words of `dst`, as C casts a
 /// `uint32_t*` to `uint8_t*` for the store.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
-pub fn vst1q_u8_words(dst: &mut [u32], value: core::arch::aarch64::uint8x16_t) {
-    let dst = &mut dst[..4];
-    // SAFETY: the 4 words of `dst` (checked by the slice above) are the 16
-    // bytes that the store writes; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vst1q_u8(dst.as_mut_ptr().cast::<u8>(), value) }
+pub fn vst1q_u8_words(dst: &mut [u32], value: uint8x16_t) {
+    ferrisma_simd::neon::vst1q_u8_bytes(dst, value);
 }
 
 /// `vst1q_s8` to the bytes of the first 4 words of `dst`, as C casts a
 /// `uint32_t*` to `int8_t*` for the store.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
-pub fn vst1q_s8_words(dst: &mut [u32], value: core::arch::aarch64::int8x16_t) {
-    let dst = &mut dst[..4];
-    // SAFETY: the 4 words of `dst` (checked by the slice above) are the 16
-    // bytes that the store writes; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vst1q_s8(dst.as_mut_ptr().cast::<i8>(), value) }
+pub fn vst1q_s8_words(dst: &mut [u32], value: int8x16_t) {
+    ferrisma_simd::neon::vst1q_s8_bytes(dst, value);
 }
 
 //------------------------------------------------------------------------------
 // Helpers first used by enc_neon.rs
 
-load! {
-    vld1_u8_x2: [u8; 16] -> uint8x8x2_t;
-    vld1q_u8_x4: [u8; 64] -> uint8x16x4_t;
-    vld4_dup_u8: [u8; 4] -> uint8x8x4_t;
-}
-
 /// `vst1_u8` to the bytes of the first 4 halfwords of `dst`, as C casts an
 /// `int16_t*` to `uint8_t*` for the store.
+///
+/// # Safety
+///
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
+#[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1_u8_halfwords(dst: &mut [i16], value: uint8x8_t) {
-    let dst = &mut dst[..4];
-    // SAFETY: the 4 halfwords of `dst` (checked by the slice above) are the 8
-    // bytes that the store writes; a byte pointer needs no alignment.
-    unsafe { core::arch::aarch64::vst1_u8(dst.as_mut_ptr().cast::<u8>(), value) }
+    ferrisma_simd::neon::vst1_u8_bytes(dst, value);
 }

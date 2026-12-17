@@ -75,3 +75,15 @@ Because the dependency is path-only (no `version`) and integration tests are
 excluded from `include`, Cargo strips it on publish; the published crate keeps
 zero runtime dependencies and zero external dependencies. Any other runtime or
 development dependency still requires an amendment of this record.
+
+## First-party `ferrisma-simd` amendment, 2026-12-17
+
+Issue #552 permits a single first-party workspace runtime dependency:
+`ferrisma-simd` (`crates/ferrisma-simd`, `MIT OR Apache-2.0`,
+`rust-version = "1.93"`, zero third-party dependencies; see
+[Ferrisma ADR-0020](../../../../docs/adr/0020-kernel-crate-and-isa-dispatch.md)).
+It supplies the checked array unaligned loads and stores re-exported by
+`src/x86.rs` and `src/neon.rs` and the cached raw CPU feature snapshot read by
+`src/jsimdcpu.rs` (keeping this port's exact upstream `avx2 && avx` predicate).
+External dependencies remain none; any other dependency still requires an
+amendment of this record.

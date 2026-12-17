@@ -98,100 +98,18 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    __m128i, _mm_add_epi32, _mm_and_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_packus_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi32,
-    _mm_srli_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi32, _mm_and_si128, _mm_cvtsi128_si32, _mm_packus_epi16, _mm_sad_epu8,
+    _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi32, _mm_srli_epi16, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64,
 };
 
 //------------------------------------------------------------------------------
-// Checked loads and stores (ADR 0008, operation 1). No upstream counterpart.
+// Checked loads and stores (ADR 0008, operation 1; ADR 0005 ferrisma-simd
+// amendment, #552). No upstream counterpart.
 
-/// The element types of the slices that the checked loads and stores accept:
-/// the primitive integers, whose bytes are all initialized, so a vector load
-/// over them reads defined bytes. Implemented for no other type.
-pub(crate) trait Lane: Copy {}
-
-impl Lane for u8 {}
-impl Lane for i8 {}
-impl Lane for u16 {}
-impl Lane for i16 {}
-impl Lane for u32 {}
-impl Lane for i32 {}
-impl Lane for u64 {}
-impl Lane for i64 {}
-
-/// Loads the first 16 bytes of `src` (C: `_mm_loadu_si128` and
-/// `_mm_load_si128` at the start of `src`).
-///
-/// # Panics
-///
-/// Panics when `src` spans fewer than 16 bytes, where C would read past it.
-#[target_feature(enable = "sse2")]
-#[inline]
-pub(crate) fn loadu_si128<T: Lane>(src: &[T]) -> __m128i {
-    assert!(
-        size_of_val(src) >= 16,
-        "a 16-byte load past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `src` spans the 16 bytes that
-    // the unaligned load reads, and `Lane` types have no uninitialized bytes.
-    unsafe { _mm_loadu_si128(src.as_ptr().cast()) }
-}
-
-/// Stores `value` into the first 16 bytes of `dst` (C: `_mm_storeu_si128`
-/// and `_mm_store_si128` at the start of `dst`).
-///
-/// # Panics
-///
-/// Panics when `dst` spans fewer than 16 bytes, where C would write past it.
-#[target_feature(enable = "sse2")]
-#[inline]
-pub(crate) fn storeu_si128<T: Lane>(dst: &mut [T], value: __m128i) {
-    assert!(
-        size_of_val(dst) >= 16,
-        "a 16-byte store past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `dst` spans the 16 bytes that
-    // the unaligned store writes, and every byte pattern is a valid `Lane`.
-    unsafe { _mm_storeu_si128(dst.as_mut_ptr().cast(), value) }
-}
-
-/// Loads the first 8 bytes of `src` into the low half of a register and zeroes
-/// the high half (C: `_mm_loadl_epi64` at the start of `src`).
-///
-/// # Panics
-///
-/// Panics when `src` spans fewer than 8 bytes, where C would read past it.
-#[target_feature(enable = "sse2")]
-#[inline]
-pub(crate) fn loadl_epi64<T: Lane>(src: &[T]) -> __m128i {
-    assert!(
-        size_of_val(src) >= 8,
-        "an 8-byte load past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `src` spans the 8 bytes that
-    // the unaligned load reads, and `Lane` types have no uninitialized bytes.
-    unsafe { _mm_loadl_epi64(src.as_ptr().cast()) }
-}
-
-/// Stores the low 8 bytes of `value` into the first 8 bytes of `dst` (C:
-/// `_mm_storel_epi64` at the start of `dst`).
-///
-/// # Panics
-///
-/// Panics when `dst` spans fewer than 8 bytes, where C would write past it.
-#[target_feature(enable = "sse2")]
-#[inline]
-pub(crate) fn storel_epi64<T: Lane>(dst: &mut [T], value: __m128i) {
-    assert!(
-        size_of_val(dst) >= 8,
-        "an 8-byte store past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `dst` spans the 8 bytes that
-    // the unaligned store writes, and every byte pattern is a valid `Lane`.
-    unsafe { _mm_storel_epi64(dst.as_mut_ptr().cast(), value) }
-}
+pub(crate) use ferrisma_simd::pod::Lane;
+pub(crate) use ferrisma_simd::x86::{loadl_epi64, loadu_si128, storel_epi64, storeu_si128};
 
 //------------------------------------------------------------------------------
 // Math functions.

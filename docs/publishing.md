@@ -1,6 +1,6 @@
 # Publishing the crates.io dependency chain
 
-[Ferrisma](https://crates.io/crates/ferrisma) ships all 15 workspace crates
+[Ferrisma](https://crates.io/crates/ferrisma) ships all 16 workspace crates
 under one shared version. The current preview is
 [0.2.0](https://crates.io/crates/ferrisma/0.2.0)
 ([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0),
@@ -83,28 +83,34 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table follows the `CRATES` upload order in
+The table follows the 16-crate `CRATES` upload order in
 [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
-(unchanged in `.github/workflows/publish.yml` for 0.2.0). The archive sizes and
-Rust versions below were recorded from the 0.1.0 crates.io release records.
+and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
+(`ferrisma-simd` was prepended after `0.2.0` for #552). Because crates.io
+Trusted Publishing requires a crate to exist before OIDC uploads are enabled
+(see [release automation](release-automation.md)), `ferrisma-simd` needs a
+one-time authenticated initial upload and Trusted Publishing configuration on
+crates.io before the next automated release runs the chain. The archive sizes
+and Rust versions below were recorded from the 0.1.0 crates.io release records.
 
 | Order | Package | Minimum Rust | License expression | Archive bytes | Role |
 | --- | --- | --- | --- | ---: | --- |
-| 1 | `ferrisma-sharpyuv` | 1.88 | BSD-3-Clause | 21,733 | Shared SharpYUV core |
-| 2 | `ferrisma-kernels` | 1.99 | MIT OR Apache-2.0 | 50,230 | Engine SIMD kernels |
-| 3 | `ferrisma-libjpeg-turbo` | 1.93 | IJG AND Zlib | 327,050 | JPEG port |
-| 4 | `ferrisma-libjxl` | 1.94 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 970,642 | JPEG XL port |
-| 5 | `ferrisma-libaom` | 1.99 | BSD-2-Clause AND BSD-3-Clause AND MIT | 5,000,931 | AVIF encoder and selectable reference decoder |
-| 6 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
-| 7 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
-| 8 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
-| 9 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
-| 10 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
-| 11 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
-| 12 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
-| 13 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
-| 14 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
-| 15 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
+| 1 | `ferrisma-simd` | 1.93 | MIT OR Apache-2.0 | *(new after 0.2.0)* | Shared checked SIMD load/store helpers and raw CPU feature snapshot |
+| 2 | `ferrisma-sharpyuv` | 1.88 | BSD-3-Clause | 21,733 | Shared SharpYUV core |
+| 3 | `ferrisma-kernels` | 1.99 | MIT OR Apache-2.0 | 50,230 | Engine SIMD kernels |
+| 4 | `ferrisma-libjpeg-turbo` | 1.93 | IJG AND Zlib | 327,050 | JPEG port |
+| 5 | `ferrisma-libjxl` | 1.94 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 970,642 | JPEG XL port |
+| 6 | `ferrisma-libaom` | 1.99 | BSD-2-Clause AND BSD-3-Clause AND MIT | 5,000,931 | AVIF encoder and selectable reference decoder |
+| 7 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
+| 8 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
+| 9 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
+| 10 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
+| 11 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
+| 12 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
+| 13 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
+| 14 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
+| 15 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
+| 16 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
 All published packages build with stable Rust. Their licenses and vendored
 notices are recorded in the [license audit](license-audit.md). All four

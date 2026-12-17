@@ -76,6 +76,9 @@ impl Selection {
             self.jxl = true;
             self.engine = true;
             self.workspace = true;
+        } else if path.starts_with("crates/ferrisma-simd/") {
+            // Shared SIMD load/store and CPU feature snapshot leaf crate.
+            self.all();
         } else if path.starts_with("crates/ferrisma-testkit/") {
             // Shared dev-only test helper crate consumed by engine and codec tests.
             self.all();
@@ -836,6 +839,21 @@ mod tests {
             }
         }
         assert_eq!(out.matches("\"codec\":\"jxl\"").count(), 6);
+    }
+    #[test]
+    fn ferrisma_simd_selects_all_consumers() {
+        let mut selection = Selection::default();
+        selection.classify("crates/ferrisma-simd/src/x86.rs");
+        assert!(
+            selection.engine
+                && selection.kernels
+                && selection.adapter
+                && selection.jpeg
+                && selection.webp
+                && selection.jxl
+                && selection.avif
+                && selection.workspace
+        );
     }
     #[test]
     fn ferrisma_testkit_selects_all_consumers() {
