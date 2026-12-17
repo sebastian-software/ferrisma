@@ -12,6 +12,7 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src
 publish = ["crates-io"]
 
 [dependencies]
+ferrisma-simd = { path = "../ferrisma-simd", version = "0.2.0" }
 
 [lints.rust]
 unsafe_code = "deny"

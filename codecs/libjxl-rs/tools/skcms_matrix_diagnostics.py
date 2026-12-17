@@ -90,14 +90,17 @@ def main():
             report["differences"]["paired_nan_ordinary_vs_instrumented"] = sum(
                 d["index"] >= len(retained) for d in differences)
     for name, chain, release in [("debug", [], False), ("release", [], True), ("msrv", [f"+{MSRV}"], False)]:
-        command = ["cargo", *chain, "build", "--locked", "--offline", "--lib"] + (["--release"] if release else [])
-        with (output / (name + "-library-build.log")).open("w") as log:
-            subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-        profile = "release" if release else "debug"
+        command = ["cargo", *chain, "build", "--locked", "--offline", "--lib", "--message-format=json"] + (["--release"] if release else [])
+        built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        (output / (name + "-library-build.log")).write_bytes(built.stderr)
+        (output / (name + "-library-build.json")).write_bytes(built.stdout)
+        built.check_returncode()
+        from rust_probe_artifacts import jxl_extern_args
+        extern = jxl_extern_args(built.stdout)
+        lib = Path(extern[1].split("=", 1)[1])
         binary = output / ("rust-" + name)
         command = ["rustc", *chain, "--edition=2024", str(ROOT / "tools/skcms_matrix_probe.rs"),
-                   "--extern", "jxl=" + str(ROOT.parents[1] / "target" / profile / "libjxl.rlib"),
-                   "-L", "dependency=" + str(ROOT.parents[1] / "target" / profile / "deps"), "-o", str(binary)]
+                   *extern, "-L", f"dependency={lib.parent / 'deps'}", "-o", str(binary)]
         with (output / (name + "-probe-build.log")).open("w") as log:
             subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         path = output / (name + ".txt")

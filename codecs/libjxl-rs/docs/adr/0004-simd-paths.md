@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-13
-- Updated: 2026-11-30 (x86-64 DCT stack frames in unoptimized builds)
+- Updated: 2026-12-17 (`ferrisma-simd` adoption in `hwy/{avx2,neon}`, `enc_fast_lossless_simd`, and `skcms::transform`, #552)
 
 ## Context
 
@@ -2691,3 +2691,23 @@ diagnostic in `simd_encoder_public`: `simd_encoder` 9, `simd_encoder_acs` 5,
 `output_encoding` 1; 0 failed. The SIMD binaries compare against the AVX2
 dispatch-build oracle (`-DORACLE_HWY_TARGET=AVX2`); the logs do not print the
 runner's CPU model.
+
+## Addendum: first-party `ferrisma-simd` leaf dependency (2026-12-17, #552)
+
+`ferrisma-libjxl` now depends on the first-party, zero-dependency leaf crate
+`ferrisma-simd` (root [ADR-0020](../../../../docs/adr/0020-kernel-crate-and-isa-dispatch.md)
+amendment of 2026-12-17, `rust-version = "1.93"` <= `ferrisma-libjxl`'s `1.94`):
+
+- `src/jxl/hwy/avx2.rs` and `src/jxl/hwy/neon.rs` delegate their unaligned
+  slice loads and stores (`load`, `store`, `load_bits`, `store_bits`,
+  `store_i32`) to `ferrisma_simd::{x86, neon}`.
+- `hwy::avx2::Avx2::new`, `enc_fast_lossless_simd::avx2::Avx2Backend::new`,
+  and `skcms::transform::cpu_type` read raw architectural flags from
+  `ferrisma_simd::cpu::CpuFeatures::detect()` while preserving each site's
+  existing Rust predicate unchanged (the port's 13-flag Highway AVX2 check —
+  upstream `kGroupAVX2` also lists SSE and SSE3, which are baseline/implied on
+  x86-64 — 2-flag fast lossless `avx && avx2`, 11-flag skcms HSW, and 5-flag
+  skcms SKX).
+- `tools/check.py:check_attribute_context` continues to verify zero out-of-line
+  x86 intrinsic calls in `jxl::jxl::` and `jxl::skcms::` on release x86-64
+  builds.

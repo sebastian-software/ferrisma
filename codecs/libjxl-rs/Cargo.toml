@@ -36,6 +36,11 @@ cpp-oracle-simd = ["cpp-oracle"]
 # is test tooling and never published, enables it.
 abi-internals = []
 
+[dependencies]
+# First-party leaf crate providing checked unaligned SIMD load/store helpers
+# and a cached raw CPU feature snapshot (root ADR-0020 amendment, #552).
+ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.2.0" }
+
 [dev-dependencies]
 # Unpublished workspace-internal test helpers for Cargo-built integration tests
 # (ADR 0002 note, #551). Path-only so Cargo strips it on publish.

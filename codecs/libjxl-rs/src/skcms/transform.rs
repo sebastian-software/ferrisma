@@ -573,24 +573,20 @@ enum CpuType {
 fn cpu_type() -> CpuType {
     static TYPE: std::sync::OnceLock<CpuType> = std::sync::OnceLock::new();
     *TYPE.get_or_init(|| {
-        if is_x86_feature_detected!("sse")
-            && is_x86_feature_detected!("sse2")
-            && is_x86_feature_detected!("sse3")
-            && is_x86_feature_detected!("ssse3")
-            && is_x86_feature_detected!("fma")
-            && is_x86_feature_detected!("sse4.1")
-            && is_x86_feature_detected!("sse4.2")
-            && is_x86_feature_detected!("xsave")
-            && is_x86_feature_detected!("avx")
-            && is_x86_feature_detected!("f16c")
-            && is_x86_feature_detected!("avx2")
+        let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
+        if cpu.sse
+            && cpu.sse2
+            && cpu.sse3
+            && cpu.ssse3
+            && cpu.fma
+            && cpu.sse4_1
+            && cpu.sse4_2
+            && cpu.xsave
+            && cpu.avx
+            && cpu.f16c
+            && cpu.avx2
         {
-            if is_x86_feature_detected!("avx512f")
-                && is_x86_feature_detected!("avx512dq")
-                && is_x86_feature_detected!("avx512cd")
-                && is_x86_feature_detected!("avx512bw")
-                && is_x86_feature_detected!("avx512vl")
-            {
+            if cpu.avx512f && cpu.avx512dq && cpu.avx512cd && cpu.avx512bw && cpu.avx512vl {
                 return CpuType::Skx;
             }
             return CpuType::Hsw;

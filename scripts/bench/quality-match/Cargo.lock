@@ -237,6 +237,9 @@ dependencies = [
 [[package]]
 name = "ferrisma-libjxl"
 version = "0.2.0"
+dependencies = [
+ "ferrisma-simd",
+]
 
 [[package]]
 name = "ferrisma-quality-match"
@@ -248,6 +251,10 @@ dependencies = [
  "ssimulacra2",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "ferrisma-simd"
+version = "0.2.0"
 
 [[package]]
 name = "find-msvc-tools"

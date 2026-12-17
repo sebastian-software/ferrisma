@@ -282,11 +282,10 @@ mod neon {
     use std::arch::aarch64::{
         float32x4_t, float64x2_t, vabsq_f64, vaddq_f64, vaddq_u64, vandq_u64, vbslq_f64, vcgtq_f64,
         vcleq_f64, vcvt_f64_f32, vcvtq_u64_f64, vdivq_f64, vdupq_n_f32, vdupq_n_f64, vdupq_n_u64,
-        vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32, vget_lane_u64, vgetq_lane_u64, vld1_f32, vld1q_f32,
-        vld1q_f64, vmaxnmq_f64, vminnmq_f64, vminvq_u32, vmovn_u64, vmulq_f64, vorrq_u64,
-        vreinterpret_u64_u32, vreinterpretq_f64_u64, vreinterpretq_u32_u64, vreinterpretq_u64_f64,
-        vrndaq_f64, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64, vst1q_f32, vst1q_f64, vsubq_f64,
-        vsubq_u64,
+        vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32, vget_lane_u64, vgetq_lane_u64, vmaxnmq_f64,
+        vminnmq_f64, vminvq_u32, vmovn_u64, vmulq_f64, vorrq_u64, vreinterpret_u64_u32,
+        vreinterpretq_f64_u64, vreinterpretq_u32_u64, vreinterpretq_u64_f64, vrndaq_f64,
+        vshlq_n_u64, vshrq_n_u64, vsqrtq_f64, vsubq_f64, vsubq_u64,
     };
 
     /// 128-bit Advanced SIMD, one pixel per vector. `horizontal_rgba`
@@ -308,21 +307,15 @@ mod neon {
         }
         #[inline(always)]
         fn load(values: &[f32]) -> float32x4_t {
-            let values = values
-                .first_chunk::<4>()
-                .expect("caller provides four values");
-            // SAFETY: `values` is four valid, initialized `f32`; NEON is
-            // available (module invariant). `vld1q_f32` has no alignment
-            // requirement beyond `f32`.
-            unsafe { vld1q_f32(values.as_ptr()) }
+            // SAFETY: NEON is available (module invariant); `ferrisma_simd`
+            // enforces the 4-element slice bound.
+            unsafe { ferrisma_simd::neon::vld1q_f32(values) }
         }
         #[inline(always)]
         fn store(values: &mut [f32], vector: float32x4_t) {
-            let values = values
-                .first_chunk_mut::<4>()
-                .expect("caller provides four values");
-            // SAFETY: `values` is four writable `f32`; NEON is available.
-            unsafe { vst1q_f32(values.as_mut_ptr(), vector) }
+            // SAFETY: NEON is available (module invariant); `ferrisma_simd`
+            // enforces the 4-element slice bound.
+            unsafe { ferrisma_simd::neon::vst1q_f32(values, vector) }
         }
         #[inline(always)]
         fn splat(value: f32) -> float32x4_t {
@@ -382,29 +375,23 @@ mod neon {
         }
         #[inline(always)]
         fn load_f32(values: &[f32]) -> float64x2_t {
-            let values = values
-                .first_chunk::<2>()
-                .expect("caller provides two values");
-            // SAFETY: `values` is two valid, initialized `f32`; NEON is available.
-            let pair = unsafe { vld1_f32(values.as_ptr()) };
+            // SAFETY: NEON is available (module invariant); `ferrisma_simd`
+            // enforces the 2-element slice bound.
+            let pair = unsafe { ferrisma_simd::neon::vld1_f32(values) };
             // SAFETY: NEON is available (module invariant).
             unsafe { vcvt_f64_f32(pair) }
         }
         #[inline(always)]
         fn load_f64(values: &[f64]) -> float64x2_t {
-            let values = values
-                .first_chunk::<2>()
-                .expect("caller provides two values");
-            // SAFETY: `values` is two valid, initialized `f64`; NEON is available.
-            unsafe { vld1q_f64(values.as_ptr()) }
+            // SAFETY: NEON is available (module invariant); `ferrisma_simd`
+            // enforces the 2-element slice bound.
+            unsafe { ferrisma_simd::neon::vld1q_f64(values) }
         }
         #[inline(always)]
         fn store_f64(values: &mut [f64], vector: float64x2_t) {
-            let values = values
-                .first_chunk_mut::<2>()
-                .expect("caller provides two values");
-            // SAFETY: `values` is two writable `f64`; NEON is available.
-            unsafe { vst1q_f64(values.as_mut_ptr(), vector) }
+            // SAFETY: NEON is available (module invariant); `ferrisma_simd`
+            // enforces the 2-element slice bound.
+            unsafe { ferrisma_simd::neon::vst1q_f64(values, vector) }
         }
         #[inline(always)]
         fn store_u16_round_checked(
@@ -589,16 +576,15 @@ mod avx2 {
         LOG2_SPLIT_OFF, Lanes, LanesF64,
     };
     use std::arch::x86_64::{
-        __m256, __m256d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64, _mm_loadu_ps,
-        _mm_packus_epi32, _mm_set1_ps, _mm_storeu_ps, _mm256_add_epi64, _mm256_add_pd,
-        _mm256_and_pd, _mm256_and_si256, _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256,
-        _mm256_castps256_ps128, _mm256_castsi256_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd,
-        _mm256_cvtps_pd, _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_extractf128_ps,
-        _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_loadu_pd, _mm256_loadu_ps, _mm256_max_pd,
-        _mm256_min_pd, _mm256_movemask_pd, _mm256_mul_pd, _mm256_or_pd, _mm256_or_si256,
-        _mm256_set_m128, _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps, _mm256_setzero_pd,
-        _mm256_setzero_ps, _mm256_slli_epi64, _mm256_sqrt_pd, _mm256_srli_epi64, _mm256_storeu_pd,
-        _mm256_storeu_ps, _mm256_sub_epi64, _mm256_sub_pd,
+        __m256, __m256d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64, _mm_packus_epi32,
+        _mm_set1_ps, _mm256_add_epi64, _mm256_add_pd, _mm256_and_pd, _mm256_and_si256,
+        _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256, _mm256_castps256_ps128,
+        _mm256_castsi256_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvtps_pd,
+        _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_extractf128_ps, _mm256_fmadd_pd,
+        _mm256_fmadd_ps, _mm256_max_pd, _mm256_min_pd, _mm256_movemask_pd, _mm256_mul_pd,
+        _mm256_or_pd, _mm256_or_si256, _mm256_set_m128, _mm256_set1_epi64x, _mm256_set1_pd,
+        _mm256_set1_ps, _mm256_setzero_pd, _mm256_setzero_ps, _mm256_slli_epi64, _mm256_sqrt_pd,
+        _mm256_srli_epi64, _mm256_sub_epi64, _mm256_sub_pd,
     };
 
     /// 256-bit AVX2 with FMA, two pixels per vector: even taps accumulate in
@@ -620,19 +606,15 @@ mod avx2 {
         }
         #[inline(always)]
         fn load(values: &[f32]) -> __m256 {
-            let values = values
-                .first_chunk::<8>()
-                .expect("caller provides eight values");
-            // SAFETY: `values` is eight valid `f32`; `loadu` is unaligned.
-            unsafe { _mm256_loadu_ps(values.as_ptr()) }
+            // SAFETY: AVX is available (module invariant); `ferrisma_simd`
+            // enforces the 32-byte slice bound.
+            unsafe { ferrisma_simd::x86::loadu_ps256(values) }
         }
         #[inline(always)]
         fn store(values: &mut [f32], vector: __m256) {
-            let values = values
-                .first_chunk_mut::<8>()
-                .expect("caller provides eight values");
-            // SAFETY: `values` is eight writable `f32`; `storeu` is unaligned.
-            unsafe { _mm256_storeu_ps(values.as_mut_ptr(), vector) }
+            // SAFETY: AVX is available (module invariant); `ferrisma_simd`
+            // enforces the 32-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_ps256(values, vector) }
         }
         #[inline(always)]
         fn splat(value: f32) -> __m256 {
@@ -663,8 +645,8 @@ mod avx2 {
             // SAFETY: as above.
             let sum = unsafe { _mm_add_ps(low, high) };
             let mut out = [0.0; 4];
-            // SAFETY: `out` is four writable `f32`.
-            unsafe { _mm_storeu_ps(out.as_mut_ptr(), sum) };
+            // SAFETY: SSE is available (module invariant); `[f32; 4]` is 16 writable bytes.
+            unsafe { ferrisma_simd::x86::array::storeu_ps(&mut out, sum) };
             out
         }
     }
@@ -679,29 +661,23 @@ mod avx2 {
         }
         #[inline(always)]
         fn load_f32(values: &[f32]) -> __m256d {
-            let values = values
-                .first_chunk::<4>()
-                .expect("caller provides four values");
-            // SAFETY: `values` is four valid `f32`; SSE is available.
-            let quad = unsafe { _mm_loadu_ps(values.as_ptr()) };
+            // SAFETY: SSE is available (module invariant); `ferrisma_simd`
+            // enforces the 16-byte slice bound.
+            let quad = unsafe { ferrisma_simd::x86::loadu_ps(values) };
             // SAFETY: AVX is available (module invariant).
             unsafe { _mm256_cvtps_pd(quad) }
         }
         #[inline(always)]
         fn load_f64(values: &[f64]) -> __m256d {
-            let values = values
-                .first_chunk::<4>()
-                .expect("caller provides four values");
-            // SAFETY: `values` is four valid `f64`; AVX `loadu` is unaligned.
-            unsafe { _mm256_loadu_pd(values.as_ptr()) }
+            // SAFETY: AVX is available (module invariant); `ferrisma_simd`
+            // enforces the 32-byte slice bound.
+            unsafe { ferrisma_simd::x86::loadu_pd256(values) }
         }
         #[inline(always)]
         fn store_f64(values: &mut [f64], vector: __m256d) {
-            let values = values
-                .first_chunk_mut::<4>()
-                .expect("caller provides four values");
-            // SAFETY: `values` is four writable `f64`; AVX `storeu` is unaligned.
-            unsafe { _mm256_storeu_pd(values.as_mut_ptr(), vector) }
+            // SAFETY: AVX is available (module invariant); `ferrisma_simd`
+            // enforces the 32-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_pd256(values, vector) }
         }
         #[inline(always)]
         fn store_u16_round_checked(values: &mut [u16], vector: __m256d, limit: __m256d) -> u8 {
@@ -881,16 +857,15 @@ mod avx512 {
         LOG2_SPLIT_OFF, Lanes, LanesF64,
     };
     use std::arch::x86_64::{
-        __m512, __m512d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_loadu_ps, _mm_storeu_ps,
-        _mm_storeu_si128, _mm256_cvtepi32_epi16, _mm256_loadu_ps, _mm512_add_epi64, _mm512_add_pd,
-        _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_f32x4, _mm512_castpd_si512,
-        _mm512_castps512_ps128, _mm512_castsi512_pd, _mm512_cmp_pd_mask, _mm512_cvtepi32_pd,
-        _mm512_cvtps_pd, _mm512_cvttpd_epi32, _mm512_div_pd, _mm512_extractf32x4_ps,
-        _mm512_fmadd_pd, _mm512_fmadd_ps, _mm512_loadu_pd, _mm512_loadu_ps, _mm512_mask_blend_pd,
-        _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd, _mm512_or_si512, _mm512_permutexvar_ps,
-        _mm512_set1_epi64, _mm512_set1_pd, _mm512_set1_ps, _mm512_setr_epi32, _mm512_setzero_pd,
-        _mm512_setzero_ps, _mm512_slli_epi64, _mm512_sqrt_pd, _mm512_srli_epi64, _mm512_storeu_pd,
-        _mm512_storeu_ps, _mm512_sub_epi64, _mm512_sub_pd,
+        __m512, __m512d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm256_cvtepi32_epi16,
+        _mm512_add_epi64, _mm512_add_pd, _mm512_and_si512, _mm512_andnot_si512,
+        _mm512_broadcast_f32x4, _mm512_castpd_si512, _mm512_castps512_ps128, _mm512_castsi512_pd,
+        _mm512_cmp_pd_mask, _mm512_cvtepi32_pd, _mm512_cvtps_pd, _mm512_cvttpd_epi32,
+        _mm512_div_pd, _mm512_extractf32x4_ps, _mm512_fmadd_pd, _mm512_fmadd_ps,
+        _mm512_mask_blend_pd, _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd, _mm512_or_si512,
+        _mm512_permutexvar_ps, _mm512_set1_epi64, _mm512_set1_pd, _mm512_set1_ps,
+        _mm512_setr_epi32, _mm512_setzero_pd, _mm512_setzero_ps, _mm512_slli_epi64, _mm512_sqrt_pd,
+        _mm512_srli_epi64, _mm512_sub_epi64, _mm512_sub_pd,
     };
 
     /// 512-bit AVX-512, four pixels per vector: slot `s` accumulates taps
@@ -912,19 +887,15 @@ mod avx512 {
         }
         #[inline(always)]
         fn load(values: &[f32]) -> __m512 {
-            let values = values
-                .first_chunk::<16>()
-                .expect("caller provides sixteen values");
-            // SAFETY: `values` is sixteen valid `f32`; `loadu` is unaligned.
-            unsafe { _mm512_loadu_ps(values.as_ptr()) }
+            // SAFETY: AVX-512F is available (module invariant); `ferrisma_simd`
+            // enforces the 64-byte slice bound.
+            unsafe { ferrisma_simd::x86::loadu_ps512(values) }
         }
         #[inline(always)]
         fn store(values: &mut [f32], vector: __m512) {
-            let values = values
-                .first_chunk_mut::<16>()
-                .expect("caller provides sixteen values");
-            // SAFETY: `values` is sixteen writable `f32`; `storeu` is unaligned.
-            unsafe { _mm512_storeu_ps(values.as_mut_ptr(), vector) }
+            // SAFETY: AVX-512F is available (module invariant); `ferrisma_simd`
+            // enforces the 64-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_ps512(values, vector) }
         }
         #[inline(always)]
         fn splat(value: f32) -> __m512 {
@@ -933,12 +904,9 @@ mod avx512 {
         }
         #[inline(always)]
         fn slot_weights(weights: &[f32]) -> __m512 {
-            let weights = weights
-                .first_chunk::<4>()
-                .expect("caller provides four weights");
-            // SAFETY: `weights` is four valid `f32`; SSE is part of the
-            // AVX-512 feature set (module invariant).
-            let quad = unsafe { _mm_loadu_ps(weights.as_ptr()) };
+            // SAFETY: SSE is part of the AVX-512 feature set (module invariant);
+            // `ferrisma_simd` enforces the 16-byte slice bound.
+            let quad = unsafe { ferrisma_simd::x86::loadu_ps(weights) };
             // SAFETY: AVX-512F is available.
             let repeated = unsafe { _mm512_broadcast_f32x4(quad) };
             // SAFETY: AVX-512F is available.
@@ -970,8 +938,8 @@ mod avx512 {
             // SAFETY: as above.
             let sum = unsafe { _mm_add_ps(high, fourth) };
             let mut out = [0.0; 4];
-            // SAFETY: `out` is four writable `f32`.
-            unsafe { _mm_storeu_ps(out.as_mut_ptr(), sum) };
+            // SAFETY: SSE is available (module invariant); `[f32; 4]` is 16 writable bytes.
+            unsafe { ferrisma_simd::x86::array::storeu_ps(&mut out, sum) };
             out
         }
     }
@@ -986,29 +954,23 @@ mod avx512 {
         }
         #[inline(always)]
         fn load_f32(values: &[f32]) -> __m512d {
-            let values = values
-                .first_chunk::<8>()
-                .expect("caller provides eight values");
-            // SAFETY: `values` is eight valid `f32`; AVX is implied by AVX-512.
-            let oct = unsafe { _mm256_loadu_ps(values.as_ptr()) };
+            // SAFETY: AVX is implied by AVX-512 (module invariant);
+            // `ferrisma_simd` enforces the 32-byte slice bound.
+            let oct = unsafe { ferrisma_simd::x86::loadu_ps256(values) };
             // SAFETY: AVX-512F is available (module invariant).
             unsafe { _mm512_cvtps_pd(oct) }
         }
         #[inline(always)]
         fn load_f64(values: &[f64]) -> __m512d {
-            let values = values
-                .first_chunk::<8>()
-                .expect("caller provides eight values");
-            // SAFETY: `values` is eight valid `f64`; AVX-512F `loadu` is unaligned.
-            unsafe { _mm512_loadu_pd(values.as_ptr()) }
+            // SAFETY: AVX-512F is available (module invariant); `ferrisma_simd`
+            // enforces the 64-byte slice bound.
+            unsafe { ferrisma_simd::x86::loadu_pd512(values) }
         }
         #[inline(always)]
         fn store_f64(values: &mut [f64], vector: __m512d) {
-            let values = values
-                .first_chunk_mut::<8>()
-                .expect("caller provides eight values");
-            // SAFETY: `values` is eight writable `f64`; AVX-512F `storeu` is unaligned.
-            unsafe { _mm512_storeu_pd(values.as_mut_ptr(), vector) }
+            // SAFETY: AVX-512F is available (module invariant); `ferrisma_simd`
+            // enforces the 64-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_pd512(values, vector) }
         }
         #[inline(always)]
         fn store_u16_round_checked(values: &mut [u16], vector: __m512d, limit: __m512d) -> u8 {
@@ -1022,8 +984,8 @@ mod avx512 {
             let ints = unsafe { _mm512_cvttpd_epi32(shifted) };
             // SAFETY: AVX-512VL is available (module invariant).
             let packed = unsafe { _mm256_cvtepi32_epi16(ints) };
-            // SAFETY: `out` is eight writable `u16` (16 bytes); `storeu` is unaligned.
-            unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), packed) };
+            // SAFETY: SSE2 is available (module invariant); `[u16; 8]` is 16 writable bytes.
+            unsafe { ferrisma_simd::x86::array::storeu_si128(out, packed) };
             // SAFETY: AVX-512F is available (module invariant).
             let rounded = unsafe { _mm512_cvtepi32_pd(ints) };
             // SAFETY: AVX-512F is available (module invariant).

@@ -130,6 +130,9 @@ dependencies = [
 [[package]]
 name = "ferrisma-kernels"
 version = "0.2.0"
+dependencies = [
+ "ferrisma-simd",
+]
 
 [[package]]
 name = "ferrisma-libaom"
@@ -167,6 +170,9 @@ dependencies = [
 [[package]]
 name = "ferrisma-libjxl"
 version = "0.2.0"
+dependencies = [
+ "ferrisma-simd",
+]
 
 [[package]]
 name = "ferrisma-libwebp"
