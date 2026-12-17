@@ -86,12 +86,12 @@ committed); dev-dependencies are not resolved for consumers.
 The table follows the 16-crate `CRATES` upload order in
 [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
 and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
-(`ferrisma-simd` was prepended after `0.2.0` for #552). Because crates.io
-Trusted Publishing requires a crate to exist before OIDC uploads are enabled
-(see [release automation](release-automation.md)), `ferrisma-simd` needs a
-one-time authenticated initial upload and Trusted Publishing configuration on
-crates.io before the next automated release runs the chain. The archive sizes
-and Rust versions below were recorded from the 0.1.0 crates.io release records.
+(`ferrisma-simd` was prepended after `0.2.0` for #552). On December 17, 2026,
+the maintainer published the `ferrisma-simd` `0.0.0` placeholder and configured
+Trusted Publishing on crates.io (`publish.yml`, environment `crates-release`),
+so the full 16-crate OIDC publish chain is ready for the next automated release
+(see [release automation](release-automation.md)). The archive sizes and Rust
+versions below were recorded from the 0.1.0 crates.io release records.
 
 | Order | Package | Minimum Rust | License expression | Archive bytes | Role |
 | --- | --- | --- | --- | ---: | --- |

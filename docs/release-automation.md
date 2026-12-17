@@ -130,13 +130,12 @@ What A implies:
   their own SemVer as standalone crates) stay caret.
 - **Publish order.** Each new shared version publishes all 16 crates in the
   [documented order](publishing.md#packages) (`ferrisma-simd` was added after
-  `0.2.0` as the first leaf crate). Because crates.io Trusted Publishing cannot
-  perform a crate's first-ever upload (see the blueprint table above),
-  `ferrisma-simd` requires a one-time authenticated initial upload and
-  per-crate Trusted Publishing configuration on crates.io before the first
-  automated release that includes it; otherwise the publish chain stops at the
-  first package. A release for a one-line fix therefore also versions unchanged
-  codec crates.
+  `0.2.0` as the first leaf crate; its `0.0.0` placeholder upload and
+  crates.io Trusted Publishing setup were completed on 2026-12-17, so the full
+  16-crate OIDC chain is ready for the next release). Any future crate added to
+  the chain requires the same one-time initial upload and Trusted Publishing
+  configuration before the first automated release that includes it. A release
+  for a one-line fix therefore also versions unchanged codec crates.
 - **SemVer.** A breaking change anywhere bumps everyone's minor (in 0.x),
   including ports whose API did not change. ADR-0040 problem 7
   (`ferrisma-kernels` as a public dependency) is solved by construction.
