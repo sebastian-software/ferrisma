@@ -147,8 +147,8 @@ function Codecs() {
         <>
           <p>
             The reference codecs for the web’s image formats are written in C and C++. Binding them
-            from Rust brings their build into yours: a C compiler, often CMake, and C code reading
-            every image your program opens.
+            from Rust brings their build into yours: C and C++ compilers, CMake, and NASM for the x86
+            assembly.
           </p>
           <p>
             Ferrisma translates the originals into Rust instead, each at a pinned version:
