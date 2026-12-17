@@ -193,9 +193,14 @@ fn parse_package_rust_version(toml: &str, manifest: &Path) -> Result<String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_package = line == "[package]";
-            continue;
+        if line.starts_with('[') {
+            let header = line
+                .split_once('#')
+                .map_or(line, |(before, _)| before.trim_end());
+            if header.ends_with(']') {
+                in_package = header == "[package]";
+                continue;
+            }
         }
         if !in_package {
             continue;
@@ -207,14 +212,18 @@ fn parse_package_rust_version(toml: &str, manifest: &Path) -> Result<String> {
             continue;
         }
         let value = value.trim();
-        let Some(rest) = value.strip_prefix('"') else {
+        let Some((quote, rest)) = value
+            .strip_prefix('"')
+            .map(|r| ('"', r))
+            .or_else(|| value.strip_prefix('\'').map(|r| ('\'', r)))
+        else {
             return Err(format!(
                 "expected quoted string for rust-version in {}",
                 manifest.display()
             )
             .into());
         };
-        let Some((version, trailing)) = rest.split_once('"') else {
+        let Some((version, trailing)) = rest.split_once(quote) else {
             return Err(
                 format!("unterminated rust-version string in {}", manifest.display()).into(),
             );
@@ -465,16 +474,22 @@ mod tests {
     fn parses_rust_version_only_from_package_table() {
         let manifest = Path::new("Cargo.toml");
         let valid = r#"
-[package]
+[package] # header comment
 name = "demo"
 rust-version = "1.94" # comment
 
-[package.metadata]
+[package.metadata] # another table with comment
 rust-version = "1.80"
 "#;
         assert_eq!(parse_package_rust_version(valid, manifest).unwrap(), "1.94");
 
-        let only_other_table = "[dependencies]\nrust-version = \"1.90\"\n";
+        let single_quoted = "[package]\nrust-version = '1.95' # literal string\n";
+        assert_eq!(
+            parse_package_rust_version(single_quoted, manifest).unwrap(),
+            "1.95"
+        );
+
+        let only_other_table = "[dependencies] # comment\nrust-version = \"1.90\"\n";
         assert!(parse_package_rust_version(only_other_table, manifest).is_err());
 
         let duplicate = "[package]\nrust-version = \"1.93\"\nrust-version = \"1.94\"\n";
@@ -641,6 +656,10 @@ rust-version = "1.80"
     fn discovers_jxl_release_only_tests() {
         let root = workspace_root();
         let tests = jxl_release_only_tests(&root).unwrap();
+        assert!(
+            tests.contains(&"from_linear".to_owned()),
+            "expected from_linear in release-only tests: {tests:?}"
+        );
         let mut sorted = tests.clone();
         sorted.sort();
         assert_eq!(tests, sorted);

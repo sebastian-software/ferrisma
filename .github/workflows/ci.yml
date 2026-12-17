@@ -219,7 +219,9 @@ jobs:
           CLANG_INCLUDE="$(ls -d /usr/lib/llvm-*/lib/clang/*/include | sort -V | tail -1)" \
             X86_C2R_RUSTFMT_TOOLCHAIN=1.98.1 "$RUNNER_TEMP/x86-c2r/bin/python" tools/x86_c2r/assemble.py --check
       # Provenance, AVIF static checks, owned-source replay from base, and the
-      # libaom safety ratchet (libavif-rs ADR 0059, issue #501).
+      # libaom safety ratchet (libavif-rs ADR 0059, issue #501). Both pull
+      # requests and pushes pass --base so the committed safety baseline is also
+      # checked against the base commit (previous main commit on push).
       - name: Check AVIF static invariants, replay and safety ratchet
         env:
           EVENT: ${{ github.event_name }}
