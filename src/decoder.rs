@@ -213,6 +213,43 @@ pub(crate) struct DecodeReport {
     pub work: CodecWork,
 }
 
+impl DecodeReport {
+    /// Construct a report from a plain codec adapter (zero wrapper buffers or
+    /// copies, unbounded opaque codec memory).
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "used by codec decoder adapters")
+    )]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_codec(
+        requested: Rect,
+        access: DecodeAccess,
+        rows: u64,
+        output_sample_bytes: u64,
+        known_full_frame_buffers: u32,
+        budget: &MemoryBudget,
+        work: CodecWork,
+    ) -> Self {
+        Self {
+            requested,
+            access,
+            rows,
+            output_sample_bytes,
+            known_full_frame_buffers,
+            peak_engine_managed_bytes: budget.snapshot().peak,
+            opaque_codec_memory_unbounded: true,
+            engine_buffer_bytes: 0,
+            engine_copied_bytes: 0,
+            work,
+        }
+    }
+}
+
 /// A stateless per-row conversion that a source wrapper applies to every
 /// row it emits, and that it can hand to the executor instead, so that the
 /// conversion runs on the executor's workers rather than on the thread that
@@ -304,6 +341,13 @@ pub(crate) trait DecodeSource {
     fn discarded(&self) -> crate::discarded::DiscardedSet {
         crate::discarded::DiscardedSet::default()
     }
+    /// True when the input file carried an embedded ICC profile (as distinct
+    /// from a codec-synthesized profile such as libjxl's for non-CICP enum
+    /// encodings). Normalization uses this once to record
+    /// [`crate::discarded::Discarded::IccProfile`] (ADR-0042 D2, #545).
+    fn has_embedded_icc(&self) -> bool {
+        self.info().rendered_icc.is_some()
+    }
     /// HDR container/codestream metadata read from the input header (AVIF
     /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
@@ -362,10 +406,8 @@ pub(crate) fn execute_decoded(
     ) {
         return Err(Error::UnsupportedPixelOperation);
     }
-    let expected_samples = usize::try_from(first.region.width)
-        .map_err(|_| Error::GeometryOverflow)?
-        .checked_mul(usize::from(info.layout.channels()))
-        .ok_or(Error::GeometryOverflow)?;
+    let expected_samples =
+        crate::geometry::row_samples(first.region.width, usize::from(info.layout.channels()))?;
     let expected_type = info.sample;
     let mut expected_y = first.region.y;
     let mut delivered = 0_u32;

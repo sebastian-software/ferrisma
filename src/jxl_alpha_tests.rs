@@ -9,8 +9,6 @@
 // Test images are small; their coordinates and samples fit every cast.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::sync::Mutex;
-
 use crate::color::AlphaMode;
 use crate::decoder::{DecodeSource, DecodedRow, DecoderInfo};
 use crate::error::Error;
@@ -19,9 +17,10 @@ use crate::jxl_lossy_tests::translucent;
 use crate::jxl_sink::JxlSink;
 use crate::memory::MemoryBudget;
 use crate::pipeline::{
-    EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy,
-    JpegXlOptions, OutputFormat, ProcessingErrorKind, RowEncoder, TransformOptions, transcode_with,
+    ImageFormat, InputProfilePolicy, JpegXlOptions, OutputFormat, ProcessingErrorKind,
+    TransformOptions, transcode_with,
 };
+use crate::test_support::Capture;
 
 use crate::jxl_color_tests::oracle;
 use crate::pipeline::Threads;
@@ -54,31 +53,6 @@ fn encode_lossy(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     sink.finish().unwrap().bytes
 }
 
-struct Capture(Mutex<Vec<u8>>);
-struct CaptureRows<'a>(&'a Mutex<Vec<u8>>);
-
-impl EncoderBackend for Capture {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-row-capture"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(CaptureRows(&self.0)))
-    }
-}
-
-impl RowEncoder for CaptureRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
-
 /// The finished RGBA8 rows the engine produces for a JPEG XL input at
 /// identity geometry, or the error kind.
 fn read_back(
@@ -87,7 +61,7 @@ fn read_back(
     size: (u32, u32),
     threads: usize,
 ) -> Result<Vec<u8>, ProcessingErrorKind> {
-    let capture = Capture(Mutex::new(Vec::new()));
+    let capture = Capture::new();
     transcode_with(
         bytes,
         ImageFormat::JpegXl,
@@ -103,7 +77,7 @@ fn read_back(
         &capture,
     )
     .map_err(|error| error.kind())?;
-    Ok(capture.0.into_inner().unwrap())
+    Ok(capture.into_rows())
 }
 
 /// The decoder's own float samples (sRGB-encoded color, alpha), straight

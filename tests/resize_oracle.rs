@@ -27,44 +27,19 @@
 
 #[path = "support/resize_oracle.rs"]
 mod resize_oracle;
+mod support;
 
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
-    Crop, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat,
-    InputProfilePolicy, OutputFormat, ResizeFilter, RowEncoder, TransformOptions, WorkingPrecision,
-    transcode_with,
+    Crop, ImageFormat, InputProfilePolicy, OutputFormat, ResizeFilter, TransformOptions,
+    WorkingPrecision, transcode_with,
 };
 use ferrisma::pipeline::{OutputGeometry, OutputSettings};
 use resize_oracle::{Kernel, Linear, Primaries, Request};
-use std::sync::Mutex;
+use support::backends::Capture;
+#[cfg(feature = "icc")]
+use support::containers::webp_with_icc as with_icc;
 use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
-
-/// Collects the final straight-alpha sRGB8 rows the engine hands an encoder.
-struct Capture(Mutex<Vec<u8>>);
-struct CaptureRows<'a>(&'a Mutex<Vec<u8>>);
-
-impl EncoderBackend for Capture {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-row-capture"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        self.0.lock().unwrap().clear();
-        Ok(Box::new(CaptureRows(&self.0)))
-    }
-}
-
-impl RowEncoder for CaptureRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
 
 pub struct Input {
     pub width: u32,
@@ -146,7 +121,7 @@ fn engine(
     precision: WorkingPrecision,
     policy: InputProfilePolicy,
 ) -> Vec<u8> {
-    let capture = Capture(Mutex::new(Vec::new()));
+    let capture = Capture::new();
     let (x, y, width, height) = request.crop;
     let options = TransformOptions::new(OutputGeometry::Exact {
         width: request.output.0,
@@ -163,7 +138,7 @@ fn engine(
     .with_transform_threads(Threads::ONE);
     let output = transcode_with(encoded, ImageFormat::WebP, &options, &capture).unwrap();
     assert_eq!((output.width, output.height), request.output);
-    capture.0.into_inner().unwrap()
+    capture.into_rows()
 }
 
 #[derive(Debug, Default)]
@@ -611,7 +586,7 @@ fn avif_identity_display_p3_matches_the_independent_resize_oracle() {
                         InputProfilePolicy::AssumeSrgbIfMissing,
                         InputProfilePolicy::UseRenderedIcc,
                     ] {
-                        let capture = Capture(Mutex::new(Vec::new()));
+                        let capture = Capture::new();
                         let options = TransformOptions::new(OutputGeometry::Exact {
                             width: output_size.0,
                             height: output_size.1,
@@ -627,7 +602,7 @@ fn avif_identity_display_p3_matches_the_independent_resize_oracle() {
                             transcode_with(encoded, ImageFormat::Avif, &options, &capture).unwrap();
                         assert_eq!((output.width, output.height), output_size);
                         assert_eq!(output.report.color_signal, ColorSignal::Cicp);
-                        let actual = capture.0.into_inner().unwrap();
+                        let actual = capture.into_rows();
                         let stats = compare8(&actual, &expected);
                         assert!(
                             stats.max_rgb <= 1 && stats.max_alpha == 0,
@@ -735,31 +710,6 @@ fn alpha_overshoot_unassociation_differs_from_imagemagick_only_above_one() {
     }
     println!("{overshoot_pixels} pixels with alpha > 1, largest RGB difference {largest}");
     assert!(overshoot_pixels > 0 && largest > 1);
-}
-
-/// Wrap a simple (VP8L) WebP into an extended file with an ICCP chunk.
-#[cfg(feature = "icc")]
-fn with_icc(simple: &[u8], width: u32, height: u32, icc: &[u8]) -> Vec<u8> {
-    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(payload);
-        if payload.len() % 2 == 1 {
-            out.push(0);
-        }
-        out
-    }
-    let mut vp8x = vec![0x20, 0, 0, 0];
-    vp8x.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
-    vp8x.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
-    let mut body = chunk(b"VP8X", &vp8x);
-    body.extend(chunk(b"ICCP", icc));
-    body.extend_from_slice(&simple[12..]);
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
-    out.extend_from_slice(b"WEBP");
-    out.extend(body);
-    out
 }
 
 /// Display P3 input through the explicit rendered-ICC policy (moxcms) and

@@ -2114,12 +2114,10 @@ fn inspect_headers(
     )?;
     let info = source.info();
     let stored = info.size;
-    if u64::from(stored.width) * u64::from(stored.height) > limits.max_input_pixels {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InputLimitExceeded,
-            "image exceeds max_input_pixels",
-        ));
-    }
+    crate::geometry::check_pixel_limit(
+        u64::from(stored.width) * u64::from(stored.height),
+        limits.max_input_pixels,
+    )?;
     let display = source.orientation().display_size(stored)?;
     Ok(ImageMetadata {
         stored_width: stored.width,
@@ -2692,8 +2690,10 @@ pub(crate) fn prepare_source_stack<'a>(
     }
     source.set_decode_threads(options.decode_threads);
     // ADR-0042 D2: what the codec reads past, from its headers, and hidden
-    // color under zero alpha, noticed in the rows it delivers.
-    let base_discarded = source.discarded();
+    // color under zero alpha, noticed in the rows it delivers. Embedded ICC
+    // profiles are recorded here once across every format (#545).
+    let mut base_discarded = source.discarded();
+    base_discarded.insert_if(source.has_embedded_icc(), Discarded::IccProfile);
     let hdr_metadata = source.hdr_metadata();
     let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let hidden_color_crops = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -2719,15 +2719,7 @@ pub(crate) fn prepare_source_stack<'a>(
     let pixels = options
         .pixel_count_override
         .unwrap_or_else(|| u64::from(dimensions.width) * u64::from(dimensions.height));
-    if pixels > options.max_input_pixels {
-        return Err(ProcessingError::new(
-            ProcessingErrorKind::InputLimitExceeded,
-            format!(
-                "image has {pixels} pixels; configured limit is {}",
-                options.max_input_pixels
-            ),
-        ));
-    }
+    crate::geometry::check_pixel_limit(pixels, options.max_input_pixels)?;
     apply_color_and_hdr_stack(
         source,
         options,
@@ -2872,15 +2864,7 @@ fn run(
             .orientation()
             .display_size(avif_source.info().size)?;
         let display_pixels = u64::from(display_size.width) * u64::from(display_size.height);
-        if display_pixels > options.max_input_pixels {
-            return Err(ProcessingError::new(
-                ProcessingErrorKind::InputLimitExceeded,
-                format!(
-                    "image has {display_pixels} pixels; configured limit is {}",
-                    options.max_input_pixels
-                ),
-            ));
-        }
+        crate::geometry::check_pixel_limit(display_pixels, options.max_input_pixels)?;
         // Preserve standard color-error precedence (ADR-0015, ADR-0016, ADR-0042).
         let has_icc = avif_source.info().rendered_icc.is_some();
         let native_color_signal = if has_icc {

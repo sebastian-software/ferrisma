@@ -40,37 +40,27 @@ impl Chroma {
     }
 }
 
-/// Sample range for direct native YUV encoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum YuvRange {
-    Limited,
-    Full,
-}
+/// Shared AVIF value types re-exported from `ferrisma-libavif`'s safe boundary
+/// so the read and write bridges exchange them without duplicate definitions
+/// (#547).
+pub use avif::safe::{ChromaSamplePosition, ContentLightLevelInfo as ContentLightLevel, YuvRange};
 
-impl YuvRange {
-    const fn avif_range(self) -> u32 {
-        match self {
-            Self::Limited => AVIF_RANGE_LIMITED,
-            Self::Full => AVIF_RANGE_FULL,
-        }
+const fn avif_range(range: YuvRange) -> u32 {
+    match range {
+        YuvRange::Limited => AVIF_RANGE_LIMITED,
+        YuvRange::Full => AVIF_RANGE_FULL,
     }
 }
 
-/// AV1 / H.273 chroma sample position for direct native YUV encoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChromaSamplePosition {
-    Unknown,
-    Vertical,
-    Colocated,
-}
-
-impl ChromaSamplePosition {
-    const fn avif_position(self) -> u32 {
-        match self {
-            Self::Unknown => AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-            Self::Vertical => AVIF_CHROMA_SAMPLE_POSITION_VERTICAL,
-            Self::Colocated => AVIF_CHROMA_SAMPLE_POSITION_COLOCATED,
-        }
+fn avif_chroma_sample_position(position: ChromaSamplePosition) -> Result<u32, EncodeError> {
+    match position {
+        ChromaSamplePosition::Unknown => Ok(AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN),
+        ChromaSamplePosition::Vertical => Ok(AVIF_CHROMA_SAMPLE_POSITION_VERTICAL),
+        ChromaSamplePosition::Colocated => Ok(AVIF_CHROMA_SAMPLE_POSITION_COLOCATED),
+        ChromaSamplePosition::Reserved => Err(EncodeError::new(
+            ErrorKind::InvalidOptions,
+            "libavif-rs refuses reserved AV1 chroma sample position (3)",
+        )),
     }
 }
 
@@ -110,13 +100,6 @@ impl ColorSignaling {
         transfer_characteristics: AVIF_TRANSFER_CHARACTERISTICS_SRGB,
         matrix_coefficients: AVIF_MATRIX_COEFFICIENTS_BT601,
     };
-}
-
-/// Content Light Level Information (`clli` box, CTA-861.3 / ISO/IEC 23000-22).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentLightLevel {
-    pub max_cll: u16,
-    pub max_pall: u16,
 }
 
 /// Configuration for one still image. `has_alpha` false ignores the row's
@@ -755,6 +738,7 @@ pub fn required_yuv_frame_bytes(request: &YuvConfig) -> Result<usize, EncodeErro
     if request.width == 0 || request.height == 0 {
         return Err(invalid("output dimensions must be nonzero"));
     }
+    avif_chroma_sample_position(request.chroma_sample_position)?;
     let bytes = yuv_planes_bytes(
         request.width,
         request.height,
@@ -1571,6 +1555,7 @@ fn new_yuv_image(
             "libavif could not create the image",
         ));
     }
+    let chroma_position = avif_chroma_sample_position(request.chroma_sample_position)?;
     let image = Image(image);
     // SAFETY: `image.0` is a valid, exclusively owned `avifImage`; these are
     // plain fields of it.
@@ -1578,8 +1563,8 @@ fn new_yuv_image(
         (*image.0).colorPrimaries = request.color_primaries;
         (*image.0).transferCharacteristics = request.transfer_characteristics;
         (*image.0).matrixCoefficients = request.matrix_coefficients;
-        (*image.0).yuvRange = request.range.avif_range();
-        (*image.0).yuvChromaSamplePosition = request.chroma_sample_position.avif_position();
+        (*image.0).yuvRange = avif_range(request.range);
+        (*image.0).yuvChromaSamplePosition = chroma_position;
         (*image.0).alphaPremultiplied = 0;
         if let Some(clli) = clli
             && (clli.max_cll != 0 || clli.max_pall != 0)
@@ -2585,5 +2570,15 @@ mod tests {
         let mut partial = YuvFrame::new(yuv_config).unwrap();
         partial.write_y_row_u16(0, &y_row).unwrap();
         assert!(partial.finish().is_err());
+
+        // Reserved AV1 chroma sample position (3) is rejected up front.
+        let reserved = YuvConfig {
+            chroma_sample_position: ChromaSamplePosition::Reserved,
+            ..yuv_config
+        };
+        let err = required_yuv_frame_bytes(&reserved).unwrap_err();
+        assert_eq!(err.into_parts().0, ErrorKind::InvalidOptions);
+        let err = YuvFrame::new(reserved).err().unwrap();
+        assert_eq!(err.into_parts().0, ErrorKind::InvalidOptions);
     }
 }

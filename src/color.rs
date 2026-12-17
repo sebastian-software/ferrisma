@@ -47,6 +47,26 @@ pub(crate) enum AlphaMode {
     Premultiplied,
 }
 
+impl AlphaMode {
+    /// Straight alpha for layouts with an alpha channel, opaque otherwise.
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "used by codec decoder adapters")
+    )]
+    pub(crate) const fn for_layout(layout: crate::surface::ChannelLayout) -> Self {
+        if layout.has_alpha() {
+            Self::Straight
+        } else {
+            Self::Opaque
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageSemantics {
     pub color: ColorEncoding,

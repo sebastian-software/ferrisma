@@ -977,15 +977,17 @@ impl DecodeSource for OrientedSource<'_> {
         self.downstream_headroom = bytes;
     }
 
+    fn has_embedded_icc(&self) -> bool {
+        self.source.has_embedded_icc()
+    }
+
     fn read_region(
         &mut self,
         region: Rect,
         budget: &MemoryBudget,
         sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
     ) -> Result<DecodeReport, Error> {
-        if !region.fits(self.info.size) {
-            return Err(Error::OutOfBounds);
-        }
+        region.ensure_fits(self.info.size)?;
         let stored = self
             .orientation
             .stored_rect(region, self.source.info().size)?;

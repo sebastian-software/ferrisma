@@ -966,7 +966,7 @@ fn jpeg_pixel_limit_is_checked_after_the_header() {
     rejected(
         transcode(SAMPLE_JPEG, ImageFormat::Jpeg, &options),
         ProcessingErrorKind::InputLimitExceeded,
-        "image has 35 pixels; configured limit is 34",
+        "input has 35 pixels, exceeding the configured 34 pixel limit",
     );
 }
 

@@ -384,24 +384,8 @@ fn bridge_image_with_hdr(
     .with_bits(depth);
     let color = match hdr_output {
         None => bridge::Color::Srgb,
-        Some(hdr) => match (hdr.primaries, hdr.transfer) {
-            (crate::hdr::HdrPrimaries::Bt2020, crate::hdr::HdrTransfer::Pq) => {
-                bridge::Color::Bt2100Pq
-            }
-            (crate::hdr::HdrPrimaries::Bt2020, crate::hdr::HdrTransfer::Hlg) => {
-                bridge::Color::Bt2100Hlg
-            }
-            (crate::hdr::HdrPrimaries::DisplayP3, crate::hdr::HdrTransfer::Pq) => {
-                bridge::Color::DisplayP3Pq
-            }
-            (crate::hdr::HdrPrimaries::DisplayP3, crate::hdr::HdrTransfer::Hlg) => {
-                bridge::Color::DisplayP3Hlg
-            }
-            (crate::hdr::HdrPrimaries::Srgb, crate::hdr::HdrTransfer::Pq) => bridge::Color::SrgbPq,
-            (crate::hdr::HdrPrimaries::Srgb, crate::hdr::HdrTransfer::Hlg) => {
-                bridge::Color::SrgbHlg
-            }
-        },
+        Some(hdr) => bridge::Color::from_h273(hdr.primaries.h273(), hdr.transfer.h273())
+            .ok_or(Error::PlanInvariant)?,
     };
     Ok(base.with_color(color))
 }

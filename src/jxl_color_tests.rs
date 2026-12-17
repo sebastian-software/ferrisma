@@ -8,16 +8,15 @@
 //! remains here as an independent test-only cross-check.
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
-use std::sync::Mutex;
-
 use crate::decoder::DecodeSource;
 use crate::error::Error;
 use crate::pipeline::Threads;
 use crate::pipeline::{
-    EncodeError, EncodeRequest, EncodedImage, EncoderBackend, ImageFormat, InputProfilePolicy,
-    OutputFormat, ProcessingErrorKind, ResizeFilter, RowEncoder, TransformOptions, transcode_with,
+    ImageFormat, InputProfilePolicy, OutputFormat, ProcessingErrorKind, ResizeFilter,
+    TransformOptions, transcode_with,
 };
 use crate::pipeline::{OutputGeometry, OutputSettings};
+use crate::test_support::Capture;
 
 #[allow(
     clippy::cast_possible_truncation,
@@ -98,37 +97,12 @@ fn adapters_declare_the_emitted_encoding() {
     }
 }
 
-struct Capture(Mutex<Vec<u8>>);
-struct CaptureRows<'a>(&'a Mutex<Vec<u8>>);
-
-impl EncoderBackend for Capture {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-row-capture"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(CaptureRows(&self.0)))
-    }
-}
-
-impl RowEncoder for CaptureRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
-
 fn run(
     bytes: &[u8],
     policy: InputProfilePolicy,
     size: (u32, u32),
 ) -> Result<Vec<u8>, ProcessingErrorKind> {
-    let capture = Capture(Mutex::new(Vec::new()));
+    let capture = Capture::new();
     transcode_with(
         bytes,
         ImageFormat::JpegXl,
@@ -143,7 +117,7 @@ fn run(
         &capture,
     )
     .map_err(|error| error.kind())?;
-    Ok(capture.0.into_inner().unwrap())
+    Ok(capture.into_rows())
 }
 
 /// The lossless fixtures' samples: the 24 x 16 orientation pattern.
@@ -403,7 +377,7 @@ fn unrecognized_hdr_icc_jxl_is_not_enum_and_fails_closed_via_profile_cicp() {
                 .with_output(OutputSettings::default_for(OutputFormat::WebP))
                 .with_profile_policy(policy)
                 .with_transform_threads(Threads::ONE),
-                &Capture(Mutex::new(Vec::new())),
+                &Capture::new(),
             )
             .unwrap_err();
             assert_eq!(
@@ -428,7 +402,7 @@ fn unrecognized_hdr_icc_jxl_is_not_enum_and_fails_closed_via_profile_cicp() {
                 .with_output(OutputSettings::default_for(OutputFormat::WebP))
                 .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
                 .with_transform_threads(Threads::ONE),
-                &Capture(Mutex::new(Vec::new())),
+                &Capture::new(),
             )
             .unwrap_err();
             assert_eq!(

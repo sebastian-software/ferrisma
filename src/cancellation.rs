@@ -114,6 +114,10 @@ impl DecodeSource for ControlledSource<'_> {
         self.source.discarded()
     }
 
+    fn has_embedded_icc(&self) -> bool {
+        self.source.has_embedded_icc()
+    }
+
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
         self.source.hdr_metadata()
     }

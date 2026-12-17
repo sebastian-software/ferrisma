@@ -300,6 +300,10 @@ impl crate::decoder::DecodeSource for HiddenColorProbe<'_> {
         self.source.discarded()
     }
 
+    fn has_embedded_icc(&self) -> bool {
+        self.source.has_embedded_icc()
+    }
+
     fn streams_rows(&self) -> bool {
         self.source.streams_rows()
     }

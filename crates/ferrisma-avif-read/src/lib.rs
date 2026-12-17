@@ -63,12 +63,8 @@ pub struct Nclx {
     pub full_range: bool,
 }
 
-/// Content Light Level Information (`clli` box, ISO/IEC 23000-22 / CTA-861.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentLightLevel {
-    pub max_cll: u16,
-    pub max_pall: u16,
-}
+/// Shared AVIF value types re-exported from `ferrisma-libavif`'s safe boundary.
+pub use avif::safe::{ChromaSamplePosition, ContentLightLevelInfo as ContentLightLevel, YuvRange};
 
 /// Container content that a successful read does not carry into the output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,44 +127,20 @@ impl YuvFormat {
     }
 }
 
-/// Sample range of a native YUV AVIF image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum YuvRange {
-    Limited,
-    Full,
-}
-
-impl YuvRange {
-    fn from_raw(raw: read::avifRange) -> Self {
-        if raw == read::AVIF_RANGE_FULL {
-            Self::Full
-        } else {
-            Self::Limited
-        }
+fn yuv_range_from_raw(raw: read::avifRange) -> YuvRange {
+    if raw == read::AVIF_RANGE_FULL {
+        YuvRange::Full
+    } else {
+        YuvRange::Limited
     }
 }
 
-/// AV1 / H.273 chroma sample siting relative to luma samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChromaSamplePosition {
-    /// Unspecified / centered between subsampled luma samples.
-    Unknown,
-    /// Vertically centered, horizontally co-sited with the left luma sample.
-    Vertical,
-    /// Co-sited with the top-left luma sample.
-    Colocated,
-    /// Reserved value in AV1; unsupported for chroma-aware processing.
-    Reserved,
-}
-
-impl ChromaSamplePosition {
-    fn from_raw(raw: read::avifChromaSamplePosition) -> Self {
-        match raw {
-            read::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => Self::Vertical,
-            read::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
-            read::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
-            _ => Self::Unknown,
-        }
+fn chroma_sample_position_from_raw(raw: read::avifChromaSamplePosition) -> ChromaSamplePosition {
+    match raw {
+        read::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => ChromaSamplePosition::Vertical,
+        read::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => ChromaSamplePosition::Colocated,
+        read::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => ChromaSamplePosition::Reserved,
+        _ => ChromaSamplePosition::Unknown,
     }
 }
 
@@ -750,7 +722,9 @@ impl<'a> Decoder<'a> {
                 max_height: header.maxHeight,
                 depth: u8::try_from(header.bitDepth).map_err(|_| ReadError::Unsupported)?,
                 yuv_format,
-                chroma_sample_position: ChromaSamplePosition::from_raw(header.chromaSamplePosition),
+                chroma_sample_position: chroma_sample_position_from_raw(
+                    header.chromaSamplePosition,
+                ),
                 monochrome: yuv_format == YuvFormat::Yuv400,
                 primaries: u8::try_from(header.colorPrimaries)
                     .map_err(|_| ReadError::Unsupported)?,
@@ -792,7 +766,7 @@ impl<'a> Decoder<'a> {
         let chroma_sample_position = if image_yuv_format == read::AVIF_PIXEL_FORMAT_NONE {
             sequence.chroma_sample_position
         } else {
-            ChromaSamplePosition::from_raw(image_chroma_pos)
+            chroma_sample_position_from_raw(image_chroma_pos)
         };
         let icc = Self::extract_icc(bytes, meta.and_then(|m| m.icc_range))?;
         let info = ImageInfo {
@@ -1071,9 +1045,9 @@ impl<'a> Decoder<'a> {
             }
             let sample_bytes = if depth > 8 { 2 } else { 1 };
             let yuv_format = YuvFormat::from_raw(image.yuvFormat)?;
-            let yuv_range = YuvRange::from_raw(image.yuvRange);
+            let yuv_range = yuv_range_from_raw(image.yuvRange);
             let chroma_sample_position =
-                ChromaSamplePosition::from_raw(image.yuvChromaSamplePosition);
+                chroma_sample_position_from_raw(image.yuvChromaSamplePosition);
             let y = build_yuv_plane(
                 image.yuvPlanes[0],
                 image.yuvRowBytes[0],

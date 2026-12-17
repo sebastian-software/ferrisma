@@ -118,11 +118,8 @@ impl<'a> JpegSource<'a> {
         ) {
             return Err(CodecFailure::UnsupportedLayout.into());
         }
-        let layout = if decoder.header().color_space == ColorSpace::Grayscale {
-            ChannelLayout::Gray
-        } else {
-            ChannelLayout::Rgb
-        };
+        let layout =
+            ChannelLayout::from_parts(decoder.header().color_space == ColorSpace::Grayscale, false);
         let output = output_options(layout);
         let info = decoder.output_info(&output).map_err(map_jpeg_error)?;
         let size = Size::new(info.width, info.height)?;
@@ -131,16 +128,9 @@ impl<'a> JpegSource<'a> {
         }
         // EXIF orientation describes how the stored samples are displayed;
         // the pipeline applies it (ADR-0019). Unknown values fail closed.
-        let orientation = match decoder.exif().map(super::exif::orientation) {
-            None | Some(Ok(None)) => Orientation::IDENTITY,
-            Some(Ok(Some(value))) => {
-                Orientation::from_exif(value).ok_or(CodecFailure::UnsupportedTransform)?
-            }
-            Some(Err(())) => return Err(CodecFailure::Malformed.into()),
-        };
-        let mut discarded = segment_discards(bytes);
+        let orientation = super::exif::orientation_or_identity(decoder.exif())?;
+        let discarded = segment_discards(bytes);
         let rendered_icc = decoder.icc_profile().map_err(map_jpeg_error)?;
-        discarded.insert_if(rendered_icc.is_some(), Discarded::IccProfile);
         Ok(Self {
             bytes,
             orientation,
@@ -156,7 +146,7 @@ impl<'a> JpegSource<'a> {
                 layout,
                 sample: SampleType::U8,
                 access: DecodeAccess::CodecRegionRequest,
-                alpha: AlphaMode::Opaque,
+                alpha: AlphaMode::for_layout(layout),
                 rendered_icc,
                 rendered_cicp: None,
             },
@@ -348,9 +338,7 @@ impl DecodeSource for JpegSource<'_> {
         budget: &MemoryBudget,
         sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
     ) -> Result<DecodeReport, Error> {
-        if !region.fits(self.info.size) {
-            return Err(Error::OutOfBounds);
-        }
+        region.ensure_fits(self.info.size)?;
         let decoder = decoder(self.bytes)?;
         let mut scanlines = start_scanlines(decoder, &self.output, MAX_JPEG_SCANS)?;
         let channels = usize::from(self.info.layout.channels());
@@ -379,14 +367,8 @@ impl DecodeSource for JpegSource<'_> {
             .x
             .checked_sub(decoded_x)
             .ok_or(CodecFailure::UnsupportedCodecLayout)?;
-        let x_bytes = usize::try_from(decoded_offset)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
-        let output_row_bytes = usize::try_from(region.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
+        let x_bytes = crate::geometry::row_samples(decoded_offset, channels)?;
+        let output_row_bytes = crate::geometry::row_samples(region.width, channels)?;
         if x_bytes
             .checked_add(output_row_bytes)
             .is_none_or(|end| end > row_bytes)
@@ -407,19 +389,17 @@ impl DecodeSource for JpegSource<'_> {
         )?;
         let tail_rows = finish_with_tail(scanlines, row.as_mut_slice(), self.info.size.height)?;
         let decoded_width = scanlines_width(row_bytes, channels)?;
-        Ok(DecodeReport {
-            requested: region,
-            access: DecodeAccess::CodecRegionRequest,
+        let output_sample_bytes = rows
+            .checked_mul(u64::try_from(output_row_bytes).map_err(|_| Error::GeometryOverflow)?)
+            .ok_or(Error::GeometryOverflow)?;
+        Ok(DecodeReport::from_codec(
+            region,
+            DecodeAccess::CodecRegionRequest,
             rows,
-            output_sample_bytes: rows
-                .checked_mul(u64::try_from(output_row_bytes).map_err(|_| Error::GeometryOverflow)?)
-                .ok_or(Error::GeometryOverflow)?,
-            known_full_frame_buffers: 0,
-            peak_engine_managed_bytes: budget.snapshot().peak,
-            opaque_codec_memory_unbounded: true,
-            engine_buffer_bytes: 0,
-            engine_copied_bytes: 0,
-            work: CodecWork {
+            output_sample_bytes,
+            0,
+            budget,
+            CodecWork {
                 // The delivered region, not the libjpeg call: the adapter
                 // asked libjpeg for `crop_x..crop_right`, one context column
                 // wider on each side. Those columns are overfetch and appear
@@ -447,7 +427,7 @@ impl DecodeSource for JpegSource<'_> {
                 // compressed data is parsed.
                 entropy_rows: WorkCount::Exact(u64::from(self.stored_height)),
             },
-        })
+        ))
     }
 }
 
@@ -455,40 +435,7 @@ impl DecodeSource for JpegSource<'_> {
 mod tests {
     use super::JpegSource;
     use crate::error::Error;
-
-    fn put16(data: &mut Vec<u8>, little: bool, value: u16) {
-        data.extend_from_slice(&if little {
-            value.to_le_bytes()
-        } else {
-            value.to_be_bytes()
-        });
-    }
-
-    fn put32(data: &mut Vec<u8>, little: bool, value: u32) {
-        data.extend_from_slice(&if little {
-            value.to_le_bytes()
-        } else {
-            value.to_be_bytes()
-        });
-    }
-
-    /// Little- or big-endian TIFF with one IFD0 entry.
-    fn tiff(little: bool, tag: u16, kind: u16, count: u32, value: u16) -> Vec<u8> {
-        let mut data = if little {
-            b"II".to_vec()
-        } else {
-            b"MM".to_vec()
-        };
-        put16(&mut data, little, 42);
-        put32(&mut data, little, 8);
-        put16(&mut data, little, 1);
-        put16(&mut data, little, tag);
-        put16(&mut data, little, kind);
-        put32(&mut data, little, count);
-        put16(&mut data, little, value);
-        data.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
-        data
-    }
+    use crate::test_support::containers::tiff_single_tag as tiff;
 
     /// Insert an APP1 EXIF segment directly after SOI.
     fn with_exif(tiff: &[u8]) -> Vec<u8> {

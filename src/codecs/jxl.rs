@@ -74,11 +74,11 @@ impl<'a> JxlSource<'a> {
         // step, so the samples stay identical with the original), so alpha
         // always arrives straight; the conversion is reported below (owner
         // decision 2026-11-15, ADR-0043).
-        let (layout, alpha) = match image.channels {
-            1 => (ChannelLayout::Gray, AlphaMode::Opaque),
-            2 => (ChannelLayout::GrayAlpha, AlphaMode::Straight),
-            3 => (ChannelLayout::Rgb, AlphaMode::Opaque),
-            4 => (ChannelLayout::Rgba, AlphaMode::Straight),
+        let layout = match image.channels {
+            1 => ChannelLayout::from_parts(true, false),
+            2 => ChannelLayout::from_parts(true, true),
+            3 => ChannelLayout::from_parts(false, false),
+            4 => ChannelLayout::from_parts(false, true),
             _ => return Err(CodecFailure::UnsupportedLayout.into()),
         };
         let info = DecoderInfo {
@@ -90,13 +90,13 @@ impl<'a> JxlSource<'a> {
             layout,
             sample: SampleType::F32,
             access: DecodeAccess::FullFrameFallback,
-            alpha,
+            alpha: AlphaMode::for_layout(layout),
             rendered_icc: typed.is_none().then(|| image.rendered_icc.clone()),
             rendered_cicp: typed,
         };
-        // ADR-0042 D2: an embedded profile, not a synthesized one.
+        // `Discarded::IccProfile` is recorded once during source normalization
+        // via `DecodeSource::has_embedded_icc` (`image.original_icc`, ADR-0042 D2).
         let mut discarded = super::jxl_container::container_discards(bytes);
-        discarded.insert_if(image.original_icc, Discarded::IccProfile);
         discarded.insert_if(image.have_preview, Discarded::Preview);
         discarded.insert_if(image.alpha_premultiplied, Discarded::Unpremultiplied);
         Ok(Self {
@@ -184,6 +184,12 @@ impl DecodeSource for JxlSource<'_> {
         self.discarded
     }
 
+    fn has_embedded_icc(&self) -> bool {
+        // ADR-0042 D2: report only an embedded input profile, not a
+        // synthesized `rendered_icc` produced for custom enum encodings.
+        self.image.original_icc
+    }
+
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
         crate::hdr::SourceHdrMetadata {
             clli: None,
@@ -202,9 +208,7 @@ impl DecodeSource for JxlSource<'_> {
         budget: &MemoryBudget,
         sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
     ) -> Result<DecodeReport, Error> {
-        if !region.fits(self.info.size) {
-            return Err(Error::OutOfBounds);
-        }
+        region.ensure_fits(self.info.size)?;
         // The decoder reconstructs the full frame; only the requested
         // upright rows and columns are retained, in a budgeted buffer. A
         // full-frame request uses the output-buffer path, which yields the
@@ -245,22 +249,16 @@ impl DecodeSource for JxlSource<'_> {
         for (y, row) in (region.y..).zip(retained.as_slice().chunks_exact(row_len)) {
             sink(y, DecodedRow::F32(row))?;
         }
-        Ok(DecodeReport {
-            requested: region,
-            access: DecodeAccess::FullFrameFallback,
-            rows: u64::from(region.height),
-            output_sample_bytes: u64::from(region.width)
-                * u64::from(region.height)
-                * u64::from(self.image.channels)
-                * 4,
+        Ok(DecodeReport::from_codec(
+            region,
+            DecodeAccess::FullFrameFallback,
+            u64::from(region.height),
+            u64::from(region.width) * u64::from(region.height) * u64::from(self.image.channels) * 4,
             // Only a full-frame request retains a full-frame buffer.
-            known_full_frame_buffers: u32::from(full_frame),
-            peak_engine_managed_bytes: budget.snapshot().peak,
-            opaque_codec_memory_unbounded: true,
-            engine_buffer_bytes: 0,
-            engine_copied_bytes: 0,
-            work: CodecWork::full_frame(region, self.info.size),
-        })
+            u32::from(full_frame),
+            budget,
+            CodecWork::full_frame(region, self.info.size),
+        ))
     }
 }
 

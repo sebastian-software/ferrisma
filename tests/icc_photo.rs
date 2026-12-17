@@ -33,40 +33,18 @@
 )]
 mod resize_oracle;
 
+mod support;
+
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
-    ColorSignal, Crop, Discarded, EncodeError, EncodeRequest, EncodedImage, EncoderBackend,
-    ImageFormat, InputProfilePolicy, Output, OutputFormat, ProcessingError, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, RowEncoder, TransformOptions, transcode_with,
+    ColorSignal, Crop, Discarded, ImageFormat, InputProfilePolicy, Output, OutputFormat,
+    ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, TransformOptions,
+    transcode_with,
 };
 use ferrisma::pipeline::{OutputGeometry, OutputSettings};
-use std::sync::Mutex;
+use support::backends::Capture;
+use support::containers::webp_with_icc as with_icc;
 use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
-
-struct Capture(Mutex<Vec<u8>>);
-struct CaptureRows<'a>(&'a Mutex<Vec<u8>>);
-
-impl EncoderBackend for Capture {
-    fn format(&self) -> OutputFormat {
-        OutputFormat::WebP
-    }
-    fn name(&self) -> &'static str {
-        "test-row-capture"
-    }
-    fn begin(&self, _: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
-        Ok(Box::new(CaptureRows(&self.0)))
-    }
-}
-
-impl RowEncoder for CaptureRows<'_> {
-    fn write_row(&mut self, _: u32, row: &[u8]) -> Result<(), EncodeError> {
-        self.0.lock().unwrap().extend_from_slice(row);
-        Ok(())
-    }
-    fn finish(self: Box<Self>) -> Result<EncodedImage, EncodeError> {
-        Ok(EncodedImage::new(OutputFormat::WebP, Vec::new(), 0, false))
-    }
-}
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
@@ -81,7 +59,7 @@ fn run_sized(
     filter: ResizeFilter,
     policy: InputProfilePolicy,
 ) -> Result<(Vec<u8>, Output), ProcessingError> {
-    let capture = Capture(Mutex::new(Vec::new()));
+    let capture = Capture::new();
     let output = transcode_with(
         bytes,
         format,
@@ -96,7 +74,7 @@ fn run_sized(
         .with_transform_threads(Threads::ONE),
         &capture,
     )?;
-    Ok((capture.0.into_inner().unwrap(), output))
+    Ok((capture.into_rows(), output))
 }
 
 fn run(bytes: &[u8], format: ImageFormat, crop: Option<Crop>) -> Vec<u8> {
@@ -207,29 +185,6 @@ fn webp_with_icc(rgb: &[u8], width: u32, height: u32, icc: &[u8]) -> Vec<u8> {
     })
     .unwrap();
     with_icc(&simple, width, height, icc)
-}
-
-fn with_icc(simple: &[u8], width: u32, height: u32, icc: &[u8]) -> Vec<u8> {
-    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(payload);
-        if payload.len() % 2 == 1 {
-            out.push(0);
-        }
-        out
-    }
-    let mut vp8x = vec![0x20, 0, 0, 0];
-    vp8x.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
-    vp8x.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
-    let mut body = chunk(b"VP8X", &vp8x);
-    body.extend(chunk(b"ICCP", icc));
-    body.extend_from_slice(&simple[12..]);
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
-    out.extend_from_slice(b"WEBP");
-    out.extend(body);
-    out
 }
 
 /// Issue #211: multi-photograph ICC / Display P3 corpus against LittleCMS 2.20.

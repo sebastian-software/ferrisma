@@ -333,6 +333,20 @@ pub enum HdrTransfer {
     Hlg,
 }
 
+impl HdrTransfer {
+    /// ISO/IEC 23091-2 (H.273) transfer characteristics code point.
+    #[cfg_attr(
+        all(not(test), not(any(feature = "avif-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by HDR-capable encoder adapters")
+    )]
+    pub(crate) const fn h273(self) -> u16 {
+        match self {
+            Self::Pq => 16,
+            Self::Hlg => 18,
+        }
+    }
+}
+
 /// The D65 RGB color primaries decoded from an HDR input (ADR-0047).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -343,6 +357,21 @@ pub enum HdrPrimaries {
     DisplayP3,
     /// ITU-R BT.2020 / BT.2100 primaries, D65 white point (H.273 primaries 9).
     Bt2020,
+}
+
+impl HdrPrimaries {
+    /// ISO/IEC 23091-2 (H.273) colour primaries code point.
+    #[cfg_attr(
+        all(not(test), not(any(feature = "avif-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by HDR-capable encoder adapters")
+    )]
+    pub(crate) const fn h273(self) -> u16 {
+        match self {
+            Self::Srgb => 1,
+            Self::Bt2020 => 9,
+            Self::DisplayP3 => 12,
+        }
+    }
 }
 
 /// Observation recorded in [`ProcessingReport::hdr_tone_mapping`](crate::pipeline::ProcessingReport::hdr_tone_mapping)
@@ -4241,6 +4270,25 @@ mod tests {
                 ms(t8),
                 peak_bytes as f64 / (1024.0 * 1024.0)
             );
+        }
+    }
+
+    #[test]
+    fn hdr_h273_code_points_round_trip_with_classify_hdr_cicp() {
+        for primaries in [
+            HdrPrimaries::Srgb,
+            HdrPrimaries::DisplayP3,
+            HdrPrimaries::Bt2020,
+        ] {
+            for transfer in [HdrTransfer::Pq, HdrTransfer::Hlg] {
+                let cicp = [
+                    u8::try_from(primaries.h273()).unwrap(),
+                    u8::try_from(transfer.h273()).unwrap(),
+                    0,
+                    1,
+                ];
+                assert_eq!(classify_hdr_cicp(cicp), Some((primaries, transfer)));
+            }
         }
     }
 }

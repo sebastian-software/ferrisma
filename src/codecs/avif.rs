@@ -140,7 +140,6 @@ fn samples(layout: ChannelLayout) -> Samples {
 fn discards(
     findings: ContainerFindings,
     unknown_non_hdr_properties: bool,
-    has_icc: bool,
     premultiplied: bool,
 ) -> DiscardedSet {
     let mut discarded = DiscardedSet::default();
@@ -148,7 +147,6 @@ fn discards(
     discarded.insert_if(findings.exif, Discarded::Exif);
     discarded.insert_if(findings.xmp, Discarded::Xmp);
     discarded.insert_if(findings.other_metadata, Discarded::OtherMetadata);
-    discarded.insert_if(has_icc, Discarded::IccProfile);
     discarded.insert_if(unknown_non_hdr_properties, Discarded::UnknownContainerData);
     // libavif un-premultiplies: the wrapper requests straight RGB.
     discarded.insert_if(premultiplied, Discarded::Unpremultiplied);
@@ -205,24 +203,14 @@ impl<'a> AvifSource<'a> {
         let orientation = Orientation::from_avif(container.rotation, container.mirror)
             .ok_or(CodecFailure::UnsupportedTransform)?;
         let size = Size::new(decoded_info.width, decoded_info.height)?;
-        let rendered_pixels = u64::from(size.width) * u64::from(size.height);
-        if rendered_pixels > max_pixels {
-            return Err(CodecFailure::PixelLimit {
-                pixels: rendered_pixels,
-                limit: max_pixels,
-            }
-            .into());
-        }
+        crate::geometry::check_pixel_limit(
+            u64::from(size.width) * u64::from(size.height),
+            max_pixels,
+        )?;
         let coded_pixels = u64::from(decoded_info.sequence.max_width)
             .checked_mul(u64::from(decoded_info.sequence.max_height))
             .ok_or(Error::GeometryOverflow)?;
-        if coded_pixels > max_pixels {
-            return Err(CodecFailure::PixelLimit {
-                pixels: coded_pixels,
-                limit: max_pixels,
-            }
-            .into());
-        }
+        crate::geometry::check_pixel_limit(coded_pixels, max_pixels)?;
         let sequence = SequenceColor {
             bit_depth: decoded_info.sequence.depth,
             monochrome: decoded_info.sequence.monochrome,
@@ -278,7 +266,6 @@ impl<'a> AvifSource<'a> {
         let discarded = discards(
             container.findings,
             decoded_info.unknown_non_hdr_properties,
-            decoded_info.icc.is_some(),
             has_alpha && decoded_info.alpha_premultiplied,
         );
         let hdr_metadata = crate::hdr::SourceHdrMetadata {
@@ -289,12 +276,7 @@ impl<'a> AvifSource<'a> {
             has_mdcv: decoded_info.has_mdcv,
             jxl_intensity_target: None,
         };
-        let layout = match (sequence.monochrome, has_alpha) {
-            (true, false) => ChannelLayout::Gray,
-            (true, true) => ChannelLayout::GrayAlpha,
-            (false, false) => ChannelLayout::Rgb,
-            (false, true) => ChannelLayout::Rgba,
-        };
+        let layout = ChannelLayout::from_parts(sequence.monochrome, has_alpha);
         let info = DecoderInfo {
             // AV1 `BitDepth`; libavif's alpha item has the color depth.
             depth: sequence.bit_depth,
@@ -305,12 +287,8 @@ impl<'a> AvifSource<'a> {
             } else {
                 SampleType::U8
             },
-            alpha: if has_alpha {
-                // The wrapper requests straight RGB output from libavif.
-                AlphaMode::Straight
-            } else {
-                AlphaMode::Opaque
-            },
+            // The wrapper requests straight RGB output from libavif.
+            alpha: AlphaMode::for_layout(layout),
             access: DecodeAccess::FullFrameFallback,
             rendered_icc: decoded_info.icc,
             rendered_cicp,
@@ -403,25 +381,13 @@ impl DecodeSource for AvifSource<'_> {
         budget: &MemoryBudget,
         sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
     ) -> Result<DecodeReport, Error> {
-        if !region.fits(self.info.size) {
-            return Err(Error::OutOfBounds);
-        }
+        region.ensure_fits(self.info.size)?;
         let size = self.info.size;
         let channels = usize::from(self.info.layout.channels());
-        let full_samples = usize::try_from(size.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(usize::try_from(size.height).map_err(|_| Error::GeometryOverflow)?)
-            .and_then(|pixels| pixels.checked_mul(channels))
-            .ok_or(Error::GeometryOverflow)?;
-        let row_samples = usize::try_from(region.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
-        let left = usize::try_from(region.x).map_err(|_| Error::GeometryOverflow)?;
-        let stride = usize::try_from(size.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .checked_mul(channels)
-            .ok_or(Error::GeometryOverflow)?;
+        let full_samples = crate::geometry::sample_count(size.width, size.height, channels)?;
+        let row_samples = crate::geometry::row_samples(region.width, channels)?;
+        let left_samples = crate::geometry::row_samples(region.x, channels)?;
+        let stride = crate::geometry::row_samples(size.width, channels)?;
         if self.info.sample == SampleType::U8 {
             let mut frame = budget.allocate(full_samples)?;
             self.decoder
@@ -437,7 +403,7 @@ impl DecodeSource for AvifSource<'_> {
                 let start = usize::try_from(y)
                     .map_err(|_| Error::GeometryOverflow)?
                     .checked_mul(stride)
-                    .and_then(|n| n.checked_add(left * channels))
+                    .and_then(|n| n.checked_add(left_samples))
                     .ok_or(Error::GeometryOverflow)?;
                 sink(
                     y,
@@ -460,7 +426,7 @@ impl DecodeSource for AvifSource<'_> {
                 let start = usize::try_from(y)
                     .map_err(|_| Error::GeometryOverflow)?
                     .checked_mul(stride)
-                    .and_then(|n| n.checked_add(left * channels))
+                    .and_then(|n| n.checked_add(left_samples))
                     .ok_or(Error::GeometryOverflow)?;
                 for (dst, &sample) in scratch
                     .as_mut_slice()
@@ -472,11 +438,11 @@ impl DecodeSource for AvifSource<'_> {
                 sink(y, DecodedRow::F32(scratch.as_slice()))?;
             }
         }
-        Ok(DecodeReport {
-            requested: region,
-            access: DecodeAccess::FullFrameFallback,
-            rows: u64::from(region.height),
-            output_sample_bytes: u64::from(region.width)
+        Ok(DecodeReport::from_codec(
+            region,
+            DecodeAccess::FullFrameFallback,
+            u64::from(region.height),
+            u64::from(region.width)
                 * u64::from(region.height)
                 * channels as u64
                 * if self.info.sample == SampleType::F32 {
@@ -484,15 +450,12 @@ impl DecodeSource for AvifSource<'_> {
                 } else {
                     1
                 },
-            known_full_frame_buffers: 1,
-            peak_engine_managed_bytes: budget.snapshot().peak,
-            opaque_codec_memory_unbounded: true,
-            engine_buffer_bytes: 0,
-            engine_copied_bytes: 0,
+            1,
+            budget,
             // AV1 has no region decode in this path: every request decodes and
             // converts the whole frame (ADR-0031).
-            work: CodecWork::full_frame(region, size),
-        })
+            CodecWork::full_frame(region, size),
+        ))
     }
 }
 

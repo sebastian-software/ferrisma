@@ -66,6 +66,37 @@ pub(crate) enum ChannelLayout {
 }
 
 impl ChannelLayout {
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "used by codec decoder adapters")
+    )]
+    pub(crate) const fn from_parts(gray: bool, alpha: bool) -> Self {
+        match (gray, alpha) {
+            (true, false) => Self::Gray,
+            (true, true) => Self::GrayAlpha,
+            (false, false) => Self::Rgb,
+            (false, true) => Self::Rgba,
+        }
+    }
+
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "used by codec decoder adapters")
+    )]
+    pub(crate) const fn has_alpha(self) -> bool {
+        matches!(self, Self::GrayAlpha | Self::Rgba | Self::Cmyka)
+    }
+
     pub(crate) const fn channels(self) -> u8 {
         match self {
             Self::Gray => 1,

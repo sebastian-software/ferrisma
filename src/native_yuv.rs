@@ -34,14 +34,10 @@ use crate::quality::Filter;
 use std::time::Instant;
 
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
-use ferrisma_avif_read::{
-    ChromaSamplePosition as ReadChromaPos, YuvFormat as ReadYuvFormat, YuvPlane,
-    YuvRange as ReadYuvRange,
-};
+use ferrisma_avif_read::{YuvFormat as ReadYuvFormat, YuvPlane};
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
 use ferrisma_avif_write::{
-    Chroma as WriteChroma, ChromaSamplePosition as WriteChromaPos, YuvConfig,
-    YuvFrame as WriteYuvFrame, YuvRange as WriteYuvRange,
+    Chroma as WriteChroma, ChromaSamplePosition, YuvConfig, YuvFrame as WriteYuvFrame, YuvRange,
 };
 
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
@@ -317,8 +313,8 @@ pub(crate) struct NativeYuvPlan {
     pub mode: NativeYuvMode,
     pub siting: ChromaSiting,
     pub write_chroma: WriteChroma,
-    pub write_range: WriteYuvRange,
-    pub write_chroma_pos: WriteChromaPos,
+    pub write_range: YuvRange,
+    pub write_chroma_pos: ChromaSamplePosition,
     pub sub_x: u32,
     pub sub_y: u32,
     pub output_primaries: u16,
@@ -375,16 +371,17 @@ pub(crate) fn plan_native_yuv(
             "native YUV requires AvifOptions::chroma to match the input AVIF chroma subsampling",
         ));
     }
-    let (siting, write_chroma_pos) = match native.chroma_sample_position {
-        ReadChromaPos::Unknown => (ChromaSiting::Centered, WriteChromaPos::Unknown),
-        ReadChromaPos::Vertical => (ChromaSiting::Vertical, WriteChromaPos::Vertical),
-        ReadChromaPos::Colocated => (ChromaSiting::Colocated, WriteChromaPos::Colocated),
-        ReadChromaPos::Reserved => {
+    let siting = match native.chroma_sample_position {
+        ChromaSamplePosition::Unknown => ChromaSiting::Centered,
+        ChromaSamplePosition::Vertical => ChromaSiting::Vertical,
+        ChromaSamplePosition::Colocated => ChromaSiting::Colocated,
+        ChromaSamplePosition::Reserved => {
             return Err(NativeYuvIneligible::Precondition(
                 "native YUV refuses reserved AV1 chroma sample position (3)",
             ));
         }
     };
+    let write_chroma_pos = native.chroma_sample_position;
     // Admit standard non-constant-luminance YCbCr matrices (BT.709, BT.470BG,
     // BT.601, BT.2020 NCL, or unspecified which AV1/libavif defaults to BT.601).
     // Refuse Identity RGB (matrix 0) and constant-luminance BT.2020 (matrix 10).
@@ -415,10 +412,7 @@ pub(crate) fn plan_native_yuv(
             ));
         }
     };
-    let write_range = match native.yuv_range {
-        ReadYuvRange::Full => WriteYuvRange::Full,
-        ReadYuvRange::Limited => WriteYuvRange::Limited,
-    };
+    let write_range = native.yuv_range;
 
     let mode = if crop.width == target_size.width && crop.height == target_size.height {
         if !is_aligned_crop_origin(crop, sub_x, sub_y) {
@@ -481,6 +475,7 @@ pub(crate) fn execute_native_yuv(
     let stored_size = source.info().size;
     let native_info = source.native_yuv_info();
     let mut discarded = source.discarded();
+    discarded.insert_if(source.has_embedded_icc(), Discarded::IccProfile);
     discarded.insert_if(
         crate::hdr::sdr_drops_hdr_metadata(source.hdr_metadata(), None),
         Discarded::HdrMetadata,
@@ -832,7 +827,7 @@ fn resize_planar_yuv(
     v_plane: &YuvPlane<'_>,
     alpha_plane: Option<&YuvPlane<'_>>,
     depth: u8,
-    range: ReadYuvRange,
+    range: YuvRange,
     siting: ChromaSiting,
     sub_x: u32,
     sub_y: u32,
@@ -848,8 +843,8 @@ fn resize_planar_yuv(
     let max_sample = (1_u32 << depth) - 1;
     let max_sample_f = f64::from(max_sample);
     let y_zero = match range {
-        ReadYuvRange::Full => 0.0_f64,
-        ReadYuvRange::Limited => f64::from(16_u32 << (depth - 8)),
+        YuvRange::Full => 0.0_f64,
+        YuvRange::Limited => f64::from(16_u32 << (depth - 8)),
     };
     let c_mid = f64::from(1_u32 << (depth - 1));
 
