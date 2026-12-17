@@ -33,6 +33,7 @@ fn has_avx512_features(features: [bool; 6]) -> bool {
 }
 
 pub(crate) fn supports(level: IsaLevel) -> bool {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let cpu = ferrisma_simd::cpu::CpuFeatures::detect();
     match level {
         IsaLevel::Scalar => true,

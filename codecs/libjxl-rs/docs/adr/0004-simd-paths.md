@@ -2703,9 +2703,11 @@ amendment of 2026-12-17, `rust-version = "1.93"` <= `ferrisma-libjxl`'s `1.94`):
   `store_i32`) to `ferrisma_simd::{x86, neon}`.
 - `hwy::avx2::Avx2::new`, `enc_fast_lossless_simd::avx2::Avx2Backend::new`,
   and `skcms::transform::cpu_type` read raw architectural flags from
-  `ferrisma_simd::cpu::CpuFeatures::detect()` while keeping each site's exact
-  upstream predicate unchanged (13-flag Highway `kGroupAVX2`, 2-flag fast
-  lossless `avx && avx2`, 11-flag skcms HSW, and 5-flag skcms SKX).
+  `ferrisma_simd::cpu::CpuFeatures::detect()` while preserving each site's
+  existing Rust predicate unchanged (the port's 13-flag Highway AVX2 check —
+  upstream `kGroupAVX2` also lists SSE and SSE3, which are baseline/implied on
+  x86-64 — 2-flag fast lossless `avx && avx2`, 11-flag skcms HSW, and 5-flag
+  skcms SKX).
 - `tools/check.py:check_attribute_context` continues to verify zero out-of-line
   x86 intrinsic calls in `jxl::jxl::` and `jxl::skcms::` on release x86-64
   builds.
