@@ -62,10 +62,20 @@ function Framing() {
       tone="graphite"
       photo={{ ...crop, position: "right" }}
       lead={
-        <p>
-          A square thumbnail cuts off both edges of a wide photo. Here, the most important detail
-          happens to be standing on one of them.
-        </p>
+        <>
+          <p>
+            A wide photograph rarely keeps its shape everywhere it appears. The same picture that
+            fills a banner also has to work as a square card in a grid. A square cut from the middle
+            loses both edges, which is fine until the subject stands near one of them. Here, the
+            hiker does.
+          </p>
+          <p>
+            Ferrisma cuts the largest rectangle of the new shape that still contains a focus you
+            choose. The focus is a point or a box in the recipe, or a region another tool, such as a
+            face detector, wrote into the image’s XMP metadata. Ferrisma does not detect faces
+            itself. Without a focus, it crops around the center.
+          </p>
+        </>
       }
     >
       <MonoSpread layout="balanced">
@@ -105,7 +115,8 @@ function Framing() {
         <div>
           <p>
             Switch from the center to the hiker. Two coordinates tell Ferrisma which part of the
-            photograph to keep when the shape changes.
+            photograph to keep when the shape changes. Each runs from 0 to 1 across the width or the
+            height, so the same point holds at any size.
           </p>
           <ArdoCodeBlock
             language="rust"
@@ -115,8 +126,8 @@ function Framing() {
     y: 0.28,
 })`}</ArdoCodeBlock>
           <p>
-            Your editor can supply a point or a rectangle, or you can ask Ferrisma to read focus
-            metadata. You decide what matters in the picture.
+            When you ask for the focus from metadata and the image has none, Ferrisma falls back to
+            the center and records that in the report, so a missed region doesn’t go unnoticed.
           </p>
         </div>
       </MonoSpread>
@@ -133,10 +144,20 @@ function Codecs() {
       title="Rust, down to the codecs."
       align="end"
       lead={
-        <p>
-          Follow one thumbnail back to the file it came from. The JPEG reader, the resampling
-          kernels and the WebP writer all build with Cargo.
-        </p>
+        <>
+          <p>
+            The reference codecs for the web’s image formats are written in C and C++. Binding them
+            from Rust brings their build into yours: a C compiler, often CMake, and C code reading
+            every image your program opens.
+          </p>
+          <p>
+            Ferrisma translates the originals into Rust instead, each at a pinned version:
+            libjpeg-turbo, libwebp, libjxl, and libavif with libaom and dav1d. The engine and its
+            codecs build with Cargo, without a C compiler. Translated code still has to prove
+            itself, so follow one thumbnail back to the file it came from, then see how the team
+            checks the ports against their originals.
+          </p>
+        </>
       }
     >
       <MonoSpread layout="balanced">
@@ -180,10 +201,20 @@ function Reports() {
       bridge="The team checks the ports. Each build hands you a record of your own."
       title="What happened to the pixels?"
       lead={
-        <p>
-          A build produced the right files. Did it read the whole photograph? What happened to the
-          color profile? Ferrisma gives you a record to check.
-        </p>
+        <>
+          <p>
+            A build produced the right files. That doesn’t tell you whether the camera’s EXIF data
+            survived, what happened to an embedded color profile, or whether an HDR photograph came
+            out flattened to SDR. A converter that drops what it cannot handle hands you a different
+            picture without saying so.
+          </p>
+          <p>
+            Ferrisma gives every part of the input one of three outcomes. It is carried into the
+            output, it is left out and named in the report, or the job is refused with a typed
+            reason. Each run also reports its own work: decoder requests, resizes and the buffers
+            the engine held. Codec-internal memory remains an estimate.
+          </p>
+        </>
       }
     >
       <MonoSpread>
@@ -205,7 +236,11 @@ function Reports() {
         </div>
         <div>
           <h3>When color is missing</h3>
-          <p>The default policy can refuse an untagged upload. Scripts can act on the reason.</p>
+          <p>
+            Ferrisma never treats untagged color as sRGB on its own. Under the default policy, an
+            upload without a color signal is refused, and the CLI names the kind and the reason on
+            one line, so a script can act on it.
+          </p>
           <ArdoCodeBlock language="text" wrap title="CLI · missing color signal">
             {"failure: kind=unsupported-color reason=color-signal-missing"}
           </ArdoCodeBlock>
@@ -227,13 +262,24 @@ export default function Home() {
       <MonoChapter
         id="use"
         label="Responsive images"
-        bridge="Here is that recipe, and the six files it writes."
+        bridge="Here is that recipe, and the files it writes in each format."
         title="One recipe for the whole page."
         lead={
-          <p>
-            Start with the widths your layout needs. Add a format and Ferrisma produces it at every
-            width. For a new breakpoint, add one number to the list.
-          </p>
+          <>
+            <p>
+              A responsive page needs the same photograph several times: a small file for a phone, a
+              large one for a wide screen, and each of them in more than one format. Convert them
+              one at a time and every file decodes the photograph again, while the list of
+              conversions has to keep up with your layout by hand.
+            </p>
+            <p>
+              A Ferrisma recipe names every output up front: the crop, the widths and the formats.
+              The engine checks it against its limits before any work starts, decodes the photograph
+              once, and resizes each width from the source pixels rather than from a larger copy.
+              For a new breakpoint, add one number to the list. Each run below needed a single
+              decoder request.
+            </p>
+          </>
         }
       >
         <Recipe />
@@ -252,12 +298,16 @@ export default function Home() {
         lead={
           <>
             <p>
-              Fine rock, still water and a soft sky put different demands on an encoder. Drag the
-              divider across the ridge. Then compare the file sizes.
+              Every encoder brings its own quality scale, and the same number means something
+              different in WebP than in AVIF. A pipeline that writes both leaves you guessing which
+              settings match. Fine rock, still water and a soft sky make the difference easy to see.
             </p>
             <p>
-              Both files use <code>Quality::High</code>. Ferrisma maps that choice to settings
-              calibrated separately for each encoder. The exact result depends on the photograph.
+              Ferrisma offers one scale for every format: Low, Medium, High and Lossless. Each level
+              aims at an SSIMULACRA 2 score, a measure of how close the output looks to the source,
+              and a committed calibration maps it to each encoder’s settings. Both files below use{" "}
+              <code>Quality::High</code>. Drag the divider across the ridge, then compare the file
+              sizes. The exact result depends on the photograph.
             </p>
           </>
         }
@@ -274,16 +324,24 @@ export default function Home() {
       <MonoChapter
         id="status"
         label={`Rust preview · ${RELEASE}`}
-        bridge="Every result on this page started from one alpine photograph."
+        bridge="Every result on this page started from one generated landscape."
         title="Try your own photograph."
         align="end"
         tone="graphite"
         lead={
-          <p>
-            Use the Rust API for a set of variants or the CLI for one conversion. The preview
-            targets Rust 1.99 or later on Apple silicon and x86-64 GNU/Linux. The API can change
-            before 1.0.
-          </p>
+          <>
+            <p>
+              Your own photographs come from cameras, editors and uploads, each with color profiles
+              and metadata of its own. Running Ferrisma on a few of them is the quickest way to see
+              what it carries through, what it reports and what it refuses.
+            </p>
+            <p>
+              Use the Rust API for a set of variants or the CLI for one conversion. The preview
+              needs Rust 1.99 or later on Apple silicon or x86-64 GNU/Linux; Windows and other
+              targets are not verified. It is experimental, and the API can change before 1.0, so
+              the commands below pin the exact version.
+            </p>
+          </>
         }
       >
         <MonoInstall

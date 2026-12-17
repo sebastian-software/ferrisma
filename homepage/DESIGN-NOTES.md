@@ -19,6 +19,11 @@ chapters, and chapters without a photograph alternating sides. The bridges
 restate only what the page already shows. Layout, heading sizes and spacing
 belong to the package; add site CSS only for Ferrisma's own specimens.
 
+Each chapter lead has two short paragraphs: first a situation the reader
+recognizes, then what Ferrisma does about it, how, and where it stops. Every
+statement in them traces to the README, the guides, ADR-0045 or the recipe
+source; keep it that way when the facts change.
+
 # Homepage design notes · original edition
 
 The first complete version of an overview page for Ferrisma, on the
