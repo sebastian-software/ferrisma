@@ -1540,6 +1540,7 @@ fn new_yuv_image(
     request: &YuvConfig,
     clli: Option<ContentLightLevel>,
 ) -> Result<Image, EncodeError> {
+    let chroma_position = avif_chroma_sample_position(request.chroma_sample_position)?;
     // SAFETY: plain arguments; a null result is handled below.
     let image = unsafe {
         image_api::avifImageCreate(
@@ -1555,7 +1556,6 @@ fn new_yuv_image(
             "libavif could not create the image",
         ));
     }
-    let chroma_position = avif_chroma_sample_position(request.chroma_sample_position)?;
     let image = Image(image);
     // SAFETY: `image.0` is a valid, exclusively owned `avifImage`; these are
     // plain fields of it.
