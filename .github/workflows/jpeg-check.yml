@@ -29,12 +29,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Initialize the pinned JPEG reference
-      run: git submodule update --init upstream/libjpeg-turbo
-    - name: Fetch the shared lockfile dependencies before offline checks
-      run: cargo fetch --locked
-    - name: Install the shared lint toolchain
-      run: rustup toolchain install "$(cat ../../tools/lint-toolchain)" --profile minimal --component clippy
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jpeg
     - name: Check the pin, skeleton, links, formatting, Clippy and tests
       run: python3 tools/check.py
     defaults:
@@ -54,12 +51,15 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Fetch shared dependencies
-      run: cargo fetch --locked
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jpeg
+        submodules: false
+        toolchains: false
+        msrv: true
     - name: Build and test with the rust-version toolchain
       run: |
-        msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
-        rustup toolchain install "$msrv" --profile minimal
+        msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec jpeg --print-msrv)"
         cargo +"$msrv" test --locked
     defaults:
       run:
@@ -90,10 +90,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Initialize the pinned JPEG reference
-      run: git submodule update --init upstream/libjpeg-turbo
-    - name: Fetch the shared lockfile dependencies before offline checks
-      run: cargo fetch --locked
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jpeg
+        toolchains: false
     - name: Build the release and asan-ubsan oracles
       run: python3 tools/build_oracle.py --variant reference
     - name: Restore the ISO/IEC 10918-2 compliance data
@@ -170,10 +170,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Initialize the pinned JPEG reference
-      run: git submodule update --init upstream/libjpeg-turbo
-    - name: Fetch the shared lockfile dependencies before offline checks
-      run: cargo fetch --locked
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jpeg
+        toolchains: false
     - name: Install NASM for the x86-64 SIMD extensions
       if: runner.arch == 'X64'
       run: |
@@ -220,10 +220,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Initialize the pinned JPEG reference
-      run: git submodule update --init upstream/libjpeg-turbo
-    - name: Fetch the shared lockfile dependencies before offline checks
-      run: cargo fetch --locked
+    - uses: ./.github/actions/prepare-codec
+      with:
+        codec: jpeg
+        toolchains: false
     - name: Install NASM for the x86-64 SIMD extensions
       if: runner.arch == 'X64'
       run: |

@@ -100,15 +100,19 @@ def output(*args):
                           stdout=subprocess.PIPE, universal_newlines=True).stdout
 
 
-def lint_toolchain():
-    # The one Rust version Clippy runs at, in CI and locally: tools/lint-toolchain
-    # at the repository root (ADR-0027, amendment 2026-11-15). Raise it only as a
-    # deliberate change together with the lint fixes it needs.
-    return (ROOT.parent.parent / "tools" / "lint-toolchain").read_text().strip()
+def xtask_env():
+    env = dict(os.environ)
+    env.pop("RUSTUP_TOOLCHAIN", None)
+    return env
 
 
 def rust_version():
-    return re.search(r'^rust-version = "([^"]+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    return subprocess.check_output(
+        ["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "lint", "--codec", "jpeg", "--print-msrv"],
+        cwd=ROOT,
+        env=xtask_env(),
+        text=True,
+    ).strip()
 
 
 def check_upstream():
@@ -157,14 +161,11 @@ def check_static(msrv, arch):
     check_docs()
     target = cargo_target(arch)
     run(sys.executable, "-I", ROOT / "tools/partition_test.py")
-    run("cargo", "fmt", "-p", "ferrisma-libjpeg-turbo", "--", "--check")
-    run("cargo", f"+{lint_toolchain()}", "clippy", *CARGO, *target, "--all-targets", "--all-features", "--", "-D",
-        "warnings")
-    run("cargo", f"+{lint_toolchain()}", "clippy", *CARGO, *target, "--all-targets", "--no-default-features",
-        "--features", "oracle", "--", "-D", "warnings")
-    if msrv:
-        run("cargo", f"+{rust_version()}", "check", *CARGO, *target, "--all-targets",
-            "--all-features")
+    run(
+        "cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--",
+        "lint", "--codec", "jpeg", *(["--msrv"] if msrv else []), *target,
+        env=xtask_env(),
+    )
 
 
 def check_tests(oracle_variant, msrv, arch, part=None):

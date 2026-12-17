@@ -200,7 +200,7 @@ jobs:
       - run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port --test cross_port_cold_threads --release --locked
       - name: Check shared SharpYUV core at its declared rust-version
         run: |
-          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' crates/libsharpyuv-core/Cargo.toml)"
+          msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec sharpyuv --print-msrv)"
           rustup toolchain install "$msrv" --profile minimal --component clippy
           cargo +"$msrv" check -p ferrisma-sharpyuv --all-targets --locked
           cargo +"$msrv" clippy -p ferrisma-sharpyuv --all-targets --no-deps --locked -- -D warnings
@@ -208,31 +208,21 @@ jobs:
         run: |
           cargo clippy --release --all-features --all-targets --locked --no-deps -- -D warnings
           cargo test --release --all-features --locked
-      - working-directory: codecs/libavif-rs
+      - name: Check x86-64 AVIF kernel printer output
+        # The x86 kernels change only through the printer (port ADR 0058,
+        # 0059; owner decision O8): reproduce every printed file.
+        working-directory: codecs/libavif-rs
         run: |
-          cargo xtask provenance --codec avif --tracked
-          python3 tools/check_translation.py
-          python3 -I tools/stable_rust.py --check
-          python3 -I tools/optimize_aom_overheads.py --check
-          python3 -I tools/aom_codec_features.py --check
-          python3 -I tools/enable_aom_dispatch.py --check
-          python3 -I tools/enable_aom_dispatch.py --linux --check
-          # The x86 kernels change only through the printer (port ADR 0058,
-          # 0059; owner decision O8): reproduce every printed file.
           python3 -m venv "$RUNNER_TEMP/x86-c2r"
           "$RUNNER_TEMP/x86-c2r/bin/pip" install -q pycparser==3.12
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt
           CLANG_INCLUDE="$(ls -d /usr/lib/llvm-*/lib/clang/*/include | sort -V | tail -1)" \
             X86_C2R_RUSTFMT_TOOLCHAIN=1.98.1 "$RUNNER_TEMP/x86-c2r/bin/python" tools/x86_c2r/assemble.py --check
-          python3 -I tools/enable_dav1d_dispatch.py --check
-          python3 -I tools/prefix_c_abi_symbols.py --check
-          python3 tools/generate_licenses.py --check
-          python3 -m unittest discover -s tests/ports -p '*_test.py'
-      # libavif-rs ADR 0059 (issue #501): replay the declared writing tools from
-      # the base commit and require every manifest, translated unit, and AOM
-      # dispatch header to match byte for byte. Fast-paths when no guarded file
-      # changed.
-      - name: Check owned AVIF translated sources replay from base
+      # Provenance, AVIF static checks, owned-source replay from base, and the
+      # libaom safety ratchet (libavif-rs ADR 0059, issue #501). Both pull
+      # requests and pushes pass --base so the committed safety baseline is also
+      # checked against the base commit (previous main commit on push).
+      - name: Check AVIF static invariants, replay and safety ratchet
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -240,27 +230,12 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ]; then
             git fetch --no-tags --depth=1 origin "$PR_BASE"
-            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PR_BASE"
+            cargo xtask codecs --codec avif --stage static --base "$PR_BASE"
           elif [ "$EVENT" = push ] && [ -n "$PUSH_BASE" ] && ! [[ "$PUSH_BASE" =~ ^0+$ ]]; then
             git fetch --no-tags --depth=1 origin "$PUSH_BASE"
-            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base "$PUSH_BASE"
+            cargo xtask codecs --codec avif --stage static --base "$PUSH_BASE"
           else
-            python3 -I codecs/libavif-rs/tools/check_owned_sources_replay.py --base HEAD --force-replay
-          fi
-      # libavif-rs ADR 0059: the safe share of crates/aom and its `unsafe`
-      # regions per module, measured and compared with the committed
-      # baseline and UNSAFE.md. On a pull request the committed baseline must
-      # also be no worse than the one of the base commit, so a change cannot
-      # lower the baseline it is checked against.
-      - name: Check the safety ratchet of the libaom translation
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ -n "$BASE" ]; then
-            git fetch --no-tags --depth=1 origin "$BASE"
-            cargo xtask aom-unsafe --base "$BASE"
-          else
-            cargo xtask aom-unsafe
+            cargo xtask codecs --codec avif --stage static --force-replay
           fi
   codecs:
     needs: affected
@@ -290,38 +265,10 @@ jobs:
           key: codec-pr-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.codec }}${{ matrix.part && format('-{0}', matrix.part) || '' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'codecs/libjxl-rs/.cargo/config.toml') }}-${{ github.sha }}
           restore-keys: |
             codec-pr-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.codec }}${{ matrix.part && format('-{0}', matrix.part) || '' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'codecs/libjxl-rs/.cargo/config.toml') }}-
-      - name: Initialize pinned codec references
-        env:
-          CODEC: ${{ matrix.codec }}
-        run: |
-          case "$CODEC" in
-            jpeg) git submodule update --init codecs/libjpeg-turbo-rs/upstream/libjpeg-turbo ;;
-            webp) git submodule update --init codecs/libwebp-rs/upstream/libwebp codecs/libwebp-rs/upstream/libwebp-test-data ;;
-            jxl)
-              git submodule update --init --depth 1 codecs/libjxl-rs/upstream/libjxl
-              git -C codecs/libjxl-rs/upstream/libjxl submodule update --init --depth 1 third_party/highway third_party/brotli third_party/skcms
-              ;;
-            avif) ;;
-            *) exit 1 ;;
-          esac
-      - run: cargo fetch --locked
-      # Clippy runs at the one version in tools/lint-toolchain, here and locally
-      # (ADR-0027); `stable` stays installed for the lanes that name it.
-      - run: rustup toolchain install stable "$(cat tools/lint-toolchain)" --profile minimal --component clippy
-      # The static stage's MSRV step (`check.py --msrv`) runs at the port's
-      # own declared rust-version, read from its Cargo.toml.
-      - name: Install the port's rust-version toolchain
-        env:
-          CODEC: ${{ matrix.codec }}
-        run: |
-          case "$CODEC" in
-            jpeg) manifest=codecs/libjpeg-turbo-rs/Cargo.toml ;;
-            webp) manifest=codecs/libwebp-rs/Cargo.toml ;;
-            jxl) manifest=codecs/libjxl-rs/Cargo.toml ;;
-            avif) exit 0 ;;
-            *) exit 1 ;;
-          esac
-          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$manifest")" --profile minimal
+      - uses: ./.github/actions/prepare-codec
+        with:
+          codec: ${{ matrix.codec }}
+          msrv: ${{ matrix.codec != 'avif' }}
       - if: ${{ !matrix.part || matrix.part == 'pr' }}
         env:
           CODEC: ${{ matrix.codec }}
@@ -355,7 +302,7 @@ jobs:
         run: |
           toolchain=stable
           if [ "$PART" = msrv ]; then
-            toolchain="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+            toolchain="$(cargo run --frozen -p ferrisma-xtask -- lint --codec jxl --print-msrv)"
           fi
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/rust-$toolchain"
           if [ "$PART" = msrv ] && [ "$ARCH" = ARM64 ]; then
