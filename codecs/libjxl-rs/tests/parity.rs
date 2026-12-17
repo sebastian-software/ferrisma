@@ -1305,33 +1305,15 @@ fn program_observations(program: &std::path::Path, requests: &[String]) -> Vec<S
     // Scalar-reference child (port ADR 0004, "Which path a test runs"):
     // `jxl_abi_rust` links the Rust port built with `cpp-oracle`, which
     // reads this variable; the C++ programs ignore it.
-    let child = Command::new(program)
-        .env("JXL_DECODER_TARGET", "scalar")
-        .env("JXL_ENCODER_TARGET", "scalar")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start C++ oracle");
-    let mut child = child;
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = requests.join("\n");
-    lines.push('\n');
-    // Drain stdout while feeding stdin so large corpora cannot deadlock on
-    // pipe capacity. The oracle is a separate process, not a runtime fallback.
-    let feed = std::thread::spawn(move || input.write_all(lines.as_bytes()));
-    let output = child.wait_with_output().expect("wait for C++ oracle");
-    let fed = feed.join().expect("join oracle input writer");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fed.expect("write all oracle requests");
-    let text = String::from_utf8(output.stdout).expect("UTF-8 oracle protocol");
-    let observations: Vec<_> = text.lines().map(str::to_owned).collect();
-    assert_eq!(observations.len(), requests.len(), "oracle response count");
-    observations
+    ferrisma_testkit::line_oracle::run_lines(
+        program,
+        requests,
+        &[
+            ("JXL_DECODER_TARGET", "scalar"),
+            ("JXL_ENCODER_TARGET", "scalar"),
+        ],
+        "C++ oracle",
+    )
 }
 
 fn compare(requests: Vec<String>) {

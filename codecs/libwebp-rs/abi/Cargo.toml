@@ -36,3 +36,6 @@ simd = ["ferrisma-libwebp/simd"]
 # As in the library: with this feature a test that needs the oracle fails
 # instead of skipping when LIBWEBP_ORACLE_DIR is unset (ADR 0002).
 oracle = []
+
+[dev-dependencies]
+ferrisma-testkit = { path = "../../../crates/ferrisma-testkit" }

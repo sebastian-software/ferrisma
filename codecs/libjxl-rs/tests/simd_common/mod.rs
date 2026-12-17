@@ -7,8 +7,6 @@
 #![allow(dead_code)]
 
 use jxl::jxl::hwy::Target;
-use std::io::Write as _;
-use std::process::{Command, Stdio};
 
 pub fn target() -> Target {
     Target::detect().expect("the host has no NEON/AVX2 target")
@@ -22,37 +20,12 @@ pub fn oracle(requests: &[String]) -> Vec<String> {
 
 /// The response lines of one oracle executable for `requests`.
 fn program_lines(path: &std::path::Path, requests: &[String], what: &str) -> Vec<String> {
-    if requests.is_empty() {
-        return Vec::new();
-    }
-    let mut child = Command::new(path)
-        .env("ROSETTA_ADVERTISE_AVX", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("start the {what} {}: {e}", path.display()));
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = requests.join("\n");
-    lines.push('\n');
-    let feed = std::thread::spawn(move || input.write_all(lines.as_bytes()));
-    let output = child.wait_with_output().expect("wait for the oracle");
-    let fed = feed.join().unwrap();
-    // The exit status first: an oracle that dies early also breaks the
-    // request pipe, and the write error alone would hide the cause (#252).
-    assert!(
-        output.status.success(),
-        "{what} failed ({}) after {} response lines; write: {:?}; stderr: {}",
-        output.status,
-        output.stdout.iter().filter(|&&b| b == b'\n').count(),
-        fed.as_ref().err(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fed.expect("write the oracle requests");
-    let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-    assert_eq!(lines.len(), requests.len(), "{what} response count");
-    lines
+    ferrisma_testkit::line_oracle::run_lines(
+        path,
+        requests,
+        &[("ROSETTA_ADVERTISE_AVX", "1")],
+        what,
+    )
 }
 
 /// Two words equal under D8: identical, or both binary32 NaN words.

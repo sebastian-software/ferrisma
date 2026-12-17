@@ -21,8 +21,7 @@ use jxl::jxl::render_pipeline::stage_chroma_simd::{
 use jxl::jxl::render_pipeline::stage_epf_simd::{EpfPass, get_epf_stage_simd};
 use jxl::jxl::render_pipeline::stage_gaborish_simd::get_gaborish_stage_simd;
 use std::fmt::Write as _;
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 fn target() -> Target {
     Target::detect().expect("the host has no NEON/AVX2 target")
@@ -31,35 +30,12 @@ fn target() -> Target {
 fn oracle(requests: &[String]) -> Vec<String> {
     let path = std::env::var_os("JXL_CPP_ORACLE_SIMD")
         .expect("set JXL_CPP_ORACLE_SIMD to the NEON/AVX2 oracle (python3 tools/check.py)");
-    let mut child = Command::new(path)
-        .env("ROSETTA_ADVERTISE_AVX", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start the SIMD oracle");
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = requests.join("\n");
-    lines.push('\n');
-    let feed = std::thread::spawn(move || input.write_all(lines.as_bytes()));
-    let output = child.wait_with_output().expect("wait for the SIMD oracle");
-    let fed = feed.join().unwrap();
-    // The exit status first: an oracle that dies early (a signal, an
-    // exception) also breaks the request pipe, and the write error alone
-    // would hide the cause (issue #252).
-    assert!(
-        output.status.success(),
-        "SIMD oracle failed ({}) after {} response lines; write: {:?}; stderr: {}",
-        output.status,
-        output.stdout.iter().filter(|&&b| b == b'\n').count(),
-        fed.as_ref().err(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fed.expect("write the oracle requests");
-    let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-    assert_eq!(lines.len(), requests.len(), "oracle response count");
-    lines
+    ferrisma_testkit::line_oracle::run_lines(
+        Path::new(&path),
+        requests,
+        &[("ROSETTA_ADVERTISE_AVX", "1")],
+        "SIMD oracle",
+    )
 }
 
 fn is_nan(word: u32) -> bool {

@@ -76,6 +76,9 @@ impl Selection {
             self.jxl = true;
             self.engine = true;
             self.workspace = true;
+        } else if path.starts_with("crates/ferrisma-testkit/") {
+            // Shared dev-only test helper crate consumed by engine and codec tests.
+            self.all();
         } else if path.starts_with("crates/libsharpyuv-core/") {
             self.webp = true;
             self.avif = true;
@@ -833,6 +836,20 @@ mod tests {
             }
         }
         assert_eq!(out.matches("\"codec\":\"jxl\"").count(), 6);
+    }
+    #[test]
+    fn ferrisma_testkit_selects_all_consumers() {
+        let mut selection = Selection::default();
+        selection.classify("crates/ferrisma-testkit/src/oracle.rs");
+        assert!(
+            selection.engine
+                && selection.adapter
+                && selection.jpeg
+                && selection.webp
+                && selection.jxl
+                && selection.avif
+                && selection.workspace
+        );
     }
     #[test]
     fn sentinel_matrix() {

@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-10-31
-- Updated: 2026-12-08 (enc_fast_lossless scalar/SIMD reference contract, issue #111; before: 2026-12-03, the encoder's reference configuration and gate, moved here from the removed encoder plan)
+- Updated: 2026-12-17 (Cargo-built integration tests share `ferrisma-testkit` line-oracle runner, issue #551; before: 2026-12-08, `enc_fast_lossless` scalar/SIMD reference contract, issue #111)
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** NaN payload bits are no longer part of the comparison: every finite word, infinity and signed zero stays bit-identical, a NaN must meet a NaN, and two NaNs compare equal whatever their sign and payload, except where the original only copies data (for example lossless float samples), where NaNs stay bit-exact. The competing-NaN-operand rules below (out-of-line accumulator-first additions, `-O0` observation units chosen to pin NaN payloads) are no longer required for the gate; the oracle's comparison changes accordingly. The oracle also gains a second half: a SIMD build of libjxl at the v1.0 level (NEON; AVX2 and the lower x86 levels) compared with the port's SIMD paths (#96), on AArch64 and on x86-64. Inputs that contain NaN or infinity follow ADR-0041's open question O1 (working rule pending owner confirmation). The mechanics change in separate work; the history below is unchanged.
 
@@ -1368,3 +1368,14 @@ thread count.
   especially under ASan. Keep the images of the slow tiers small and
   partition them like the existing checked tests.
 <!-- end encoder reference -->
+
+## Workspace testkit runner note, 2026-12-17
+
+Issue #551 moves the Cargo-built integration tests' line-oriented oracle pipe
+runner (`tests/parity.rs`, `tests/simd_common/mod.rs`, `tests/simd_parity.rs`,
+`tests/simd_public.rs`, `tests/simd_threads.rs`) into the unpublished,
+std-only workspace dev-dependency `ferrisma-testkit` (`crates/ferrisma-testkit`),
+preserving the exit-status-before-pipe-error diagnostic ordering (#252).
+Standalone `rustc`-compiled Brotli tests (`tests/brotli_*.rs`), `tools/*_probe.rs`,
+and the modules those probes include via `#[path]` (`tests/common/`,
+`tests/support/`) stay self-contained without `ferrisma-testkit`.

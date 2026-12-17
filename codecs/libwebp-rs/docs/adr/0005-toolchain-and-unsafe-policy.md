@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-12-11
+- Updated: 2026-12-17
 
 ## Context
 
@@ -105,3 +105,16 @@ workflow (`webp-port` job) now builds all ten targets with `cargo fuzz build`
 and runs bounded 3,000-attempt smoke campaigns of `dec_fuzzer`,
 `advanced_api_fuzzer`, and `mux_demux_api_fuzzer` seeded via
 `fuzz/seed_corpus.py` and `upstream/libwebp/tests/fuzzer/fuzz.dict`.
+
+## Workspace testkit amendment, 2026-12-17
+
+Issue #551 permits a single unpublished, workspace-internal `[dev-dependencies]`
+entry in `ferrisma-libwebp` and `ferrisma-libwebp-abi`: `ferrisma-testkit`
+(`crates/ferrisma-testkit`), a std-only crate with `#![forbid(unsafe_code)]`,
+zero external dependencies, and `rust-version = "1.93"`. It shares the
+`key=value` oracle probe runner, skip-unless-required oracle locator, and test
+digest/hex helpers across the workspace's integration tests. Because the
+dependency is path-only (no `version`) and integration tests are excluded from
+`include`, Cargo strips it on publish; `ferrisma-libwebp` keeps no external
+dependencies. Any other runtime or development dependency still requires an
+amendment of this record.

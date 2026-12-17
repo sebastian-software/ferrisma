@@ -73,40 +73,28 @@ impl Rng {
 
 /// The 64-bit FNV-1a digest of the probe.
 pub fn digest(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    ferrisma_testkit::digest::fnv1a64(bytes)
 }
 
 /// `PrintRowsDigest`: `height` rows of `width` bytes, `stride` apart from
 /// position `first` of `region`.
 pub fn rows_digest(region: &[u8], first: usize, stride: i32, width: i32, height: i32) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut hash = ferrisma_testkit::digest::FNV1A64_OFFSET_BASIS;
     for y in 0..height.max(0) {
         let row = first
             .checked_add_signed((i64::from(y) * i64::from(stride)) as isize)
             .expect("the row is inside the region");
-        for &byte in &region[row..row + width.max(0) as usize] {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+        hash = ferrisma_testkit::digest::fnv1a64_update(
+            hash,
+            &region[row..row + width.max(0) as usize],
+        );
     }
     hash
 }
 
 /// Lowercase hex, `-` for no bytes.
 pub fn token(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return "-".to_owned();
-    }
-    let mut text = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
+    ferrisma_testkit::digest::hex_token(bytes)
 }
 
 /// The decoding options of a command, in the probe's order.

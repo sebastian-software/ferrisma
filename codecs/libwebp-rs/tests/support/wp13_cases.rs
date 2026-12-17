@@ -486,15 +486,11 @@ pub fn read_pnm(bytes: &[u8]) -> (i32, i32, Vec<u32>) {
 // The Rust replay
 
 /// FNV-1a over `data`, from `hash`.
-pub fn fnv(mut hash: u64, data: &[u8]) -> u64 {
-    for &byte in data {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
-pub const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+#[allow(
+    unused_imports,
+    reason = "each test crate uses a different subset of the support helpers"
+)]
+pub use ferrisma_testkit::digest::{FNV1A64_OFFSET_BASIS as FNV_START, fnv1a64_update as fnv};
 
 /// The digest of the rows of a plane, as the probe's `PrintPlane`.
 fn plane_digest(
