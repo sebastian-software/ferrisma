@@ -93,6 +93,7 @@ def main():
         command = ["cargo", *chain, "build", "--locked", "--offline", "--lib", "--message-format=json"] + (["--release"] if release else [])
         built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         (output / (name + "-library-build.log")).write_bytes(built.stderr)
+        (output / (name + "-library-build.json")).write_bytes(built.stdout)
         built.check_returncode()
         from rust_probe_artifacts import jxl_extern_args
         extern = jxl_extern_args(built.stdout)
