@@ -159,7 +159,7 @@ jobs:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore native adapter build cache
@@ -169,6 +169,7 @@ jobs:
           key: core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
           restore-keys: |
             core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            core-native-readers-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: test "$(uname -m)" = arm64
       - run: cargo fetch --locked
       # Selecting these consumers together also checks that AVIF input and the

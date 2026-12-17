@@ -430,11 +430,11 @@ the organization blueprint for crates publication (no npm or native matrix yet):
    It enforces the same
    Nightly and Deep validation gate on `source_sha`
    (`verify-release-validation.mjs --mode commit`, covering both automatic
-   releases and `workflow_dispatch` retries), and verifies all 19 workspace
-   manifests, the 15 publishable crates, the 5 exact internal pins, and all 8
+   releases and `workflow_dispatch` retries), and verifies all 22 workspace
+   manifests, the 16 publishable crates, the 5 exact internal pins, and all 8
    secondary `Cargo.lock` files at that exact commit.
 4. `publish-crates` checks out `source_sha`, overrides `rust-toolchain.toml`
-   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 15
+   with `RUSTUP_TOOLCHAIN=stable` (`dtolnay/rust-toolchain`), packages all 16
    crates up front with `cargo package --locked --no-verify --registry
    crates-io`, and publishes them in dependency order through
    `sebastian-software/project-infra/.github/actions/publish-crates` using
