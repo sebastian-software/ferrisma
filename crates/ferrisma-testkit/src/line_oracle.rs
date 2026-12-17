@@ -102,14 +102,32 @@ mod tests {
     #[cfg(unix)]
     impl TempScript {
         fn new(name: &str, body: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
-            let unique = format!("ferrisma-testkit-{name}-{}.sh", std::process::id());
-            let path = std::env::temp_dir().join(unique);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write temp script");
-            let mut perms = std::fs::metadata(&path).expect("stat script").permissions();
-            perms.set_mode(0o700);
-            std::fs::set_permissions(&path, perms).expect("chmod temp script");
-            Self { path }
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let pid = std::process::id();
+            for _ in 0..64 {
+                let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let unique = format!("ferrisma-testkit-{name}-{pid}-{seq}.sh");
+                let path = std::env::temp_dir().join(unique);
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o700)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        file.write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+                            .expect("write temp script");
+                        return Self { path };
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => panic!("create temp script {}: {err}", path.display()),
+                }
+            }
+            panic!("exhausted unique temp script names for {name}");
         }
     }
 
