@@ -11,6 +11,8 @@
 //! - [`digest`]: deterministic, dependency-free FNV-1a 64, MD5, SHA-256, and
 //!   lowercase hex helpers.
 
+#![forbid(unsafe_code)]
+
 pub mod digest;
 pub mod line_oracle;
 pub mod oracle;

@@ -95,7 +95,6 @@ name = "ferrisma-avif-read"
 version = "0.2.0"
 dependencies = [
  "ferrisma-libavif",
- "ferrisma-testkit",
 ]
 
 [[package]]
@@ -212,7 +211,7 @@ version = "0.2.0"
 
 [[package]]
 name = "ferrisma-testkit"
-version = "0.0.0"
+version = "0.2.0"
 
 [[package]]
 name = "ferrisma-unsafe-ratchet"

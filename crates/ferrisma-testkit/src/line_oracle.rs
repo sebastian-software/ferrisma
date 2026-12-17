@@ -95,33 +95,62 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct TempScript {
+        path: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl TempScript {
+        fn new(name: &str, body: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            let unique = format!("ferrisma-testkit-{name}-{}.sh", std::process::id());
+            let path = std::env::temp_dir().join(unique);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write temp script");
+            let mut perms = std::fs::metadata(&path).expect("stat script").permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(&path, perms).expect("chmod temp script");
+            Self { path }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for TempScript {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn echoes_lines_with_env() {
+        let script = TempScript::new(
+            "echo-env",
+            "while IFS= read -r line; do printf '%s:%s\\n' \"$FERRISMA_TK_LINE_TEST\" \"$line\"; done",
+        );
         let requests = vec!["alpha".to_owned(), "beta".to_owned()];
         let responses = run_lines(
-            Path::new("/bin/cat"),
+            &script.path,
             &requests,
-            &[("FERRISMA_TK_LINE_TEST", "1")],
-            "cat oracle",
+            &[("FERRISMA_TK_LINE_TEST", "env-ok")],
+            "echo-env oracle",
         );
-        assert_eq!(responses, requests);
+        assert_eq!(responses, vec!["env-ok:alpha", "env-ok:beta"]);
     }
 
     #[cfg(unix)]
     #[test]
     fn reports_exit_status_before_broken_pipe() {
-        // Feed enough data to overflow the pipe buffer while the child exits immediately
-        // with non-zero status and an explicit stderr message.
-        let requests: Vec<String> = (0..2048)
-            .map(|i| format!("req-{i:04}-padding-0123456789"))
+        // Exit immediately with a distinct stderr marker without reading stdin,
+        // while the parent feeds >256 KiB to force an EPIPE on the writer thread.
+        let script = TempScript::new(
+            "fail-early",
+            "printf 'fatal: oracle crashed\\n' >&2\nexit 42",
+        );
+        let requests: Vec<String> = (0..8192)
+            .map(|i| format!("req-{i:04}-padding-0123456789abcdef0123456789abcdef"))
             .collect();
-        let false_bin = if Path::new("/usr/bin/false").is_file() {
-            Path::new("/usr/bin/false")
-        } else {
-            Path::new("/bin/false")
-        };
         let panic = std::panic::catch_unwind(|| {
-            let _ = run_lines(false_bin, &requests, &[], "crashing oracle");
+            let _ = run_lines(&script.path, &requests, &[], "crashing oracle");
         })
         .expect_err("expected panic on failing child");
         let message = panic
@@ -130,8 +159,10 @@ mod tests {
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or("");
         assert!(
-            message.contains("crashing oracle") && message.contains("failed ("),
-            "expected exit-status diagnostic first, got: {message}"
+            message.contains("crashing oracle")
+                && message.contains("failed (")
+                && message.contains("fatal: oracle crashed"),
+            "expected exit-status and stderr diagnostic first, got: {message}"
         );
     }
 }

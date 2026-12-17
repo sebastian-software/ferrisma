@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-testkit"
-version = "0.0.0"
+version = "0.2.0"
 edition = "2024"
 # Matches the lowest MSRV of the crates whose tests depend on this helper
 # (ferrisma-libjpeg-turbo is 1.93; ferrisma-libjxl is 1.94; ferrisma-libwebp is 1.95).
