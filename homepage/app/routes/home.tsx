@@ -56,7 +56,8 @@ function Framing() {
   return (
     <MonoChapter
       id="focus"
-      label="02 / Art direction"
+      label="Art direction"
+      bridge="Not every version keeps the shape of the photograph."
       title="Keep the hiker in the frame."
       tone="graphite"
       photo={{ ...crop, position: "right" }}
@@ -127,9 +128,10 @@ function Codecs() {
   return (
     <MonoChapter
       id="rust"
-      label="04 / The codec workshop"
+      label="The codec workshop"
+      bridge="Both files in that comparison came from encoders ported to Rust."
       title="Rust, down to the codecs."
-      tone="sheet"
+      align="end"
       lead={
         <p>
           Follow one thumbnail back to the file it came from. The JPEG reader, the resampling
@@ -174,7 +176,8 @@ function Reports() {
   return (
     <MonoChapter
       id="report"
-      label="05 / Processing reports"
+      label="Processing reports"
+      bridge="The team checks the ports. Each build hands you a record of your own."
       title="What happened to the pixels?"
       lead={
         <p>
@@ -223,9 +226,9 @@ export default function Home() {
       <Opening />
       <MonoChapter
         id="use"
-        label="01 / Responsive images"
+        label="Responsive images"
+        bridge="Here is that recipe, and the six files it writes."
         title="One recipe for the whole page."
-        tone="sheet"
         lead={
           <p>
             Start with the widths your layout needs. Add a format and Ferrisma produces it at every
@@ -242,7 +245,8 @@ export default function Home() {
       <Framing />
       <MonoChapter
         id="quality"
-        label="03 / Visual quality"
+        label="Visual quality"
+        bridge="The same photograph goes to two encoders. How far apart do they look?"
         title="Look along the ridgeline."
         photo={{ ...loupe, position: "left" }}
         lead={
@@ -269,8 +273,10 @@ export default function Home() {
       <Reports />
       <MonoChapter
         id="status"
-        label={`06 / Rust preview · ${RELEASE}`}
+        label={`Rust preview · ${RELEASE}`}
+        bridge="Every result on this page started from one alpine photograph."
         title="Try your own photograph."
+        align="end"
         tone="graphite"
         lead={
           <p>

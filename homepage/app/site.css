@@ -37,12 +37,6 @@
   max-height: 70svh;
   object-fit: contain;
 }
-.mono .mono-magazine .mono-spread > * {
-  min-width: 0;
-}
-.mono .mono-magazine .mono-chapter {
-  scroll-margin-top: 5rem;
-}
 @container (max-width: 700px) {
   .mono .fx-prints {
     display: grid;
