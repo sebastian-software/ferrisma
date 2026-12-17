@@ -205,6 +205,9 @@ pub(crate) fn parse_cargo_test_targets(messages: &str) -> Result<Vec<(String, St
         let Some(json::Value::String(target_name)) = target.get("name") else {
             return Err("test compiler-artifact missing target.name".into());
         };
+        if target_name.is_empty() {
+            return Err("test compiler-artifact has empty target.name".into());
+        }
         let Some(json::Value::Array(kind_vals)) = target.get("kind") else {
             return Err(format!(
                 "test compiler-artifact `{target_name}` missing target.kind array"
@@ -1813,6 +1816,18 @@ mod tests {
         assert!(
             parse_cargo_test_targets(
                 r#"{"reason":"compiler-artifact","executable":"/t/wp2","profile":{"test":true},"target":{"name":"wp2","kind":[]}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_cargo_test_targets(
+                r#"{"reason":"compiler-artifact","executable":"/t/wp2","profile":{"test":true},"target":{"name":"","kind":["test"]}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_cargo_test_targets(
+                r#"{"reason":"compiler-artifact","executable":"/t/lib","profile":{"test":true},"target":{"name":"","kind":["lib"]}}"#
             )
             .is_err()
         );
