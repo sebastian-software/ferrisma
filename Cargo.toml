@@ -7,6 +7,7 @@ members = [
     "crates/ferrisma-avif-write",
     "crates/ferrisma-jxl-decoder",
     "crates/ferrisma-jxl-encoder",
+    "crates/ferrisma-simd",
     "crates/ferrisma-testkit",
     "crates/libsharpyuv-core",
     "tools/xtask",

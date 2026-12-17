@@ -110,15 +110,13 @@ use arch::{
     _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_sad_epu8, _mm_set1_epi8,
     _mm_srli_si128, _mm_sub_epi8, _mm_subs_epu8, _mm_unpacklo_epi32, _mm_xor_si128,
     _mm256_add_epi8, _mm256_and_si256, _mm256_avg_epu8, _mm256_blendv_epi8, _mm256_castsi256_si128,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_mulhi_epi16, _mm256_packs_epi32,
-    _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8,
-    _mm256_set_epi32, _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_storeu_si256,
-    _mm256_sub_epi8, _mm256_subs_epu8, _mm256_unpackhi_epi32, _mm256_unpacklo_epi32,
-    _mm256_xor_si256,
+    _mm256_extracti128_si256, _mm256_mulhi_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256,
+    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set_epi8, _mm256_set_epi32,
+    _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_sub_epi8,
+    _mm256_subs_epu8, _mm256_unpackhi_epi32, _mm256_unpacklo_epi32, _mm256_xor_si256,
 };
 
-use crate::dsp::common_sse2::Lane;
 use crate::dsp::lossless::VP8LMultipliers;
 use crate::dsp::lossless_sse2::{
     add_green_to_blue_and_red_sse2, at, convert_bgra_to_rgba_sse2, predictor_add0_sse2,
@@ -130,43 +128,10 @@ use crate::dsp::lossless_sse41::transform_color_inverse_sse41;
 use crate::webp::format_constants::ARGB_BLACK;
 
 //------------------------------------------------------------------------------
-// Checked loads and stores (ADR 0008, operation 1). No upstream counterpart.
+// Checked loads and stores (ADR 0008, operation 1; ADR 0005 ferrisma-simd
+// amendment, #552). No upstream counterpart.
 
-/// Loads the first 32 bytes of `src` (C: `_mm256_loadu_si256` at the start of
-/// `src`).
-///
-/// # Panics
-///
-/// Panics when `src` spans fewer than 32 bytes, where C would read past it.
-#[target_feature(enable = "avx2")]
-#[inline]
-pub(crate) fn loadu_si256<T: Lane>(src: &[T]) -> __m256i {
-    assert!(
-        size_of_val(src) >= 32,
-        "a 32-byte load past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `src` spans the 32 bytes that
-    // the unaligned load reads, and `Lane` types have no uninitialized bytes.
-    unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
-}
-
-/// Stores `value` into the first 32 bytes of `dst` (C: `_mm256_storeu_si256`
-/// at the start of `dst`).
-///
-/// # Panics
-///
-/// Panics when `dst` spans fewer than 32 bytes, where C would write past it.
-#[target_feature(enable = "avx2")]
-#[inline]
-pub(crate) fn storeu_si256<T: Lane>(dst: &mut [T], value: __m256i) {
-    assert!(
-        size_of_val(dst) >= 32,
-        "a 32-byte store past the end of a slice"
-    );
-    // SAFETY: the assertion above checked that `dst` spans the 32 bytes that
-    // the unaligned store writes, and every byte pattern is a valid `Lane`.
-    unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), value) }
-}
+pub(crate) use ferrisma_simd::x86::{loadu_si256, storeu_si256};
 
 //------------------------------------------------------------------------------
 // Predictor Transform

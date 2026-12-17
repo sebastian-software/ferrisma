@@ -140,6 +140,7 @@ fn row_length(wrk: &WebPRescaler) -> usize {
 }
 
 // upstream: src/dsp/rescaler_neon.c LOAD_32x4
+#[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
 fn load_32x4(src: &[rescaler_t]) -> uint32x4_t {
@@ -147,6 +148,7 @@ fn load_32x4(src: &[rescaler_t]) -> uint32x4_t {
 }
 
 // upstream: src/dsp/rescaler_neon.c LOAD_32x8
+#[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
 fn load_32x8(src: &[rescaler_t]) -> (uint32x4_t, uint32x4_t) {
@@ -154,6 +156,7 @@ fn load_32x8(src: &[rescaler_t]) -> (uint32x4_t, uint32x4_t) {
 }
 
 // upstream: src/dsp/rescaler_neon.c STORE_32x8
+#[target_feature(enable = "neon")]
 #[inline]
 fn store_32x8(src0: uint32x4_t, src1: uint32x4_t, dst: &mut [rescaler_t]) {
     vst1q_u32(&mut dst[0..], src0);

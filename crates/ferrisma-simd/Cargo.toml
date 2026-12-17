@@ -1,0 +1,26 @@
+[package]
+name = "ferrisma-simd"
+version = "0.2.0"
+edition = "2024"
+# Lowest MSRV among the published crates that depend on this crate
+# (ferrisma-libjpeg-turbo is 1.93; ferrisma-libjxl is 1.94; ferrisma-libwebp is 1.95).
+rust-version = "1.93"
+authors = ["Sebastian Software GmbH"]
+description = "Checked unaligned SIMD load/store helpers and cached raw CPU feature snapshots for Ferrisma"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+license = "MIT OR Apache-2.0"
+include = ["/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src/**"]
+publish = ["crates-io"]
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

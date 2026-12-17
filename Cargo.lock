@@ -172,6 +172,7 @@ dependencies = [
 name = "ferrisma-libjpeg-turbo"
 version = "0.2.0"
 dependencies = [
+ "ferrisma-simd",
  "ferrisma-testkit",
 ]
 
@@ -194,6 +195,7 @@ name = "ferrisma-libwebp"
 version = "0.2.0"
 dependencies = [
  "ferrisma-sharpyuv",
+ "ferrisma-simd",
  "ferrisma-testkit",
 ]
 
@@ -207,6 +209,10 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-sharpyuv"
+version = "0.2.0"
+
+[[package]]
+name = "ferrisma-simd"
 version = "0.2.0"
 
 [[package]]
