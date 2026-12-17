@@ -102,7 +102,7 @@ jobs:
       run: |
         python3 tools/check_dav1d_dsp.py
         python3 tools/check_dav1d_dsp.py --debug
-        python3 tools/verify_upstream.py
+        cargo xtask provenance --codec avif
     # ADR 0062, engine ADR-0041: the kernels rebuilt from dav1d's assembly
     # against that assembly, on this runner's hardware: AVX2 on Linux x86-64,
     # NEON on macOS ARM64 (nightly tier, engine ADR-0027 amendment

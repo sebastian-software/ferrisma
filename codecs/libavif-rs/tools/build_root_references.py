@@ -55,7 +55,7 @@ def main():
               else None)
     if target is None:
         raise SystemExit('Root references currently target native macOS ARM64 or GNU Linux x86-64')
-    run(['python3', 'tools/verify_upstream.py'])
+    run(['cargo', 'xtask', 'provenance', '--codec', 'avif'])
     profile = 'debug' if args.debug else 'release'
     work = ROOT / f'build/root-references-{target}-{profile}'
     work.mkdir(parents=True, exist_ok=True)

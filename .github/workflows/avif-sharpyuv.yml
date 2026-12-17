@@ -70,7 +70,7 @@ jobs:
         cc --version
     - name: Verify immutable source and license records
       run: |
-        python3 tools/verify_upstream.py
+        cargo xtask provenance --codec avif
         python3 tools/generate_licenses.py --check
     - name: Build original portable references and Rust crate
       run: |
@@ -116,7 +116,7 @@ jobs:
           --port-log build/sharpyuv-webp-rust/Testing/Temporary/LastTest.log \
           --report build/sharpyuv-webp-inventory.json
         python3 tools/check_sharpyuv_linkage.py --consumer build/sharpyuv-webp-rust --executable build/sharpyuv-webp-rust/tests/fuzzer/enc_dec_fuzzer
-        python3 tools/verify_upstream.py
+        cargo xtask provenance --codec avif
     - name: Record executed CI scope
       run: |
         python3 - <<'PY'

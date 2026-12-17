@@ -21,7 +21,7 @@ This guide describes how `codecs/libavif-rs/tools/run_fuzztest.py` builds and ru
      - `libavif.a` contains Rust codegen units (`*.rcgu.o`) for `avif`, `aom`, `dav1d`, and `sharpyuv`, and no C codec `.c.o` objects.
      - Every built `avif_fuzztest_*` executable's linker map proves all loaded `avif*` library symbols (excluding upstream test-harness helpers and `avif_apps`) plus `aom_*`, `dav1d_*`, and `SharpYuv*` symbols come exclusively from the Rust archive, with zero native codec archives (`libaom.a`, `libdav1d.a`, `libsharpyuv.a`).
      - The dynamic dependency graph (`otool` on macOS, `ldd`/`readelf` on Linux) contains zero `libavif`, `libaom`, `libdav1d`, or `libsharpyuv` shared libraries.
-   - `tools/verify_upstream.py` runs before and after to confirm upstream snapshots remain byte-identical.
+   - `cargo xtask provenance --codec avif` runs before and after to confirm upstream snapshots remain byte-identical.
 
 ## Target inventory
 

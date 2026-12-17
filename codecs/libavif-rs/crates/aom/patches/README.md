@@ -3,7 +3,7 @@
 Under [ADR 0059](../../../docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md),
 the bit-exact reference for `crates/aom` is a declared C reference: the pinned
 upstream `libaom 3.15.2` snapshot (`upstream/aom`, verified by
-`tools/verify_upstream.py` against `provenance/aom-source.json`) plus any
+`cargo xtask provenance --codec avif` against `provenance/aom-source.json`) plus any
 upstream commits that Ferrisma has chosen to port, applied in C.
 
 **Current state:** empty (0 patches). The active C reference is unmodified
@@ -47,7 +47,7 @@ upstream commits that Ferrisma has chosen to port, applied in C.
 
 1. **Add the upstream C patch(es)** to `codecs/libavif-rs/crates/aom/patches/`
    using `NNNN-short-description.patch` (preserving upstream commit metadata
-   in the patch header). Verify `python3 tools/verify_upstream.py` still
+   in the patch header). Verify `cargo xtask provenance --codec avif` still
    passes unchanged.
 2. **Inspect the patch series and SHA-256 digests:**
 

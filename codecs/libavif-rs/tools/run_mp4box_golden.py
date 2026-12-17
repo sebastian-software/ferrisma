@@ -8,7 +8,7 @@ archive (`libavif.a`) using the existing CMake overlay (`tools/local-dependencie
 
 Upstream `upstream/libavif/tests/CMakeLists.txt` requires `${AVIF_SOURCE_DIR}/ext/gpac/bin/gcc/MP4Box`
 to exist during CMake configure. To keep `upstream/libavif/` completely untouched
-(preserving `tools/verify_upstream.py`), this runner stages a symlinked source view
+(preserving `cargo xtask provenance --codec avif`), this runner stages a symlinked source view
 under `<build-dir>/libavif-source` whose `ext/gpac/bin/gcc/MP4Box` points to the
 resolved or pinned GPAC 2.4.0 (`5d70253ac94e5840be7b86054131dd753af63cc7`) `MP4Box` binary.
 """
@@ -434,7 +434,7 @@ def stage_upstream_source(
 ) -> Path:
     """Create a symlinked upstream/libavif view providing ext/gpac/bin/gcc/MP4Box.
 
-    Keeps `upstream/libavif/` completely untouched so `tools/verify_upstream.py`
+    Keeps `upstream/libavif/` completely untouched so `cargo xtask provenance --codec avif`
     stays green before, during, and after the build.
     """
     upstream = upstream_dir.resolve()
@@ -1247,7 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Upstream golden XML inventory changed: {upstream_goldens} != {expected_goldens}"
         )
 
-    run_cmd(["python3", ROOT / "tools/verify_upstream.py"])
+    run_cmd(["cargo", "xtask", "provenance", "--codec", "avif"])
 
     cmake_build_dir = Path(str(plan["cmake_build_dir"]))
     staged_source_dir = Path(str(plan["staged_source_dir"]))
@@ -1325,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
                     tail = "\n".join(log_file.read_text(encoding="utf-8").splitlines()[-60:])
                     print(f"--- tail of {log_file} ---\n{tail}\n---", flush=True)
 
-    run_cmd(["python3", ROOT / "tools/verify_upstream.py"])
+    run_cmd(["cargo", "xtask", "provenance", "--codec", "avif"])
 
     summary = summarize_run(
         host_name=args.host_name,

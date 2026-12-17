@@ -114,7 +114,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--clang-include', type=Path)
     args = parser.parse_args()
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'xtask', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     profile = 'release' if args.release else 'debug'
     platform = 'linux' if sys.platform == 'linux' else 'macos'
     build = ROOT / f'build/aom-native-{profile}'

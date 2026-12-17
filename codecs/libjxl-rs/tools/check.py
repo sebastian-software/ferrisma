@@ -40,50 +40,7 @@ def check_codegen():
 
 def check_source():
     check_codegen()
-    pin = json.loads((ROOT / "upstream.json").read_text())
-    source = ROOT / pin["path"]
-    revision = git("-C", source, "rev-parse", "HEAD")
-    if revision != pin["revision"]:
-        raise SystemExit(f"Upstream revision mismatch: {revision} != {pin['revision']}")
-    entry = git("ls-files", "--stage", "--", pin["path"]).split()
-    if len(entry) < 3 or entry[0] != "160000" or entry[1] != pin["revision"]:
-        raise SystemExit("The Git submodule entry does not match upstream.json")
-    dirty = git("-C", source, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
-    if dirty:
-        raise SystemExit(f"Upstream source must stay unmodified:\n{dirty}")
-    highway = source / "third_party/highway"
-    expected = git("-C", source, "ls-tree", "HEAD", "third_party/highway").split()[2]
-    if not (highway / "hwy/base.h").is_file():
-        raise SystemExit("Initialize upstream's third_party/highway submodule; see CONTRIBUTING.md")
-    if git("-C", highway, "rev-parse", "HEAD") != expected:
-        raise SystemExit("Highway revision does not match upstream's submodule pin")
-    brotli = source / "third_party/brotli"
-    expected = git("-C", source, "ls-tree", "HEAD", "third_party/brotli").split()[2]
-    if not (brotli / "c/include/brotli/encode.h").is_file():
-        raise SystemExit("Initialize upstream's third_party/brotli submodule; see CONTRIBUTING.md")
-    if git("-C", brotli, "rev-parse", "HEAD") != expected:
-        raise SystemExit("Brotli revision does not match upstream's submodule pin")
-    skcms = source / "third_party/skcms"
-    expected = git("-C", source, "ls-tree", "HEAD", "third_party/skcms").split()[2]
-    if not (skcms / "skcms.h").is_file():
-        raise SystemExit("Initialize upstream's third_party/skcms submodule; see CONTRIBUTING.md")
-    if git("-C", skcms, "rev-parse", "HEAD") != expected:
-        raise SystemExit("skcms revision does not match upstream's submodule pin")
-    for name in ("LICENSE", "PATENTS"):
-        if (ROOT / name).read_bytes() != (source / name).read_bytes():
-            raise SystemExit(f"{name} differs from the pinned upstream notice")
-    if (ROOT / "licenses/HIGHWAY-BSD-3-Clause.txt").read_bytes() != (highway / "LICENSE-BSD3").read_bytes():
-        raise SystemExit("The translated Highway helper's notice differs from upstream")
-    if (ROOT / "licenses/SKCMS-BSD-3-Clause.txt").read_bytes() != (skcms / "LICENSE").read_bytes():
-        raise SystemExit("The translated skcms notice differs from upstream")
-    if (ROOT / "licenses/BROTLI-MIT.txt").read_bytes() != (brotli / "LICENSE").read_bytes():
-        raise SystemExit("The translated Brotli notice differs from upstream")
-    sort_reference = ROOT / "tools/reference/libcxx"
-    sort_pin = json.loads((sort_reference / "source.json").read_text())
-    for name, expected in sort_pin["files"].items():
-        if hashlib.sha256((sort_reference / name).read_bytes()).hexdigest() != expected:
-            raise SystemExit(f"libc++ reference snapshot mismatch: {name}")
-    print(f"Pinned source and notices verified: {revision}", flush=True)
+    run("cargo", "xtask", "provenance", "--codec", "jxl")
 
 
 def check_docs():

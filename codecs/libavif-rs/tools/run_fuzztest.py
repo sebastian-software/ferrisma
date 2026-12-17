@@ -1024,7 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Upstream FuzzTest target inventory changed: {upstream_targets} != {list(UPSTREAM_FUZZTEST_TARGETS)}"
         )
 
-    run_cmd(["python3", ROOT / "tools/verify_upstream.py"])
+    run_cmd(["cargo", "xtask", "provenance", "--codec", "avif"])
 
     cmake_build_dir = Path(plan["cmake_build_dir"])
     fuzztest_export = Path(plan["fuzztest_source_dir"])
@@ -1094,7 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
                     tail = "\n".join(log_file.read_text().splitlines()[-40:])
                     print(f"--- tail of {log_file} ---\n{tail}\n---", flush=True)
 
-    run_cmd(["python3", ROOT / "tools/verify_upstream.py"])
+    run_cmd(["cargo", "xtask", "provenance", "--codec", "avif"])
 
     summary = summarize_run(
         host_name=args.host_name,

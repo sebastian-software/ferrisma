@@ -7,6 +7,7 @@ use std::{
 };
 
 mod assembly;
+mod provenance;
 mod unsafe_kernels;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -331,9 +332,9 @@ fn codecs(args: &[String]) -> Result<()> {
                         .filter(|v| !v.is_empty())
                 })
                 .unwrap_or_else(|| "HEAD".into());
+            provenance::check(&root(), provenance::Codec::Avif, true)?;
             for cmd in [
-                &["python3", "tools/verify_upstream.py", "--tracked"][..],
-                &["python3", "tools/check_translation.py"],
+                &["python3", "tools/check_translation.py"][..],
                 &["python3", "-I", "tools/stable_rust.py", "--check"],
                 &["python3", "-I", "tools/aom_codec_features.py", "--check"],
                 &[
@@ -626,7 +627,8 @@ fn main() -> ExitCode {
             validate_args(&args[1..], &[], &[]).and_then(|()| unsafe_kernels::check(&root()))
         }
         Some("aom-unsafe") => aom_unsafe(&args[1..], false),
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
+        Some("provenance") => provenance::run_cli(&root(), &args[1..]),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | provenance --codec NAME|all [--tracked] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

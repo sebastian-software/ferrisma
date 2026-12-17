@@ -146,7 +146,7 @@ def main():
         parser.error('SIMD references build the library only; pass --library-only')
     if args.fp_contract == 'on' and not simd:
         parser.error('--fp-contract on is a diagnostic SIMD reference; the generic reference stays noncontracting')
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'xtask', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     source = ROOT / 'build/aom-native-source'
     copy_inputs(json.loads((ROOT / 'provenance/aom-source.json').read_text()), source)
     profile = 'debug' if args.debug else 'release'

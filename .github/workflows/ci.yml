@@ -210,7 +210,7 @@ jobs:
           cargo test --release --all-features --locked
       - working-directory: codecs/libavif-rs
         run: |
-          python3 tools/verify_upstream.py --tracked
+          cargo xtask provenance --codec avif --tracked
           python3 tools/check_translation.py
           python3 -I tools/stable_rust.py --check
           python3 -I tools/optimize_aom_overheads.py --check

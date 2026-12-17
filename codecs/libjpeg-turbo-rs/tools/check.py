@@ -48,7 +48,6 @@ tests/wp7_bittests.rs.
 """
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -114,20 +113,7 @@ def rust_version():
 
 def check_upstream():
     """The submodule sits at the pinned commit and is unmodified."""
-    pin = json.loads((ROOT / "upstream.json").read_text())["libjpeg-turbo"]
-    path = ROOT / pin["path"]
-    if not (path / "src/jpeglib.h").is_file():
-        raise SystemExit(f"{pin['path']} is missing; run git submodule update --init")
-    head = output("git", "-C", path, "rev-parse", "HEAD").strip()
-    if head != pin["revision"]:
-        raise SystemExit(f"{pin['path']} is at {head}, upstream.json pins {pin['revision']}")
-    gitlink = output("git", "ls-files", "--stage", "--", pin["path"]).split()
-    if len(gitlink) < 3 or gitlink[0] != "160000" or gitlink[1] != pin["revision"]:
-        raise SystemExit(f"the {pin['path']} gitlink differs from upstream.json")
-    status = output("git", "-C", path, "status", "--porcelain", "--untracked-files=all")
-    if status.strip():
-        raise SystemExit(f"{pin['path']} is modified:\n{status}")
-    print(f"Upstream pin verified: {pin['tag']} at {pin['revision']}, unmodified", flush=True)
+    run("cargo", "xtask", "provenance", "--codec", "jpeg")
 
 
 def check_skeleton():

@@ -11,7 +11,7 @@ including later redesign and optimization candidates, belongs in a GitHub issue;
 do not add planning or status documents to the repository.
 
 Treat `upstream/libavif`, `upstream/libwebp`, `upstream/dav1d`, and `upstream/aom` as immutable.
-`tools/verify_upstream.py` checks every file, including tests and fixtures.
+`cargo xtask provenance --codec avif` checks every file, including tests and fixtures.
 Do not replace missing functionality with
 stubs or a C fallback. The original C/C++ tests and applications are deliberately
 retained as independent consumers of the Rust library.
@@ -169,7 +169,7 @@ compiler flags. Original source hashes and generated license records must match
 before building a reference.
 
 ```sh
-python3 tools/verify_upstream.py
+cargo xtask provenance --codec avif
 python3 tools/generate_licenses.py --check
 python3 tools/build_sharpyuv.py
 python3 tools/build_sharpyuv.py --debug
@@ -226,7 +226,7 @@ building its two C reference profiles:
 
 ```sh
 python3 tools/import_dav1d.py --fetch
-python3 tools/verify_upstream.py
+cargo xtask provenance --codec avif
 python3 tools/generate_licenses.py --check
 ```
 
@@ -293,7 +293,7 @@ with the following commands.
 
 ```sh
 python3 tools/import_aom.py --fetch
-python3 tools/verify_upstream.py
+cargo xtask provenance --codec avif
 python3 tools/generate_licenses.py --check
 python3 tools/build_aom.py --debug
 python3 tools/build_aom.py

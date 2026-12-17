@@ -11,7 +11,7 @@ and the WebM project contributors.
 | libwebp-test-data, <https://chromium.googlesource.com/webm/libwebp-test-data> | commit `260804d686f0491e0326a50eef491829dae09e9e` (2022-01-12) | `upstream/libwebp-test-data` |
 
 Both are Git submodules, recorded in [upstream.json](../upstream.json).
-`tools/verify_upstream.py`, which `tools/check.py` runs first, checks that the
+`cargo xtask provenance --codec webp`, which `tools/check.py` runs first, checks that the
 index and the checkouts sit at those commits, that the `v1.6.0` tag points at
 the libwebp commit when it is fetched, and that neither checkout has modified,
 staged or untracked files. The same libwebp revision is the one libavif-rs
@@ -33,7 +33,7 @@ libwebp is distributed under a BSD-3-Clause license in its `COPYING` file, with
 an additional patent grant from the WebM project in `PATENTS`. The repository
 root holds unchanged copies: `LICENSE` is upstream `COPYING`, and `PATENTS` and
 `AUTHORS` are upstream `PATENTS` and `AUTHORS`. `AUTHORS` is copied because the
-notices in every source file refer to it. `tools/verify_upstream.py` checks the
+notices in every source file refer to it. `cargo xtask provenance --codec webp` checks the
 three copies byte for byte. The crate's license is `BSD-3-Clause`; the patent
 grant applies to the derived work as the `PATENTS` text describes.
 

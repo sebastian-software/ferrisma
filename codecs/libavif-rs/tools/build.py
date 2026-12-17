@@ -181,7 +181,7 @@ def main():
     os.environ['LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT'] = str(dependency_root)
     if args.compiler_default_diagnostic and args.implementation != 'baseline':
         parser.error('Compiler-default diagnostics apply only to the original C baseline')
-    run(["python3", ROOT / "tools/verify_upstream.py"])
+    run(["cargo", "xtask", "provenance", "--codec", "avif"])
     dependencies(args.fetch_deps, dependency_root)
     features = [name for name, enabled in [("mini", args.mini), ("extended-pixi", args.extended_pixi),
                 ("libgav1", args.libgav1), ("rav1e", args.rav1e), ("svt", args.svt), ("libyuv", args.libyuv), ("avm", args.avm)] if enabled]

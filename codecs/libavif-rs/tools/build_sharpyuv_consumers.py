@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--fetch-deps', action='store_true')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
-    run(['python3', ROOT / 'tools/verify_upstream.py'])
+    run(['cargo', 'xtask', 'provenance', '--codec', 'avif'])
     base = Path(os.environ.get('SHARPYUV_BUILD_ROOT', ROOT / 'build'))
     dependency = ROOT / 'build/deps/fuzztest'
     if not dependency.exists():
@@ -112,7 +112,7 @@ def main():
     record = dict(expected, implementation=args.implementation, sharpyuv_units=units,
                   fuzztest_mode='original unit-test mode (bounded randomized smoke tests)')
     (build / 'replacement.json').write_text(json.dumps(record, indent=2) + '\n')
-    run(['python3', ROOT / 'tools/verify_upstream.py'])
+    run(['cargo', 'xtask', 'provenance', '--codec', 'avif'])
 
 
 if __name__ == '__main__':
