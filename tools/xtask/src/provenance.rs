@@ -249,9 +249,12 @@ fn check_jxl(workspace: &Path) -> Result<()> {
             "The translated Brotli notice differs from upstream",
         ),
     ] {
-        if !files_equal(&port_root.join(copy), &source.join(original)) {
-            problems.push(description.to_owned());
-        }
+        verify_notice_equal(
+            &port_root.join(copy),
+            &source.join(original),
+            description,
+            &mut problems,
+        );
     }
 
     let sort_reference = port_root.join("tools/reference/libcxx");
@@ -275,13 +278,13 @@ fn check_avif(workspace: &Path, tracked: bool) -> Result<()> {
     let provenance_dir = port_root.join("provenance");
     let mut extra = Vec::new();
     for entry in fs::read_dir(&provenance_dir)? {
-        let path = entry?.path();
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with("-source.json"))
-        {
-            extra.push(path);
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 filename in {}", provenance_dir.display()))?;
+        if name_str.ends_with("-source.json") {
+            extra.push(entry.path());
         }
     }
     extra.sort();
@@ -316,7 +319,7 @@ fn verify_snapshot_manifests(port_root: &Path, manifests: &[PathBuf], tracked: b
                 expect_string(val, &format!("{label} files[{rel}]"))?.to_owned(),
             );
         }
-        let source = port_root.join(source_rel);
+        let source = resolve_snapshot_root(port_root, source_rel)?;
         let mut actual = BTreeMap::new();
         collect_file_hashes(&source, &source, &mut actual)?;
 
@@ -387,7 +390,7 @@ fn verify_gitlink(
         checkout
             .strip_prefix(workspace)
             .map_err(|_| format!("{} is outside workspace", checkout.display()))?,
-    );
+    )?;
     let expected_path_line = format!("submodule.{workspace_path}.path {workspace_path}");
     if !gitmodules.iter().any(|line| line == &expected_path_line) {
         problems.push(format!(
@@ -396,19 +399,42 @@ fn verify_gitlink(
         ));
     }
     let url_prefix = format!("submodule.{workspace_path}.url ");
-    let actual_url = gitmodules
+    let matching_urls: Vec<&str> = gitmodules
         .iter()
-        .find_map(|line| line.strip_prefix(&url_prefix));
-    let url_matches = match actual_url {
-        Some(url) if spec.exact_gitmodules_url => url == spec.repository,
-        Some(url) => url.trim_end_matches(".git") == spec.repository.trim_end_matches(".git"),
-        None => false,
-    };
-    if !url_matches {
-        problems.push(format!(
-            "{}: .gitmodules URL differs from {}",
-            spec.name, spec.repository
-        ));
+        .filter_map(|line| line.strip_prefix(&url_prefix))
+        .collect();
+    match matching_urls.as_slice() {
+        [url] => {
+            let url_matches = if spec.exact_gitmodules_url {
+                *url == spec.repository
+            } else {
+                url.strip_suffix(".git").unwrap_or(url)
+                    == spec
+                        .repository
+                        .strip_suffix(".git")
+                        .unwrap_or(&spec.repository)
+            };
+            if !url_matches {
+                problems.push(format!(
+                    "{}: .gitmodules URL differs from {}",
+                    spec.name, spec.repository
+                ));
+            }
+        }
+        [] => {
+            problems.push(format!(
+                "{}: .gitmodules URL differs from {}",
+                spec.name, spec.repository
+            ));
+        }
+        _ => {
+            problems.push(format!(
+                "{}: .gitmodules has {} duplicate URL entries for {}",
+                spec.name,
+                matching_urls.len(),
+                spec.path
+            ));
+        }
     }
 
     let stage_line = git_stdout(port_root, &["ls-files", "--stage", "--", &spec.path])?;
@@ -480,15 +506,36 @@ fn verify_notice_copy(
     original_name: &str,
     problems: &mut Vec<String>,
 ) {
-    if !files_equal(copy, original) {
-        problems.push(format!("{copy_name} differs from upstream {original_name}"));
-    }
+    verify_notice_equal(
+        copy,
+        original,
+        &format!("{copy_name} differs from upstream {original_name}"),
+        problems,
+    );
 }
 
-fn files_equal(a: &Path, b: &Path) -> bool {
-    match (fs::read(a), fs::read(b)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
+fn verify_notice_equal(
+    copy: &Path,
+    original: &Path,
+    mismatch_message: &str,
+    problems: &mut Vec<String>,
+) {
+    let left = match fs::read(copy) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            problems.push(format!("failed to read {}: {err}", copy.display()));
+            return;
+        }
+    };
+    let right = match fs::read(original) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            problems.push(format!("failed to read {}: {err}", original.display()));
+            return;
+        }
+    };
+    if left != right {
+        problems.push(mismatch_message.to_owned());
     }
 }
 
@@ -559,8 +606,52 @@ fn git_stdout_optional(dir: &Path, args: &[&str]) -> Result<Option<String>> {
     Ok(Some(String::from_utf8(output.stdout)?.trim().to_owned()))
 }
 
+fn resolve_snapshot_root(port_root: &Path, source_rel: &str) -> Result<PathBuf> {
+    let rel = Path::new(source_rel);
+    if rel.is_absolute() {
+        return Err(format!("snapshot source_root must be relative: {source_rel}").into());
+    }
+    let mut cur = port_root.to_path_buf();
+    let mut saw_component = false;
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                saw_component = true;
+                cur.push(part);
+                let meta = fs::symlink_metadata(&cur).map_err(|err| {
+                    format!("snapshot directory is missing ({}): {err}", cur.display())
+                })?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "unexpected symlink in upstream snapshot root: {}",
+                        cur.display()
+                    )
+                    .into());
+                }
+            }
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(format!("invalid snapshot source_root path: {source_rel}").into());
+            }
+        }
+    }
+    if !saw_component {
+        return Err(format!("empty snapshot source_root path: {source_rel}").into());
+    }
+    let meta = fs::symlink_metadata(&cur)?;
+    if !meta.file_type().is_dir() {
+        return Err(format!("snapshot root is not a directory: {}", cur.display()).into());
+    }
+    Ok(cur)
+}
+
 fn collect_file_hashes(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<()> {
-    if !dir.is_dir() {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|err| format!("snapshot directory is missing ({}): {err}", dir.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("unexpected symlink in upstream snapshot: {}", dir.display()).into());
+    }
+    if !meta.file_type().is_dir() {
         return Err(format!("snapshot directory is missing: {}", dir.display()).into());
     }
     let mut entries = Vec::new();
@@ -581,19 +672,23 @@ fn collect_file_hashes(root: &Path, dir: &Path, out: &mut BTreeMap<String, Strin
         if file_type.is_dir() {
             collect_file_hashes(root, &path, out)?;
         } else if file_type.is_file() {
-            let rel = to_slash_string(path.strip_prefix(root)?);
+            let rel = to_slash_string(path.strip_prefix(root)?)?;
             out.insert(rel, sha256_file(&path)?);
         }
     }
     Ok(())
 }
 
-fn to_slash_string(path: &Path) -> String {
+fn to_slash_string(path: &Path) -> Result<String> {
     let mut parts = Vec::new();
     for comp in path.components() {
-        parts.push(comp.as_os_str().to_string_lossy().into_owned());
+        let s = comp
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 path component in {}", path.display()))?;
+        parts.push(s.to_owned());
     }
-    parts.join("/")
+    Ok(parts.join("/"))
 }
 
 fn join_slash(prefix: &str, suffix: &str) -> String {
@@ -883,15 +978,19 @@ mod json {
         Object(BTreeMap<String, Value>),
     }
 
+    const MAX_DEPTH: usize = 64;
+
     struct Parser<'a> {
         bytes: &'a [u8],
         pos: usize,
+        depth: usize,
     }
 
     pub(super) fn parse(input: &str) -> std::result::Result<Value, String> {
         let mut p = Parser {
             bytes: input.as_bytes(),
             pos: 0,
+            depth: 0,
         };
         let value = p.parse_value()?;
         p.skip_ws();
@@ -958,11 +1057,16 @@ mod json {
         }
 
         fn parse_object(&mut self) -> std::result::Result<Value, String> {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return Err(format!("JSON nesting exceeds maximum depth {MAX_DEPTH}"));
+            }
             self.pos += 1; // '{'
             self.skip_ws();
             let mut map = BTreeMap::new();
             if self.peek() == Some(b'}') {
                 self.pos += 1;
+                self.depth -= 1;
                 return Ok(Value::Object(map));
             }
             loop {
@@ -982,7 +1086,10 @@ mod json {
                 self.skip_ws();
                 match self.next()? {
                     b',' => continue,
-                    b'}' => return Ok(Value::Object(map)),
+                    b'}' => {
+                        self.depth -= 1;
+                        return Ok(Value::Object(map));
+                    }
                     other => {
                         return Err(format!("expected ',' or '}}' in object, got 0x{other:02x}"));
                     }
@@ -991,11 +1098,16 @@ mod json {
         }
 
         fn parse_array(&mut self) -> std::result::Result<Value, String> {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return Err(format!("JSON nesting exceeds maximum depth {MAX_DEPTH}"));
+            }
             self.pos += 1; // '['
             self.skip_ws();
             let mut items = Vec::new();
             if self.peek() == Some(b']') {
                 self.pos += 1;
+                self.depth -= 1;
                 return Ok(Value::Array(items));
             }
             loop {
@@ -1003,7 +1115,10 @@ mod json {
                 self.skip_ws();
                 match self.next()? {
                     b',' => continue,
-                    b']' => return Ok(Value::Array(items)),
+                    b']' => {
+                        self.depth -= 1;
+                        return Ok(Value::Array(items));
+                    }
                     other => {
                         return Err(format!("expected ',' or ']' in array, got 0x{other:02x}"));
                     }
@@ -1359,5 +1474,144 @@ mod tests {
             .collect();
         let err = run_cli(&crate::root(), &args).unwrap_err();
         assert!(err.to_string().contains("--tracked is only supported"));
+    }
+
+    #[test]
+    fn json_parser_enforces_nesting_depth_limit() {
+        // Depth 64 succeeds for both arrays and objects.
+        let ok_array = format!("{}{}", "[".repeat(64), "]".repeat(64));
+        json::parse(&ok_array).unwrap();
+        let ok_obj = format!(
+            "{}{}",
+            "{\"a\":".repeat(64),
+            "0".to_owned() + &"}".repeat(64)
+        );
+        json::parse(&ok_obj).unwrap();
+
+        // Depth 65 fails cleanly instead of overflowing the stack.
+        let deep_array = format!("{}{}", "[".repeat(65), "]".repeat(65));
+        assert!(
+            json::parse(&deep_array)
+                .unwrap_err()
+                .contains("maximum depth")
+        );
+        let deep_obj = format!(
+            "{}{}",
+            "{\"a\":".repeat(65),
+            "0".to_owned() + &"}".repeat(65)
+        );
+        assert!(
+            json::parse(&deep_obj)
+                .unwrap_err()
+                .contains("maximum depth")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_root_rejects_root_and_intermediate_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("symlink-root");
+        let real_src = dir.join("real");
+        fs::create_dir_all(&real_src).unwrap();
+        fs::write(real_src.join("a.txt"), b"alpha").unwrap();
+        let hash_a = sha256::hash_hex(b"alpha");
+
+        // Symlinked final root component (`upstream/demo -> ../real`).
+        fs::create_dir_all(dir.join("upstream")).unwrap();
+        symlink(&real_src, dir.join("upstream/demo")).unwrap();
+        let manifest_path = dir.join("UPSTREAM.json");
+        fs::write(
+            &manifest_path,
+            format!(
+                r#"{{"revision":"deadbeef","source_root":"upstream/demo","files":{{"a.txt":"{hash_a}"}}}}"#
+            ),
+        )
+        .unwrap();
+        let err = verify_snapshot_manifests(&dir, std::slice::from_ref(&manifest_path), false)
+            .unwrap_err();
+        assert!(err.to_string().contains("unexpected symlink"), "{err}");
+
+        // Symlinked intermediate component (`link_dir -> real_parent`).
+        let real_parent = dir.join("real_parent/demo");
+        fs::create_dir_all(&real_parent).unwrap();
+        fs::write(real_parent.join("a.txt"), b"alpha").unwrap();
+        symlink(dir.join("real_parent"), dir.join("link_dir")).unwrap();
+        fs::write(
+            &manifest_path,
+            format!(
+                r#"{{"revision":"deadbeef","source_root":"link_dir/demo","files":{{"a.txt":"{hash_a}"}}}}"#
+            ),
+        )
+        .unwrap();
+        let err = verify_snapshot_manifests(&dir, std::slice::from_ref(&manifest_path), false)
+            .unwrap_err();
+        assert!(err.to_string().contains("unexpected symlink"), "{err}");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notice_check_preserves_io_error_and_duplicate_gitmodules_url_is_rejected() {
+        let dir = temp_dir("notice-io");
+        let present = dir.join("present.txt");
+        let missing = dir.join("missing.txt");
+        fs::write(&present, b"hello").unwrap();
+        let mut problems = Vec::new();
+        verify_notice_copy(
+            &present,
+            &missing,
+            "present.txt",
+            "missing.txt",
+            &mut problems,
+        );
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].contains("failed to read") && problems[0].contains("missing.txt"),
+            "{problems:?}"
+        );
+
+        let port_root = dir.join("codecs/demo");
+        fs::create_dir_all(&port_root).unwrap();
+        init_repo(&dir);
+        let gitmodules = vec![
+            "submodule.codecs/demo/upstream/src.path codecs/demo/upstream/src".to_owned(),
+            "submodule.codecs/demo/upstream/src.url https://example.invalid/repo.git".to_owned(),
+            "submodule.codecs/demo/upstream/src.url https://example.invalid/other.git".to_owned(),
+        ];
+        let spec = GitlinkSpec {
+            name: "demo",
+            path: "upstream/src".to_owned(),
+            revision: "0000000000000000000000000000000000000000".to_owned(),
+            repository: "https://example.invalid/repo".to_owned(),
+            tag: None,
+            sentinel: Some("missing.h"),
+            exact_gitmodules_url: false,
+            status_args: &["status", "--porcelain"],
+        };
+        let mut problems = Vec::new();
+        verify_gitlink(&dir, &port_root, &gitmodules, &spec, &mut problems).unwrap();
+        assert!(
+            problems.iter().any(|p| p.contains("duplicate URL entries")),
+            "{problems:?}"
+        );
+
+        // Double `.git.git` must NOT match `.git` (only one trailing `.git` is stripped).
+        let double_git = vec![
+            "submodule.codecs/demo/upstream/src.path codecs/demo/upstream/src".to_owned(),
+            "submodule.codecs/demo/upstream/src.url https://example.invalid/repo.git.git"
+                .to_owned(),
+        ];
+        let mut problems = Vec::new();
+        verify_gitlink(&dir, &port_root, &double_git, &spec, &mut problems).unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains(".gitmodules URL differs")),
+            "{problems:?}"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -81,7 +81,7 @@ Verified on macOS ARM64 (`aarch64-apple-darwin`, CMake 4.5.1, Ninja 1.13.2, Appl
   - Rust symbols loaded per binary: `526` `avif`, `6837` `aom`, `1014` `dav1d`, `1473` `dav1d_kernels`, `29` `sharpyuv`, `34` `libsharpyuv_core`.
   - `0` core C `libavif` units compiled (`avif_obj` compiles only `rust_archive_anchor.c`).
   - `0` forbidden native codec archives or dynamic libraries.
-- **Upstream integrity**: `cargo xtask provenance --codec avif` verified all 4 upstream snapshots byte-identical before and after the run.
+- **Upstream integrity**: `tools/verify_upstream.py` verified all 4 upstream snapshots byte-identical before and after the run.
 
 ## CI workflow
 

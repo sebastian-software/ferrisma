@@ -40,7 +40,7 @@ def check_codegen():
 
 def check_source():
     check_codegen()
-    run("cargo", "xtask", "provenance", "--codec", "jxl")
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "jxl")
 
 
 def check_docs():

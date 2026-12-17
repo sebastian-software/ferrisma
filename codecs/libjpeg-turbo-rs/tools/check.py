@@ -113,7 +113,7 @@ def rust_version():
 
 def check_upstream():
     """The submodule sits at the pinned commit and is unmodified."""
-    run("cargo", "xtask", "provenance", "--codec", "jpeg")
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "jpeg")
 
 
 def check_skeleton():

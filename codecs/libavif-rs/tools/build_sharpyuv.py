@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--compiler-default-diagnostic", action="store_true",
                         help="Build a separate non-acceptance reference with compiler-default contraction")
     args = parser.parse_args()
-    subprocess.run(["cargo", "xtask", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
     base = Path(os.environ.get("SHARPYUV_BUILD_ROOT", ROOT / "build"))
     name = "sharpyuv-compiler-default" if args.compiler_default_diagnostic else "sharpyuv-reference"
     build = base / (name + ("-debug" if args.debug else ""))

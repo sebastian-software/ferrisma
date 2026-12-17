@@ -114,7 +114,7 @@ def rust_version():
 
 
 def check_provenance():
-    run("cargo", "xtask", "provenance", "--codec", "webp")
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "webp")
     problems = units.verify(units.load())
     if problems:
         raise SystemExit("\n".join(problems))
