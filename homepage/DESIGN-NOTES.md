@@ -12,6 +12,18 @@ runs, every image link, focus changes and keyboard control of the comparison
 when replacing assets. Reuse the kit's MonoImageCompare for aligned images.
 The technical pages retain the earlier diagrams.
 
+Chapters follow the magazine rules of Ferramenta ADR 0013 (amendment
+2026-12-17): labels without numbers, a one-sentence bridge from the chapter
+before, paper with graphite only for the art direction and installation
+chapters, and chapters without a photograph alternating sides. The bridges
+restate only what the page already shows. Layout, heading sizes and spacing
+belong to the package; add site CSS only for Ferrisma's own specimens.
+
+Each chapter lead has two short paragraphs: first a situation the reader
+recognizes, then what Ferrisma does about it, how, and where it stops. Every
+statement in them traces to the README, the guides, ADR-0045 or the recipe
+source; keep it that way when the facts change.
+
 # Homepage design notes · original edition
 
 The first complete version of an overview page for Ferrisma, on the
