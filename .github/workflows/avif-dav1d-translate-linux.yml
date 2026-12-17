@@ -37,7 +37,7 @@ jobs:
     - name: Verify original source and test inputs
       run: |
         python3 tools/import_dav1d.py --fetch
-        python3 tools/verify_upstream.py
+        cargo xtask provenance --codec avif
         python3 tools/generate_licenses.py --check
     - name: Build both original portable profiles
       run: |

@@ -24,7 +24,7 @@ jobs:
         rustup show active-toolchain
     - name: Verify the complete source and error-target contract
       run: |
-        python3 tools/verify_upstream.py --tracked
+        cargo xtask provenance --codec avif --tracked
         python3 tools/generate_licenses.py --check
         python3 tests/ports/aom_jumps_test.py
         python3 tools/review_aom_header_roles.py --check

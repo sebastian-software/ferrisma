@@ -65,7 +65,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_oracle  # noqa: E402
 import partition  # noqa: E402
 import units  # noqa: E402
-import verify_upstream  # noqa: E402
 
 CARGO = ["--locked", "--offline"]
 # The library and the C ABI crate in abi/ (ADR 0004). Formatting, Clippy and
@@ -115,8 +114,8 @@ def rust_version():
 
 
 def check_provenance():
-    problems = verify_upstream.verify()
-    problems += units.verify(units.load())
+    run("cargo", "run", "--frozen", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "webp")
+    problems = units.verify(units.load())
     if problems:
         raise SystemExit("\n".join(problems))
     print("Upstream pins, license copies and module skeleton verified", flush=True)

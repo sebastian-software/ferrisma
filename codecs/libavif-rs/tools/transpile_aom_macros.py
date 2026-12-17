@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--reference-build', type=Path, help='Read an existing matching native build without modifying it')
     parser.add_argument('--clang-include', type=Path)
     args = parser.parse_args()
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     profile = 'release' if args.release else 'debug'
     platform = 'linux' if sys.platform == 'linux' else 'macos'
     build = (args.reference_build or ROOT / f'build/aom-native-{profile}').resolve()

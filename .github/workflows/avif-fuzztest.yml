@@ -97,7 +97,7 @@ jobs:
           cmake --version
       - name: Verify upstream provenance and FuzzTest runner unit tests
         run: |
-          python3 tools/verify_upstream.py --tracked
+          cargo xtask provenance --codec avif --tracked
           python3 -m unittest discover -s tests/ports -p 'fuzztest_test.py' -v
           cargo fetch --locked
       - name: Build, verify Rust linkage, and run upstream libavif FuzzTest suite

@@ -124,7 +124,7 @@ jobs:
         echo "$GITHUB_WORKSPACE/codecs/libavif-rs/build/root-tools/bin" >> "$GITHUB_PATH"
     - name: Verify source, provenance, and artifact guards
       run: |
-        python3 tools/verify_upstream.py --tracked
+        cargo xtask provenance --codec avif --tracked
         python3 tools/check_translation.py
         python3 tools/generate_licenses.py --check
         python3 tests/ports/root_profile_test.py

@@ -21,7 +21,7 @@ def digest(path):
 def instrumented_libraries():
     if sys.platform != 'darwin':
         raise SystemExit('The recorded libaom sanitizer runtime mapping targets macOS ARM64')
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     subprocess.run(['python3', ROOT / 'tools/check_translation.py'], check=True)
     work = ROOT / 'build/aom-sanitizer'
     work.mkdir(exist_ok=True)
@@ -137,7 +137,7 @@ def instrumented_reference():
     environment = os.environ.copy()
     if sys.platform == 'darwin':
         environment['DYLD_LIBRARY_PATH'] = str(prefix / 'lib') + ':/opt/homebrew/lib'
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     native = ROOT / 'build/aom-native-release'
     profile = json.loads((native / 'reference-profile.json').read_text())
     if profile['profile'] != 'release' or profile['library_translation_units'] != LIBRARY_UNITS:

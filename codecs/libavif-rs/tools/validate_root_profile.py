@@ -470,7 +470,7 @@ def main():
     shared = next(item['path'] for name, item in proof['artifacts'].items() if name.endswith(('.so', '.dylib')))
     if args.tier != 'regression' and not args.sanitizer:
         run(['python3', 'tools/smoke_shared.py', '--library', shared])
-    run(['python3', 'tools/verify_upstream.py', '--tracked'])
+    run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif', '--tracked'])
     if production:
         # Every test above used the recorded production artifacts unchanged.
         verify_build(production, manifest, record['generation_target'])

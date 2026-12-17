@@ -137,7 +137,7 @@ def main():
     parser.add_argument('--release', action='store_true', help='Retain original NDEBUG preprocessing separately')
     parser.add_argument('--clang-include', type=Path)
     args = parser.parse_args()
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     profile = 'release' if args.release else 'debug'
     linux = sys.platform == 'linux'
     platform_prefix = 'linux/' if linux else ''

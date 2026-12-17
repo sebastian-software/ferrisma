@@ -66,7 +66,7 @@ jobs:
           cmake --version
       - name: Verify upstream provenance and MP4Box golden runner unit tests
         run: |
-          python3 tools/verify_upstream.py --tracked
+          cargo xtask provenance --codec avif --tracked
           python3 -m unittest discover -s tests/ports -p 'mp4box_golden_test.py' -v
           cargo fetch --locked
       - name: Build pinned GPAC 2.4.0 MP4Box, verify Rust linkage, and run MP4Box golden tests

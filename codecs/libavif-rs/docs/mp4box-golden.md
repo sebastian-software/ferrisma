@@ -6,7 +6,7 @@ This guide describes how `codecs/libavif-rs/tools/run_mp4box_golden.py` builds u
 
 1. **Pinned GPAC 2.4.0 `MP4Box` and non-destructive staging**
    - `upstream/libavif/ext/mp4box.sh` pins GPAC to commit `5d70253` (`v2.4.0`, full SHA `5d70253ac94e5840be7b86054131dd753af63cc7`) and builds a self-contained static binary via `./configure --static-bin && make -j`. Upstream `tests/CMakeLists.txt` intentionally requires this locally built version because `MP4Box -dxml` output varies across GPAC versions.
-   - `upstream/libavif/tests/CMakeLists.txt` checks for `${AVIF_SOURCE_DIR}/ext/gpac/bin/gcc/MP4Box` during CMake configuration. To keep `upstream/libavif/` completely untouched (preserving `tools/verify_upstream.py`), `tools/run_mp4box_golden.py`:
+   - `upstream/libavif/tests/CMakeLists.txt` checks for `${AVIF_SOURCE_DIR}/ext/gpac/bin/gcc/MP4Box` during CMake configuration. To keep `upstream/libavif/` completely untouched (preserving `cargo xtask provenance --codec avif`), `tools/run_mp4box_golden.py`:
      - clones and builds pinned GPAC `v2.4.0` under `codecs/libavif-rs/build/deps/gpac/` (and pinned `libargparse` under `codecs/libavif-rs/build/deps/libargparse/`),
      - creates a disposable symlinked source view at `<build-dir>/libavif-source` whose `ext/gpac/bin/gcc/MP4Box` points to the resolved `MP4Box` binary,
      - passes `-S <build-dir>/libavif-source` to CMake so upstream's own `AVIF_ENABLE_GOLDEN_TESTS` logic registers the CTest targets unmodified.
@@ -23,7 +23,7 @@ This guide describes how `codecs/libavif-rs/tools/run_mp4box_golden.py` builds u
      - Both `avifenc` and `avifdec` linker maps prove all loaded `avif*` library symbols (excluding upstream app helpers in `libavif_apps.a` and `avifenc.c`/`avifdec.c`) plus `aom_*`, `dav1d_*`, and `SharpYuv*` symbols come exclusively from the Rust archive, with all six workspace crates represented and zero native codec archives (`libaom.a`, `libdav1d.a`, `libsharpyuv.a`).
      - The dynamic dependency graph (`otool` on macOS, `ldd`/`readelf` on Linux) contains zero `libavif`, `libaom`, `libdav1d`, or `libsharpyuv` shared libraries.
    - Each CTest target runs with an isolated `TMPDIR` and `HOME` under `<build-dir>/test-tmp/` so `golden_test_common.sh` never collides across suites and `MP4Box` never writes to `~/.gpac`.
-   - `tools/verify_upstream.py` runs before and after to confirm all upstream snapshots remain byte-identical.
+   - `cargo xtask provenance --codec avif` runs before and after to confirm all upstream snapshots remain byte-identical.
 
 ## Upstream golden test inventory
 

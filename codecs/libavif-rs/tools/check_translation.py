@@ -9,7 +9,7 @@ import subprocess
 from aom_jumps import NONLOCAL_CALL
 
 ROOT = Path(__file__).resolve().parents[1]
-subprocess.run(["python3", str(ROOT / "tools/verify_upstream.py")], check=True)
+subprocess.run(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"], cwd=ROOT, check=True)
 manifests = [ROOT / "TRANSLATION.json", *sorted((ROOT / "translations").glob("*.json")),
              *sorted((ROOT / "crates").glob("*/TRANSLATION*.json"))]
 sources, outputs = set(), set()

@@ -56,7 +56,7 @@ def main():
     args = parser.parse_args()
     if args.asm:
         return build_asm(args)
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     meson = shutil.which('meson') or str(ROOT / 'build/dav1d-tools/bin/meson')
     source = ROOT / 'build/dav1d-native-source'
     copy_inputs(json.loads((ROOT / 'provenance/dav1d-source.json').read_text()), source)
@@ -97,7 +97,7 @@ def main():
 
 def build_asm(args):
     """The original with its assembly, as the SIMD oracle (ADR 0062)."""
-    subprocess.run(['python3', ROOT / 'tools/verify_upstream.py'], check=True)
+    subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
     meson = shutil.which('meson') or str(ROOT / 'build/dav1d-tools/bin/meson')
     source = ROOT / 'build/dav1d-native-source'
     copy_inputs(json.loads((ROOT / 'provenance/dav1d-source.json').read_text()), source)
