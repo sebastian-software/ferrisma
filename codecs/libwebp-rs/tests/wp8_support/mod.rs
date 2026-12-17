@@ -54,30 +54,17 @@ impl Rng {
 
 /// The 64-bit FNV-1a digest of the probe's `Digest`.
 pub fn digest(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    ferrisma_testkit::digest::fnv1a64(bytes)
 }
 
 /// Lowercase hex, as `ProbePrintHex` prints it.
 pub fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
+    ferrisma_testkit::digest::hex_encode(bytes)
 }
 
 /// The hex token of a command: `-` for empty input.
 pub fn hex_token(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        "-".to_owned()
-    } else {
-        hex(bytes)
-    }
+    ferrisma_testkit::digest::hex_token(bytes)
 }
 
 /// The report of `PrintBytes(key, data, size)`.

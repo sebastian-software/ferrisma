@@ -36,9 +36,7 @@ use jxl::jxl::hwy::{
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 use simd_common::{is_nan, target};
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 /// The decoder target override is process-wide; the tests of this binary
@@ -56,20 +54,11 @@ static OVERRIDE: Mutex<()> = Mutex::new(());
 const STILL_DIFFERS: &[(&str, &str)] = &[];
 
 fn hex(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return "-".into();
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    ferrisma_testkit::digest::hex_token(bytes)
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    if text == "-" {
-        return Vec::new();
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-        .collect()
+    ferrisma_testkit::digest::hex_decode_token(text).unwrap()
 }
 
 fn f32_bits(v: f32) -> u32 {
@@ -82,32 +71,12 @@ fn f64_bits(v: f64) -> u64 {
 
 /// Run requests through an oracle executable (one response line each).
 fn run_oracle(path: &Path, requests: &[String]) -> Vec<String> {
-    let mut child = Command::new(path)
-        .env("ROSETTA_ADVERTISE_AVX", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("start {}: {e}", path.display()));
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = requests.join("\n");
-    lines.push('\n');
-    let feed = std::thread::spawn(move || input.write_all(lines.as_bytes()));
-    let output = child.wait_with_output().expect("wait for the oracle");
-    let fed = feed.join().unwrap();
-    assert!(
-        output.status.success(),
-        "oracle {} failed ({}); write: {:?}; stderr: {}",
-        path.display(),
-        output.status,
-        fed.as_ref().err(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fed.expect("write the oracle requests");
-    let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-    assert_eq!(lines.len(), requests.len(), "oracle response count");
-    lines
+    ferrisma_testkit::line_oracle::run_lines(
+        path,
+        requests,
+        &[("ROSETTA_ADVERTISE_AVX", "1")],
+        "oracle",
+    )
 }
 
 fn simd_oracle() -> PathBuf {

@@ -35,3 +35,8 @@ cpp-oracle-simd = ["cpp-oracle"]
 # doc-hidden module `jxl::abi_internals` (issue #496). Only that crate, which
 # is test tooling and never published, enables it.
 abi-internals = []
+
+[dev-dependencies]
+# Unpublished workspace-internal test helpers for Cargo-built integration tests
+# (ADR 0002 note, #551). Path-only so Cargo strips it on publish.
+ferrisma-testkit = { path = "../../crates/ferrisma-testkit" }

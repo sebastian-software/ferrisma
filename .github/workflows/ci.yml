@@ -81,11 +81,11 @@ jobs:
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-xl-write -- jxl_output_tests jxl_lossy_tests
       # A consumer outside the test suite exercises the facade's failure kinds and limits.
       - run: cargo run -p ferrisma --example consumer --no-default-features --features jpeg-read,webp-read,webp-write -- --self-check
-      - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
-      - run: cargo test --doc -p ferrisma -p ferrisma-kernels --all-features
+      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-targets --all-features
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-features
       - run: cargo test -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --lib --locked
       # Codec dependencies retain their separate strict stable-Clippy jobs.
-      - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-testkit --all-targets --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
       - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc --no-deps -- -D warnings

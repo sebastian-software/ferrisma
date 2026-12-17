@@ -35,3 +35,6 @@ port-macro-tests = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libavif_rs_asan)"] }
+
+[dev-dependencies]
+ferrisma-testkit = { path = "../../../../crates/ferrisma-testkit" }

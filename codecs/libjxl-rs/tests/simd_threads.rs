@@ -39,17 +39,11 @@ use std::path::Path;
 const WORKERS: [Option<usize>; 5] = [None, Some(0), Some(1), Some(2), Some(8)];
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    ferrisma_testkit::digest::hex_encode(bytes)
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    if text == "-" {
-        return Vec::new();
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-        .collect()
+    ferrisma_testkit::digest::hex_decode_token(text).unwrap()
 }
 
 /// The scalar oracle, which encodes the lossless inputs as the scalar
@@ -59,27 +53,7 @@ fn scalar_oracle_requests(requests: &[String]) -> Vec<String> {
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("target/oracle/jxl_oracle"),
         std::path::PathBuf::from,
     );
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("start {}: {e}", path.display()));
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = requests.join("\n");
-    lines.push('\n');
-    let feed = std::thread::spawn(move || input.write_all(lines.as_bytes()));
-    let output = child.wait_with_output().unwrap();
-    feed.join().unwrap().unwrap();
-    assert!(output.status.success(), "scalar oracle failed");
-    let lines: Vec<_> = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(lines.len(), requests.len());
-    lines
+    ferrisma_testkit::line_oracle::run_lines(&path, requests, &[], "scalar oracle")
 }
 
 /// Multi-group inputs encoded by the original: VarDCT frames of 3x2 and

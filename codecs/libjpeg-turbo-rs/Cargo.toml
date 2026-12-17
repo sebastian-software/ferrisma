@@ -31,3 +31,8 @@ simd = []
 # the oracle skips with a message when LIBJPEG_ORACLE_DIR is unset; with it, the
 # test fails instead. tools/check.py --oracle builds the oracle and enables it.
 oracle = []
+
+[dev-dependencies]
+# Unpublished workspace-internal test helpers (ADR 0003 amendment, #551).
+# Path-only so Cargo strips it on publish; zero external dependencies.
+ferrisma-testkit = { path = "../../crates/ferrisma-testkit" }

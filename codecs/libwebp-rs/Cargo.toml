@@ -38,3 +38,8 @@ oracle = []
 # doc-hidden module `webp::abi_internals` (ADR 0004). Only that crate, which
 # is test tooling and never published, enables it.
 abi-internals = []
+
+[dev-dependencies]
+# Unpublished workspace-internal test helpers (ADR 0005 amendment, #551).
+# Path-only so Cargo strips it on publish; zero external dependencies.
+ferrisma-testkit = { path = "../../crates/ferrisma-testkit" }

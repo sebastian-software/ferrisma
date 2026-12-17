@@ -44,14 +44,8 @@
 #![allow(dead_code)]
 
 /// FNV-1a 64; mirrors `fnv1a64` in `tests/fixtures/resize/tools/generate.py`.
-pub fn fnv1a64(data: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in data {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
+#[allow(unused_imports)]
+pub use ferrisma_testkit::digest::fnv1a64;
 
 /// The deterministic RGBA8 pattern of `generate.py` (`pattern`), bit for bit.
 pub fn pattern(width: u32, height: u32, alpha: bool, seed: u64) -> Vec<u8> {

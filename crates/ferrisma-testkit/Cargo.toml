@@ -1,0 +1,19 @@
+[package]
+name = "ferrisma-testkit"
+version = "0.2.0"
+edition = "2024"
+# Matches the lowest MSRV of the crates whose tests depend on this helper
+# (ferrisma-libjpeg-turbo is 1.93; ferrisma-libjxl is 1.94; ferrisma-libwebp is 1.95).
+rust-version = "1.93"
+license = "MIT OR Apache-2.0"
+description = "Internal workspace test helpers for Ferrisma and its codec ports"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

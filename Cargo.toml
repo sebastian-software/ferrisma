@@ -7,6 +7,7 @@ members = [
     "crates/ferrisma-avif-write",
     "crates/ferrisma-jxl-decoder",
     "crates/ferrisma-jxl-encoder",
+    "crates/ferrisma-testkit",
     "crates/libsharpyuv-core",
     "tools/xtask",
     "tools/unsafe-ratchet",
@@ -159,6 +160,7 @@ ferrisma-libjxl = { path = "codecs/libjxl-rs", version = "0.2.0", optional = tru
 ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "=0.2.0", optional = true }
 
 [dev-dependencies]
+ferrisma-testkit = { path = "crates/ferrisma-testkit" }
 # Test-only since 2026-11-15 (ADR-0032): an independent JPEG XL decoder that
 # cross-checks the samples of the workspace reader and the encoder's output.
 # It is not a reader of the engine and no feature enables it.

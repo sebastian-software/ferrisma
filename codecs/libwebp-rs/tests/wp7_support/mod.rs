@@ -48,12 +48,7 @@ impl Rng {
 
 /// The 64-bit FNV-1a digest of `wp7_io.c`.
 pub fn digest(bytes: impl IntoIterator<Item = u8>) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    ferrisma_testkit::digest::fnv1a64_iter(bytes)
 }
 
 /// The digest of 32-bit words in little-endian byte order.
@@ -63,11 +58,7 @@ pub fn words_digest(words: &[u32]) -> u64 {
 
 /// Lowercase hex, as `ProbePrintHex` prints it.
 pub fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
+    ferrisma_testkit::digest::hex_encode(bytes)
 }
 
 /// Prints a digest line as `Wp7PrintDigest` does.

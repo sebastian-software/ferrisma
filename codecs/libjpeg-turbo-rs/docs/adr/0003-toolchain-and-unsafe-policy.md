@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-06
-- Updated: 2026-11-12
+- Updated: 2026-12-17
 
 ## Context
 
@@ -63,3 +63,15 @@ crate. Rust 1.88 rejects the x86 SIMD modules' `_mm_sfence` calls outside an
 `unsafe` block (`E0133`); 1.93 accepts them. The rule for raising it is the
 engine's: deliberately, in its own change with a changelog note, to a release
 at least three months old.
+
+## Workspace testkit amendment, 2026-12-17
+
+Issue #551 permits a single unpublished, workspace-internal `[dev-dependencies]`
+entry: `ferrisma-testkit` (`crates/ferrisma-testkit`), a std-only crate with
+`#![forbid(unsafe_code)]`, zero external dependencies, and `rust-version = "1.93"`.
+It shares the `key=value` oracle probe runner, skip-unless-required oracle
+locator, and test digest/hex helpers across the workspace's integration tests.
+Because the dependency is path-only (no `version`) and integration tests are
+excluded from `include`, Cargo strips it on publish; the published crate keeps
+zero runtime dependencies and zero external dependencies. Any other runtime or
+development dependency still requires an amendment of this record.
