@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 CRATES = (
+    "ferrisma-simd",
     "ferrisma-sharpyuv",
     "ferrisma-kernels",
     "ferrisma-libjpeg-turbo",

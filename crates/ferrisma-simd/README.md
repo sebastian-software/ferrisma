@@ -18,4 +18,4 @@ Minimal, dependency-free SIMD scaffolding shared across Ferrisma and its codec p
 ## Safety boundary
 
 - `src/pod.rs` and `src/cpu.rs` declare `#![forbid(unsafe_code)]`.
-- Every `unsafe` block lives in `src/x86.rs` or `src/neon.rs`, wraps a single unaligned pointer load/store intrinsic behind a compile-time array length or a release-enforced `assert!`, and carries a `// SAFETY:` comment (`unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks`, and `clippy::multiple_unsafe_ops_per_block` are denied).
+- Every `unsafe` block lives in `src/x86.rs` or `src/neon.rs` (`unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks`, and `clippy::multiple_unsafe_ops_per_block` are denied). In production code, every `unsafe` block wraps a single unaligned pointer load/store intrinsic behind a compile-time array length or a release-enforced `assert!`; the 7 `#[cfg(test)]` blocks invoke `#[target_feature]` test helpers after verifying `CpuFeatures::detect()`.

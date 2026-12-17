@@ -3,7 +3,7 @@
 //! - Top-level functions take slices `&[T]` / `&mut [T]` over [`Lane`] and
 //!   enforce the byte span with a release `assert!` before issuing the
 //!   unaligned intrinsic.
-//! - [`array`] functions take references to statically sized plain-data arrays
+//! - [`mod@array`] functions take references to statically sized plain-data arrays
 //!   ([`Qword`](crate::pod::Qword), [`Xmmword`](crate::pod::Xmmword),
 //!   [`Ymmword`](crate::pod::Ymmword)) with zero runtime bounds checks.
 //!
@@ -34,7 +34,7 @@ use crate::pod::Lane;
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 #[must_use]
@@ -57,7 +57,7 @@ pub fn loadl_epi64<T: Lane>(src: &[T]) -> __m128i {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 pub fn storel_epi64<T: Lane>(dst: &mut [T], value: __m128i) {
@@ -78,7 +78,7 @@ pub fn storel_epi64<T: Lane>(dst: &mut [T], value: __m128i) {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 #[must_use]
@@ -100,7 +100,7 @@ pub fn loadu_si128<T: Lane>(src: &[T]) -> __m128i {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 pub fn storeu_si128<T: Lane>(dst: &mut [T], value: __m128i) {
@@ -121,7 +121,7 @@ pub fn storeu_si128<T: Lane>(dst: &mut [T], value: __m128i) {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE (or the caller must carry `#[target_feature(enable = "sse")]`).
+/// The executing CPU must support SSE. Inside a function with `#[target_feature(enable = "sse")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse")]
 #[inline]
 #[must_use]
@@ -143,7 +143,7 @@ pub fn loadu_ps<T: Lane>(src: &[T]) -> __m128 {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE (or the caller must carry `#[target_feature(enable = "sse")]`).
+/// The executing CPU must support SSE. Inside a function with `#[target_feature(enable = "sse")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse")]
 #[inline]
 pub fn storeu_ps<T: Lane>(dst: &mut [T], value: __m128) {
@@ -164,7 +164,7 @@ pub fn storeu_ps<T: Lane>(dst: &mut [T], value: __m128) {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 #[must_use]
@@ -186,7 +186,7 @@ pub fn loadu_pd<T: Lane>(src: &[T]) -> __m128d {
 ///
 /// # Safety
 ///
-/// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+/// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "sse2")]
 #[inline]
 pub fn storeu_pd<T: Lane>(dst: &mut [T], value: __m128d) {
@@ -207,7 +207,7 @@ pub fn storeu_pd<T: Lane>(dst: &mut [T], value: __m128d) {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 #[must_use]
@@ -229,7 +229,7 @@ pub fn loadu_si256<T: Lane>(src: &[T]) -> __m256i {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 pub fn storeu_si256<T: Lane>(dst: &mut [T], value: __m256i) {
@@ -250,7 +250,7 @@ pub fn storeu_si256<T: Lane>(dst: &mut [T], value: __m256i) {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 #[must_use]
@@ -272,7 +272,7 @@ pub fn loadu_ps256<T: Lane>(src: &[T]) -> __m256 {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 pub fn storeu_ps256<T: Lane>(dst: &mut [T], value: __m256) {
@@ -293,7 +293,7 @@ pub fn storeu_ps256<T: Lane>(dst: &mut [T], value: __m256) {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 #[must_use]
@@ -315,7 +315,7 @@ pub fn loadu_pd256<T: Lane>(src: &[T]) -> __m256d {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+/// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx")]
 #[inline]
 pub fn storeu_pd256<T: Lane>(dst: &mut [T], value: __m256d) {
@@ -336,7 +336,7 @@ pub fn storeu_pd256<T: Lane>(dst: &mut [T], value: __m256d) {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX-512F (or the caller must carry `#[target_feature(enable = "avx512f")]`).
+/// The executing CPU must support AVX-512F. Inside a function with `#[target_feature(enable = "avx512f")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx512f")]
 #[inline]
 #[must_use]
@@ -358,7 +358,7 @@ pub fn loadu_ps512<T: Lane>(src: &[T]) -> __m512 {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX-512F (or the caller must carry `#[target_feature(enable = "avx512f")]`).
+/// The executing CPU must support AVX-512F. Inside a function with `#[target_feature(enable = "avx512f")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx512f")]
 #[inline]
 pub fn storeu_ps512<T: Lane>(dst: &mut [T], value: __m512) {
@@ -379,7 +379,7 @@ pub fn storeu_ps512<T: Lane>(dst: &mut [T], value: __m512) {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX-512F (or the caller must carry `#[target_feature(enable = "avx512f")]`).
+/// The executing CPU must support AVX-512F. Inside a function with `#[target_feature(enable = "avx512f")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx512f")]
 #[inline]
 #[must_use]
@@ -401,7 +401,7 @@ pub fn loadu_pd512<T: Lane>(src: &[T]) -> __m512d {
 ///
 /// # Safety
 ///
-/// The CPU must support AVX-512F (or the caller must carry `#[target_feature(enable = "avx512f")]`).
+/// The executing CPU must support AVX-512F. Inside a function with `#[target_feature(enable = "avx512f")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "avx512f")]
 #[inline]
 pub fn storeu_pd512<T: Lane>(dst: &mut [T], value: __m512d) {
@@ -430,7 +430,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+    /// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse2")]
     #[inline]
     #[must_use]
@@ -443,7 +443,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+    /// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse2")]
     #[inline]
     pub fn storeu_si128<T: Xmmword>(dst: &mut T, value: __m128i) {
@@ -455,7 +455,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+    /// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse2")]
     #[inline]
     #[must_use]
@@ -468,7 +468,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE2 (or the caller must carry `#[target_feature(enable = "sse2")]`).
+    /// The executing CPU must support SSE2. Inside a function with `#[target_feature(enable = "sse2")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse2")]
     #[inline]
     pub fn storel_epi64<T: Qword>(dst: &mut T, value: __m128i) {
@@ -480,7 +480,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE (or the caller must carry `#[target_feature(enable = "sse")]`).
+    /// The executing CPU must support SSE. Inside a function with `#[target_feature(enable = "sse")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse")]
     #[inline]
     #[must_use]
@@ -493,7 +493,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support SSE (or the caller must carry `#[target_feature(enable = "sse")]`).
+    /// The executing CPU must support SSE. Inside a function with `#[target_feature(enable = "sse")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "sse")]
     #[inline]
     pub fn storeu_ps<T: Xmmword>(dst: &mut T, value: __m128) {
@@ -505,7 +505,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+    /// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "avx")]
     #[inline]
     #[must_use]
@@ -518,7 +518,7 @@ pub mod array {
     ///
     /// # Safety
     ///
-    /// The CPU must support AVX (or the caller must carry `#[target_feature(enable = "avx")]`).
+    /// The executing CPU must support AVX. Inside a function with `#[target_feature(enable = "avx")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
     #[target_feature(enable = "avx")]
     #[inline]
     pub fn storeu_si256<T: Ymmword>(dst: &mut T, value: __m256i) {

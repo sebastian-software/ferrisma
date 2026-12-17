@@ -147,7 +147,7 @@ pub use ferrisma_simd::neon::{
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -160,7 +160,7 @@ pub fn vld4_u8_words(src: &[u32]) -> uint8x8x4_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4_u8_words(dst: &mut [u32], value: uint8x8x4_t) {
@@ -172,7 +172,7 @@ pub fn vst4_u8_words(dst: &mut [u32], value: uint8x8x4_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -185,7 +185,7 @@ pub fn vld4q_u8_words(src: &[u32]) -> uint8x16x4_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4q_u8_words(dst: &mut [u32], value: uint8x16x4_t) {
@@ -218,7 +218,7 @@ pub fn store_u32_ne(dst: &mut [u8], value: u32) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -231,7 +231,7 @@ pub fn vld1q_u8_words(src: &[u32]) -> uint8x16_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1q_u8_words(dst: &mut [u32], value: uint8x16_t) {
@@ -243,7 +243,7 @@ pub fn vst1q_u8_words(dst: &mut [u32], value: uint8x16_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1q_s8_words(dst: &mut [u32], value: int8x16_t) {
@@ -258,7 +258,7 @@ pub fn vst1q_s8_words(dst: &mut [u32], value: int8x16_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1_u8_halfwords(dst: &mut [i16], value: uint8x8_t) {

@@ -6,9 +6,9 @@
 //! its own exact upstream predicate over [`cpu::CpuFeatures`] so bit-identical
 //! parity with its ported original (ADR-0041) is never altered.
 //!
-//! `unsafe` is denied at the crate root and permitted only in [`x86`] and
-//! [`neon`], where each block wraps a single unaligned pointer load/store
-//! intrinsic guarded by either a fixed-size array reference or a
+//! `unsafe` is denied at the crate root and permitted only in `x86` and
+//! `neon`, where each production block wraps a single unaligned pointer
+//! load/store intrinsic guarded by either a fixed-size array reference or a
 //! release-enforced slice length check.
 
 pub mod cpu;

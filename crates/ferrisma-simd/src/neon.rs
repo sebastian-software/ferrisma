@@ -2,7 +2,7 @@
 //!
 //! - Top-level functions take slices and enforce bounds in release builds
 //!   before calling the corresponding `core::arch::aarch64` pointer intrinsic.
-//! - [`array`] functions take references to statically sized arrays with zero
+//! - [`mod@array`] functions take references to statically sized arrays with zero
 //!   runtime bounds checks.
 //!
 //! Calling any function here from a `#[target_feature(enable = "neon")]`
@@ -27,7 +27,7 @@ macro_rules! slice_load {
             "`", stringify!($name), "` on the first ", stringify!($count),
             " elements of `src`.\n\n# Panics\n\nPanics if `src.len() < ",
             stringify!($count),
-            "`.\n\n# Safety\n\nThe CPU must support NEON (or the caller must carry `#[target_feature(enable = \"neon\")]`)."
+            "`.\n\n# Safety\n\nThe executing CPU must support NEON. Inside a function with `#[target_feature(enable = \"neon\")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point."
         )]
         #[target_feature(enable = "neon")]
         #[inline]
@@ -48,7 +48,7 @@ macro_rules! slice_store {
             "`", stringify!($name), "` to the first ", stringify!($count),
             " elements of `dst`.\n\n# Panics\n\nPanics if `dst.len() < ",
             stringify!($count),
-            "`.\n\n# Safety\n\nThe CPU must support NEON (or the caller must carry `#[target_feature(enable = \"neon\")]`)."
+            "`.\n\n# Safety\n\nThe executing CPU must support NEON. Inside a function with `#[target_feature(enable = \"neon\")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point."
         )]
         #[target_feature(enable = "neon")]
         #[inline]
@@ -109,7 +109,7 @@ slice_store! {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -131,7 +131,7 @@ pub fn vld1q_u8_bytes<T: Lane>(src: &[T]) -> uint8x16_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x8_t) {
@@ -152,7 +152,7 @@ pub fn vst1_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x8_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1q_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x16_t) {
@@ -173,7 +173,7 @@ pub fn vst1q_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x16_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst1q_s8_bytes<T: Lane>(dst: &mut [T], value: int8x16_t) {
@@ -194,7 +194,7 @@ pub fn vst1q_s8_bytes<T: Lane>(dst: &mut [T], value: int8x16_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -216,7 +216,7 @@ pub fn vld4_u8_bytes<T: Lane>(src: &[T]) -> uint8x8x4_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x8x4_t) {
@@ -237,7 +237,7 @@ pub fn vst4_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x8x4_t) {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 #[must_use]
@@ -259,7 +259,7 @@ pub fn vld4q_u8_bytes<T: Lane>(src: &[T]) -> uint8x16x4_t {
 ///
 /// # Safety
 ///
-/// The CPU must support NEON (or the caller must carry `#[target_feature(enable = "neon")]`).
+/// The executing CPU must support NEON. Inside a function with `#[target_feature(enable = "neon")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point.
 #[target_feature(enable = "neon")]
 #[inline]
 pub fn vst4q_u8_bytes<T: Lane>(dst: &mut [T], value: uint8x16x4_t) {
@@ -283,7 +283,7 @@ pub mod array {
         ($($name:ident: [$elem:ty; $count:literal] -> $vector:ty;)*) => {$(
             #[doc = concat!(
                 "`", stringify!($name), "`: loads ", stringify!($count),
-                " elements.\n\n# Safety\n\nThe CPU must support NEON (or the caller must carry `#[target_feature(enable = \"neon\")]`)."
+                " elements.\n\n# Safety\n\nThe executing CPU must support NEON. Inside a function with `#[target_feature(enable = \"neon\")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point."
             )]
             #[target_feature(enable = "neon")]
             #[inline]
@@ -299,7 +299,7 @@ pub mod array {
         ($($name:ident: [$elem:ty; $count:literal] <- $vector:ty;)*) => {$(
             #[doc = concat!(
                 "`", stringify!($name), "`: stores ", stringify!($count),
-                " elements.\n\n# Safety\n\nThe CPU must support NEON (or the caller must carry `#[target_feature(enable = \"neon\")]`)."
+                " elements.\n\n# Safety\n\nThe executing CPU must support NEON. Inside a function with `#[target_feature(enable = \"neon\")]`, Rust permits a safe call because that requirement is upheld at the caller's entry point."
             )]
             #[target_feature(enable = "neon")]
             #[inline]
