@@ -59,14 +59,19 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             }
             size => (8, usize::try_from(size).unwrap_or(usize::MAX), after_header),
         };
-        let box_payload = if total >= header_len {
+        let (bounded_body, box_payload) = if total >= header_len {
             let payload_len = total - header_len;
-            body.get(..payload_len)
+            (
+                &body[..payload_len.min(body.len())],
+                body.get(..payload_len),
+            )
         } else {
-            None
+            (&[][..], None)
         };
         if kind == b"brob" {
-            if let Some(inner) = body.get(..4) {
+            // Bound classification to this box's declared payload so a short
+            // `brob` box never borrows its inner type from the following box.
+            if let Some(inner) = bounded_body.get(..4) {
                 classify(inner, &mut discarded);
                 if inner == b"xml "
                     && xmp.is_none()
@@ -259,6 +264,26 @@ mod tests {
         truncated.extend_from_slice(b"<x/>");
         let meta = scan_container(&truncated);
         assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, None);
+
+        // A short `brob` box (< 4 bytes of payload) must not borrow its inner
+        // box type from the bytes of the following box.
+        let mut short_brob = SIGNATURE.to_vec();
+        short_brob.extend(iso_box(*b"brob", b"xm")); // only 2 bytes of payload
+        short_brob.extend(iso_box(*b"free", b""));
+        let meta = scan_container(&short_brob);
+        assert!(
+            meta.discarded.is_empty(),
+            "short brob must not borrow type from next box, got {:?}",
+            meta.discarded
+        );
+        assert_eq!(meta.xmp, None);
+
+        let mut empty_brob = SIGNATURE.to_vec();
+        empty_brob.extend(iso_box(*b"brob", b""));
+        empty_brob.extend(iso_box(*b"free", b""));
+        let meta = scan_container(&empty_brob);
+        assert!(meta.discarded.is_empty());
         assert_eq!(meta.xmp, None);
     }
 }

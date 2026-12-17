@@ -193,13 +193,27 @@ impl DecodeSource for JxlSource<'_> {
         self.image.original_icc
     }
 
-    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+    fn xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
         const MAX_BROB_XMP_BYTES: usize = 1024 * 1024;
-        match self.xmp? {
-            super::jxl_container::JxlXmp::Raw(raw) => Some(std::borrow::Cow::Borrowed(raw)),
+        let Some(xmp) = self.xmp else {
+            return Ok(None);
+        };
+        match xmp {
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                Ok(Some(crate::decoder::XmpPacket::Borrowed(raw)))
+            }
             super::jxl_container::JxlXmp::Brotli(compressed) => {
-                ferrisma_jxl_decoder::decompress_brob_payload(compressed, MAX_BROB_XMP_BYTES)
-                    .map(std::borrow::Cow::Owned)
+                let Some(bytes) =
+                    ferrisma_jxl_decoder::decompress_brob_payload(compressed, MAX_BROB_XMP_BYTES)
+                        .map_err(map_decode_error)?
+                else {
+                    return Ok(None);
+                };
+                let managed = budget.allocate_copied(&bytes)?;
+                Ok(Some(crate::decoder::XmpPacket::Owned(managed)))
             }
         }
     }
@@ -449,16 +463,21 @@ mod tests {
         let mut base = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
         base.extend(iso_box(*b"ftyp", b"jxl \0\0\0\0jxl "));
 
-        // 1. Uncompressed `xml ` box.
+        // 1. Uncompressed `xml ` box (borrowed; zero managed-budget usage).
         let mut raw_container = base.clone();
         raw_container.extend(iso_box(*b"xml ", xmp));
         raw_container.extend(iso_box(*b"jxlc", codestream));
         let raw_source = JxlSource::new_bounded(&raw_container, 1 << 20).unwrap();
         assert!(raw_source.discarded().contains(Discarded::Xmp));
-        let raw_packet = raw_source.xmp_packet().expect("raw xml box XMP");
-        assert_eq!(raw_packet.as_ref(), xmp);
+        let raw_budget = MemoryBudget::new(64);
+        let raw_packet = raw_source
+            .xmp_packet(&raw_budget)
+            .unwrap()
+            .expect("raw xml box XMP");
+        assert_eq!(&*raw_packet, xmp);
+        assert_eq!(raw_budget.snapshot().peak, 0);
 
-        // 2. Brotli-compressed `brob` wrapping `xml `.
+        // 2. Brotli-compressed `brob` wrapping `xml ` (accounted in `MemoryBudget`).
         let mut brob_body = b"xml ".to_vec();
         brob_body.extend(brotli_uncompressed(xmp));
         let mut brob_container = base;
@@ -466,7 +485,23 @@ mod tests {
         brob_container.extend(iso_box(*b"jxlc", codestream));
         let brob_source = JxlSource::new_bounded(&brob_container, 1 << 20).unwrap();
         assert!(brob_source.discarded().contains(Discarded::Xmp));
-        let brob_packet = brob_source.xmp_packet().expect("brob xml box XMP");
-        assert_eq!(brob_packet.as_ref(), xmp);
+        let brob_budget = MemoryBudget::new(64 << 10);
+        {
+            let brob_packet = brob_source
+                .xmp_packet(&brob_budget)
+                .unwrap()
+                .expect("brob xml box XMP");
+            assert_eq!(&*brob_packet, xmp);
+            assert!(brob_budget.snapshot().live >= xmp.len());
+        }
+        assert_eq!(brob_budget.snapshot().live, 0);
+        assert!(brob_budget.snapshot().peak >= xmp.len());
+
+        // Tight budget fails with `BudgetExceeded` instead of returning `Ok(None)`.
+        let tiny_budget = MemoryBudget::new(16);
+        assert!(matches!(
+            brob_source.xmp_packet(&tiny_budget),
+            Err(crate::error::Error::BudgetExceeded { .. })
+        ));
     }
 }

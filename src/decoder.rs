@@ -291,6 +291,36 @@ pub(crate) trait RowConversion: Send + Sync {
     ) -> Result<(), Error>;
 }
 
+/// XMP bytes returned by [`DecodeSource::xmp_packet`] (#546): borrowed
+/// directly from uncompressed container metadata or owned in a budgeted buffer
+/// when decompressed on demand (such as a JPEG XL `brob` box).
+pub(crate) enum XmpPacket<'a> {
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "constructed by codec adapters")
+    )]
+    Borrowed(&'a [u8]),
+    #[cfg(feature = "jpeg-xl-read")]
+    Owned(crate::memory::ManagedBuffer<u8>),
+}
+
+impl std::ops::Deref for XmpPacket<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            #[cfg(feature = "jpeg-xl-read")]
+            Self::Owned(buffer) => buffer.as_slice(),
+        }
+    }
+}
+
 pub(crate) trait DecodeSource {
     fn info(&self) -> &DecoderInfo;
     /// How emitted (stored-order) samples must be reoriented for display.
@@ -350,11 +380,14 @@ pub(crate) trait DecodeSource {
     }
     /// Raw XMP packet discovered during the adapter's single metadata walk,
     /// queried on demand by `Focus::Metadata` before wrapping (#546).
-    /// Returns `Cow::Borrowed` for uncompressed container slices and
-    /// `Cow::Owned` only when a compressed box (such as JXL `brob`) is
-    /// decompressed on demand.
-    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
-        None
+    /// Returns [`XmpPacket::Borrowed`] for uncompressed container slices and
+    /// [`XmpPacket::Owned`] (accounted against `budget`) when a compressed box
+    /// (such as JXL `brob`) is decompressed on demand.
+    ///
+    /// Returns `Err` on allocation or memory-budget failure (ADR-0042 D3) so
+    /// resource exhaustion never silently changes the resolved crop.
+    fn xmp_packet(&self, _budget: &MemoryBudget) -> Result<Option<XmpPacket<'_>>, Error> {
+        Ok(None)
     }
     /// HDR container/codestream metadata read from the input header (AVIF
     /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.

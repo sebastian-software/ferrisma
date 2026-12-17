@@ -434,6 +434,22 @@ mod tests {
         assert_eq!(focus.source, MetadataFocusSource::Mwg);
         assert!((focus.x - 0.3).abs() < 1e-6);
         assert!((focus.y - 0.4).abs() < 1e-6);
+
+        // An `XMP ` chunk appended past the declared RIFF container boundary
+        // must be ignored (matching libwebp's bounded demuxer, #517/#546).
+        let empty_body = riff_chunk(*b"VP8 ", &[0u8; 4]);
+        let mut bounded_webp = b"RIFF".to_vec();
+        bounded_webp.extend_from_slice(&u32::try_from(empty_body.len() + 4).unwrap().to_le_bytes());
+        bounded_webp.extend_from_slice(b"WEBP");
+        bounded_webp.extend_from_slice(&empty_body);
+        bounded_webp.extend_from_slice(&body);
+        let trailing_meta = crate::codecs::webp::scan_riff_metadata(&bounded_webp);
+        assert!(
+            !trailing_meta
+                .discarded
+                .contains(crate::discarded::Discarded::Xmp)
+        );
+        assert_eq!(trailing_meta.xmp, None);
     }
 
     /// Build a string starting with `prefix`, padded with ASCII `'a'` so that

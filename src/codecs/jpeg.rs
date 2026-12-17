@@ -348,8 +348,11 @@ impl DecodeSource for JpegSource<'_> {
         self.discarded
     }
 
-    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
-        self.xmp.map(std::borrow::Cow::Borrowed)
+    fn xmp_packet(
+        &self,
+        _budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
+        Ok(self.xmp.map(crate::decoder::XmpPacket::Borrowed))
     }
 
     fn is_progressive_jpeg(&self) -> bool {

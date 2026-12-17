@@ -186,10 +186,14 @@ fn run_recipe_inner(
         recipe.hdr_policy.allows_hdr_input(),
     )?;
     control.check()?;
+    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let stored_size = raw_source.info().size;
     let orientation = raw_source.orientation();
     // Extract XMP focus from the adapter's single metadata walk only if at
-    // least one variant requests `Focus::Metadata` (#546).
+    // least one variant requests `Focus::Metadata` (#546). Any owned
+    // decompression buffer (such as JXL `brob`) is accounted against `budget`,
+    // and allocation or budget exhaustion fails closed instead of silently
+    // changing the crop (ADR-0042 D3).
     let needs_metadata_focus = recipe.variants.iter().any(|v| {
         matches!(
             v.crop.kind,
@@ -201,7 +205,7 @@ fn run_recipe_inner(
     });
     let metadata_focus = if needs_metadata_focus {
         raw_source
-            .xmp_packet()
+            .xmp_packet(&budget)?
             .and_then(|xmp| xmp_focus::extract_focus_from_xmp(&xmp, stored_size, orientation))
     } else {
         None
@@ -243,7 +247,6 @@ fn run_recipe_inner(
             icc_cache: None,
         },
     )?;
-    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let size = actual.info().size;
     let input_depth = actual.info().depth;
     let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
