@@ -60,7 +60,7 @@ jobs:
     # The nightly tier allows 60 minutes per job (engine ADR-0027, amendments
     # 2026-11-17 and 2026-12-08). Each oracle variant runs in its own jobs, and
     # its tests in disjoint partitions (tools/check.py --partition,
-    # tools/partition.py); oracle-complete checks that the partitions ran
+    # cargo xtask partition); oracle-complete checks that the partitions ran
     # every test. Each variant's baseline runs in its last partition. The ARM64
     # C oracle suite (release, asan-ubsan, release-simd/NEON, debug) runs on
     # ubuntu-24.04-arm while macos-latest stays on `checks` (NEON + scalar Rust

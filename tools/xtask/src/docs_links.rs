@@ -79,16 +79,15 @@ fn extract_link_targets(text: &str) -> Vec<&str> {
                 let start = i + 2;
                 let mut end = start;
                 let mut closed = false;
-                while end < bytes.len() {
-                    let b = bytes[end];
-                    if b == b')' {
+                for (offset, ch) in text[start..].char_indices() {
+                    if ch == ')' {
+                        end = start + offset;
                         closed = true;
                         break;
                     }
-                    if b.is_ascii_whitespace() {
+                    if ch.is_whitespace() {
                         break;
                     }
-                    end += 1;
                 }
                 if closed && end > start {
                     targets.push(&text[start..end]);
@@ -110,12 +109,21 @@ fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .map(|e| e.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()?;
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
+    let mut entries: Vec<(PathBuf, fs::FileType)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        entries.push((entry.path(), entry.file_type()?));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, file_type) in entries {
+        // Match Python's `Path.rglob`: do not recurse through symlinked directories.
+        if file_type.is_symlink() {
+            if path.is_file() && path.extension().is_some_and(|e| e == "md") {
+                out.push(path);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
             collect_markdown_files(&path, out)?;
         } else if path.extension().is_some_and(|e| e == "md") {
             out.push(path);
@@ -239,5 +247,22 @@ See [readme](README.md#top), [nested [a](inner.md), [web](https://example.com), 
             .parent()
             .unwrap();
         check(workspace, Codec::All).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlinked_directory_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink-cycle");
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        fs::write(dir.join("README.md"), "[ok](docs/a.md)\n").unwrap();
+        fs::write(dir.join("docs/a.md"), "# ok\n").unwrap();
+        symlink(dir.join("docs"), dir.join("docs/loop")).unwrap();
+
+        let problems = check_documents(&dir, &["README.md"]).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

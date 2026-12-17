@@ -87,6 +87,7 @@ fn push_indent(out: &mut String, spaces: usize) {
 }
 
 fn write_escaped_string(out: &mut String, s: &str) {
+    use std::fmt::Write;
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -97,9 +98,14 @@ fn write_escaped_string(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", c as u32);
+            c if (c as u32) < 0x20 || (c as u32) >= 0x7f => {
+                // Match Python's `json.dumps(..., ensure_ascii=True)`: escape control
+                // characters, DEL (0x7f), and all non-ASCII scalars using UTF-16
+                // `\uXXXX` escapes (surrogate pairs for supplementary planes).
+                let mut units = [0u16; 2];
+                for &mut unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
             }
             c => out.push(c),
         }
@@ -375,5 +381,32 @@ impl<'a> Parser<'a> {
         Ok(std::str::from_utf8(&self.bytes[start..self.pos])
             .expect("JSON number is ASCII")
             .to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pretty_serializer_matches_python_ensure_ascii_escaping() {
+        let mut obj = BTreeMap::new();
+        obj.insert(
+            "text".into(),
+            Value::String("a\"\\/\x08\x0c\n\r\t\x00\x7f\u{00e9}\u{1f600}".into()),
+        );
+        let rendered = Value::Object(obj).to_pretty_string(1);
+        assert_eq!(
+            rendered,
+            "{\n \"text\": \"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u007f\\u00e9\\ud83d\\ude00\"\n}\n"
+        );
+        let reparsed = parse(&rendered).unwrap();
+        assert_eq!(
+            reparsed,
+            Value::Object(BTreeMap::from([(
+                "text".into(),
+                Value::String("a\"\\/\x08\x0c\n\r\t\x00\x7f\u{00e9}\u{1f600}".into()),
+            )]))
+        );
     }
 }

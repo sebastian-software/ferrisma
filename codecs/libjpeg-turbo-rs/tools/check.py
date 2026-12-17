@@ -38,11 +38,11 @@ builds for x86_64-apple-darwin, the oracle is tools/build_oracle.py's
 --arch x86_64 variant, and ROSETTA_ADVERTISE_AVX=1 lets Rosetta report AVX2.
 
 --partition K/N runs only the K-th of N disjoint shares of the test targets of
-every `cargo test` invocation (tools/partition.py), so that the hosted oracle jobs
+every `cargo test` invocation (`cargo xtask partition`), so that the hosted oracle jobs
 stay within the nightly tier's 60 minutes per job (engine ADR-0027, amendment
 2026-11-17); the N partitions together run every test once, and each writes a
-record under build/partitions/ that `tools/partition.py verify` checks for
-completeness. Every partition runs the in-scope bit tests
+record under build/partitions/ that `cargo xtask partition verify --granularity target`
+checks for completeness. Every partition runs the in-scope bit tests
 (tools/bittests.py --check --run): they write bittests-port.txt, the input of
 tests/wp7_bittests.rs.
 """
@@ -76,7 +76,7 @@ SIMD_VARIABLES = ["JSIMD_FORCENONE", "JSIMD_FORCESSE2", "LIBJPEG_EXPECT_SIMD"]
 # 2026-11-17, macOS with the asan-ubsan oracle), slowest first. --partition
 # deals them out before the other targets, so that no partition gets several
 # of them; the list only orders the deal, and a target that no longer exists
-# fails the stage (tools/partition.py).
+# fails the stage (`cargo xtask partition check-heavy`).
 HEAVY_TARGETS = [
     "test:wp2_header",
     "test:wp6_api",
@@ -264,7 +264,7 @@ def main():
                         help="check this architecture on an ARM64 Mac (Rosetta 2)")
     parser.add_argument("--partition", type=partition_argument, metavar="K/N",
                         help="test stage: run only the K-th of N disjoint shares of the tests "
-                             "(tools/partition.py)")
+                             "(cargo xtask partition)")
     args = parser.parse_args()
     if args.partition is not None and (args.msrv or args.stage != "test"):
         parser.error("--partition applies to --stage test without --msrv")

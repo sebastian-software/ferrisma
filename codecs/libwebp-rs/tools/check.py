@@ -44,11 +44,11 @@ x86_64 variant, and ROSETTA_ADVERTISE_AVX=1 lets Rosetta report AVX2.
 --msrv adds a build and test run with the toolchain named by rust-version.
 
 --partition K/N runs only the K-th of N disjoint shares of the test targets of
-every `cargo test` invocation (tools/partition.py), so that the hosted oracle jobs
+every `cargo test` invocation (`cargo xtask partition`), so that the hosted oracle jobs
 stay within the nightly tier's 60 minutes per job (engine ADR-0027, amendment
 2026-11-17); the N partitions together run every test once, and each writes a
-record under build/partitions/ that `tools/partition.py verify` checks for
-completeness. With --baseline, tools/oracle_baseline.py runs in the last
+record under build/partitions/ that `cargo xtask partition verify --granularity target`
+checks for completeness. With --baseline, tools/oracle_baseline.py runs in the last
 partition only.
 """
 
@@ -78,7 +78,7 @@ SIMD_VARIABLES = ["LIBWEBP_SIMD_LEVEL"]
 # 2026-11-17: macOS with the asan-ubsan oracle, then Linux), slowest first.
 # --partition deals them out before the other targets, so that no partition
 # gets several of them; the list only orders the deal, and a target that no
-# longer exists fails the stage (tools/partition.py).
+# longer exists fails the stage (`cargo xtask partition check-heavy`).
 HEAVY_TARGETS = [
     "test:wp13_tools",
     "test:wp12_tools",
@@ -251,7 +251,7 @@ def main():
                         help="also build and test with the toolchain named by rust-version")
     parser.add_argument("--partition", type=partition_argument, metavar="K/N",
                         help="test stage: run only the K-th of N disjoint shares of the tests "
-                             "(tools/partition.py)")
+                             "(cargo xtask partition)")
     parser.add_argument("--no-simd", action="store_true",
                         help="test only the scalar translation without the SIMD modules "
                              "(--no-default-features, ADR 0008); with --oracle, only the "

@@ -169,44 +169,63 @@ pub(crate) fn parse_terse_names(listing: &str) -> Vec<String> {
 }
 
 /// Parses test executables from `cargo test --no-run --message-format=json*` output.
+/// Fails closed on malformed JSON lines or incomplete test compiler artifacts.
 pub(crate) fn parse_cargo_test_targets(messages: &str) -> Result<Vec<(String, String)>> {
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     for line in messages.lines() {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(json::Value::Object(message)) = json::parse(line) else {
-            continue;
+        let parsed =
+            json::parse(line).map_err(|err| format!("malformed cargo JSON message: {err}"))?;
+        let json::Value::Object(message) = parsed else {
+            return Err("cargo JSON message must be an object".into());
         };
         if message.get("reason") != Some(&json::Value::String("compiler-artifact".into())) {
             continue;
         }
-        let Some(json::Value::String(executable)) = message.get("executable") else {
-            continue;
+        let executable = match message.get("executable") {
+            Some(json::Value::String(path)) if !path.is_empty() => path,
+            Some(json::Value::Null) | None => continue,
+            _ => return Err("compiler-artifact has non-string executable".into()),
         };
-        let is_test = matches!(
-            message.get("profile"),
-            Some(json::Value::Object(profile)) if profile.get("test") == Some(&json::Value::Bool(true))
-        );
+        let is_test = match message.get("profile") {
+            Some(json::Value::Object(profile)) => {
+                profile.get("test") == Some(&json::Value::Bool(true))
+            }
+            None => false,
+            _ => return Err("compiler-artifact has non-object profile".into()),
+        };
         if !is_test {
             continue;
         }
         let Some(json::Value::Object(target)) = message.get("target") else {
-            continue;
+            return Err("test compiler-artifact missing target object".into());
         };
         let Some(json::Value::String(target_name)) = target.get("name") else {
-            continue;
+            return Err("test compiler-artifact missing target.name".into());
         };
         let Some(json::Value::Array(kind_vals)) = target.get("kind") else {
-            continue;
+            return Err(format!(
+                "test compiler-artifact `{target_name}` missing target.kind array"
+            )
+            .into());
         };
-        let kinds: Vec<&str> = kind_vals
-            .iter()
-            .filter_map(|v| match v {
-                json::Value::String(s) => Some(s.as_str()),
-                _ => None,
-            })
-            .collect();
+        if kind_vals.is_empty() {
+            return Err(
+                format!("test compiler-artifact `{target_name}` has empty target.kind").into(),
+            );
+        }
+        let mut kinds = Vec::with_capacity(kind_vals.len());
+        for v in kind_vals {
+            let json::Value::String(s) = v else {
+                return Err(format!(
+                    "test compiler-artifact `{target_name}` has non-string target.kind"
+                )
+                .into());
+            };
+            kinds.push(s.as_str());
+        }
         let key = if kinds.iter().any(|k| {
             matches!(
                 *k,
@@ -237,7 +256,9 @@ fn target_selector(key: &str) -> Result<Vec<String>> {
     Ok(vec![format!("--{kind}"), name.to_owned()])
 }
 
-/// Parses a `test result: ... P passed; F failed; I ignored; [M measured;]` summary line.
+/// Parses a `test result:` summary line according to granularity rules:
+/// - `Target` matches `partition.py`: `test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;`
+/// - `Name` matches JXL's `check.py`: `^test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored;`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TestCounts {
     pub(crate) passed: usize,
@@ -252,16 +273,30 @@ impl TestCounts {
     }
 }
 
-pub(crate) fn parse_test_result_line(line: &str) -> Option<TestCounts> {
-    let idx = line.find("test result: ")?;
-    let rest = &line[idx + "test result: ".len()..];
+fn parse_test_result_line(line: &str, granularity: Granularity) -> Option<TestCounts> {
+    let rest = match granularity {
+        Granularity::Target => {
+            let idx = line.find("test result: ")?;
+            &line[idx + "test result: ".len()..]
+        }
+        Granularity::Name => line.strip_prefix("test result: ")?,
+    };
     let (status, rest) = rest.split_once(". ")?;
-    if status.is_empty()
-        || !status
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return None;
+    match granularity {
+        Granularity::Target => {
+            if status != "ok" && status != "FAILED" {
+                return None;
+            }
+        }
+        Granularity::Name => {
+            if status.is_empty()
+                || !status
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return None;
+            }
+        }
     }
     let mut parts = rest.split(';');
     let parse_field = |segment: Option<&str>, label: &str| -> Option<usize> {
@@ -277,7 +312,10 @@ pub(crate) fn parse_test_result_line(line: &str) -> Option<TestCounts> {
     let passed = parse_field(parts.next(), "passed")?;
     let failed = parse_field(parts.next(), "failed")?;
     let ignored = parse_field(parts.next(), "ignored")?;
-    let measured = parse_field(parts.next(), "measured").unwrap_or(0);
+    let measured = match granularity {
+        Granularity::Target => parse_field(parts.next(), "measured")?,
+        Granularity::Name => parse_field(parts.next(), "measured").unwrap_or(0),
+    };
     Some(TestCounts {
         passed,
         failed,
@@ -368,7 +406,12 @@ fn list_target_items(cargo_args: &[String], root: &Path) -> Result<Vec<(String, 
     Ok(items)
 }
 
-fn run_counted_command(program: &str, args: &[String], root: &Path) -> Result<(i32, TestCounts)> {
+fn run_counted_command(
+    program: &str,
+    args: &[String],
+    root: &Path,
+    granularity: Granularity,
+) -> Result<(i32, TestCounts)> {
     show_command(program, args);
     let mut child = Command::new(program)
         .args(args)
@@ -392,7 +435,7 @@ fn run_counted_command(program: &str, args: &[String], root: &Path) -> Result<(i
         let line = String::from_utf8_lossy(&line_bytes);
         let _ = out.write_all(line.as_bytes());
         let _ = out.flush();
-        if let Some(counts) = parse_test_result_line(&line) {
+        if let Some(counts) = parse_test_result_line(&line, granularity) {
             totals.passed += counts.passed;
             totals.failed += counts.failed;
             totals.ignored += counts.ignored;
@@ -579,8 +622,7 @@ fn verify_target_records(records: &[TargetRecord], expected: Option<&[String]>) 
         let count = *counts.iter().next().unwrap();
         let mut indices: Vec<usize> = members.iter().map(|m| m.partition.0).collect();
         indices.sort();
-        let wanted: Vec<usize> = (1..=count).collect();
-        if indices != wanted {
+        if count == 0 || indices.len() != count || !(1..=count).eq(indices.iter().copied()) {
             problems.push(format!(
                 "{group}: partitions {indices:?} of {count}, expected each of 1..{count} once"
             ));
@@ -648,12 +690,26 @@ fn verify_target_records(records: &[TargetRecord], expected: Option<&[String]>) 
 }
 
 fn collect_matching_files(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) -> Result<()> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .map(|e| e.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()?;
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
+    let mut entries: Vec<(PathBuf, fs::FileType)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        entries.push((entry.path(), entry.file_type()?));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, file_type) in entries {
+        // Match Python's `Path.rglob`: do not recurse through symlinked directories.
+        if file_type.is_symlink() {
+            if path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(suffix))
+            {
+                out.push(path);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
             collect_matching_files(&path, suffix, out)?;
         } else if path
             .file_name()
@@ -795,7 +851,8 @@ fn parse_name_plan(content: &str, context: &str) -> Result<Vec<NamePlanGroup>> {
         let shards = map
             .get("shards")
             .and_then(json::Value::as_usize)
-            .ok_or_else(|| format!("{context}: plan entry missing integer 'shards'"))?;
+            .filter(|&n| n >= 1)
+            .ok_or_else(|| format!("{context}: plan entry missing positive integer 'shards'"))?;
         if let Some(existing) = seen.get(group) {
             if existing != &(tier.clone(), shards) {
                 return Err(format!("{context}: conflicting plan entries for '{group}'").into());
@@ -824,23 +881,47 @@ fn verify_name_records(records: Vec<NameRecord>, plan: &[NamePlanGroup]) -> Resu
     let mut problems = Vec::new();
     let mut summaries = Vec::new();
     for planned in plan {
-        let mut parts: Vec<Option<NameRecord>> = Vec::with_capacity(planned.shards);
-        for index in 1..=planned.shards {
-            parts.push(by_key.remove(&(planned.group.clone(), index, planned.shards)));
-        }
-        let missing: Vec<usize> = parts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, part)| part.is_none().then_some(i + 1))
-            .collect();
-        if !missing.is_empty() {
-            problems.push(format!(
-                "{}: partitions without a record: {missing:?}",
-                planned.group
-            ));
+        if planned.shards == 0 {
+            problems.push(format!("{}: plan requires at least 1 shard", planned.group));
             continue;
         }
-        let parts: Vec<NameRecord> = parts.into_iter().map(Option::unwrap).collect();
+        // Extract matching keys lazily without allocating `planned.shards` upfront.
+        let matching_keys: Vec<(String, usize, usize)> = by_key
+            .keys()
+            .filter(|(g, idx, cnt)| {
+                g == &planned.group && *cnt == planned.shards && *idx >= 1 && *idx <= planned.shards
+            })
+            .cloned()
+            .collect();
+        let mut parts: Vec<NameRecord> = Vec::with_capacity(matching_keys.len());
+        for key in matching_keys {
+            if let Some(rec) = by_key.remove(&key) {
+                parts.push(rec);
+            }
+        }
+        parts.sort_by_key(|p| p.partition.0);
+        let complete = parts.len() == planned.shards
+            && (1..=planned.shards).eq(parts.iter().map(|p| p.partition.0));
+        if !complete {
+            if planned.shards <= 1024 {
+                let present: BTreeSet<usize> = parts.iter().map(|p| p.partition.0).collect();
+                let missing: Vec<usize> = (1..=planned.shards)
+                    .filter(|idx| !present.contains(idx))
+                    .collect();
+                problems.push(format!(
+                    "{}: partitions without a record: {missing:?}",
+                    planned.group
+                ));
+            } else {
+                problems.push(format!(
+                    "{}: found {} of {} planned partitions",
+                    planned.group,
+                    parts.len(),
+                    planned.shards
+                ));
+            }
+            continue;
+        }
         let names = &parts[0].tier_names;
         if parts
             .iter()
@@ -926,11 +1007,34 @@ fn read_lines_source(path: Option<&str>) -> Result<Vec<String>> {
         .collect())
 }
 
+fn take_flag_value<'a>(flags: &'a [String], i: usize, flag: &str) -> Result<&'a str> {
+    flags
+        .get(i + 1)
+        .map(String::as_str)
+        .filter(|v| !v.starts_with("--"))
+        .ok_or_else(|| format!("missing value for {flag}").into())
+}
+
+fn set_singleton<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<()> {
+    if slot.replace(value).is_some() {
+        return Err(format!("duplicate {flag}").into());
+    }
+    Ok(())
+}
+
+fn set_switch(slot: &mut bool, flag: &str) -> Result<()> {
+    if *slot {
+        return Err(format!("duplicate {flag}").into());
+    }
+    *slot = true;
+    Ok(())
+}
+
 fn run_plan_cli(args: &[String]) -> Result<()> {
     let (flags, tail) = split_at_double_dash(args);
     let mut granularity: Option<Granularity> = None;
     let mut partition: Option<(usize, usize)> = None;
-    let mut rotation: usize = 0;
+    let mut rotation: Option<usize> = None;
     let mut root: Option<PathBuf> = None;
     let mut heavy: Vec<String> = Vec::new();
     let mut heavy_file: Option<String> = None;
@@ -940,40 +1044,41 @@ fn run_plan_cli(args: &[String]) -> Result<()> {
     while i < flags.len() {
         match flags[i].as_str() {
             "--granularity" => {
-                let val = flags.get(i + 1).ok_or("missing value for --granularity")?;
-                granularity = Some(Granularity::parse(val)?);
+                let val = take_flag_value(flags, i, "--granularity")?;
+                set_singleton(&mut granularity, Granularity::parse(val)?, "--granularity")?;
                 i += 2;
             }
             "--partition" => {
-                let val = flags.get(i + 1).ok_or("missing value for --partition")?;
-                partition = Some(parse_partition(val)?);
+                let val = take_flag_value(flags, i, "--partition")?;
+                set_singleton(&mut partition, parse_partition(val)?, "--partition")?;
                 i += 2;
             }
             "--rotation" => {
-                let val = flags.get(i + 1).ok_or("missing value for --rotation")?;
-                rotation = val
+                let val = take_flag_value(flags, i, "--rotation")?;
+                let parsed = val
                     .parse()
                     .map_err(|_| format!("invalid --rotation '{val}'"))?;
+                set_singleton(&mut rotation, parsed, "--rotation")?;
                 i += 2;
             }
             "--root" => {
-                let val = flags.get(i + 1).ok_or("missing value for --root")?;
-                root = Some(PathBuf::from(val));
+                let val = take_flag_value(flags, i, "--root")?;
+                set_singleton(&mut root, PathBuf::from(val), "--root")?;
                 i += 2;
             }
             "--heavy" => {
-                let val = flags.get(i + 1).ok_or("missing value for --heavy")?;
-                heavy.push(val.clone());
+                let val = take_flag_value(flags, i, "--heavy")?;
+                heavy.push(val.to_owned());
                 i += 2;
             }
             "--heavy-file" => {
-                let val = flags.get(i + 1).ok_or("missing value for --heavy-file")?;
-                heavy_file = Some(val.clone());
+                let val = take_flag_value(flags, i, "--heavy-file")?;
+                set_singleton(&mut heavy_file, val.to_owned(), "--heavy-file")?;
                 i += 2;
             }
             "--names-file" => {
-                let val = flags.get(i + 1).ok_or("missing value for --names-file")?;
-                names_file = Some(val.clone());
+                let val = take_flag_value(flags, i, "--names-file")?;
+                set_singleton(&mut names_file, val.to_owned(), "--names-file")?;
                 i += 2;
             }
             other => return Err(format!("unknown argument for partition plan: {other}").into()),
@@ -982,6 +1087,7 @@ fn run_plan_cli(args: &[String]) -> Result<()> {
 
     let granularity = granularity.ok_or("missing --granularity")?;
     let (index, count) = partition.ok_or("missing --partition")?;
+    let rotation = rotation.unwrap_or(0);
     if let Some(path) = heavy_file.as_deref() {
         heavy.extend(read_lines_source(Some(path))?);
     }
@@ -1012,6 +1118,9 @@ fn run_plan_cli(args: &[String]) -> Result<()> {
             }
         }
         Granularity::Name => {
+            if root.is_some() {
+                return Err("--root is only supported for --granularity target".into());
+            }
             if tail.is_some() {
                 return Err("unexpected `--` arguments for --granularity name".into());
             }
@@ -1043,54 +1152,54 @@ fn run_execute_cli(args: &[String]) -> Result<()> {
     while i < flags.len() {
         match flags[i].as_str() {
             "--granularity" => {
-                let val = flags.get(i + 1).ok_or("missing value for --granularity")?;
-                granularity = Some(Granularity::parse(val)?);
+                let val = take_flag_value(flags, i, "--granularity")?;
+                set_singleton(&mut granularity, Granularity::parse(val)?, "--granularity")?;
                 i += 2;
             }
             "--partition" => {
-                let val = flags.get(i + 1).ok_or("missing value for --partition")?;
-                partition = Some(parse_partition(val)?);
+                let val = take_flag_value(flags, i, "--partition")?;
+                set_singleton(&mut partition, parse_partition(val)?, "--partition")?;
                 i += 2;
             }
             "--group" => {
-                let val = flags.get(i + 1).ok_or("missing value for --group")?;
-                group = Some(val.clone());
+                let val = take_flag_value(flags, i, "--group")?;
+                set_singleton(&mut group, val.to_owned(), "--group")?;
                 i += 2;
             }
             "--raw-group" => {
-                raw_group = true;
+                set_switch(&mut raw_group, "--raw-group")?;
                 i += 1;
             }
             "--label" => {
-                let val = flags.get(i + 1).ok_or("missing value for --label")?;
-                label = Some(val.clone());
+                let val = take_flag_value(flags, i, "--label")?;
+                set_singleton(&mut label, val.to_owned(), "--label")?;
                 i += 2;
             }
             "--rotation" => {
-                let val = flags.get(i + 1).ok_or("missing value for --rotation")?;
-                rotation = Some(
-                    val.parse()
-                        .map_err(|_| format!("invalid --rotation '{val}'"))?,
-                );
+                let val = take_flag_value(flags, i, "--rotation")?;
+                let parsed = val
+                    .parse()
+                    .map_err(|_| format!("invalid --rotation '{val}'"))?;
+                set_singleton(&mut rotation, parsed, "--rotation")?;
                 i += 2;
             }
             "--root" => {
-                let val = flags.get(i + 1).ok_or("missing value for --root")?;
-                root = Some(PathBuf::from(val));
+                let val = take_flag_value(flags, i, "--root")?;
+                set_singleton(&mut root, PathBuf::from(val), "--root")?;
                 i += 2;
             }
             "--record" => {
-                let val = flags.get(i + 1).ok_or("missing value for --record")?;
-                record_path = Some(PathBuf::from(val));
+                let val = take_flag_value(flags, i, "--record")?;
+                set_singleton(&mut record_path, PathBuf::from(val), "--record")?;
                 i += 2;
             }
             "--append" => {
-                append = true;
+                set_switch(&mut append, "--append")?;
                 i += 1;
             }
             "--heavy" => {
-                let val = flags.get(i + 1).ok_or("missing value for --heavy")?;
-                heavy.push(val.clone());
+                let val = take_flag_value(flags, i, "--heavy")?;
+                heavy.push(val.to_owned());
                 i += 2;
             }
             "--test-arg" => {
@@ -1099,8 +1208,8 @@ fn run_execute_cli(args: &[String]) -> Result<()> {
                 i += 2;
             }
             "--counts-file" => {
-                let val = flags.get(i + 1).ok_or("missing value for --counts-file")?;
-                counts_file = Some(PathBuf::from(val));
+                let val = take_flag_value(flags, i, "--counts-file")?;
+                set_singleton(&mut counts_file, PathBuf::from(val), "--counts-file")?;
                 i += 2;
             }
             other => return Err(format!("unknown argument for partition run: {other}").into()),
@@ -1219,7 +1328,8 @@ fn run_execute_cli(args: &[String]) -> Result<()> {
                     cmd_args.push("--".to_owned());
                     cmd_args.extend(test_args.iter().cloned());
                 }
-                let (status, counts) = run_counted_command("cargo", &cmd_args, &workdir)?;
+                let (status, counts) =
+                    run_counted_command("cargo", &cmd_args, &workdir, Granularity::Target)?;
                 let exp = expected[key];
                 if status != 0 {
                     problems.push(format!("{key}: cargo test exited with {status}"));
@@ -1236,12 +1346,28 @@ fn run_execute_cli(args: &[String]) -> Result<()> {
             Ok(())
         }
         Granularity::Name => {
+            if partition.is_some()
+                || group.is_some()
+                || raw_group
+                || label.is_some()
+                || rotation.is_some()
+                || record_path.is_some()
+                || append
+                || !heavy.is_empty()
+                || !test_args.is_empty()
+            {
+                return Err(
+                    "target-only options are not supported for partition run --granularity name"
+                        .into(),
+                );
+            }
             let cmd = tail.ok_or("partition run --granularity name requires `-- <command...>`")?;
             let (program, cmd_args) = cmd
                 .split_first()
                 .ok_or("missing command after `--` for partition run --granularity name")?;
             let counts_path = counts_file.ok_or("missing --counts-file for --granularity name")?;
-            let (exit_code, counts) = run_counted_command(program, cmd_args, &workdir)?;
+            let (exit_code, counts) =
+                run_counted_command(program, cmd_args, &workdir, Granularity::Name)?;
             let mut obj = BTreeMap::new();
             obj.insert(
                 "exit_code".into(),
@@ -1284,29 +1410,29 @@ fn run_check_heavy_cli(args: &[String]) -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--record" => {
-                let val = args.get(i + 1).ok_or("missing value for --record")?;
-                record_path = Some(PathBuf::from(val));
+                let val = take_flag_value(args, i, "--record")?;
+                set_singleton(&mut record_path, PathBuf::from(val), "--record")?;
                 i += 2;
             }
             "--root" => {
-                let val = args.get(i + 1).ok_or("missing value for --root")?;
-                root = Some(PathBuf::from(val));
+                let val = take_flag_value(args, i, "--root")?;
+                set_singleton(&mut root, PathBuf::from(val), "--root")?;
                 i += 2;
             }
             "--group" => {
-                let val = args.get(i + 1).ok_or("missing value for --group")?;
-                group = Some(val.clone());
+                let val = take_flag_value(args, i, "--group")?;
+                set_singleton(&mut group, val.to_owned(), "--group")?;
                 i += 2;
             }
             "--partition" => {
-                let val = args.get(i + 1).ok_or("missing value for --partition")?;
-                partition = Some(parse_partition(val)?);
+                let val = take_flag_value(args, i, "--partition")?;
+                set_singleton(&mut partition, parse_partition(val)?, "--partition")?;
                 i += 2;
             }
             "--heavy" => {
-                let val = args.get(i + 1).ok_or("missing value for --heavy")?;
+                let val = take_flag_value(args, i, "--heavy")?;
                 validate_target_key(val)?;
-                heavy.push(val.clone());
+                heavy.push(val.to_owned());
                 i += 2;
             }
             other => {
@@ -1315,7 +1441,14 @@ fn run_check_heavy_cli(args: &[String]) -> Result<()> {
         }
     }
     let path = match record_path {
-        Some(path) => path,
+        Some(path) => {
+            if root.is_some() || group.is_some() || partition.is_some() {
+                return Err(
+                    "--record cannot be combined with --root, --group, or --partition".into(),
+                );
+            }
+            path
+        }
         None => {
             let (index, count) = partition.ok_or("missing --record or --partition")?;
             let group_base = group.ok_or("missing --record or --group")?;
@@ -1364,24 +1497,24 @@ fn run_verify_cli(args: &[String]) -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--granularity" => {
-                let val = args.get(i + 1).ok_or("missing value for --granularity")?;
-                granularity = Some(Granularity::parse(val)?);
+                let val = take_flag_value(args, i, "--granularity")?;
+                set_singleton(&mut granularity, Granularity::parse(val)?, "--granularity")?;
                 i += 2;
             }
             "--expect" => {
-                let val = args.get(i + 1).ok_or("missing value for --expect")?;
+                let val = take_flag_value(args, i, "--expect")?;
                 let groups: Vec<String> = val
                     .split(',')
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect();
-                expect = Some(groups);
+                set_singleton(&mut expect, groups, "--expect")?;
                 i += 2;
             }
             "--plan-json" => {
-                let val = args.get(i + 1).ok_or("missing value for --plan-json")?;
-                plan_json = Some(val.clone());
+                let val = take_flag_value(args, i, "--plan-json")?;
+                set_singleton(&mut plan_json, val.to_owned(), "--plan-json")?;
                 i += 2;
             }
             flag if flag.starts_with("--") => {
@@ -1669,23 +1802,66 @@ mod tests {
             ]
         );
 
+        // Malformed Cargo JSON and incomplete test compiler artifacts fail closed.
+        assert!(parse_cargo_test_targets("{not json").is_err());
+        assert!(
+            parse_cargo_test_targets(
+                r#"{"reason":"compiler-artifact","executable":"/t/wp2","profile":{"test":true}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_cargo_test_targets(
+                r#"{"reason":"compiler-artifact","executable":"/t/wp2","profile":{"test":true},"target":{"name":"wp2","kind":[]}}"#
+            )
+            .is_err()
+        );
+
         let ok = parse_test_result_line(
             "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 12 filtered out; finished in 0.1s",
+            Granularity::Target,
         )
         .unwrap();
         assert_eq!(ok.total(), 6);
         let failed = parse_test_result_line(
             "test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1s",
+            Granularity::Target,
         )
         .unwrap();
         assert_eq!(failed.total(), 5);
-        let short =
-            parse_test_result_line("test result: ok. 3 passed; 0 failed; 2 ignored;").unwrap();
+        // Target mode requires ok/FAILED and measured; Name mode anchors at start of line.
+        assert!(
+            parse_test_result_line(
+                "test result: ok. 3 passed; 0 failed; 2 ignored;",
+                Granularity::Target
+            )
+            .is_none()
+        );
+        assert!(
+            parse_test_result_line(
+                "test result: weird. 3 passed; 0 failed; 2 ignored; 0 measured;",
+                Granularity::Target
+            )
+            .is_none()
+        );
+        let short = parse_test_result_line(
+            "test result: ok. 3 passed; 0 failed; 2 ignored;",
+            Granularity::Name,
+        )
+        .unwrap();
         assert_eq!(
             (short.passed, short.failed, short.ignored, short.measured),
             (3, 0, 2, 0)
         );
-        assert!(parse_test_result_line("test foo ... ok").is_none());
+        assert!(
+            parse_test_result_line(
+                "prefix: test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured;",
+                Granularity::Name
+            )
+            .is_none()
+        );
+        assert!(parse_test_result_line("test foo ... ok", Granularity::Target).is_none());
+        assert!(parse_test_result_line("test foo ... ok", Granularity::Name).is_none());
     }
 
     #[test]
@@ -1820,12 +1996,100 @@ mod tests {
         bad_count[0].passed -= 1;
         assert!(verify_name_records(bad_count, &plan).is_err());
 
-        // Verify CLI end-to-end with temp directory.
+        // Zero shards and huge shard counts fail cleanly without panic or OOM.
+        assert!(parse_name_plan(r#"[{"group":"g","tier":"nightly","shards":0}]"#, "test").is_err());
+        assert!(
+            verify_name_records(
+                Vec::new(),
+                &[NamePlanGroup {
+                    group: "g".into(),
+                    tier: "nightly".into(),
+                    shards: 0,
+                }]
+            )
+            .is_err()
+        );
+        assert!(
+            verify_name_records(
+                Vec::new(),
+                &[NamePlanGroup {
+                    group: "g".into(),
+                    tier: "nightly".into(),
+                    shards: usize::MAX,
+                }]
+            )
+            .is_err()
+        );
+        let mut huge_target = make_records(&items(4, 1), 1, &[], "c0", "g", "dev");
+        huge_target[0].partition = (1, usize::MAX);
+        assert!(!verify_target_records(&huge_target, None).is_empty());
+
+        // Strict CLI validation rejects duplicate singletons, flags-as-values, and cross-mode flags.
+        let to_vec =
+            |raw: &[&str]| -> Vec<String> { raw.iter().map(|s| (*s).to_owned()).collect() };
+        for bad in [
+            &[
+                "plan",
+                "--granularity",
+                "name",
+                "--granularity",
+                "name",
+                "--partition",
+                "1/1",
+            ][..],
+            &["plan", "--granularity", "--partition", "1/1"],
+            &[
+                "plan",
+                "--granularity",
+                "name",
+                "--partition",
+                "1/1",
+                "--root",
+                ".",
+            ],
+            &[
+                "run",
+                "--granularity",
+                "name",
+                "--group",
+                "g",
+                "--counts-file",
+                "c.json",
+                "--",
+                "true",
+            ],
+            &[
+                "run",
+                "--granularity",
+                "target",
+                "--partition",
+                "1/1",
+                "--append",
+                "--append",
+            ],
+            &[
+                "verify",
+                "--granularity",
+                "target",
+                "--expect",
+                "a",
+                "--expect",
+                "b",
+                "dir",
+            ],
+            &["check-heavy", "--record", "a.json", "--group", "g"],
+        ] {
+            assert!(run_cli(&to_vec(bad)).is_err(), "expected error for {bad:?}");
+        }
+
+        // Verify CLI end-to-end with temp directory (including symlinked directory cycle).
         let dir = unique_temp_dir("verify-target");
         for rec in make_records(&items(6, 2), 2, &[], "c0", "linux", "dev") {
             let file = dir.join(format!("{}-of-{}.json", rec.partition.0, rec.partition.1));
             fs::write(file, rec.to_json().to_pretty_string(1)).unwrap();
         }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("cycle")).unwrap();
         run_cli(&[
             "verify".into(),
             "--granularity".into(),
