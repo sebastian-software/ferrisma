@@ -20,13 +20,29 @@ fn classify(kind: &[u8], discarded: &mut DiscardedSet) {
     }
 }
 
-/// The classes of the container's boxes; empty for a bare codestream. The
-/// readers have validated the file; a walk that stops early reports what
-/// it saw.
-pub(crate) fn container_discards(bytes: &[u8]) -> DiscardedSet {
+/// XMP payload found inside a JPEG XL ISOBMFF container (`xml ` or
+/// Brotli-compressed `brob` wrapping `xml `, #546).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JxlXmp<'a> {
+    Raw(&'a [u8]),
+    Brotli(&'a [u8]),
+}
+
+/// Metadata extracted in one pass over a JPEG XL ISOBMFF container (#546).
+pub(crate) struct JxlContainerMetadata<'a> {
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) xmp: Option<JxlXmp<'a>>,
+}
+
+/// Walk the boxes of a JPEG XL container once, returning both the discarded
+/// metadata classes and the first XMP payload (`xml ` or `brob`/`xml `). Empty
+/// for a bare codestream. The readers have validated the file; a walk that
+/// stops early reports what it saw.
+pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut xmp = None;
     if !bytes.starts_with(SIGNATURE) {
-        return discarded;
+        return JxlContainerMetadata { discarded, xmp };
     }
     let mut rest = bytes;
     while let Some((header, after_header)) = rest.split_at_checked(8) {
@@ -43,12 +59,33 @@ pub(crate) fn container_discards(bytes: &[u8]) -> DiscardedSet {
             }
             size => (8, usize::try_from(size).unwrap_or(usize::MAX), after_header),
         };
+        let box_payload = if total >= header_len {
+            let payload_len = total - header_len;
+            body.get(..payload_len)
+        } else {
+            None
+        };
         if kind == b"brob" {
             if let Some(inner) = body.get(..4) {
                 classify(inner, &mut discarded);
+                if inner == b"xml "
+                    && xmp.is_none()
+                    && let Some(payload) = box_payload
+                    && let Some(compressed) = payload.get(4..)
+                    && !compressed.is_empty()
+                {
+                    xmp = Some(JxlXmp::Brotli(compressed));
+                }
             }
         } else {
             classify(kind, &mut discarded);
+            if kind == b"xml "
+                && xmp.is_none()
+                && let Some(payload) = box_payload
+                && !payload.is_empty()
+            {
+                xmp = Some(JxlXmp::Raw(payload));
+            }
         }
         if total < header_len {
             break;
@@ -58,7 +95,13 @@ pub(crate) fn container_discards(bytes: &[u8]) -> DiscardedSet {
         };
         rest = next;
     }
-    discarded
+    JxlContainerMetadata { discarded, xmp }
+}
+
+/// The classes of the container's boxes; empty for a bare codestream.
+#[cfg(test)]
+pub(crate) fn container_discards(bytes: &[u8]) -> DiscardedSet {
+    scan_container(bytes).discarded
 }
 
 #[cfg(test)]
@@ -183,5 +226,39 @@ mod tests {
             container_discards(&small_box).iter().collect::<Vec<_>>(),
             vec![Discarded::Exif]
         );
+    }
+
+    #[test]
+    fn scan_container_extracts_raw_and_brob_xmp_in_one_pass() {
+        use super::{JxlXmp, scan_container};
+
+        // Raw `xml ` box yields both `Discarded::Xmp` and `JxlXmp::Raw`.
+        let mut raw_doc = SIGNATURE.to_vec();
+        raw_doc.extend(iso_box(*b"Exif", b"exif"));
+        raw_doc.extend(iso_box(*b"xml ", b"<x:xmpmeta>first</x:xmpmeta>"));
+        raw_doc.extend(iso_box(*b"xml ", b"<x:xmpmeta>second</x:xmpmeta>"));
+        let meta = scan_container(&raw_doc);
+        assert!(meta.discarded.contains(Discarded::Exif));
+        assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, Some(JxlXmp::Raw(b"<x:xmpmeta>first</x:xmpmeta>")));
+
+        // Brotli-compressed `brob` wrapping `xml ` yields `JxlXmp::Brotli`.
+        let mut brob_doc = SIGNATURE.to_vec();
+        let mut brob_body = b"xml ".to_vec();
+        brob_body.extend_from_slice(&[0x1b, 0x05, 0x00]);
+        brob_doc.extend(iso_box(*b"brob", &brob_body));
+        let meta = scan_container(&brob_doc);
+        assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, Some(JxlXmp::Brotli(&[0x1b, 0x05, 0x00])));
+
+        // Truncated `xml ` box still reports the discard class without exposing
+        // a truncated slice.
+        let mut truncated = SIGNATURE.to_vec();
+        truncated.extend_from_slice(&100_u32.to_be_bytes());
+        truncated.extend_from_slice(b"xml ");
+        truncated.extend_from_slice(b"<x/>");
+        let meta = scan_container(&truncated);
+        assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, None);
     }
 }

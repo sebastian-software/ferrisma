@@ -31,6 +31,7 @@ pub(crate) struct JpegSource<'a> {
     info: DecoderInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    xmp: Option<&'a [u8]>,
     output: OutputOptions,
     stored_height: u32,
     progressive: bool,
@@ -129,12 +130,13 @@ impl<'a> JpegSource<'a> {
         // EXIF orientation describes how the stored samples are displayed;
         // the pipeline applies it (ADR-0019). Unknown values fail closed.
         let orientation = super::exif::orientation_or_identity(decoder.exif())?;
-        let discarded = segment_discards(bytes);
+        let metadata = scan_jpeg_metadata(bytes);
         let rendered_icc = decoder.icc_profile().map_err(map_jpeg_error)?;
         Ok(Self {
             bytes,
             orientation,
-            discarded,
+            discarded: metadata.discarded,
+            xmp: metadata.xmp,
             output,
             stored_height: size.height,
             progressive: decoder.header().progressive,
@@ -169,25 +171,42 @@ impl<'a> JpegSource<'a> {
         true
     }
 }
+const JPEG_XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+/// Metadata extracted in one pass over JPEG marker segments before SOS (#546).
+pub(crate) struct JpegMetadata<'a> {
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) xmp: Option<&'a [u8]>,
+}
+
 /// The metadata segments before the first scan that the output will not
-/// carry (ADR-0042 D2), from the raw marker structure: EXIF, XMP (and
-/// extended XMP), MPF secondary images (gain maps), and other metadata:
-/// IPTC (APP13), comments (COM), JUMBF/C2PA (APP11), any other application
-/// segment, and a JFIF density other than "aspect ratio 1:1". JFIF, Adobe
-/// (APP14) and ICC (reported from the decoder) are not metadata here. The
-/// decoder has validated the structure; a scan that stops early reports
-/// what it saw.
-fn segment_discards(bytes: &[u8]) -> DiscardedSet {
+/// carry (ADR-0042 D2), plus the first standard XMP packet for recipe focus
+/// (#546), from the raw marker structure: EXIF, XMP (and extended XMP), MPF
+/// secondary images (gain maps), and other metadata: IPTC (APP13), comments
+/// (COM), JUMBF/C2PA (APP11), any other application segment, and a JFIF
+/// density other than "aspect ratio 1:1". JFIF, Adobe (APP14) and ICC
+/// (reported from the decoder) are not metadata here. The decoder has
+/// validated the structure; a scan that stops early reports what it saw.
+pub(crate) fn scan_jpeg_metadata(bytes: &[u8]) -> JpegMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut xmp = None;
+    if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return JpegMetadata { discarded, xmp };
+    }
     let mut at = 2;
     while let (Some(&0xff), Some(&marker)) = (bytes.get(at), bytes.get(at + 1)) {
         if marker == 0xff {
             at += 1;
             continue;
         }
-        // Start of scan, or a marker without a length: stop.
-        if marker == 0xda || matches!(marker, 0x01 | 0xd0..=0xd9) {
+        // Start of scan or EOI ends header markers.
+        if marker == 0xda || marker == 0xd9 {
             break;
+        }
+        // Standalone markers (TEM, RST0..RST7) have no length field.
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            at += 2;
+            continue;
         }
         let Some(length) = bytes
             .get(at + 2..at + 4)
@@ -195,7 +214,15 @@ fn segment_discards(bytes: &[u8]) -> DiscardedSet {
         else {
             break;
         };
-        let payload = bytes.get(at + 4..at + 2 + length).unwrap_or_default();
+        if length < 2 {
+            break;
+        }
+        let Some(next) = at.checked_add(2).and_then(|end| end.checked_add(length)) else {
+            break;
+        };
+        let Some(payload) = bytes.get(at + 4..next) else {
+            break;
+        };
         match marker {
             0xe0 if payload.starts_with(b"JFIF\0") => {
                 // units, Xdensity, Ydensity after the version.
@@ -207,9 +234,14 @@ fn segment_discards(bytes: &[u8]) -> DiscardedSet {
             }
             0xe0 if payload.starts_with(b"JFXX\0") => {}
             0xe1 if payload.starts_with(b"Exif\0") => discarded.insert(Discarded::Exif),
-            0xe1 if payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
-                || payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0") =>
-            {
+            0xe1 if payload.starts_with(JPEG_XMP_PREFIX) => {
+                discarded.insert(Discarded::Xmp);
+                let packet = &payload[JPEG_XMP_PREFIX.len()..];
+                if xmp.is_none() && !packet.is_empty() {
+                    xmp = Some(packet);
+                }
+            }
+            0xe1 if payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0") => {
                 discarded.insert(Discarded::Xmp);
             }
             0xe2 if payload.starts_with(b"ICC_PROFILE\0") => {}
@@ -218,9 +250,9 @@ fn segment_discards(bytes: &[u8]) -> DiscardedSet {
             0xe0..=0xef | 0xfe => discarded.insert(Discarded::OtherMetadata),
             _ => {}
         }
-        at += 2 + length;
+        at = next;
     }
-    discarded
+    JpegMetadata { discarded, xmp }
 }
 
 /// Read to the end of the image and finish the decoder; returns the number
@@ -314,6 +346,10 @@ impl DecodeSource for JpegSource<'_> {
 
     fn discarded(&self) -> DiscardedSet {
         self.discarded
+    }
+
+    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.xmp.map(std::borrow::Cow::Borrowed)
     }
 
     fn is_progressive_jpeg(&self) -> bool {

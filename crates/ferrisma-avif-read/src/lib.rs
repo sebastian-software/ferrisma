@@ -1104,6 +1104,25 @@ impl<'a> Decoder<'a> {
             })
         }
     }
+
+    /// Borrow the primary item's XMP metadata parsed during
+    /// `avifDecoderParse`, if present and non-empty.
+    #[must_use]
+    pub fn xmp(&self) -> Option<&[u8]> {
+        // SAFETY: `self.raw` is a live parsed decoder owned by `self`.
+        // `image` and its `xmp` buffer remain owned by libavif until drop.
+        unsafe {
+            let image = self.raw.as_ref().image;
+            if image.is_null() {
+                return None;
+            }
+            let xmp = &(*image).xmp;
+            if xmp.data.is_null() || xmp.size == 0 {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(xmp.data, xmp.size))
+        }
+    }
 }
 
 /// Inspect consumed item properties (primary, grid cells, alpha auxiliary items)
@@ -2397,5 +2416,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn decoder_exposes_xmp_immediately_after_parse() {
+        use super::Codec;
+        const DATA: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../codecs/libavif-rs/upstream/libavif/tests/data/"
+        );
+
+        let with_xmp = std::fs::read(format!("{DATA}paris_icc_exif_xmp.avif")).unwrap();
+        let (decoder, info) = Decoder::parse_strict(&with_xmp, 100_000_000, Codec::Dav1d).unwrap();
+        assert!(info.container.findings.xmp);
+        let xmp = decoder
+            .xmp()
+            .expect("XMP bytes available right after parse_strict");
+        let text = std::str::from_utf8(xmp).expect("UTF-8 XMP packet");
+        assert!(
+            text.contains("xmpmeta"),
+            "expected XMP packet, got {} bytes",
+            xmp.len()
+        );
+
+        let without_xmp = std::fs::read(format!("{DATA}sofa_grid1x5_420.avif")).unwrap();
+        let (decoder, info) =
+            Decoder::parse_strict(&without_xmp, 100_000_000, Codec::Dav1d).unwrap();
+        assert!(!info.container.findings.xmp);
+        assert_eq!(decoder.xmp(), None);
     }
 }

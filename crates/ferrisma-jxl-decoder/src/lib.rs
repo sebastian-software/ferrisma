@@ -10,6 +10,8 @@
 //! problem 7).
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use jxl::brotli::one_shot::decompress as brotli_decompress;
+use jxl::brotli::status::BROTLI_DECODER_RESULT_SUCCESS;
 use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader};
 use jxl::jxl::color_encoding::{self as enc, JxlColorEncoding, TransferFunction as RawTransfer};
 use jxl::jxl::decode::{
@@ -30,6 +32,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// workspace encoder bridges and keeping `num_worker_threads` safely within
 /// libjxl's `i32` constructor parameter.
 const MAX_THREADS: usize = 256;
+
+/// Best-effort bounded Brotli decompression for a JPEG XL `brob` metadata box
+/// payload (such as a Brotli-compressed `xml ` XMP box, #546). Returns `None`
+/// if decompression fails, requires more than `max_bytes`, or allocation fails.
+#[must_use]
+pub fn decompress_brob_payload(compressed: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    if compressed.is_empty() || max_bytes == 0 {
+        return None;
+    }
+    let mut cap = compressed.len().saturating_mul(4).max(4096).min(max_bytes);
+    loop {
+        let mut out = Vec::new();
+        out.try_reserve_exact(cap).ok()?;
+        out.resize(cap, 0);
+        let (result, written) = brotli_decompress(compressed, &mut out);
+        if result == BROTLI_DECODER_RESULT_SUCCESS {
+            out.truncate(written);
+            return Some(out);
+        }
+        if written < cap || cap >= max_bytes {
+            return None;
+        }
+        cap = cap.saturating_mul(2).min(max_bytes);
+    }
+}
 
 /// Maximum internal frames allowed in a single still JPEG XL image (regular
 /// layers, hidden reference-only frames, DC frames). Bounds zero-duration
@@ -2840,5 +2867,51 @@ mod tests {
             let on_disk = std::fs::read(&path).unwrap();
             assert_eq!(on_disk, bytes, "{name}");
         }
+    }
+
+    #[test]
+    fn decompress_brob_payload_handles_valid_growth_cap_and_invalid_inputs() {
+        use super::decompress_brob_payload;
+        use jxl::brotli::enc::brotli_compress_box;
+
+        // Small payload.
+        let small = b"<x:xmpmeta>hello focus</x:xmpmeta>";
+        let small_compressed = brotli_compress_box(5, small).unwrap();
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, 1024).as_deref(),
+            Some(small.as_slice())
+        );
+        // `max_bytes < 4096` must not panic and must enforce exact bounds.
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, small.len()).as_deref(),
+            Some(small.as_slice())
+        );
+        assert_eq!(
+            decompress_brob_payload(&small_compressed, small.len() - 1),
+            None
+        );
+
+        // Payload larger than the initial 4096-byte buffer to exercise doubling.
+        let large: Vec<u8> = b"<x:xmpmeta>"
+            .iter()
+            .copied()
+            .cycle()
+            .take(12_000)
+            .collect();
+        let large_compressed = brotli_compress_box(5, &large).unwrap();
+        assert!(large_compressed.len() * 4 < large.len());
+        assert_eq!(
+            decompress_brob_payload(&large_compressed, 64 * 1024).as_deref(),
+            Some(large.as_slice())
+        );
+        assert_eq!(decompress_brob_payload(&large_compressed, 8 * 1024), None);
+
+        // Empty / zero cap / corrupt streams return None.
+        assert_eq!(decompress_brob_payload(b"", 1024), None);
+        assert_eq!(decompress_brob_payload(&small_compressed, 0), None);
+        assert_eq!(
+            decompress_brob_payload(&[0xff, 0xff, 0xff, 0xff], 1024),
+            None
+        );
     }
 }

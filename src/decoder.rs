@@ -348,6 +348,14 @@ pub(crate) trait DecodeSource {
     fn has_embedded_icc(&self) -> bool {
         self.info().rendered_icc.is_some()
     }
+    /// Raw XMP packet discovered during the adapter's single metadata walk,
+    /// queried on demand by `Focus::Metadata` before wrapping (#546).
+    /// Returns `Cow::Borrowed` for uncompressed container slices and
+    /// `Cow::Owned` only when a compressed box (such as JXL `brob`) is
+    /// decompressed on demand.
+    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        None
+    }
     /// HDR container/codestream metadata read from the input header (AVIF
     /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {

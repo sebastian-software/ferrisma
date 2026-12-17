@@ -361,6 +361,10 @@ impl DecodeSource for AvifSource<'_> {
         self.discarded
     }
 
+    fn xmp_packet(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.decoder.xmp().map(std::borrow::Cow::Borrowed)
+    }
+
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
         self.hdr_metadata
     }

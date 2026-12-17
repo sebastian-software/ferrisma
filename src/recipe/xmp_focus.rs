@@ -8,7 +8,6 @@
 
 use crate::geometry::Size;
 use crate::orientation::Orientation;
-use crate::pipeline::ImageFormat;
 
 /// A normalized `[0, 1]` focus region extracted from image XMP metadata,
 /// expressed in upright display coordinates (`top-left` origin).
@@ -27,113 +26,19 @@ pub(crate) enum MetadataFocusSource {
     Mwg,
 }
 
-/// Extract a focus region from `encoded` bytes if an IPTC Image Region or MWG
-/// region exists in its XMP metadata.
+/// Extract a focus region from raw XMP metadata bytes supplied by a decoder
+/// adapter's single metadata walk (#546).
 ///
 /// Order of preference (ADR-0045 decision 4):
 /// 1. IPTC Image Region (`Iptc4xmpExt:RegionBoundary`)
 /// 2. MWG Region (`mwg-rs:RegionList`, preferring `Face` / `Focus` over other types)
-pub(crate) fn extract_focus(
-    encoded: &[u8],
-    format: ImageFormat,
+pub(crate) fn extract_focus_from_xmp(
+    xmp_bytes: &[u8],
     stored_size: Size,
     orientation: Orientation,
 ) -> Option<MetadataFocus> {
-    let xmp_bytes = extract_xmp_packet(encoded, format)?;
     let xmp = std::str::from_utf8(xmp_bytes).ok()?;
     parse_xmp_focus(xmp, stored_size, orientation)
-}
-
-/// Extract the raw XMP XML payload from JPEG APP1, WebP `XMP `, or embedded
-/// `<x:xmpmeta` packets in ISOBMFF/JXL containers.
-fn extract_xmp_packet(encoded: &[u8], format: ImageFormat) -> Option<&[u8]> {
-    match format {
-        ImageFormat::Jpeg => extract_jpeg_xmp(encoded),
-        ImageFormat::WebP => extract_webp_xmp(encoded),
-        ImageFormat::Avif | ImageFormat::JpegXl => extract_embedded_xmp_packet(encoded),
-    }
-}
-
-const JPEG_XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-
-fn extract_jpeg_xmp(data: &[u8]) -> Option<&[u8]> {
-    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-        return None;
-    }
-    let mut pos = 2;
-    while data.len().saturating_sub(pos) >= 2 {
-        while pos < data.len() && data[pos] != 0xFF {
-            pos += 1;
-        }
-        while pos < data.len() && data[pos] == 0xFF {
-            pos += 1;
-        }
-        if pos >= data.len() {
-            break;
-        }
-        let marker = data[pos];
-        pos += 1;
-        // Start of Scan or End of Image ends header markers.
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        // Standalone markers have no length field.
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
-            continue;
-        }
-        if data.len().saturating_sub(pos) < 2 {
-            break;
-        }
-        let seg_len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
-        if seg_len < 2 || data.len().saturating_sub(pos) < seg_len {
-            break;
-        }
-        let payload = &data[pos + 2..pos + seg_len];
-        if marker == 0xE1 && payload.starts_with(JPEG_XMP_PREFIX) {
-            return Some(&payload[JPEG_XMP_PREFIX.len()..]);
-        }
-        pos += seg_len;
-    }
-    None
-}
-
-fn extract_webp_xmp(data: &[u8]) -> Option<&[u8]> {
-    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WEBP" {
-        return None;
-    }
-    let mut pos = 12;
-    while data.len().saturating_sub(pos) >= 8 {
-        let fourcc = &data[pos..pos + 4];
-        let chunk_len = usize::try_from(u32::from_le_bytes([
-            data[pos + 4],
-            data[pos + 5],
-            data[pos + 6],
-            data[pos + 7],
-        ]))
-        .ok()?;
-        let start = pos + 8;
-        let end = start.checked_add(chunk_len)?;
-        if end > data.len() {
-            break;
-        }
-        if fourcc == b"XMP " {
-            return Some(&data[start..end]);
-        }
-        // RIFF chunks are padded to even byte boundaries.
-        pos = end.saturating_add(chunk_len & 1);
-    }
-    None
-}
-
-/// Scan an uncompressed container payload (such as AVIF `mime` / JXL `xml `
-/// box) for an embedded `<x:xmpmeta` ... `</x:xmpmeta>` packet.
-fn extract_embedded_xmp_packet(data: &[u8]) -> Option<&[u8]> {
-    let start_tag = b"<x:xmpmeta";
-    let end_tag = b"</x:xmpmeta>";
-    let start = data.windows(start_tag.len()).position(|w| w == start_tag)?;
-    let rest = &data[start..];
-    let end_rel = rest.windows(end_tag.len()).position(|w| w == end_tag)?;
-    Some(&rest[..end_rel + end_tag.len()])
 }
 
 /// Parse IPTC Image Region or MWG Region from an XMP XML string.
@@ -415,10 +320,9 @@ fn xml_element_text<'a>(block: &'a str, local_name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MetadataFocusSource, extract_focus, parse_xmp_focus};
+    use super::{MetadataFocusSource, parse_xmp_focus};
     use crate::geometry::Size;
     use crate::orientation::Orientation;
-    use crate::pipeline::ImageFormat;
 
     #[test]
     fn parses_iptc_relative_and_pixel_regions() {
@@ -477,18 +381,25 @@ mod tests {
         assert!((focus.height - 0.2).abs() < 1e-6);
     }
 
+    #[cfg(feature = "jpeg-read")]
     #[test]
     fn extracts_xmp_from_jpeg_app1_segment() {
+        const PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
         let xmp = br#"<x:xmpmeta><mwg-rs:RegionList><rdf:li><mwg-rs:Type>Focus</mwg-rs:Type><mwg-rs:Area stArea:x="0.25" stArea:y="0.75" stArea:w="0.2" stArea:h="0.2"/></rdf:li></mwg-rs:RegionList></x:xmpmeta>"#;
         let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        let payload_len = super::JPEG_XMP_PREFIX.len() + xmp.len() + 2;
+        let payload_len = PREFIX.len() + xmp.len() + 2;
         jpeg.extend_from_slice(&u16::try_from(payload_len).unwrap().to_be_bytes());
-        jpeg.extend_from_slice(super::JPEG_XMP_PREFIX);
+        jpeg.extend_from_slice(PREFIX);
         jpeg.extend_from_slice(xmp);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
-        let focus = extract_focus(
-            &jpeg,
-            ImageFormat::Jpeg,
+        let metadata = crate::codecs::jpeg::scan_jpeg_metadata(&jpeg);
+        assert!(
+            metadata
+                .discarded
+                .contains(crate::discarded::Discarded::Xmp)
+        );
+        let focus = super::extract_focus_from_xmp(
+            metadata.xmp.expect("JPEG XMP packet"),
             Size::new(400, 400).unwrap(),
             Orientation::IDENTITY,
         )
@@ -496,6 +407,33 @@ mod tests {
         assert_eq!(focus.source, MetadataFocusSource::Mwg);
         assert!((focus.x - 0.15).abs() < 1e-6);
         assert!((focus.y - 0.65).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "webp-read")]
+    #[test]
+    fn extracts_xmp_from_webp_riff_walk_bounded_to_container() {
+        use crate::test_support::containers::riff_chunk;
+        let xmp = br#"<x:xmpmeta><mwg-rs:RegionList><rdf:li><mwg-rs:Type>Face</mwg-rs:Type><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.4" stArea:h="0.2"/></rdf:li></mwg-rs:RegionList></x:xmpmeta>"#;
+        let body = riff_chunk(*b"XMP ", xmp);
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&body);
+        let metadata = crate::codecs::webp::scan_riff_metadata(&webp);
+        assert!(
+            metadata
+                .discarded
+                .contains(crate::discarded::Discarded::Xmp)
+        );
+        let focus = super::extract_focus_from_xmp(
+            metadata.xmp.expect("WebP XMP packet"),
+            Size::new(400, 400).unwrap(),
+            Orientation::IDENTITY,
+        )
+        .expect("WebP XMP focus");
+        assert_eq!(focus.source, MetadataFocusSource::Mwg);
+        assert!((focus.x - 0.3).abs() < 1e-6);
+        assert!((focus.y - 0.4).abs() < 1e-6);
     }
 
     /// Build a string starting with `prefix`, padded with ASCII `'a'` so that
