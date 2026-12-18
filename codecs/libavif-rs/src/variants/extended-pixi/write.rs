@@ -864,6 +864,7 @@ pub struct avifEncoderItemReferenceArray {
     pub capacity: uint32_t,
 }
 pub type avifEncoderItemReference = *mut avifEncoderItem;
+#[allow(deprecated)]
 pub type time_t = libc::time_t;
 #[derive(Copy, Clone)]
 #[repr(C)]

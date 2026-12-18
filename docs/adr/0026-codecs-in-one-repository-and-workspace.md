@@ -69,16 +69,17 @@ until a separately verified implementation makes the exception unnecessary.
    sanitizer, architecture, MSRV or nightly checks.
 8. Retain package-specific licenses and publication decisions. Codec membership
    does not change the M1 acceptance criteria or the adoption gates of ADR-0025.
-9. **Native target scope and AVIF portability (decided 2026-12-18).** Native
-   full-feature support (`avif-read`, `avif-write`, `cli`) currently covers
-   `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. Expanding AVIF to
-   **GNU Linux ARM64** (`aarch64-unknown-linux-gnu`) and **Linux musl**
-   (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) is the next
-   platform priority (`#158`), enabled by consolidating `libavif-rs` (`dav1d`
-   and `libavif`, following `libaom`'s ADR 0063 one-tree layout) onto portable
-   Rust `std` platform shims and retiring the C2Rust replay lock (`#627`).
-   **Windows x86-64 MSVC** (`#159`) is sequenced after `#627` (LLP64 `c_long`
-   audit + `clang-cl -ffp-contract=off` C oracle). **macOS x86-64**
+9. **Native target scope and AVIF portability (decided and landed 2026-12-18).**
+   Native full-feature support (`avif-read`, `avif-write`, `cli`) covers
+   `aarch64-apple-darwin`, **GNU Linux x86-64 and ARM64**
+   (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), and **Linux musl**
+   (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) (`#158`),
+   enabled by retiring the C2Rust replay lock and consolidating `libavif-rs`
+   (`ferrisma-dav1d`, `ferrisma-libavif`, `ferrisma-libaom`, and
+   `ferrisma-libavif-sharpyuv`) onto one portable owned Rust tree per crate
+   backed by Rust `std`/`libc` platform shims (`#627`).
+   **Windows x86-64 MSVC** (`#159`) is sequenced next (LLP64 `c_long` audit +
+   `clang-cl -ffp-contract=off` C oracle). **macOS x86-64**
    (`x86_64-apple-darwin`) is explicitly out of scope and not planned (Rosetta
    2 stays a local x86-64 cross-check for non-AVIF targets). See
    [supported-matrix.md](../supported-matrix.md#native-targets).

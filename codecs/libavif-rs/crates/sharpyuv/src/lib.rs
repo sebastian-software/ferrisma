@@ -14,9 +14,24 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 #![allow(dead_code, unused_assignments, unused_mut, clashing_extern_declarations)]
 
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
-              all(target_os = "linux", target_arch = "x86_64"))))]
-compile_error!("The portable source mapping targets macOS ARM64 and Linux x86-64");
+#[cfg(not(any(
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(target_env = "gnu", target_env = "musl"),
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
+)))]
+compile_error!(
+    "ferrisma-libavif-sharpyuv supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, and x86_64/aarch64-unknown-linux-musl"
+);
 
 // The generated `sharpyuv.rs` is retained byte-for-byte as the mechanical
 // reference in TRANSLATION.json. Production selects the shared-core adapter.

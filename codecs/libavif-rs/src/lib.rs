@@ -32,14 +32,28 @@
 compile_error!("ferrisma-libavif requires at least one of the `codec-aom-encode` or `codec-aom-decode` features");
 
 #[cfg(not(any(
-    all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(target_env = "gnu", target_env = "musl"),
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
 )))]
-compile_error!("This generated configuration is validated only for aarch64-apple-darwin and x86_64-unknown-linux-gnu");
+compile_error!(
+    "ferrisma-libavif supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, and x86_64/aarch64-unknown-linux-musl"
+);
 
 // Match build.rs::native_linux(): on Linux only either the self-contained
-// workspace codecs (no external engines) or the verified complete optional
-// engine set (libgav1 + rav1e + svt + libyuv, without avm) are linked.
+// workspace codecs (no external engines) or, on 64-bit little-endian GNU Linux
+// x86-64, the verified complete optional engine set (libgav1 + rav1e + svt +
+// libyuv, without avm) are linked.
 #[cfg(all(
     target_os = "linux",
     not(any(
@@ -51,6 +65,10 @@ compile_error!("This generated configuration is validated only for aarch64-apple
             not(feature = "avm"),
         ),
         all(
+            target_arch = "x86_64",
+            target_env = "gnu",
+            target_endian = "little",
+            target_pointer_width = "64",
             feature = "libgav1",
             feature = "rav1e",
             feature = "svt",
@@ -61,7 +79,7 @@ compile_error!("This generated configuration is validated only for aarch64-apple
 ))]
 compile_error!(concat!(
     "On Linux, optional external engine features must either all be disabled or ",
-    "be enabled together as [libgav1, rav1e, svt, libyuv] without avm (see build.rs)."
+    "(on x86_64-unknown-linux-gnu only) be enabled together as [libgav1, rav1e, svt, libyuv] without avm (see build.rs)."
 ));
 
 // Retain source-corresponding workspace dependency symbols in all artifacts.

@@ -139,22 +139,59 @@ jobs:
       - run: cargo +1.99.0 test -p ferrisma -p ferrisma-kernels --all-targets --features cli --locked
   kernels-arm:
     needs: affected
-    if: needs.affected.outputs.kernels == 'true' || needs.affected.outputs.engine == 'true'
+    if: needs.affected.outputs.kernels == 'true' || needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore kernels-arm build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: core-kernels-arm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          key: core-kernels-arm-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
           restore-keys: |
-            core-kernels-arm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            core-kernels-arm-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
       - run: cargo fetch --locked
       - run: cargo run -p ferrisma-kernels --example detect
       - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets
-      - run: cargo clippy -p ferrisma-kernels --all-targets -- -D warnings
+      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --locked
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --no-deps --locked -- -D warnings
+      - name: Verify concurrent SharpYUV cold initialization on Linux ARM64
+        run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads --release --locked
+  linux-musl:
+    needs: affected
+    if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore linux-musl build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: core-linux-musl-v1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            core-linux-musl-v1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+      - name: Install Linux musl target
+        run: rustup target add "${{ matrix.target }}"
+      - run: cargo fetch --locked
+      - name: Check debug profile for ${{ matrix.target }}
+        run: cargo check --locked --offline --target "${{ matrix.target }}" -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --features ferrisma/cli
+      - name: Run native musl AVIF and engine tests (${{ matrix.target }})
+        run: |
+          cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-libavif --test symbol_isolation
+          cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-libaom --test dispatch_scope
+          cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-dav1d --lib
+          cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-avif-read -p ferrisma-avif-write --lib
+          cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma --features cli --test supported_matrix --test own_avif_cli --test avif_icc_nclx
   native-adapters:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
@@ -247,7 +284,7 @@ jobs:
     if: needs.affected.outputs.has-codecs == 'true'
     strategy:
       fail-fast: false
-      # Eleven jobs when every codec is selected (JXL's six parts among
+      # Twelve jobs when every codec is selected (JXL's six parts among
       # them): eight at once keep the codecs within two waves.
       max-parallel: 8
       matrix: ${{ fromJSON(needs.affected.outputs.matrix) }}
@@ -353,12 +390,14 @@ jobs:
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [affected, rust, minimum-rust, kernels-arm, native-adapters, workspace, codecs, release-gate]
+    needs: [affected, rust, minimum-rust, kernels-arm, linux-musl, native-adapters, workspace, codecs, release-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       DETECTOR: ${{ needs.affected.result }}
       CORE: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' }}
+      ARM_NEEDED: ${{ needs.affected.outputs.kernels == 'true' || needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
+      MUSL_NEEDED: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       WORKSPACE: ${{ needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       CODECS: ${{ needs.affected.outputs.has-codecs }}
       READERS: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
@@ -366,6 +405,7 @@ jobs:
       RUST: ${{ needs.rust.result }}
       MSRV: ${{ needs.minimum-rust.result }}
       ARM: ${{ needs.kernels-arm.result }}
+      MUSL: ${{ needs.linux-musl.result }}
       INTEGRATION: ${{ needs.workspace.result }}
       NATIVE: ${{ needs.native-adapters.result }}
       CODEC_RESULT: ${{ needs.codecs.result }}
@@ -374,4 +414,4 @@ jobs:
       - run: |
           [ "$DETECTOR" = success ] || exit 1
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
-          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$CORE" "$ARM" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"
+          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$ARM_NEEDED" "$ARM" && check "$MUSL_NEEDED" "$MUSL" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"

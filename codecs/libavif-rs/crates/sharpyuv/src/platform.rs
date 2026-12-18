@@ -1,7 +1,8 @@
 //! Target-runtime equivalents of macros expanded by the translation host SDK.
 use core::ffi::{c_char, c_int};
 
-#[cfg(target_os = "linux")]
+// glibc splits math routines into libm; musl includes them in libc.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[link(name = "m")]
 extern "C" {}
 

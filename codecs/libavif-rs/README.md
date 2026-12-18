@@ -21,11 +21,14 @@ The complete upstream snapshot, including its tests and fixtures, lives in
 `upstream/libavif`. See `UPSTREAM.json` for the exact source revision and
 `docs/PORTING.md` for the migration contract.
 
-The supported and tested targets are **macOS on AArch64** and **GNU Linux on
-x86-64**. On Linux the package compiles the generated native profile of the
-selected configuration; six verified Cargo feature sets are admitted, and
-others fail at compile time (see
-[ADR 0054](docs/adr/0054-select-native-linux-root-profiles-in-the-production-package.md)).
+The supported and tested targets are **macOS on AArch64**, **GNU Linux on
+x86-64 and AArch64**, and **Linux musl on x86-64 and AArch64**. All four AVIF
+crates compile one portable owned Rust tree per crate across these targets; on
+Linux, optional external C++ engine sets (`[libgav1, rav1e, svt, libyuv]`
+without `avm`) remain restricted to GNU Linux x86-64, and unsupported target
+or feature combinations fail at compile time (see
+[ADR 0054](docs/adr/0054-select-native-linux-root-profiles-in-the-production-package.md)
+and [ADR 0059](docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
 The original C/C++ applications and tests consume the Rust implementation
 through the C ABI.
 The default AOM, dav1d, and SharpYUV implementations are workspace Rust crates.
@@ -49,7 +52,7 @@ the current workspace revision.
 | Default codecs and conversion | Portable libaom (encoder and decoder), dav1d (8/10/12-bit output and film grain), and SharpYUV are mandatory workspace Rust crates with no native implementation fallback ([ADR 0049](docs/adr/0049-use-rust-aom-as-the-mandatory-root-codec.md)). |
 | Optional engines | libgav1, rav1e, SVT-AV1, full external libyuv, and AVM stay native dependencies behind their ported adapters. |
 | Verified parity | The original suite passes unchanged in C and Rust: 64 CTest registrations and 9,473 GoogleTest cases by default, 70 and 9,555 with every Cargo feature, plus AddressSanitizer parity for the default configuration. ABI probes, ownership audits, and ten AVIF and ten decoded PNG scenarios match the C reference byte for byte. |
-| Platforms | macOS ARM64, and GNU Linux x86-64 for six Cargo feature sets selected by the production package ([ADR 0054](docs/adr/0054-select-native-linux-root-profiles-in-the-production-package.md)). Windows and other targets are open. |
+| Platforms | macOS ARM64 (`aarch64-apple-darwin`), GNU Linux x86-64/ARM64 (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), and Linux musl (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) from one owned Rust tree per crate; optional external engine sets remain GNU Linux x86-64 and macOS ARM64 only. Windows (`#159`) and other targets remain open. |
 | Toolchain | Stable Rust 1.99 or later: `tools/stable_rust.py` rewrote the nightly-only atomics and extern types of every translation profile; the C-variadic functions are stable Rust since 1.99 ([ADR 0060](docs/adr/0060-build-the-translations-on-stable-rust.md)). AddressSanitizer builds still need the pinned nightly. |
 | SIMD | The AOM encoder and decoder dispatch hand-translated Neon kernels on macOS ARM64 (631 RTCD functions, including the 8-bit still-image set since 2026-11-13 and the CNN, NN, Hadamard and variance kernels since 2026-11-20) and SSE2, SSE3, SSSE3, SSE4.1, and AVX2 kernels on GNU Linux x86-64 (420 RTCD functions, including the 8-bit inverse transform, the loop filters, the 8-bit intra predictors, the 8-bit quantizers, the SSE/distortion kernels, `av1_txb_init_levels`, the 8-bit forward transform, CfL, loop restoration, `av1_get_horver_correlation_full`, `av1_get_nz_map_contexts`, `av1_round_shift_array` and `av1_interp_cubic_rate_dist` since 2026-11-14, the CNN, NN, Hadamard, variance and SSE4.1 CDEF kernels since 2026-11-20), byte-identical to their `_c` paths or, where the original's own Neon kernel differs from `_c`, to the original's Neon build; all-intra encodes take 29 to 45% less time on x86-64 ([ADR 0056](docs/adr/0056-dispatch-hand-translated-aom-simd-through-translated-rtcd.md), [ADR 0058](docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md)). |
 

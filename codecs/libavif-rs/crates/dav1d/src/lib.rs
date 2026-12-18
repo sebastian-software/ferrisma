@@ -30,9 +30,24 @@
     clashing_extern_declarations
 )]
 
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
-              all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))))]
-compile_error!("The recorded dav1d profiles target macOS ARM64 and GNU Linux x86-64");
+#[cfg(not(any(
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(target_env = "gnu", target_env = "musl"),
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
+)))]
+compile_error!(
+    "ferrisma-dav1d supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, and x86_64/aarch64-unknown-linux-musl"
+);
 
 #[macro_use]
 extern crate c2rust_bitfields;
