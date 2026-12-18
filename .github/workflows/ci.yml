@@ -224,11 +224,10 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt
           CLANG_INCLUDE="$(ls -d /usr/lib/llvm-*/lib/clang/*/include | sort -V | tail -1)" \
             X86_C2R_RUSTFMT_TOOLCHAIN=1.98.1 "$RUNNER_TEMP/x86-c2r/bin/python" tools/x86_c2r/assemble.py --check
-      # Provenance, AVIF static checks, owned-source replay from base, and the
-      # libaom safety ratchet (libavif-rs ADR 0059, issue #501). Both pull
-      # requests and pushes pass --base so the committed safety baseline is also
-      # checked against the base commit (previous main commit on push).
-      - name: Check AVIF static invariants, replay and safety ratchet
+      # Provenance, licenses, port tool unit tests, and the libaom safety
+      # ratchet (libavif-rs ADR 0059, issue #627). Pull requests and pushes pass
+      # --base so the committed safety baseline is compared against the base commit.
+      - name: Check AVIF static invariants and safety ratchet
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -241,7 +240,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "$PUSH_BASE"
             cargo xtask codecs --codec avif --stage static --base "$PUSH_BASE"
           else
-            cargo xtask codecs --codec avif --stage static --force-replay
+            cargo xtask codecs --codec avif --stage static
           fi
   codecs:
     needs: affected

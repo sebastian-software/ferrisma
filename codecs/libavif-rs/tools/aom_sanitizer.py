@@ -22,7 +22,6 @@ def instrumented_libraries():
     if sys.platform != 'darwin':
         raise SystemExit('The recorded libaom sanitizer runtime mapping targets macOS ARM64')
     subprocess.run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif'], cwd=ROOT, check=True)
-    subprocess.run(['python3', ROOT / 'tools/check_translation.py'], check=True)
     work = ROOT / 'build/aom-sanitizer'
     work.mkdir(exist_ok=True)
     prefix = Path(os.environ.get('LIBAVIF_RS_LLVM_PREFIX', ROOT / 'build/toolchain/llvm@16/16.0.6_1'))

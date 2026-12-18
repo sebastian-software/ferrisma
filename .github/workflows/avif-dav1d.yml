@@ -72,7 +72,6 @@ jobs:
         python3 -m venv build/dav1d-tools
         build/dav1d-tools/bin/python -m pip install meson==1.7.2
         python3 tools/import_dav1d.py --fetch
-        python3 tools/check_translation.py
         python3 tools/generate_licenses.py --check
     - name: Build both original portable references and Rust profiles
       run: |

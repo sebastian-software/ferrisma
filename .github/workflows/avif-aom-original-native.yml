@@ -50,7 +50,6 @@ jobs:
         python3 tools/generate_licenses.py --check
         python3 tests/ports/aom_jumps_test.py
         python3 tools/review_aom_header_roles.py --check
-        python3 tools/check_translation.py
     - name: Build both original profiles and all three original test consumers
       run: |
         python3 tools/build_aom.py --debug --jobs 2

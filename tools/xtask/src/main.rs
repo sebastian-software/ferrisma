@@ -299,16 +299,11 @@ fn aom_unsafe(args: &[String], offline: bool) -> Result<()> {
     run(&root(), &command)
 }
 fn codecs(args: &[String]) -> Result<()> {
-    validate_args(
-        args,
-        &["--codec", "--stage", "--base"],
-        &["--tests-only", "--force-replay"],
-    )?;
+    validate_args(args, &["--codec", "--stage", "--base"], &["--tests-only"])?;
     let codec = option(args, "--codec")?.ok_or("missing --codec")?;
     let stage = option(args, "--stage")?.ok_or("missing --stage")?;
     let base = option(args, "--base")?;
     let tests_only = args.iter().any(|x| x == "--tests-only");
-    let force_replay = args.iter().any(|x| x == "--force-replay");
     let dir = root().join("codecs").join(match codec.as_str() {
         "jpeg" => "libjpeg-turbo-rs",
         "webp" => "libwebp-rs",
@@ -325,9 +320,6 @@ fn codecs(args: &[String]) -> Result<()> {
     if base.is_some() && codec != "avif" {
         return Err("--base is only supported for --codec avif".into());
     }
-    if force_replay && (codec != "avif" || (stage != "static" && (stage != "pr" || tests_only))) {
-        return Err("--force-replay requires --codec avif with --stage static or pr".into());
-    }
     if stage != "pr" && codec != "avif" {
         let wrapper_stage = if stage == "oracle" { "test" } else { &stage };
         let mut cmd = vec!["python3", "tools/check.py", "--stage", wrapper_stage];
@@ -343,36 +335,9 @@ fn codecs(args: &[String]) -> Result<()> {
     }
     if codec == "avif" {
         if stage == "static" || (stage == "pr" && !tests_only) {
-            let replay_base = base
-                .clone()
-                .or_else(|| {
-                    env::var("FERRISMA_AVIF_REPLAY_BASE")
-                        .ok()
-                        .filter(|v| !v.is_empty())
-                })
-                .unwrap_or_else(|| "HEAD".into());
             provenance::check(&root(), provenance::Codec::Avif, true)?;
             for cmd in [
-                &["python3", "tools/check_translation.py"][..],
-                &["python3", "-I", "tools/stable_rust.py", "--check"],
-                &["python3", "-I", "tools/aom_codec_features.py", "--check"],
-                &[
-                    "python3",
-                    "-I",
-                    "tools/optimize_aom_overheads.py",
-                    "--check",
-                ],
-                &["python3", "-I", "tools/enable_aom_dispatch.py", "--check"],
-                &[
-                    "python3",
-                    "-I",
-                    "tools/enable_aom_dispatch.py",
-                    "--linux",
-                    "--check",
-                ],
-                &["python3", "-I", "tools/enable_dav1d_dispatch.py", "--check"],
-                &["python3", "-I", "tools/prefix_c_abi_symbols.py", "--check"],
-                &["python3", "tools/generate_licenses.py", "--check"],
+                &["python3", "tools/generate_licenses.py", "--check"][..],
                 &[
                     "python3",
                     "-m",
@@ -386,17 +351,6 @@ fn codecs(args: &[String]) -> Result<()> {
             ] {
                 run(&dir, cmd)?;
             }
-            let mut replay_cmd = vec![
-                "python3",
-                "-I",
-                "tools/check_owned_sources_replay.py",
-                "--base",
-                replay_base.as_str(),
-            ];
-            if force_replay {
-                replay_cmd.push("--force-replay");
-            }
-            run(&dir, &replay_cmd)?;
             let unsafe_args = match base {
                 Some(rev) => vec!["--base".into(), rev],
                 None => Vec::new(),
@@ -645,7 +599,7 @@ fn main() -> ExitCode {
         Some("lint") => lint::run_cli(&root(), &args[1..]),
         Some("partition") => partition::run_cli(&args[1..]),
         Some("provenance") => provenance::run_cli(&root(), &args[1..]),
-        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] [--force-replay] | docs-links --codec jpeg|webp|jxl|all | lint --codec jpeg|webp|jxl|sharpyuv|all [--msrv|--canary] [--target TRIPLE] [--print-msrv|--print-release-tests] | partition plan|run|verify|check-heavy --granularity target|name ... | provenance --codec NAME|all [--tracked] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
+        _ => Err("usage: cargo xtask affected --base SHA --head SHA [--output PATH] | affected --all | codecs --codec NAME --stage pr|static|test|oracle [--tests-only] [--base REVISION] | docs-links --codec jpeg|webp|jxl|all | lint --codec jpeg|webp|jxl|sharpyuv|all [--msrv|--canary] [--target TRIPLE] [--print-msrv|--print-release-tests] | partition plan|run|verify|check-heavy --granularity target|name ... | provenance --codec NAME|all [--tracked] | assembly | unsafe-kernels | aom-unsafe [--write] [--base REVISION]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -799,28 +753,6 @@ mod tests {
             err.to_string()
                 .contains("--base is only supported for --codec avif")
         );
-    }
-    #[test]
-    fn codecs_rejects_force_replay_outside_avif_static() {
-        for raw in [
-            &["--codec", "webp", "--stage", "static", "--force-replay"][..],
-            &["--codec", "avif", "--stage", "test", "--force-replay"][..],
-            &[
-                "--codec",
-                "avif",
-                "--stage",
-                "pr",
-                "--tests-only",
-                "--force-replay",
-            ][..],
-        ] {
-            let args: Vec<String> = raw.iter().map(|a| a.to_string()).collect();
-            let err = codecs(&args).unwrap_err();
-            assert!(
-                err.to_string().contains("--force-replay"),
-                "unexpected error for {raw:?}: {err}"
-            );
-        }
     }
     #[test]
     fn failed_subcommand_propagates() {

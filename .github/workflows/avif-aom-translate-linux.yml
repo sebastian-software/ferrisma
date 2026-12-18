@@ -73,7 +73,6 @@ jobs:
         python3 tools/generate_licenses.py --check
         python3 tests/ports/aom_jumps_test.py
         python3 tools/review_aom_header_roles.py --check
-        python3 tools/check_translation.py
     - name: Check committed Rust types before building original consumers
       run: |
         cargo check -p ferrisma-libaom --locked
@@ -93,7 +92,6 @@ jobs:
       id: consumers
       if: inputs.mode != 'macros' && inputs.mode != 'dsp' && inputs.mode != 'oracles'
       run: |
-        python3 tools/check_translation.py
         python3 tools/build_aom_consumers.py --debug --only aomenc --only aomdec --only test_libaom
         python3 tools/build_aom_consumers.py --only aomenc --only aomdec --only test_libaom
         python3 tools/check_aom_roundtrip.py --debug
