@@ -141,11 +141,9 @@ impl Selection {
                 rows.push(format!(
                     "{{\"codec\":\"{name}\",\"runner\":\"ubuntu-24.04\"}}"
                 ));
-                if name != "avif" {
-                    rows.push(format!(
-                        "{{\"codec\":\"{name}\",\"runner\":\"ubuntu-24.04-arm\"}}"
-                    ));
-                }
+                rows.push(format!(
+                    "{{\"codec\":\"{name}\",\"runner\":\"ubuntu-24.04-arm\"}}"
+                ));
             }
         }
         let has = !rows.is_empty();
@@ -800,6 +798,16 @@ mod tests {
                 && selection.avif
                 && selection.workspace
         );
+    }
+    #[test]
+    fn avif_runs_on_x86_64_and_arm64() {
+        let mut s = Selection::default();
+        s.classify("codecs/libavif-rs/src/lib.rs");
+        let out = s.output();
+        for runner in ["ubuntu-24.04", "ubuntu-24.04-arm"] {
+            assert!(out.contains(&format!("{{\"codec\":\"avif\",\"runner\":\"{runner}\"}}")));
+        }
+        assert_eq!(out.matches("\"codec\":\"avif\"").count(), 2);
     }
     #[test]
     fn sentinel_matrix() {

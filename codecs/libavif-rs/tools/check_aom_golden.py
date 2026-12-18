@@ -445,8 +445,11 @@ def main():
     )
     profile = host_profile('release')
     native = profile.split('-')[0]
-    triple = {'macos-aarch64-release': 'aarch64-apple-darwin',
-              'linux-x86_64-release': 'x86_64-unknown-linux-gnu'}.get(profile)
+    triple = {
+        'macos-aarch64-release': 'aarch64-apple-darwin',
+        'linux-x86_64-release': 'x86_64-unknown-linux-gnu',
+        'linux-aarch64-release': 'aarch64-unknown-linux-gnu',
+    }.get(profile)
     golden_path = golden_file(profile, args.golden)
     reference = implementation == 'c'
 

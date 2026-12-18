@@ -55,7 +55,7 @@ AVIF settings are libavif's own, at `avifenc`'s defaults (owner decision of 2026
 AVIF is the preferred output format, and the AVIF port's C-variadic functions
 are stable Rust since 1.99. AVIF input and output (`avif-read`, `avif-write`,
 and `cli`) also need a supported native target (macOS ARM64, GNU Linux
-x86-64). The pinned nightly in `rust-toolchain.toml` is a development tool
+x86-64/ARM64, or Linux musl x86-64/ARM64). The pinned nightly in `rust-toolchain.toml` is a development tool
 for formatting, sanitizers and fuzzing, not a requirement for users. The
 codec ports, published as standalone crates, declare their own lower minimum
 ([supported matrix](docs/supported-matrix.md#minimum-rust-versions)).

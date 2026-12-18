@@ -85,7 +85,11 @@ fn main() {
 fn native_linux() {
     let enabled = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     let engines = ["LIBGAV1", "RAV1E", "SVT", "LIBYUV"];
-    if engines.iter().all(|engine| enabled(engine)) && !enabled("AVM") {
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        && engines.iter().all(|engine| enabled(engine))
+        && !enabled("AVM")
+    {
         let root = std::path::PathBuf::from(
             std::env::var_os("LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT")
                 .unwrap_or_else(|| std::env::var_os("CARGO_MANIFEST_DIR").unwrap()),
