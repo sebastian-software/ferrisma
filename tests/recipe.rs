@@ -907,7 +907,7 @@ mod webp_execution {
     #[cfg(feature = "webp-read")]
     #[test]
     fn multi_target_recipe_scopes_hidden_color_per_target_crop() {
-        use ferrisma::pipeline::Discarded;
+        use ferrisma::pipeline::{Discarded, OutputSettings};
         use webp::api::encode::{
             Config, Encoder, Picture, PixelLayout, PixelRows, Preset, SampleForm,
         };
@@ -993,9 +993,7 @@ mod webp_execution {
                 width: 8,
                 height: 8,
             })
-            .with_output(ferrisma::pipeline::OutputSettings::default_for(
-                OutputFormat::WebP,
-            ))
+            .with_output(OutputSettings::default_for(OutputFormat::WebP))
             .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         )
         .unwrap();
