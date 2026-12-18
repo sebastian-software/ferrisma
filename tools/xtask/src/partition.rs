@@ -1136,6 +1136,25 @@ fn run_plan_cli(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+const EXECUTE_FLAG_NAMES: &[&str] = &[
+    "--granularity",
+    "--partition",
+    "--group",
+    "--raw-group",
+    "--label",
+    "--rotation",
+    "--root",
+    "--record",
+    "--append",
+    "--heavy",
+    "--test-arg",
+    "--counts-file",
+];
+
+fn is_execute_flag(token: &str) -> bool {
+    EXECUTE_FLAG_NAMES.contains(&token) || token.starts_with("--label=")
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ExecuteFlags {
     granularity: Option<Granularity>,
@@ -1183,11 +1202,13 @@ fn parse_execute_flags(flags: &[String]) -> Result<ExecuteFlags> {
             }
             "--label" => {
                 // Labels are free-form run identifiers and legitimately start with `--`
-                // (e.g. JPEG's `check.py` passes `--release` and `--profile checked`).
+                // (e.g. JPEG's `check.py` passes `--release` and `--profile checked`),
+                // while recognized `partition run` flags are rejected as separate values
+                // to catch missing labels; literal collisions can still use `--label=...`.
                 let val = flags
                     .get(i + 1)
                     .map(String::as_str)
-                    .filter(|v| !v.is_empty())
+                    .filter(|v| !v.is_empty() && !is_execute_flag(v))
                     .ok_or("missing value for --label")?;
                 set_singleton(&mut parsed.label, val.to_owned(), "--label")?;
                 i += 2;
@@ -2222,10 +2243,27 @@ mod tests {
         .unwrap();
         assert_eq!(equals_flags.label.as_deref(), Some("--release"));
 
+        let colliding_equals_flags = parse_execute_flags(&to_vec(&[
+            "--granularity",
+            "target",
+            "--partition",
+            "1/1",
+            "--group",
+            "release",
+            "--label=--append",
+            "--append",
+        ]))
+        .unwrap();
+        assert_eq!(colliding_equals_flags.label.as_deref(), Some("--append"));
+        assert!(colliding_equals_flags.append);
+
         for bad in [
             &["--granularity", "target", "--label"][..],
             &["--granularity", "target", "--label", ""],
             &["--granularity", "target", "--label="],
+            &["--granularity", "target", "--label", "--append"],
+            &["--granularity", "target", "--label", "--rotation", "1"],
+            &["--granularity", "target", "--label", "--label=foo"],
             &[
                 "--granularity",
                 "target",
