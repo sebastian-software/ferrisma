@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-11-11
+- **Last reviewed:** 2026-12-18
 - **Supersedes:** The separate-workspace requirement of [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), decision 2; codec-local development toolchain and profile placement where specified below
 - **Partially superseded by:** [0027](0027-tiered-validation-and-rust-test-orchestration.md) (decision 7 cadence)
 - **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0033](0033-shared-sharpyuv-conversion-core.md)
@@ -69,6 +69,19 @@ until a separately verified implementation makes the exception unnecessary.
    sanitizer, architecture, MSRV or nightly checks.
 8. Retain package-specific licenses and publication decisions. Codec membership
    does not change the M1 acceptance criteria or the adoption gates of ADR-0025.
+9. **Native target scope and AVIF portability (decided 2026-12-18).** Native
+   full-feature support (`avif-read`, `avif-write`, `cli`) currently covers
+   `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`. Expanding AVIF to
+   **GNU Linux ARM64** (`aarch64-unknown-linux-gnu`) and **Linux musl**
+   (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) is the next
+   platform priority (`#158`), enabled by consolidating `libavif-rs` (`dav1d`
+   and `libavif`, following `libaom`'s ADR 0063 one-tree layout) onto portable
+   Rust `std` platform shims and retiring the C2Rust replay lock (`#627`).
+   **Windows x86-64 MSVC** (`#159`) is sequenced after `#627` (LLP64 `c_long`
+   audit + `clang-cl -ffp-contract=off` C oracle). **macOS x86-64**
+   (`x86_64-apple-darwin`) is explicitly out of scope and not planned (Rosetta
+   2 stays a local x86-64 cross-check for non-AVIF targets). See
+   [supported-matrix.md](../supported-matrix.md#native-targets).
 
 ## Consequences
 
@@ -203,3 +216,4 @@ AVIF ABI contract.
 - 2026-12-03 — The WebP port's C ABI moves out of the library into the workspace member `codecs/libwebp-rs/abi` (`ferrisma-libwebp-abi`, WebP ADR 0004, issue #85): test tooling for the unmodified upstream tools, `publish = false`, outside the default members and never a dependency of the engine or of a published package. The library no longer builds a `staticlib` or `cdylib`. The workspace has 18 members; component checks remain scoped, and the WebP check script and `cargo xtask codecs --codec webp` cover both WebP packages.
 - 2026-12-11 — The JPEG XL port's C ABI (114 `#[unsafe(no_mangle)]` symbols across `decode.h`, `encode.h`, `stats.h`, `thread_parallel_runner.h`, and `resizable_parallel_runner.h`) moves out of `ferrisma-libjxl` into the workspace member `codecs/libjxl-rs/abi` (`ferrisma-libjxl-abi`, owner decision 2026-11-08, issue #496): test tooling for the port's C ABI oracle harnesses, `publish = false`, outside the default members and never a dependency of the engine or of a published package. `ferrisma-libjxl` builds only as an `rlib` and exposes the one crate-private helper (`frame_settings_encoder`) behind its doc-hidden `abi-internals` feature. The workspace has 19 members; component checks remain scoped, and the JXL check script, sanitizer runner, and `cargo xtask codecs --codec jxl` cover both JXL packages.
 - 2026-12-11 — All four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) drop `staticlib` and `cdylib` (`crate-type = ["rlib"]` only) and isolate all 5,194 defined C symbols with a `ferrisma_` prefix behind a non-default `c-abi` feature via the committed, idempotent `codecs/libavif-rs/tools/prefix_c_abi_symbols.py` tool (issue #497, libavif-rs ADR 0059). The tool runs as step 6 of `tools/check_owned_sources_replay.py` and in `ci.yml` / `cargo xtask codecs --codec avif --stage static`/`pr`; C oracle, sanitizer, and fuzzer tooling explicitly requests `cargo rustc --features c-abi --crate-type ...`.
+- 2026-12-18 — Recorded the native target roadmap in decision 9 (`GNU Linux ARM64` and `Linux musl` prioritized via `#627`/`#158`, `Windows x86-64 MSVC` sequenced after `#627` in `#159`, `macOS x86-64` explicitly out of scope).

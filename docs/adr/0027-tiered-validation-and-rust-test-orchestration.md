@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-16
+- **Last reviewed:** 2026-12-18
 - **Supersedes:** The cadence requirement in [0026](0026-codecs-in-one-repository-and-workspace.md), decision 7; the ordinary PR C++ oracle and every-change local macOS requirements in JXL's imported ADR-0002 and PR #61, as described below
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the binding platforms for the v1.0 quality gate)
 - **Related:** [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -50,6 +50,13 @@ oracle harnesses remain compatibility assets until incrementally ported with
 evidence: preserve probe protocol, fixtures, provenance, and error semantics,
 and compare results before replacement. The ten engine, adapter, and codec
 packages remain separate; the tooling crate is an additional workspace member.
+
+**Validation scope (decided 2026-12-18):** Ferrisma validates its pinned
+workspace crate combination and its own three-tier Rust/C-oracle CI matrix
+directly rather than reproducing upstream `libavif`'s external C dependency
+version grid or CMake CI matrix (`#151` and `#153` closed as `wontfix`).
+Platform CI expansion follows Ferrisma's native target roadmap (`#627`, `#158`,
+`#159`) rather than upstream C matrix parity.
 
 ## Consequences
 
@@ -347,3 +354,4 @@ measured, a supported host changes, or fixture and live oracle results diverge.
     reporter skips posting a redundant comment; a changed failure signature
     still posts an update. If multiple open issues share the exact same title,
     the oldest stays canonical and duplicates are closed as `not planned`.
+- 2026-12-18 — Recorded in Decision that Ferrisma validates its pinned workspace crate combination and three-tier CI matrix rather than upstream `libavif`'s C dependency-version grid or CMake matrix (`#151`, `#153` closed `wontfix`; platform expansion follows `#627`, `#158`, `#159`).

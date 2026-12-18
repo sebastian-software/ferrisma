@@ -2,9 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-18
 - **Supersedes:** None (fulfills the post-v1.0 GPU evaluation deferred by [ADR-0006](0006-cpu-first-gpu-capable-execution.md) and [ADR-0021](0021-working-precision-policy.md))
-- **Related:** [0004](0004-buffer-ownership-and-budget.md), [0006](0006-cpu-first-gpu-capable-execution.md), [0007](0007-correctness-and-performance-evidence.md), [0014](0014-linear-srgb-straight-alpha.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0045](0045-recipe-api.md), [GPU resampling benchmark record](../benchmarks/gpu-resampling-experiment-2026-12-08.md), [`experiments/gpu-resample/`](../../experiments/gpu-resample/README.md), issue #63
+- **Related:** [0004](0004-buffer-ownership-and-budget.md), [0006](0006-cpu-first-gpu-capable-execution.md), [0007](0007-correctness-and-performance-evidence.md), [0014](0014-linear-srgb-straight-alpha.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0021](0021-working-precision-policy.md), [0022](0022-parallel-row-pipeline-and-engine.md), [0045](0045-recipe-api.md), [0049](0049-hardware-codec-adapters-policy.md), [GPU resampling benchmark record](../benchmarks/gpu-resampling-experiment-2026-12-08.md), [`experiments/gpu-resample/`](../../experiments/gpu-resample/README.md), issue #63, issue #442
 
 ## Context
 
@@ -85,16 +85,19 @@ CPUs, 64 GiB unified memory, `800 GB/s`):
   `98.73% < 99.5%`) while yielding only `-3%` to `+5%` end-to-end timing
   change.
 
-### Unmeasured hardware classes (open validation note)
+### Unmeasured hardware classes (scope note)
 
-Only Apple M1 Ultra unified memory (Metal) was measured locally. Intel/AMD
-integrated GPUs and discrete PCIe GPUs remain unmeasured locally and are
-tracked under issue #63. Because a discrete PCIe GPU incurs physical PCIe DMA
-(`~12–25 GB/s` sustained) on top of host staging copies, its upload and
-readback latency is strictly worse than Apple unified memory (`~800 GB/s`) for
-host-decoded images; integrated Intel/AMD GPUs (`~40–100 GB/s` shared DDR) face
-the same transfer ceiling against AVX2 CPU kernels. Those hardware runs remain
-open for completeness rather than as a reason to delay recording the policy.
+Only Apple M1 Ultra unified memory (Metal) was measured locally. Because a
+discrete PCIe GPU incurs physical PCIe DMA (`~12–25 GB/s` sustained) on top of
+host staging copies, its upload and readback latency is strictly worse than
+Apple unified memory (`~800 GB/s`) for host-decoded images; integrated Intel/AMD
+GPUs (`~40–100 GB/s` shared DDR) face the same transfer ceiling against AVX2 CPU
+kernels. By owner decision on 2026-12-18 (closing `#442` as `wontfix`), the
+Apple M1 Ultra unified-memory upper bound is sufficient to hold this CPU-first
+policy without requiring additional PCIe or iGPU benchmark runs.
+[`experiments/gpu-resample/`](../../experiments/gpu-resample/README.md) remains
+in the repository as a reproducible harness if any zero-copy or high-arithmetic
+review trigger below fires.
 
 ## Decision
 
@@ -148,8 +151,8 @@ open for completeness rather than as a reason to delay recording the policy.
   requirement to prove end-to-end benefit before adopting GPU execution is
   fulfilled with reproducible measurements rather than speculation.
 + **Reproducible reference harness preserved:** [`experiments/gpu-resample/`](../../experiments/gpu-resample/)
-  can be run unchanged on Linux Vulkan or Windows DX12 hosts to collect
-  integrated and discrete GPU numbers for issue #63.
+  remains available to run unchanged on Linux Vulkan or Windows DX12 hosts if a
+  review trigger below fires.
 - **No GPU acceleration for extreme single-source multi-target or GPU-resident
   pipelines** unless one of the review triggers below fires.
 
@@ -188,17 +191,16 @@ open for completeness rather than as a reason to delay recording the policy.
   - Full p50/p95 timing, hardware GPU timestamp, memory footprint, and
     correctness tables recorded in
     [`docs/benchmarks/gpu-resampling-experiment-2026-12-08.md`](../benchmarks/gpu-resampling-experiment-2026-12-08.md).
-- **Pending evidence (tracked in issue #63):**
-  - Run `experiments/gpu-resample` on an Intel/AMD integrated GPU (Vulkan/DX12)
-    and a discrete PCIe GPU (Vulkan/DX12) and append their tables to the
-    benchmark record. If either hardware class contradicts the transfer-bound
-    conclusion above, revisit this ADR.
+- **Optional additional hardware runs:** Not gated (`#442` closed as `wontfix`
+  on 2026-12-18). If a future contributor runs `experiments/gpu-resample` on an
+  Intel/AMD integrated GPU or discrete PCIe GPU and observes a workload clearing
+  the 1.5× end-to-end break-even policy, revisit this ADR.
 
 ## Review when
 
 - A GPU-resident pipeline enters Ferrisma's scope (hardware video/image decode
   outputting GPU textures directly into GPU resampling and GPU encoding or
-  display, eliminating host upload and readback).
+  display, eliminating host upload and readback; see [ADR-0049](0049-hardware-codec-adapters-policy.md)).
 - Ferrisma adds compute-heavy per-pixel GPU-friendly stages (such as large 2D
   non-separable convolutions, neural super-resolution, or multi-pass HDR
   local tone mapping) where GPU arithmetic exceeds transfer cost by >= 5×.
@@ -206,9 +208,10 @@ open for completeness rather than as a reason to delay recording the policy.
   APUs that eliminates `StagingBelt` upload copies, **and** end-to-end
   measurements including codec decode/encode show >= 1.5× wall-time improvement
   within Ferrisma's memory budget.
-- Measurements on an Intel/AMD integrated GPU or discrete PCIe GPU for issue
-  #63 show a workload class that clears the 1.5× end-to-end break-even policy.
+- Measurements on an Intel/AMD integrated GPU or discrete PCIe GPU show a
+  workload class that clears the 1.5× end-to-end break-even policy.
 
 ## Amendment log
 
 - 2026-12-08 — Initial accepted record based on Apple M1 Ultra (`wgpu 31.0.1` / Metal) experiment (`experiments/gpu-resample/`) and benchmark report (`docs/benchmarks/gpu-resampling-experiment-2026-12-08.md`); decision: defer GPU resampling, keep CPU-first streaming execution, reject `f16` intermediate storage under ADR-0021, and record integrated/discrete GPU runs as open validation items under issue #63.
+- 2026-12-18 — Closed optional Intel/AMD iGPU and discrete PCIe GPU benchmark follow-up (`#442`) as `wontfix`; Apple M1 Ultra unified-memory bounds suffice to hold the CPU-first policy while retaining `experiments/gpu-resample/` and the zero-copy / ADR-0049 review triggers.
