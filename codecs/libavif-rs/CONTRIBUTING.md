@@ -63,7 +63,7 @@ python3 tools/transpile.py --variant mini-extended-pixi-avm \
   --build build/baseline-mini-extended-pixi-avm \
   --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
 python3 tools/update_modules.py
-python3 tools/check_translation.py
+cargo xtask codecs --codec avif --stage static
 ```
 
 All seven non-default profile manifests must exist before updating module
@@ -106,7 +106,8 @@ python3 tools/translate_optional.py \
 
 This also regenerates the all-codec registration table directly from `avif.c`.
 After changing that table, re-import the base and experimental configurations
-before running `tools/check_translation.py`; their manifests cover shared files.
+before running `cargo xtask codecs --codec avif --stage static`; the static
+stage checks upstream provenance, licenses, and port tests.
 
 ## Sanitizer and differential checks
 
@@ -297,7 +298,7 @@ python3 tools/generate_licenses.py --check
 python3 tools/build_aom.py --debug
 python3 tools/build_aom.py
 python3 tools/fetch_aom_test_data.py
-python3 tools/check_translation.py
+cargo xtask codecs --codec avif --stage static
 python3 tools/build_aom_consumers.py --debug
 python3 tools/build_aom_consumers.py
 python3 tools/check_aom_linkage.py --debug

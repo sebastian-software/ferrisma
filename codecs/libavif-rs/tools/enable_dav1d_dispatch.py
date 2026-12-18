@@ -290,11 +290,17 @@ def apply(entries):
     return changed
 
 
-def check():
+def check(entries=None):
     """Verify dispatch invariants on the single portable owned dav1d tree (issue #627)."""
-    entries = read_list()
-    if LIST.exists() and LIST.read_text() != list_text(entries):
-        raise SystemExit(f'{LIST.relative_to(ROOT)} is not in canonical form')
+    if entries is None:
+        if not LIST.exists():
+            raise SystemExit(f'missing dispatch manifest: {LIST.relative_to(ROOT)}')
+        entries = read_list()
+        if LIST.read_text() != list_text(entries):
+            raise SystemExit(f'{LIST.relative_to(ROOT)} is not in canonical form')
+    for entry in entries:
+        parse_entry(entry)
+    listed = set(entries)
     src = CRATE / 'src'
     arch_cfg = {
         'arm': '#[cfg(target_arch = "aarch64")]',
@@ -306,19 +312,22 @@ def check():
     if cpu_line not in cpu_text:
         errors.append('crates/dav1d/src/common/cpu.rs: missing dav1d_init_cpu native flags assignment')
     checked_units = {'crates/dav1d/src/common/cpu.rs'}
-    for entry in entries:
-        family, bpc, arch = parse_entry(entry)
-        if family == 'msac':
-            continue
-        unit_name, _, _ = FAMILIES[family]
-        rel = f'crates/dav1d/src/b{bpc}/{unit_name}'
-        checked_units.add(rel)
-        text = (ROOT / rel).read_text()
-        call = CALLS[family].format(arch=arch, bpc=bpc)
-        expected = f'    {arch_cfg[arch]}\n    {call} {MARKER}'
-        if expected not in text:
-            errors.append(f'{rel}: missing cfg-gated dispatch for {entry}')
+    for family, (unit_name, _, _) in sorted(FAMILIES.items()):
+        for bpc in (8, 16):
+            rel = f'crates/dav1d/src/b{bpc}/{unit_name}'
+            checked_units.add(rel)
+            text = (ROOT / rel).read_text()
+            for arch in ('arm', 'x86'):
+                entry = f'{family}_{bpc}bpc_{arch}'
+                call = CALLS[family].format(arch=arch, bpc=bpc)
+                expected = f'    {arch_cfg[arch]}\n    {call} {MARKER}'
+                if entry in listed:
+                    if expected not in text:
+                        errors.append(f'{rel}: missing cfg-gated dispatch for {entry}')
+                elif call in text:
+                    errors.append(f'{rel}: unlisted dispatch present for {entry}')
     size_re = re.compile(r'crate::simd::msac::dav1d_msac_decode_symbol_adapt(4|8|16)\(')
+    msac_listed = {'msac_arm', 'msac_x86'} & listed
     for unit, expected_sizes in SYMBOL_ADAPT.items():
         rel = f'crates/dav1d/src/{unit}'
         checked_units.add(rel)
@@ -326,8 +335,12 @@ def check():
         if 'crate::simd::arm::msac::' in text or 'crate::simd::x86::msac::' in text:
             errors.append(f'{rel}: arch-specific msac path should use crate::simd::msac::')
         found = [int(m[1]) for m in size_re.finditer(text)]
-        if found != expected_sizes:
-            errors.append(f'{rel}: msac symbol_adapt sizes {found} != {expected_sizes}')
+        if msac_listed == {'msac_arm', 'msac_x86'}:
+            if found != expected_sizes:
+                errors.append(f'{rel}: msac symbol_adapt sizes {found} != {expected_sizes}')
+        elif found:
+            missing = sorted({'msac_arm', 'msac_x86'} - msac_listed)
+            errors.append(f'{rel}: msac dispatch active in tree but missing from manifest: {missing}')
     if errors:
         for err in errors:
             print(err)

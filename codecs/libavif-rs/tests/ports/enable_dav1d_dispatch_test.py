@@ -95,6 +95,20 @@ class Dav1dDispatchAndPortabilityTest(unittest.TestCase):
     def test_cli_check_passes_on_owned_tree(self):
         dispatch.check()
 
+    def test_cli_check_rejects_incomplete_or_missing_manifest(self):
+        entries = dispatch.read_list()
+        with self.assertRaises(SystemExit):
+            dispatch.check([e for e in entries if e != 'cdef_16bpc_arm'])
+        with self.assertRaises(SystemExit):
+            dispatch.check([e for e in entries if e != 'msac_arm'])
+        orig_list = dispatch.LIST
+        try:
+            dispatch.LIST = dispatch.CRATE / 'nonexistent-dispatch.txt'
+            with self.assertRaises(SystemExit):
+                dispatch.check()
+        finally:
+            dispatch.LIST = orig_list
+
     def test_no_os_specific_libc_symbols_remain_in_owned_units(self):
         forbidden = (
             '__stderrp',
