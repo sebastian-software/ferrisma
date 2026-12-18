@@ -98,6 +98,8 @@ export default function Root() {
         release={RELEASE}
         links={links}
         repository={REPOSITORY}
+        // The explainers share the homepage's shell; only the homepage has the install chapter.
+        start={page === "/" ? { href: "#status" } : undefined}
         sections={landing ? [] : sections}
         docsClassName={page === "/404/" ? "fx-not-found" : undefined}
         footer={<a href={REPOSITORY}>GitHub</a>}

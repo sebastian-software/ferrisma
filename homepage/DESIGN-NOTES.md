@@ -14,10 +14,21 @@ The technical pages retain the earlier diagrams.
 
 Chapters follow the magazine rules of Ferramenta ADR 0013 (amendment
 2026-12-17): labels without numbers, a one-sentence bridge from the chapter
-before, paper with graphite only for the art direction and installation
-chapters, and chapters without a photograph alternating sides. The bridges
-restate only what the page already shows. Layout, heading sizes and spacing
-belong to the package; add site CSS only for Ferrisma's own specimens.
+before, paper with the pale steel plate only for the art direction and
+installation chapters, and chapters without a photograph alternating sides.
+The page never inverts. The bridges restate only what the page already shows.
+Layout, heading sizes and spacing belong to the package; add site CSS only for
+Ferrisma's own specimens.
+
+The opening is the 21:9 banner from the photography package, with the
+headline on its dark left side. Below it, four figures each lead to the
+chapter that shows them: the files of the first recipe run
+(`app/recipe-runs.json`), the quality levels, the codec ports and the three
+outcomes of ADR-0042 (`app/ferrisma.ts`). Every figure is computed from those
+modules, so it changes with them; add one only if a chapter on the page proves
+it. The install commands lie on the cast iron bench, the header's "Get
+started" leads to them, and a closing line in the product's words leads into
+the guide.
 
 Each chapter lead has two short paragraphs: first a situation the reader
 recognizes, then what Ferrisma does about it, how, and where it stops. Every
