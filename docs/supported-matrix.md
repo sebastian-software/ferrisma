@@ -669,7 +669,7 @@ different stages, so their difference is unsuitable as a decoder reservation.
 
 | Target | Engine features on stable (Rust 1.99 or later) | `avif-read`, `avif-write`, `cli` | Verified by / status |
 | --- | --- | --- | --- |
-| macOS ARM64 (`aarch64-apple-darwin`) | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | local run below; CI `native-adapters` (`macos-15`) |
+| macOS ARM64 (`aarch64-apple-darwin`) | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | local run below; CI `native-adapters` (`macos-26`) |
 | GNU Linux x86-64 (`x86_64-unknown-linux-gnu`) | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | CI `rust`, `minimum-rust`, `workspace`, `codecs` (`ubuntu-24.04`), green on main (CI run 45303780332 at `01dfdc80`, job `rust` 138142689404: `supported_matrix` 55, `avif_icc_nclx` 2, `own_avif_cli` 2, `animated_input` 3, `report_backends` 8 passed, `ferrisma_avif_read` lib 10 passed, no NASM installed in that job); local re-run: [record of 2026-11-24](#verification-record-2026-11-24-gnu-linux-x86-64-avif-cases-275-26) |
 | GNU Linux ARM64 (`aarch64-unknown-linux-gnu`) | codec-free engine, kernels, and non-AVIF codec ports tested in CI | planned (blocked on `#627`, tracked in `#158`) | CI `kernels-arm` and non-AVIF codec jobs (`ubuntu-24.04-arm`); AVIF expansion follows `std`-shim consolidation ([ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)) |
 | Linux musl (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) | not yet verified in CI | planned (blocked on `#627`, tracked in `#158`) | prioritized alongside Linux ARM64 once `libavif-rs` moves onto portable `std` shims ([ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)) |
