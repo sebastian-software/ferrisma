@@ -11,9 +11,19 @@ import {
   MonoSpread,
   MonoExampleSwitch,
 } from "ferramenta-family/monografie";
-import { opening, crop, loupe } from "ferramenta-family/photography/ferrisma";
-import { PRODUCT, REPOSITORY, RELEASE, path, blob } from "../ferrisma";
+import { banner, opening, crop, loupe } from "ferramenta-family/photography/ferrisma";
+import {
+  OUTCOMES,
+  PORTS,
+  PRODUCT,
+  QUALITY_LEVELS,
+  REPOSITORY,
+  RELEASE,
+  path,
+  blob,
+} from "../ferrisma";
 import { Recipe, Comparison } from "../Recipe";
+import runs from "../recipe-runs.json";
 
 export const handle = { layout: "bare" };
 export const meta: ArdoMetaFunction = () => [
@@ -25,11 +35,20 @@ export const meta: ArdoMetaFunction = () => [
   },
 ];
 
+/* The first saved run of the recipe chapter: the files it wrote from one decode. */
+const [recipeRun] = runs;
+if (recipeRun === undefined || recipeRun.requests !== 1) {
+  throw new Error("The opening figure expects the first recipe run to need one decoder request");
+}
+const recipeWidths = new Set(recipeRun.files.map(({ width }) => width)).size;
+const recipeFormats = new Set(recipeRun.files.map(({ format }) => format)).size;
+
 function Opening() {
   return (
     <MonoMagazineHero
       product={PRODUCT}
       photo={opening}
+      banner={banner}
       instrumentLabel={opening.alt}
       kicker={`Image processing for Rust · Preview ${RELEASE}`}
       title="Ferrisma"
@@ -42,6 +61,28 @@ function Opening() {
           <a href="#status">Try the preview&nbsp;→</a>
         </>
       }
+      figures={[
+        {
+          value: recipeRun.files.length,
+          label: `images from a single decode: ${recipeWidths} widths in ${recipeFormats} formats`,
+          href: "#use",
+        },
+        {
+          value: QUALITY_LEVELS.length,
+          label: `quality levels on one scale for every format, from ${QUALITY_LEVELS[0]} to ${QUALITY_LEVELS.at(-1)}`,
+          href: "#quality",
+        },
+        {
+          value: PORTS.length,
+          label: `formats whose reference codecs are translated into Rust: ${PORTS.map(({ format }) => format).join(", ")}`,
+          href: "#rust",
+        },
+        {
+          value: OUTCOMES.length,
+          label: `outcomes for every part of the input: ${OUTCOMES.slice(0, -1).join(", ")} or ${OUTCOMES.at(-1)}`,
+          href: "#report",
+        },
+      ]}
     >
       <p>
         Give the same photo a full spread on a laptop and a quick download on a phone. One Rust
@@ -59,7 +100,7 @@ function Framing() {
       label="Art direction"
       bridge="Not every version keeps the shape of the photograph."
       title="Keep the hiker in the frame."
-      tone="graphite"
+      tone="steel"
       photo={{ ...crop, position: "right" }}
       lead={
         <>
@@ -327,7 +368,7 @@ export default function Home() {
         bridge="Every result on this page started from one generated landscape."
         title="Try your own photograph."
         align="end"
-        tone="graphite"
+        tone="steel"
         lead={
           <>
             <p>
@@ -344,35 +385,37 @@ export default function Home() {
           </>
         }
       >
-        <MonoInstall
-          commands={[
-            {
-              label: "Rust",
-              value: "rust",
-              command: `cargo add ferrisma@=${RELEASE} --features jpeg-read,webp-write,avif-write,icc`,
-              note: (
-                <>
-                  Features for the recipe above. For AVIF, check the{" "}
-                  <a
-                    href={
-                      blob("docs/publishing.md") +
-                      "#3-consumer-profile-requirements-of-the-avif-packages-209"
-                    }
-                  >
-                    build profile
-                  </a>
-                  .
-                </>
-              ),
-            },
-            {
-              label: "CLI",
-              value: "cli",
-              command: `cargo install --locked --version '=${RELEASE}' --features cli ferrisma`,
-              note: "Run ferrisma --version to inspect the compiled features.",
-            },
-          ]}
-        />
+        <div className="mono-bench">
+          <MonoInstall
+            commands={[
+              {
+                label: "Rust",
+                value: "rust",
+                command: `cargo add ferrisma@=${RELEASE} --features jpeg-read,webp-write,avif-write,icc`,
+                note: (
+                  <>
+                    Features for the recipe above. For AVIF, check the{" "}
+                    <a
+                      href={
+                        blob("docs/publishing.md") +
+                        "#3-consumer-profile-requirements-of-the-avif-packages-209"
+                      }
+                    >
+                      build profile
+                    </a>
+                    .
+                  </>
+                ),
+              },
+              {
+                label: "CLI",
+                value: "cli",
+                command: `cargo install --locked --version '=${RELEASE}' --features cli ferrisma`,
+                note: "Run ferrisma --version to inspect the compiled features.",
+              },
+            ]}
+          />
+        </div>
         <MonoDisclosure summary="Which files can I process?">
           <p>
             Read supported SDR JPEG, WebP, JPEG XL and AVIF images. Write still WebP, AVIF or
@@ -382,13 +425,28 @@ export default function Home() {
           <a href={path("guide/supported-matrix")}>Check the format matrix&nbsp;→</a>
         </MonoDisclosure>
         <MonoActions>
-          <MonoAction href={path("guide/getting-started")} primary>
-            Get started
-          </MonoAction>
           <a href={path("guide/status")}>Current status&nbsp;→</a>
           <a href={REPOSITORY}>GitHub&nbsp;→</a>
         </MonoActions>
       </MonoChapter>
+      <section className="mono-close">
+        <div className="mono-edition">
+          <p className="mono-close-line">
+            Name the files once. Ferrisma decodes the photograph once.
+          </p>
+          <div>
+            <p>
+              The guides cover the rest: supported inputs and outputs, color handling, the quality
+              gate and where each codec port stands.
+            </p>
+            <MonoActions>
+              <MonoAction primary href={path("guide/getting-started")}>
+                Read the guide
+              </MonoAction>
+            </MonoActions>
+          </div>
+        </div>
+      </section>
     </MonoMagazine>
   );
 }

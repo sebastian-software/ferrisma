@@ -157,3 +157,18 @@ export const SPEED: SpeedRow[] = [
   { operation: "AVIF decode through libaom", x86: "1.09×", arm: "1.20×" },
   { operation: "AVIF encode, 10-bit", x86: "1.01×", arm: "1.10×" },
 ];
+
+/*
+ * The one quality scale for every output format, from the `Quality` enum.
+ *
+ * Source: src/recipe/mod.rs (`Quality`), ADR-0045 decision 5.
+ */
+export const QUALITY_LEVELS = ["Low", "Medium", "High", "Lossless"] as const;
+
+/*
+ * What can happen to each part of the input: it is carried into the output,
+ * left out and named in the report, or the job is refused with a typed reason.
+ *
+ * Source: docs/adr/0042-no-silent-loss-refuse-or-report.md.
+ */
+export const OUTCOMES = ["carried", "named in the report", "refused"] as const;

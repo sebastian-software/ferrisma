@@ -167,14 +167,17 @@
   margin: 1.5rem 0;
 }
 
+/* The install note on the cast iron bench reads in paper; its link (the AVIF
+   build profile) follows it, since oxide is too dark on the iron. */
+.mono .mono-bench .mono-install-note a,
+.mono .mono-bench .mono-install-note a:hover {
+  color: inherit;
+}
+.mono .mono-bench .mono-install-note a:hover {
+  text-decoration-thickness: 2px;
+}
+
 @media (max-width: 42rem) {
-  .mono section.fx-opening {
-    padding-top: 2.5rem;
-  }
-  .mono .fx-facts {
-    gap: 1.5rem;
-    margin-top: 3rem;
-  }
   .fx-home > .mono-engraving {
     margin: 3.5rem auto;
   }
