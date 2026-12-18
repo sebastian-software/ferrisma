@@ -21,11 +21,14 @@ The complete upstream snapshot, including its tests and fixtures, lives in
 `upstream/libavif`. See `UPSTREAM.json` for the exact source revision and
 `docs/PORTING.md` for the migration contract.
 
-The supported and tested targets are **macOS on AArch64** and **GNU Linux on
-x86-64**. On Linux the package compiles the generated native profile of the
-selected configuration; six verified Cargo feature sets are admitted, and
-others fail at compile time (see
-[ADR 0054](docs/adr/0054-select-native-linux-root-profiles-in-the-production-package.md)).
+The supported and tested targets are **macOS on AArch64**, **GNU Linux on
+x86-64 and AArch64**, and **Linux musl on x86-64 and AArch64**. All four AVIF
+crates compile one portable owned Rust tree per crate across these targets; on
+Linux, optional external C++ engine sets (`[libgav1, rav1e, svt, libyuv]`
+without `avm`) remain restricted to GNU Linux x86-64, and unsupported target
+or feature combinations fail at compile time (see
+[ADR 0054](docs/adr/0054-select-native-linux-root-profiles-in-the-production-package.md)
+and [ADR 0059](docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
 The original C/C++ applications and tests consume the Rust implementation
 through the C ABI.
 The default AOM, dav1d, and SharpYUV implementations are workspace Rust crates.

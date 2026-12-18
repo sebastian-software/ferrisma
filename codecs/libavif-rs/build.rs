@@ -87,6 +87,8 @@ fn native_linux() {
     let engines = ["LIBGAV1", "RAV1E", "SVT", "LIBYUV"];
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        && std::env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("little")
+        && std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64")
         && engines.iter().all(|engine| enabled(engine))
         && !enabled("AVM")
     {

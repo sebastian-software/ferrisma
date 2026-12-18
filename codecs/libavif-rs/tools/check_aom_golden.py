@@ -303,9 +303,31 @@ def encode(binary, image, output, settings):
     return hashlib.sha256(data).hexdigest(), len(data), lines['rtcd']
 
 
+def host_libc():
+    """Return 'gnu' on glibc Linux hosts, 'musl' on musl Linux hosts, or None."""
+    if platform.system() != 'Linux':
+        return None
+    lib, _ = platform.libc_ver()
+    if lib == 'glibc':
+        return 'gnu'
+    rustc_verbose = tool_version(['rustc', '-vV']) or ''
+    for line in rustc_verbose.splitlines():
+        if line.startswith('host:'):
+            host_triple = line.split(':', 1)[1].strip()
+            if host_triple.endswith('-musl') or '-musl' in host_triple:
+                return 'musl'
+            if host_triple.endswith('-gnu') or '-gnu' in host_triple:
+                return 'gnu'
+    return 'musl' if not lib else lib.lower()
+
+
 def host_profile(build):
     system = {'Darwin': 'macos', 'Linux': 'linux'}.get(platform.system(), platform.system().lower())
     machine = {'arm64': 'aarch64', 'AMD64': 'x86_64'}.get(platform.machine(), platform.machine())
+    if system == 'linux':
+        libc = host_libc()
+        if libc and libc != 'gnu':
+            return f'{system}-{machine}-{libc}-{build}'
     return f'{system}-{machine}-{build}'
 
 
@@ -345,6 +367,11 @@ def relative(path):
 def build_c_encoder(args, native, triple, applied_patches=None):
     """Link tools/encode_still.c to the original C reference that root parity
     validation builds (`tools/root_pipeline.py --phase references`)."""
+    if args.c_references is None and triple is None:
+        raise SystemExit(
+            'No default C reference triple is defined for this host profile; '
+            'pass --c-references explicitly or run --implementation c on macOS ARM64 or GNU Linux.'
+        )
     baseline = (args.c_baseline or ROOT / f'build/root-c-{native}-release-default').resolve()
     aom = (args.c_aom or ROOT / 'build/aom-native-release').resolve()
     references = (args.c_references or ROOT / f'build/root-references-{triple}-release').resolve()

@@ -267,10 +267,11 @@ universal speed claim.
   kernel of its lossy, lossless and color-management paths is translated
   (#231, #243), and the scheduled nightly 44890912987 passed its SIMD tests
   on hosted x86-64 hardware;
-  the AOM port dispatches 631 RTCD functions to Neon on macOS ARM64 and 420
-  on x86-64, whose kernels build only for GNU Linux x86-64; its `avx2` level
-  matches the original under QEMU but has never run on x86-64 hardware
-  (#124, #125; #122 and #242 are settled);
+  the AOM port dispatches 631 RTCD functions to Neon on AArch64 (macOS ARM64,
+  GNU Linux ARM64, and Linux musl ARM64) and 420 on x86-64 (GNU Linux x86-64
+  and Linux musl x86-64; historically verified against the C reference on GNU
+  Linux x86-64, while its `avx2` level matches the original under QEMU and has
+  never run on x86-64 hardware) (#124, #125; #122 and #242 are settled);
   the hosted Linux x86-64 cross-check of the AOM comparison with the original and one hosted run per release candidate (#241; #252 is settled);
   the work that follows from the owner's decisions of 2026-11-15 on O1–O9
   (ADR-0041, "Owner decisions of 2026-11-15";

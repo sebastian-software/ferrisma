@@ -38,11 +38,18 @@ compile_error!("libaom's mapped nonlocal error handling requires panic=unwind");
 compile_error!("ferrisma-libaom requires at least one of the `encode` or `decode` features");
 
 #[cfg(not(any(
-    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),
         any(target_env = "gnu", target_env = "musl"),
+        target_endian = "little",
+        target_pointer_width = "64",
     ),
 )))]
 compile_error!(
