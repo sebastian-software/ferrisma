@@ -6,13 +6,12 @@
 # (`mini`, `extended-pixi`, `mini-extended-pixi`), and macOS AddressSanitizer
 # parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run weekly
 # in `deep` (and `all` runs every variant on manual dispatch).
-# Issue #145 (libavif-rs ADRs 0024, 0050, 0054): every `profile: both` and
-# `profile: debug` job compares Rust Debug against the matching noncontracting
-# C Debug reference (`CMAKE_BUILD_TYPE=Debug`, `-ffp-contract=off`, no
-# `-DNDEBUG`, debug symbols `-g`), rejecting mismatched Release-vs-Debug
-# pairing. `tier: debug` dispatches the dedicated matching Debug-reference
-# matrix across all 6 Linux production variants and all 4 macOS isolated
-# container variants.
+# Issue #627 (libavif-rs ADRs 0024, 0059): all jobs validate the single owned
+# portable `ferrisma-libavif` tree directly against the matching C reference
+# (`CMAKE_BUILD_TYPE=Debug` / `Release`, `-ffp-contract=off`). The owned
+# libavif C units use Release (`-DNDEBUG`) C preprocessing across targets,
+# while `debug_assertions` remain active in `safe`, `dav1d`, `aom`, and
+# `sharpyuv`.
 name: 'AVIF: Root platform validation'
 'on':
   workflow_dispatch:
@@ -52,7 +51,6 @@ jobs:
       profile: both
       variant: ${{ matrix.variant }}
       tier: full
-      package: production
     name: 'AVIF: linux-nightly'
   linux-debug-reference:
     if: (inputs.tier || 'nightly') == 'debug'
@@ -72,7 +70,6 @@ jobs:
       profile: debug
       variant: ${{ matrix.variant }}
       tier: full
-      package: production
     name: 'AVIF: linux-debug-reference'
   linux-asan-nightly:
     if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
@@ -91,7 +88,6 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
-      package: production
     name: 'AVIF: linux-asan-nightly'
   linux-asan-deep:
     if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
@@ -108,7 +104,6 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
-      package: production
     name: 'AVIF: linux-asan-deep'
   macos-nightly:
     if: (inputs.tier || 'nightly') != 'debug'
@@ -123,7 +118,6 @@ jobs:
       profile: both
       variant: ${{ matrix.variant }}
       tier: full
-      package: production
     name: 'AVIF: macos-nightly'
   macos-debug-reference:
     if: (inputs.tier || 'nightly') == 'debug'
@@ -142,7 +136,6 @@ jobs:
       profile: debug
       variant: ${{ matrix.variant }}
       tier: full
-      package: production
     name: 'AVIF: macos-debug-reference'
   macos-production-nightly:
     if: (inputs.tier || 'nightly') != 'debug'
@@ -157,7 +150,6 @@ jobs:
       profile: release
       variant: ${{ matrix.variant }}
       tier: full
-      package: production
     name: 'AVIF: macos-production-nightly'
   macos-asan-deep:
     if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
@@ -177,5 +169,4 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
-      package: production
     name: 'AVIF: macos-asan-deep'

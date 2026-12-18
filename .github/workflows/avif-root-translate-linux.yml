@@ -45,13 +45,6 @@ name: 'AVIF: Native root profiles'
         - none
         - address
         default: none
-      package:
-        description: Link consumers to the owned production libavif package (default) or an isolated profile
-        type: choice
-        options:
-        - production
-        - profile
-        default: production
   workflow_call:
     inputs:
       runner:
@@ -69,9 +62,6 @@ name: 'AVIF: Native root profiles'
       sanitizer:
         type: string
         default: none
-      package:
-        type: string
-        default: production
 permissions:
   contents: read
 jobs:
@@ -126,11 +116,10 @@ jobs:
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase references --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
     - name: Build unchanged original consumers against owned Rust package
       if: inputs.tier != 'prepare'
       env:
@@ -138,11 +127,10 @@ jobs:
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase consumers --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
     - name: Run original C/Rust suites, ABI, ownership, and strict bytes
       if: inputs.tier != 'prepare'
       env:
@@ -150,17 +138,15 @@ jobs:
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase validate --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
     - name: Preserve generated source, exact C configuration, and typecheck evidence
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-${{ inputs.package == 'production'
-          && 'production-' || '' }}${{ inputs.tier }}-${{ inputs.profile }}-${{ inputs.variant }}${{ inputs.sanitizer
+        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-production-${{ inputs.tier }}-${{ inputs.profile }}-${{ inputs.variant }}${{ inputs.sanitizer
           != 'none' && format('-{0}', inputs.sanitizer) || '' }}
         path: |
           codecs/libavif-rs/build/root-c-*/CMakeCache.txt

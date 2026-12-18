@@ -532,6 +532,7 @@ def main():
         **({'production_package': (
             dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],
                  debug_assertions=production['debug_assertions'],
+                 libavif_c_assertions=production['libavif_c_assertions'],
                  owned_tree=production['owned_tree'])
             if owned_production else
             dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],

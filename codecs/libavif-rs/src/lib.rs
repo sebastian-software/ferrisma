@@ -5,7 +5,11 @@
 //! for RAII ownership, lifetime-checked I/O, and typed errors.
 //!
 //! All supported targets compile the same owned Rust tree (`modules.rs`;
-//! issue #627).
+//! issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
+//! preprocessing across both Debug and Release builds (no C `assert()` calls
+//! inside the libavif container units); Rust `debug_assertions` remain active
+//! in [`safe`] and in the companion codec crates (`ferrisma-dav1d`,
+//! `ferrisma-libaom`, `ferrisma-libavif-sharpyuv`).
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Generated identifiers and temporaries intentionally match the C source.
@@ -32,6 +36,33 @@ compile_error!("ferrisma-libavif requires at least one of the `codec-aom-encode`
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
 )))]
 compile_error!("This generated configuration is validated only for aarch64-apple-darwin and x86_64-unknown-linux-gnu");
+
+// Match build.rs::native_linux(): on Linux only either the self-contained
+// workspace codecs (no external engines) or the verified complete optional
+// engine set (libgav1 + rav1e + svt + libyuv, without avm) are linked.
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        all(
+            not(feature = "libgav1"),
+            not(feature = "rav1e"),
+            not(feature = "svt"),
+            not(feature = "libyuv"),
+            not(feature = "avm"),
+        ),
+        all(
+            feature = "libgav1",
+            feature = "rav1e",
+            feature = "svt",
+            feature = "libyuv",
+            not(feature = "avm"),
+        ),
+    ))
+))]
+compile_error!(concat!(
+    "On Linux, optional external engine features must either all be disabled or ",
+    "be enabled together as [libgav1, rav1e, svt, libyuv] without avm (see build.rs)."
+));
 
 // Retain source-corresponding workspace dependency symbols in all artifacts.
 extern crate sharpyuv as _;
