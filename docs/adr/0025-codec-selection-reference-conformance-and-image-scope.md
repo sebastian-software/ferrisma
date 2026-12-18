@@ -2,25 +2,23 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-06
-- **Last reviewed:** 2026-11-22
+- **Last reviewed:** 2026-12-18
 - **Supersedes:** None; replaces the scaled-IDCT route in [0023](0023-decode-side-work-and-scaling-policy.md) decision 3
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (v1.0 defaults and the reference configuration of each adopted codec)
-- **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0023](0023-decode-side-work-and-scaling-policy.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0007](0007-correctness-and-performance-evidence.md), [JPEG and WebP evaluation](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-jpeg-and-webp-codec-evaluation.md) (removed 2026-12-03, last commit; its candidates are in [ADR-0018](0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes)), [libavif-rs](../../codecs/libavif-rs), [libjxl-rs](../../codecs/libjxl-rs)
+- **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0023](0023-decode-side-work-and-scaling-policy.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0031](0031-workspace-libavif-input-experiment.md), [0033](0033-shared-sharpyuv-conversion-core.md), [0037](0037-selectable-workspace-avif-encoder.md), [0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [0046](0046-chroma-aware-native-avif-yuv-pipeline.md), [0049](0049-hardware-codec-adapters-policy.md), [0007](0007-correctness-and-performance-evidence.md), [JPEG and WebP evaluation](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-jpeg-and-webp-codec-evaluation.md) (removed 2026-12-03, last commit; its candidates are in [ADR-0018](0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes)), [libavif-rs](../../codecs/libavif-rs), [libjxl-rs](../../codecs/libjxl-rs)
 
 ## Context
 
-For several formats Ferrisma now has more than one implementation within reach. Each one has to be built, tested and maintained:
+For each supported image format, Ferrisma keeps one owned decoder and, where output is supported, one owned encoder (with `libaom` also selectable as the reference AV1 decoder alongside the default `dav1d` port; JPEG remains input-only per [ADR-0018](0018-optional-codec-and-cms-dependencies.md)). Every additional backend adds build, conformance, SIMD, security, and upstream maintenance cost:
 
 - **AV1 encoders:**
-  - `rav1e` is Ferrisma's built-in interim encoder.
-  - libaom, through libavif-rs, is available as a backend (ADR-0024).
-  - SVT-AV1 has not been evaluated.
+  - `ferrisma-libaom` (through `libavif-rs`) is the sole AVIF encoder since 2026-11-15 ([ADR-0037](0037-selectable-workspace-avif-encoder.md)); `rav1e` was removed.
+  - Optional upstream `libavif` encoder backends (`SVT-AV1`, `AVM`/AV2) and auxiliary libraries (`libyuv`, `libvmaf`) have been evaluated and declined (see decision 8).
 - **AV1 decoders:**
-  - At this decision's introduction, `rav1d` served `avif-read`; [ADR-0031](0031-workspace-libavif-input-experiment.md) selected the workspace libaom reference decoder through a safe wrapper until 2026-11-22, and since then the workspace dav1d port by default, with libaom selectable (recorded exception to point 1 below).
-  - libavif-rs contains both its dav1d port and the libaom decoder.
+  - `ferrisma-dav1d` is the default AV1 decoder since 2026-11-22 with Argon v2.1.1 default-set conformance (2,763/2,763 streams, excluding large-scale-tile, stress, and error streams; [record](../benchmarks/v1.0-argon-dav1d-2026-11-23.md)), and `ferrisma-libaom` stays selectable as the verified reference decoder ([ADR-0031](0031-workspace-libavif-input-experiment.md)).
+  - `libgav1` has been evaluated and declined (see decision 8).
 - **JPEG decoders:**
-  - `zune-jpeg` is the interim decoder.
-  - ADR-0023 needs a scaled IDCT for shrink-on-load. `zune-jpeg` does not have one.
+  - `ferrisma-libjpeg-turbo` is the sole JPEG decoder (`zune-jpeg` was removed on 2026-11-11), providing scaled IDCT for [ADR-0023](0023-decode-side-work-and-scaling-policy.md).
 
 Ferrisma's scope is still images and the operations Sharp offers. The maintainer stated on 2026-11-06 that the ported libraries do not need to keep functionality outside that scope, such as video coding tools, VMAF tuning modes or animation. Code that is ported but not used still has to be maintained whenever upstream changes are taken over.
 
@@ -50,25 +48,32 @@ Verified on 2026-11-06 in the `google/jpegli` source (BSD-3-Clause; the pinned l
    - (f) Required features: 8/10 bits, alpha, 4:4:4, and scaled decode for JPEG.
 4. **No removal before selection.** Alternative implementations and the interim crates stay until a candidate has won under point 3 and matches what it replaces. The 2026-11-11 AVIF experiment removes the interim reader from the live dependency graph to resolve the duplicate-symbol path, while preserving its reviewed base revision and frozen comparison harness. That integration does not settle final decoder selection; restore or compare the interim path when point 3 requires it.
 5. **Ports are reduced to the image scope**, in this order:
-   - (a) Whole components: one decoder and one encoder per format.
-   - (b) Upstream configuration switches applied at translation time, for example libaom's `CONFIG_TUNE_VMAF=0` and, once dav1d decodes, `CONFIG_AV1_DECODER=0`.
+   - (a) Whole components: one decoder and, where output is supported, one encoder per format (retaining `libaom` as the selectable AV1 reference cross-check alongside `dav1d`).
+   - (b) Upstream configuration switches applied at translation time, for example libaom's `CONFIG_TUNE_VMAF=0` (its decoder stays enabled because `AvifDecoder::Libaom` remains selectable as the verified reference decoder).
    - (c) Removing code that still-image workloads do not reach, but only with measured coverage evidence.
 
    While the mechanical translation is still how upstream changes come in, nobody deletes code from it by hand.
 6. **Optimization starts after the scope is fixed.** The mechanical translation of the pinned upstream stays as a bit-exact oracle. Optimized modules are checked against it: bit-exact, or measured for quality where an algorithm deliberately changes. Upstream changes are then taken over selectively: translate the new upstream version mechanically, diff the two translations, and port security, conformance and quality changes that touch the kept paths.
 7. **JPEG: decode before encode.** JPEG output is not planned (ADR-0018), so JPEG compression efficiency has low priority. mozjpeg is not pursued: it is an encoder, its gains cost encode time, and its decoder is libjpeg-turbo. The JPEG decoder candidates for a sister port are libjpeg-turbo, derived from the IJG reference libjpeg and used by libvips and Sharp, and jpegli. Each needs ISO/IEC 10918-2 evidence. Either one brings a scaled IDCT and would replace the planned scaled-IDCT fork of `zune-jpeg` for ADR-0023's shrink-on-load. jpegli's `f32` output would feed Ferrisma's `f32` executor without an 8-bit step. **Chosen 2026-11-06: libjpeg-turbo** (see the amendment log); jpegli's expectation-value dequantization stays a candidate for a later, measured opt-in quality mode in that port.
+8. **Optional `libavif` backends and auxiliary libraries are out of scope (decided 2026-12-18).** Upstream `libavif` supports optional C/C++ codec and helper backends that Ferrisma intentionally does not port:
+
+   | Candidate | Outcome | Evidence & rationale | Follow-up / re-evaluation trigger |
+   | --- | --- | --- | --- |
+   | **SVT-AV1** (`#168`) | Declined (`wontfix`) | `ferrisma-libaom` already runs within `0.99×–1.10×` of C `libaom 3.15.2` single-threaded (`4,007 ms` Rust vs `4,065 ms` C single-threaded on EPYC for 12 MP 10-bit 4:4:4 q75 s6, where all-threaded C `libaom` runs in `1,200 ms`; [three-column record](../benchmarks/v1.0-three-column-2026-12-09.md)). SVT-AV1 is video-oriented (4:2:0 focus), carries a large assembly surface incompatible with [ADR-0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), and duplicates an owned AV1 encoder (`BSD-3-Clause-Clear` + AOM patent text, [NATIVE-LICENSES](../../codecs/libavif-rs/docs/NATIVE-LICENSES.md)). | Optimize `ferrisma-libaom` tiling/speed and track optional hardware adapters under [ADR-0049](0049-hardware-codec-adapters-policy.md) (`#625`). Re-evaluate only if SVT-AV1 delivers a clear still-image 4:4:4/10-bit win that `ferrisma-libaom` cannot close. |
+   | **libgav1** (`#169`) | Declined (`wontfix`) | `ferrisma-dav1d` is already the default AV1 decoder with Argon v2.1.1 default-set conformance (2,763/2,763 streams, excluding large-scale-tile, stress, and error streams; [record](../benchmarks/v1.0-argon-dav1d-2026-11-23.md)), `1.57×–1.68×` faster than the `libaom` port single-threaded ([three-column record](../benchmarks/v1.0-three-column-2026-12-09.md)) at about half the peak RSS (`< 0.5×` at 12 MP 8-bit 4:2:0, `~51%–52%` at 12–24 MP 10-bit 4:4:4; [decoder record](../benchmarks/v1.0-decoders-2026-11-22.md)), with `ferrisma-libaom` retained as the reference cross-check. A third AV1 decoder violates point 5(a) without a measured advantage. | Re-evaluate only if `dav1d` hits an unfixable security or conformance defect. |
+   | **libyuv** (`#167`) | Declined (`wontfix`) | Porting `libyuv` would require rebuilding an assembly-heavy library (ADR-0044) while duplicating conversion work already covered by `ferrisma-sharpyuv` (`#![forbid(unsafe_code)]`, 13.0 ms on 512×512 RGB8→YUV420P8, bit-identical to C SharpYUV 0.4.2; [evaluation](../benchmarks/avif-simd-and-crate-evaluation-2026-12-09.md)), `ferrisma-kernels`, and the opt-in native planar AVIF YUV pipeline ([ADR-0046](0046-chroma-aware-native-avif-yuv-pipeline.md)). | Profile `libavif` RGB↔YUV conversion and add targeted `ferrisma-kernels` SIMD only if hot (`#626`). |
+   | **AVM / AV2** (`#163`, `#166`) | Declined (`wontfix`) | AV2 / AVM is a pre-deployment research codec with no production still-image AVIF ecosystem; upstream AVM v1.0.0 also pulls TensorFlow Lite (Apache-2.0) and Eigen (**MPL-2.0**) in ML experiment configs ([NATIVE-LICENSES](../../codecs/libavif-rs/docs/NATIVE-LICENSES.md)). | Re-evaluate once AV2 and an AV2-in-AVIF container profile are finalized with broad browser/decoder adoption and a clean permissively licensed reference. |
+   | **libvmaf** (`#170`) | Declined (`wontfix`) | `CONFIG_TUNE_VMAF=0` is already fixed by point 5(b) and [libavif-rs ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md); VMAF is a video quality metric outside Ferrisma's still-image scope (Ferrisma calibrates still-image recipes on SSIMULACRA2, [ADR-0045](0045-recipe-api.md)). | Re-evaluate only if Ferrisma expands to video transcoding. |
+
+   Documenting these codec architecture and backend rationales on the public homepage is tracked in `#628`.
 
 ## Consequences
 
-+ Each format ends with one decoder and one encoder. Each was chosen by recorded evidence, and its correctness rests on the reference or on a conformance suite.
-+ Upstream changes have to be followed only for the code Ferrisma keeps, and the oracle keeps every optimization honest.
++ Each format ends with one owned decoder and, where output is supported, one owned encoder (plus `libaom` retained as selectable AV1 reference decoder; JPEG stays input-only). Each was chosen by recorded evidence, and its correctness rests on the reference or on a conformance suite.
++ Upstream changes have to be followed only for the code Ferrisma keeps, and the C/C++ oracles keep every optimization honest.
 + Shrink-on-load gets the same basis as Sharp's (a libjpeg-API scaled IDCT) instead of a fork of a third-party crate.
-- `rav1e` and `jxl-oxide` remain interim defaults by policy. The historical
-  `rav1d` and `zune-jpeg` engine paths have been replaced; the AVIF input
-  integration remains experimental and does not declare point 3 complete.
-- A JPEG decoder port is a fourth sister project. Its size is not yet estimated.
-- Fair comparisons need SIMD in every candidate on both architectures, which delays decisions. libaom in libavif-rs has Neon kernels since 2026-11-07 and SSE2, SSE4.1 and AVX2 kernels since 2026-11-09 (see the amendment log).
-- Once a port is optimized, upstream changes have to be ported by hand. rav1d, a C2Rust translation of dav1d later refactored into idiomatic Rust, shows that this path works and costs effort for every line kept.
+- Fair comparisons need SIMD in every candidate on both architectures, which delays decisions.
+- Once a port is optimized, upstream changes have to be ported selectively by hand rather than by regenerating from C.
 
 ## Alternatives considered
 
@@ -86,11 +91,10 @@ Verified on 2026-11-06 in the `google/jpegli` source (BSD-3-Clause; the pinned l
 
 ## Review when
 
-- libavif-rs merges its Neon kernels or gains x86 SIMD.
-- Measuring the image-scope coverage of libaom is complete.
-- The JPEG decoder candidates have been measured.
-- An optimized third-party implementation qualifies as a candidate under point 2.
-- Ferrisma's scope grows beyond still images, for example animation.
+- Measuring the image-scope coverage of `libaom` opens safe dead-code removal opportunities.
+- An optimized alternative implementation qualifies as a candidate under point 2 (including the per-library triggers in decision 8).
+- AV2 and an AV2-in-AVIF profile stabilize with broad ecosystem adoption and a clean permissively licensed reference.
+- Ferrisma's scope grows beyond still images, for example animation or video.
 
 ## Amendment log
 
@@ -115,3 +119,4 @@ Verified on 2026-11-06 in the `google/jpegli` source (BSD-3-Clause; the pinned l
 - 2026-11-23 — **The dav1d default decodes on the engine's threads** (owner approval of 2026-11-23, [record](../benchmarks/v1.0-avif-dav1d-threads-2026-11-23.md)). Its output does not depend on the thread count (identical YUV planes and RGB on every measured input and every committed AVIF file, checked in CI by `dav1d_threads_decode_the_avif_corpus_identically`), so the exception of 2026-11-22 and its evidence are unchanged. The libaom reference keeps one decode thread. Details in [ADR-0031](0031-workspace-libavif-input-experiment.md), amendment of 2026-11-23.
 - 2026-11-23 — **Argon conformance of the dav1d default is recorded.** The Argon AV1 suite (v2.1.1, from the AOMedia verification-tool page, archive MD5 checked) decodes the 2,763 streams of the default set of dav1d's Argon test script to the expected MD5 on every configuration, for stock C dav1d and for the workspace port: macOS ARM64 (scalar; NEON with and without film grain), x86-64 under Rosetta (scalar; AVX2 with and without film grain) and AVX2 under `qemu-x86_64`. Record: [Argon AV1 conformance of the dav1d port](../benchmarks/v1.0-argon-dav1d-2026-11-23.md). The recorded exception of 2026-11-22 is resolved by this evidence; the large-scale-tile, stress and error streams were not run.
 - 2026-12-03 — The JPEG and WebP evaluation of 2026-11-05 is removed (issue #52); the Related line links its last commit, and its alternatives are recorded in [ADR-0018](0018-optional-codec-and-cms-dependencies.md#2026-12-03-rationale-moved-from-the-research-notes). No decision changes.
+- 2026-12-18 — Recorded the owner evaluation declining optional `libavif` backends and auxiliary libraries (`SVT-AV1`, `libgav1`, `libyuv`, `AVM/AV2`, `libvmaf`; `#163`, `#166`–`#170` closed `wontfix`), updated stale Context/Consequences text in place, and linked replacement work (`#625`, `#626`, `#628`).

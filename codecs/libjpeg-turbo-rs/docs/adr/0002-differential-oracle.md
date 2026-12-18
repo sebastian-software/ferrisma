@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-06
-- Updated: 2026-11-15
+- Updated: 2026-12-18
 
 ## Context
 
@@ -132,8 +132,12 @@ records the measured values instead of judging them against it. On
 2026-11-12 the ITU page of the only edition, T.83 (11/94), in force, still
 offered the text only to TIES users and "through payment", and its download
 link led to the TIES login; no edition dated 09/92 exists. A bound taken from
-secondary sources is not used: the test asserts T.83's bound only once the
-authoritative text has been read.
+secondary sources is not used: the port's conformance gate is bit-identity with
+`libjpeg-turbo 3.2.1` plus exact `EREF` parity, with the measured `DREF`
+deviations kept recorded in `wp11_conformance.rs`. Purchasing the paywalled
+ITU-T.83 norm text is out of scope (`#72` closed as `wontfix` on 2026-12-18);
+the test would only assert T.83's clause-7 bound if ITU publishes the text
+freely or a contributor with authoritative access verifies it.
 
 The recorded checks:
 
@@ -164,9 +168,9 @@ check.
 ## Review triggers
 
 Revisit when the pin, the reference configuration, the compiler or a CI host
-changes, when a unit cannot be observed through a probe, or when the
-tolerance of ISO/IEC 10918-2 clause 7 becomes available
-([ferrisma#72](https://github.com/sebastian-software/ferrisma/issues/72), formerly libjpeg-turbo-rs#19).
+changes, when a unit cannot be observed through a probe, or if the
+authoritative tolerance of ISO/IEC 10918-2 clause 7 becomes freely published
+or verified by a contributor with access (`#72` closed as `wontfix`).
 
 ## Amendment log
 
@@ -176,3 +180,7 @@ tolerance of ISO/IEC 10918-2 clause 7 becomes available
   ([ferrisma#72](https://github.com/sebastian-software/ferrisma/issues/72))
   stays open as optional work ([ADR 0007](0007-neon-kernels-and-unsafe.md),
   amendment 2026-11-15).
+- 2026-12-18 — Owner decision: closed `#72` as `wontfix`; purchasing the
+  paywalled ITU-T.83 text is out of scope while bit-identity with
+  `libjpeg-turbo 3.2.1`, exact `EREF` parity, and the recorded `DREF`
+  measurements remain the port's conformance gate.

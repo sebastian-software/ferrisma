@@ -667,22 +667,25 @@ different stages, so their difference is unsuitable as a decoder reservation.
 
 ## Native targets
 
-| Target | Engine features on stable (Rust 1.99 or later) | `avif-read`, `avif-write`, `cli` | Verified by |
+| Target | Engine features on stable (Rust 1.99 or later) | `avif-read`, `avif-write`, `cli` | Verified by / status |
 | --- | --- | --- | --- |
-| macOS ARM64 | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | local run below; CI `native-adapters` (`macos-15`) |
-| GNU Linux x86-64 | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | CI `rust`, `minimum-rust`, `workspace`, `codecs` (`ubuntu-24.04`), green on main (CI run 45303780332 at `01dfdc80`, job `rust` 138142689404: `supported_matrix` 55, `avif_icc_nclx` 2, `own_avif_cli` 2, `animated_input` 3, `report_backends` 8 passed, `ferrisma_avif_read` lib 10 passed, no NASM installed in that job); local re-run: [record of 2026-11-24](#verification-record-2026-11-24-gnu-linux-x86-64-avif-cases-275-26) |
-| GNU Linux ARM64 | codec-free engine and kernels tested in CI | not supported | CI `kernels-arm` (`ubuntu-24.04-arm`: `cargo test -p ferrisma -p ferrisma-kernels --all-targets`, no codec features) |
-| Windows, other targets | not verified | not supported | out of v1.0 scope (#158, #159) |
+| macOS ARM64 (`aarch64-apple-darwin`) | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | local run below; CI `native-adapters` (`macos-26`) |
+| GNU Linux x86-64 (`x86_64-unknown-linux-gnu`) | yes | yes (stable 1.99; before 2026-11-15 pinned nightly) | CI `rust`, `minimum-rust`, `workspace`, `codecs` (`ubuntu-24.04`), green on main (CI run 45303780332 at `01dfdc80`, job `rust` 138142689404: `supported_matrix` 55, `avif_icc_nclx` 2, `own_avif_cli` 2, `animated_input` 3, `report_backends` 8 passed, `ferrisma_avif_read` lib 10 passed, no NASM installed in that job); local re-run: [record of 2026-11-24](#verification-record-2026-11-24-gnu-linux-x86-64-avif-cases-275-26) |
+| GNU Linux ARM64 (`aarch64-unknown-linux-gnu`) | codec-free engine, kernels, and non-AVIF codec ports tested in CI | planned (blocked on `#627`, tracked in `#158`) | CI `kernels-arm` and non-AVIF codec jobs (`ubuntu-24.04-arm`); AVIF expansion follows `std`-shim consolidation ([ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)) |
+| Linux musl (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) | not yet verified in CI | planned (blocked on `#627`, tracked in `#158`) | prioritized alongside Linux ARM64 once `libavif-rs` moves onto portable `std` shims ([ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)) |
+| Windows x86-64 MSVC (`x86_64-pc-windows-msvc`) | not yet verified | planned after `#627` (tracked in `#159`) | sequenced after `std`-shim consolidation (LLP64 audit + `clang-cl -ffp-contract=off` C oracle) |
+| macOS x86-64 (`x86_64-apple-darwin`) | local Rosetta 2 cross-check only (non-AVIF) | not supported (explicitly out of scope) | dropped by owner decision 2026-12-18 ([ADR-0026](adr/0026-codecs-in-one-repository-and-workspace.md)) |
 
 ## SIMD instruction-set levels (v1.0)
 
-**Reviewed: 2026-11-13** (decision D6; [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md)
-amendment of that date). v1.0 executes SIMD up to **AVX2 on x86-64**
+**Reviewed: 2026-12-18** (decision D6; [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md)). v1.0 executes SIMD up to **AVX2 on x86-64**
 (including the SSE2/SSSE3/SSE4.1 kernels an original selects on an AVX2
-machine) and up to **baseline NEON on AArch64**. AVX-512 (any subset), SVE,
-SVE2, NEON DotProd, I8MM, BF16 and higher are post-v1.0: code that exists for
-them stays in the tree but does not run unless the opt-in of its component is
-used. Every place in the workspace that selects code at run time:
+machine) and up to **baseline NEON on AArch64** by default. Higher ISA levels
+(**AVX-512** on x86-64 and **NEON DotProd/I8MM** on AArch64) are tracked for
+active measurement and adoption in `#245` (code that already exists for them
+stays in the tree behind explicit opt-in until measured); **SVE/SVE2** is
+explicitly parked until stable Rust stabilizes `stdarch_aarch64_sve`. Every
+place in the workspace that selects code at run time:
 
 | Component | Run-time selection | Above-scope code in the tree | v1.0 default | Opt-in | Upstream equivalent of the default |
 | --- | --- | --- | --- | --- | --- |
