@@ -179,7 +179,11 @@ fn command(
                 cinfo.mem().total_space_allocated.to_string(),
             );
         }
-        "maxmem" => cinfo.mem_mut().pub_.max_memory_to_use = integer(script, next),
+        "maxmem" => {
+            #[allow(clippy::unnecessary_fallible_conversions)]
+            let limit = core::ffi::c_long::try_from(integer(script, next)).unwrap();
+            cinfo.mem_mut().pub_.max_memory_to_use = limit;
+        }
         "small" => {
             let pool = integer(script, next) as i32;
             let size = integer(script, next) as usize;

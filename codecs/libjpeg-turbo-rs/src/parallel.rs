@@ -278,7 +278,7 @@ impl RenderContext {
                 let mut template = up.clone();
                 let mut color_buf_widths = [None; MAX_COMPONENTS];
                 let default_width = jround_up(
-                    core::ffi::c_long::from(cinfo.output_width),
+                    crate::jmorecfg::u32_to_c_long(cinfo.output_width),
                     core::ffi::c_long::from(cinfo.max_h_samp_factor),
                 ) as usize;
                 for ci in 0..num_components {

@@ -247,10 +247,14 @@ fn jpeg_core_output_dimensions(cinfo: j_decompress_ptr<'_, '_>) {
         } else {
             16
         };
-        cinfo.output_width =
-            jdiv_round_up(c_long::from(cinfo.image_width) * k, DCTSIZE as c_long) as JDIMENSION;
-        cinfo.output_height =
-            jdiv_round_up(c_long::from(cinfo.image_height) * k, DCTSIZE as c_long) as JDIMENSION;
+        cinfo.output_width = jdiv_round_up(
+            crate::jmorecfg::u32_to_c_long(cinfo.image_width) * k,
+            DCTSIZE as c_long,
+        ) as JDIMENSION;
+        cinfo.output_height = jdiv_round_up(
+            crate::jmorecfg::u32_to_c_long(cinfo.image_height) * k,
+            DCTSIZE as c_long,
+        ) as JDIMENSION;
         cinfo.min_DCT_scaled_size = k as i32;
 
         /* Recompute dimensions of components */
@@ -334,12 +338,12 @@ pub fn jpeg_calc_output_dimensions(cinfo: j_decompress_ptr<'_, '_>) -> Result<()
         for compptr in cinfo.comp_info_mut() {
             /* Size in samples, after IDCT scaling */
             compptr.downsampled_width = jdiv_round_up(
-                c_long::from(image_width)
+                crate::jmorecfg::u32_to_c_long(image_width)
                     * c_long::from(compptr.h_samp_factor * compptr.DCT_scaled_size),
                 c_long::from(max_h_samp_factor * DCTSIZE as i32),
             ) as JDIMENSION;
             compptr.downsampled_height = jdiv_round_up(
-                c_long::from(image_height)
+                crate::jmorecfg::u32_to_c_long(image_height)
                     * c_long::from(compptr.v_samp_factor * compptr.DCT_scaled_size),
                 c_long::from(max_v_samp_factor * DCTSIZE as i32),
             ) as JDIMENSION;
@@ -523,9 +527,9 @@ fn master_selection(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
     prepare_range_limit_table(cinfo)?;
 
     /* Width of an output scanline must be representable as JDIMENSION. */
-    let samplesperrow = c_long::from(cinfo.output_width) * c_long::from(cinfo.out_color_components);
+    let samplesperrow = i64::from(cinfo.output_width) * i64::from(cinfo.out_color_components);
     let jd_samplesperrow = samplesperrow as JDIMENSION;
-    if c_long::from(jd_samplesperrow) != samplesperrow {
+    if i64::from(jd_samplesperrow) != samplesperrow {
         return Err(ERREXIT(cinfo, J_MESSAGE_CODE::JERR_WIDTH_OVERFLOW));
     }
 
@@ -686,7 +690,8 @@ fn master_selection(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
             let enable_2pass_quant = cinfo.enable_2pass_quant;
             let progress = cinfo.progress.as_deref_mut().expect("checked above");
             progress.pass_counter = 0;
-            progress.pass_limit = c_long::from(total_iMCU_rows) * c_long::from(nscans);
+            progress.pass_limit = crate::jmorecfg::u32_to_c_long(total_iMCU_rows)
+                .saturating_mul(c_long::from(nscans));
             progress.completed_passes = 0;
             progress.total_passes = if enable_2pass_quant { 3 } else { 2 };
             /* Count the input pass as done */

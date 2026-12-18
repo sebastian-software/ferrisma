@@ -358,7 +358,9 @@ fn run_rust(script: &[&str]) -> Fields {
                 next += 1;
             }
             "warnings" => {
-                cinfo.err.num_warnings = integer(script[next]).into();
+                #[allow(clippy::useless_conversion)]
+                let warnings = core::ffi::c_long::from(integer(script[next]));
+                cinfo.err.num_warnings = warnings;
                 next += 1;
             }
             "addon" => {

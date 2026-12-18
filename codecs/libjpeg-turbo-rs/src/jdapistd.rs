@@ -111,11 +111,7 @@ pub fn jpeg_start_decompress(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, Er
                 if let Some(progress) = cinfo.progress.as_deref_mut()
                     && (retcode == JPEG_ROW_COMPLETED || retcode == JPEG_REACHED_SOS)
                 {
-                    progress.pass_counter += 1;
-                    if progress.pass_counter >= progress.pass_limit {
-                        /* jdmaster underestimated number of scans; ratchet up one scan */
-                        progress.pass_limit += core::ffi::c_long::from(total_iMCU_rows);
-                    }
+                    advance_progress(progress, total_iMCU_rows);
                 }
             }
         }
@@ -298,8 +294,10 @@ pub fn jpeg_crop_scanline(
     {
         let master = &mut cinfo.master_mut().pub_;
         master.first_iMCU_col = (i64::from(*xoffset) / i64::from(align)) as JDIMENSION;
-        master.last_iMCU_col = (jdiv_round_up(i64::from(*xoffset + output_width), i64::from(align))
-            as JDIMENSION)
+        master.last_iMCU_col = (jdiv_round_up(
+            crate::jmorecfg::u32_to_c_long(*xoffset + output_width),
+            core::ffi::c_long::from(align),
+        ) as JDIMENSION)
             .wrapping_sub(1);
     }
 
@@ -320,8 +318,9 @@ pub fn jpeg_crop_scanline(
         /* Set downsampled_width to the new output width. */
         let orig_downsampled_width = compptr.downsampled_width as i32;
         compptr.downsampled_width = jdiv_round_up(
-            i64::from(output_width) * i64::from(compptr.h_samp_factor * compptr.DCT_scaled_size),
-            i64::from(max_h_samp_factor * min_DCT_scaled_size),
+            crate::jmorecfg::u32_to_c_long(output_width)
+                * core::ffi::c_long::from(compptr.h_samp_factor * compptr.DCT_scaled_size),
+            core::ffi::c_long::from(max_h_samp_factor * min_DCT_scaled_size),
         ) as JDIMENSION;
         if compptr.downsampled_width < 2
             && !(UPSAMPLE_MERGING_SUPPORTED && using_merged_upsample)
@@ -337,8 +336,10 @@ pub fn jpeg_crop_scanline(
         master.first_MCU_col[ci] =
             (i64::from(xoffset.wrapping_mul(hsf as JDIMENSION)) / i64::from(align)) as JDIMENSION;
         master.last_MCU_col[ci] = (jdiv_round_up(
-            i64::from((*xoffset + output_width).wrapping_mul(hsf as JDIMENSION)),
-            i64::from(align),
+            crate::jmorecfg::u32_to_c_long(
+                (*xoffset + output_width).wrapping_mul(hsf as JDIMENSION),
+            ),
+            core::ffi::c_long::from(align),
         ) as JDIMENSION)
             .wrapping_sub(1);
     }
@@ -424,8 +425,8 @@ pub fn jpeg_read_scanlines(
 fn report_progress(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
     let (output_scanline, output_height) = (cinfo.output_scanline, cinfo.output_height);
     if let Some(progress) = cinfo.progress.as_deref_mut() {
-        progress.pass_counter = core::ffi::c_long::from(output_scanline);
-        progress.pass_limit = core::ffi::c_long::from(output_height);
+        progress.pass_counter = crate::jmorecfg::u32_to_c_long(output_scanline);
+        progress.pass_limit = crate::jmorecfg::u32_to_c_long(output_height);
         call_progress_monitor(cinfo)?;
     }
     Ok(())
@@ -1005,4 +1006,46 @@ pub fn jpeg_finish_output(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, Error
     }
     cinfo.global_state = DSTATE_BUFIMAGE;
     Ok(true)
+}
+
+/// Advances the multi-scan input progress counter without signed overflow on
+/// LLP64 (`c_long = i32`) when a caller sets a very high scan budget.
+#[expect(non_snake_case, reason = "C field name")]
+fn advance_progress(
+    progress: &mut crate::jpeglib::jpeg_progress_mgr<'_>,
+    total_iMCU_rows: JDIMENSION,
+) {
+    progress.pass_counter = progress.pass_counter.saturating_add(1);
+    if progress.pass_counter >= progress.pass_limit {
+        /* jdmaster underestimated number of scans; ratchet up one scan */
+        progress.pass_limit = progress
+            .pass_limit
+            .saturating_add(crate::jmorecfg::u32_to_c_long(total_iMCU_rows));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::ffi::c_long;
+
+    use super::advance_progress;
+    use crate::jpeglib::jpeg_progress_mgr;
+
+    #[test]
+    fn progress_counters_saturate_at_c_long_max() {
+        let mut progress = jpeg_progress_mgr {
+            methods: None,
+            pass_counter: c_long::MAX - 1,
+            pass_limit: c_long::MAX - 1,
+            completed_passes: 0,
+            total_passes: 1,
+        };
+        advance_progress(&mut progress, 16);
+        assert_eq!(progress.pass_counter, c_long::MAX);
+        assert_eq!(progress.pass_limit, c_long::MAX);
+
+        advance_progress(&mut progress, 16);
+        assert_eq!(progress.pass_counter, c_long::MAX);
+        assert_eq!(progress.pass_limit, c_long::MAX);
+    }
 }

@@ -28,6 +28,13 @@
 
 #![deny(unsafe_code)]
 #![warn(clippy::all, clippy::pedantic)]
+// On Windows LLP64, `c_long` (`INT32`/`JLONG`) is `i32`, making LP64
+// `c_long -> i32` narrowing casts and their `#[expect(cast_possible_truncation)]`
+// guards redundant while keeping them enforced on 64-bit Unix targets.
+#![cfg_attr(
+    target_os = "windows",
+    allow(clippy::unnecessary_cast, unfulfilled_lint_expectations)
+)]
 
 pub mod decode;
 pub mod jaricom;

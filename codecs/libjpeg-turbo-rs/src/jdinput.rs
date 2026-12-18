@@ -79,8 +79,8 @@ fn initial_setup(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
     };
 
     /* Make sure image isn't bigger than I can handle */
-    if c_long::from(cinfo.image_height) > JPEG_MAX_DIMENSION
-        || c_long::from(cinfo.image_width) > JPEG_MAX_DIMENSION
+    if i64::from(cinfo.image_height) > crate::jmorecfg::c_long_to_i64(JPEG_MAX_DIMENSION)
+        || i64::from(cinfo.image_width) > crate::jmorecfg::c_long_to_i64(JPEG_MAX_DIMENSION)
     {
         return Err(ERREXIT1(
             cinfo,
@@ -128,8 +128,8 @@ fn initial_setup(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
     cinfo.min_DCT_scaled_size = data_unit;
 
     /* Compute dimensions of components */
-    let image_width = c_long::from(cinfo.image_width);
-    let image_height = c_long::from(cinfo.image_height);
+    let image_width = crate::jmorecfg::u32_to_c_long(cinfo.image_width);
+    let image_height = crate::jmorecfg::u32_to_c_long(cinfo.image_height);
     let max_h = cinfo.max_h_samp_factor;
     let max_v = cinfo.max_v_samp_factor;
     for ci in 0..cinfo.num_components as usize {
@@ -247,11 +247,11 @@ pub fn per_scan_setup(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> 
 
         /* Overall image size in MCUs */
         cinfo.MCUs_per_row = jdiv_round_up(
-            c_long::from(cinfo.image_width),
+            crate::jmorecfg::u32_to_c_long(cinfo.image_width),
             c_long::from(cinfo.max_h_samp_factor * data_unit),
         ) as JDIMENSION;
         cinfo.MCU_rows_in_scan = jdiv_round_up(
-            c_long::from(cinfo.image_height),
+            crate::jmorecfg::u32_to_c_long(cinfo.image_height),
             c_long::from(cinfo.max_v_samp_factor * data_unit),
         ) as JDIMENSION;
 

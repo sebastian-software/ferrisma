@@ -14,6 +14,7 @@
 #include "probe_support.h"
 #include "jmemsys.h"
 
+#include <limits.h>
 #include <string.h>
 
 /* As jmemmgr.c defines it; jconfig.h defines WITH_SIMD in a SIMD build. */
@@ -25,8 +26,10 @@
 
 static const long operands[][2] = {
   { 0, 1 }, { 1, 1 }, { 1, 8 }, { 7, 8 }, { 8, 8 }, { 9, 8 }, { 227, 16 },
-  { 149, 16 }, { 65500, 8 }, { 65500, 7 }, { 1000000000L, 3 },
-  { 4294967295L, 2 }, { 123456789012L, 1000 }
+  { 149, 16 }, { 65500, 8 }, { 65500, 7 }, { 1000000000L, 3 }
+#if LONG_MAX > 2147483647L
+  , { 4294967295L, 2 }, { 123456789012L, 1000 }
+#endif
 };
 
 int main(void)

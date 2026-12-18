@@ -1673,11 +1673,11 @@ pub fn jinit_d_coef_controller(
                 access_rows *= 5;
             }
             let blocksperrow = jround_up(
-                c_long::from(compptr.width_in_blocks),
+                crate::jmorecfg::u32_to_c_long(compptr.width_in_blocks),
                 c_long::from(compptr.h_samp_factor),
             ) as JDIMENSION;
             let numrows = jround_up(
-                c_long::from(compptr.height_in_blocks),
+                crate::jmorecfg::u32_to_c_long(compptr.height_in_blocks),
                 c_long::from(compptr.v_samp_factor),
             ) as JDIMENSION;
             let request_virt_barray = cinfo.mem().pub_.request_virt_barray;

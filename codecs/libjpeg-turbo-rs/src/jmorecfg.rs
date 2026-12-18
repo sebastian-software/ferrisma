@@ -88,6 +88,24 @@ pub type JDIMENSION = u32;
 // upstream: src/jmorecfg.h JPEG_MAX_DIMENSION
 pub const JPEG_MAX_DIMENSION: c_long = 65500;
 
+/// Converts a `u32` (`JDIMENSION`, marker length, or Huffman code) to `c_long`,
+/// matching C's `(long)value` across LP64 (`i64`) and Windows LLP64 (`i32`).
+#[inline]
+#[must_use]
+#[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
+pub(crate) fn u32_to_c_long(value: u32) -> c_long {
+    value as c_long
+}
+
+/// Widens a `c_long` to `i64` across LP64 (`i64`) and Windows LLP64 (`i32`)
+/// without triggering platform-dependent clippy lints.
+#[inline]
+#[must_use]
+#[allow(clippy::useless_conversion)]
+pub(crate) fn c_long_to_i64(value: c_long) -> i64 {
+    i64::from(value)
+}
+
 // upstream: src/jmorecfg.h DCT_ISLOW_SUPPORTED
 pub const DCT_ISLOW_SUPPORTED: bool = true;
 // upstream: src/jmorecfg.h DCT_IFAST_SUPPORTED
