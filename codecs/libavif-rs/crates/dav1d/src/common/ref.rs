@@ -86,7 +86,6 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     sz: size_t,
     align: size_t,
 ) -> *mut core::ffi::c_void {
-    #[cfg(debug_assertions)]
     if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -115,7 +114,6 @@ unsafe extern "C" fn default_free_callback(
     data: *const uint8_t,
     user_data: *mut core::ffi::c_void,
 ) {
-    #[cfg(debug_assertions)]
     if !(data == user_data as *const uint8_t) as core::ffi::c_int as core::ffi::c_long
         != 0
     {
@@ -176,7 +174,6 @@ pub unsafe extern "C" fn dav1d_ref_create_using_pool(
     if buf.is_null() {
         return 0 as *mut Dav1dRef;
     }
-    #[cfg(debug_assertions)]
     if !((::core::mem::size_of::<Dav1dMemPoolBuffer>() as usize)
         .wrapping_add(::core::mem::size_of::<Dav1dRef>() as usize) <= 64 as usize)
         as core::ffi::c_int as core::ffi::c_long != 0
@@ -209,7 +206,6 @@ pub unsafe extern "C" fn dav1d_ref_create_using_pool(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_dec")]
 pub unsafe extern "C" fn dav1d_ref_dec(pref: *mut *mut Dav1dRef) {
-    #[cfg(debug_assertions)]
     if pref.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

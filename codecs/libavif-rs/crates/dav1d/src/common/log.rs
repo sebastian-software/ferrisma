@@ -2159,7 +2159,6 @@ pub unsafe extern "C" fn dav1d_log(
     format: *const core::ffi::c_char,
     mut args: ...
 ) {
-    #[cfg(debug_assertions)]
     if c.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

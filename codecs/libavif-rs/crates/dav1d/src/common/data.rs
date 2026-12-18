@@ -302,7 +302,6 @@ pub unsafe extern "C" fn dav1d_data_wrap_user_data_internal(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_ref")]
 pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dData) {
-    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -315,7 +314,6 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !((*dst).data).is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -328,7 +326,6 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
             b"dst->data == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -342,7 +339,6 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
         );
     } else {};
     if !((*src).ref_0).is_null() {
-        #[cfg(debug_assertions)]
         if ((*src).data).is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -368,7 +364,6 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
     dst: *mut Dav1dDataProps,
     src: *const Dav1dDataProps,
 ) {
-    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -381,7 +376,6 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -403,7 +397,6 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_set_defaults")]
 pub unsafe extern "C" fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProps) {
-    #[cfg(debug_assertions)]
     if props.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

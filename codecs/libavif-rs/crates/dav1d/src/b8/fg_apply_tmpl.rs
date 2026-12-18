@@ -609,7 +609,6 @@ unsafe extern "C" fn generate_scaling(
             ))[1 as core::ffi::c_int as usize] as core::ffi::c_int;
         let dx: core::ffi::c_int = ex - bx;
         let dy: core::ffi::c_int = ey - by;
-        #[cfg(debug_assertions)]
         if !(dx > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -718,7 +717,6 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
             (*scaling.offset(2 as core::ffi::c_int as isize)).as_mut_ptr(),
         );
     }
-    #[cfg(debug_assertions)]
     if !((*out).stride[0 as core::ffi::c_int as usize]
         == (*in_0).stride[0 as core::ffi::c_int as usize]) as core::ffi::c_int
         as core::ffi::c_long != 0
@@ -759,7 +757,6 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
         != DAV1D_PIXEL_LAYOUT_I400 as core::ffi::c_int as core::ffi::c_uint
         && (*data).chroma_scaling_from_luma == 0
     {
-        #[cfg(debug_assertions)]
         if !((*out).stride[1 as core::ffi::c_int as usize]
             == (*in_0).stride[1 as core::ffi::c_int as usize]) as core::ffi::c_int
             as core::ffi::c_long != 0

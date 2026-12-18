@@ -433,7 +433,6 @@ unsafe extern "C" fn fgy_32x32xn_c(
                 & 0xff as core::ffi::c_int) as core::ffi::c_uint;
         i += 1;
     }
-    #[cfg(debug_assertions)]
     if !((stride as usize)
         .wrapping_rem(
             (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),
@@ -752,7 +751,6 @@ unsafe extern "C" fn fguv_32x32xn_c(
                 & 0xff as core::ffi::c_int) as core::ffi::c_uint;
         i += 1;
     }
-    #[cfg(debug_assertions)]
     if !((stride as usize)
         .wrapping_rem(
             (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),

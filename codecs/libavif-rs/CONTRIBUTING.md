@@ -244,8 +244,7 @@ python3 -m venv build/dav1d-tools
 build/dav1d-tools/bin/python -m pip install meson==1.7.2
 python3 tools/build_dav1d.py --debug
 python3 tools/build_dav1d.py
-python3 tools/transpile_dav1d.py --check
-python3 tools/transpile_dav1d.py --release --check
+python3 tools/enable_dav1d_dispatch.py --check
 python3 tools/check_dav1d_abi.py
 python3 tools/build_dav1d_consumers.py
 python3 tools/run_dav1d_tests.py build/dav1d-rust-release --jobs 2
@@ -272,9 +271,9 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-debug --no-rebuild --n
 build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild --num-processes 2
 ```
 
-`tools/transpile_dav1d.py --check` and `--release --check` reproduce the matching
-host profiles; the Linux workflow builds C2Rust 0.21.0 with Rust 1.80.1 and
-LLVM 16, while the decoder uses the workspace nightly toolchain. The candidate
+The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
+shared across Debug and Release profiles (ADR 0059, issue #627); `tools/enable_dav1d_dispatch.py --check`
+verifies the `#[cfg(target_arch = ...)]` SIMD dispatch hooks. The candidate
 consumers keep the exact original Meson test definitions with only the
 executable location replaced. Run the root build with its default features
 before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo

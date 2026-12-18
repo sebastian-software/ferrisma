@@ -2210,7 +2210,6 @@ unsafe extern "C" fn lr_stripe(
                 .offset(1 as core::ffi::c_int as isize))[0 as core::ffi::c_int as usize]
                 as core::ffi::c_int == 0) as core::ffi::c_int as usize];
     } else {
-        #[cfg(debug_assertions)]
         if !((*lr).type_0 as core::ffi::c_int
             >= DAV1D_RESTORATION_SGRPROJ as core::ffi::c_int) as core::ffi::c_int
             as core::ffi::c_long != 0

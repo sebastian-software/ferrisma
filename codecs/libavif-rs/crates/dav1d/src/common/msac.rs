@@ -120,7 +120,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_subexp(
     n: core::ffi::c_int,
     mut k: core::ffi::c_uint,
 ) -> core::ffi::c_int {
-    #[cfg(debug_assertions)]
     if !(n >> k == 8 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -160,7 +159,6 @@ unsafe extern "C" fn ctx_norm(s: *mut MsacContext, dif: ec_win, rng: core::ffi::
     let d: core::ffi::c_int = 15 as core::ffi::c_int
         ^ (31 as core::ffi::c_int ^ clz(rng) as core::ffi::c_int);
     let cnt: core::ffi::c_int = (*s).cnt;
-    #[cfg(debug_assertions)]
     if !(rng <= 65535 as core::ffi::c_uint) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -185,7 +183,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(
 ) -> core::ffi::c_uint {
     let r: core::ffi::c_uint = (*s).rng;
     let mut dif: ec_win = (*s).dif;
-    #[cfg(debug_assertions)]
     if !(dif
         >> ((::core::mem::size_of::<ec_win>() as usize) << 3 as core::ffi::c_int)
             .wrapping_sub(16 as usize) < r as ec_win) as core::ffi::c_int
@@ -223,7 +220,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_c(
 ) -> core::ffi::c_uint {
     let r: core::ffi::c_uint = (*s).rng;
     let mut dif: ec_win = (*s).dif;
-    #[cfg(debug_assertions)]
     if !(dif
         >> ((::core::mem::size_of::<ec_win>() as usize) << 3 as core::ffi::c_int)
             .wrapping_sub(16 as usize) < r as ec_win) as core::ffi::c_int
@@ -266,7 +262,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     let mut u: core::ffi::c_uint = 0;
     let mut v: core::ffi::c_uint = (*s).rng;
     let mut val: core::ffi::c_uint = -(1 as core::ffi::c_int) as core::ffi::c_uint;
-    #[cfg(debug_assertions)]
     if !(n_symbols <= 15 as size_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -279,7 +274,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
             b"n_symbols <= 15\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(*cdf.offset(n_symbols as isize) as core::ffi::c_int <= 32 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -312,7 +306,6 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
             break;
         }
     }
-    #[cfg(debug_assertions)]
     if !(u <= (*s).rng) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

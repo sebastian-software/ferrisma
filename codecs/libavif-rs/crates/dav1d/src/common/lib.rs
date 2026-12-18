@@ -2377,7 +2377,6 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     sz: size_t,
     align: size_t,
 ) -> *mut core::ffi::c_void {
-    #[cfg(debug_assertions)]
     if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -3209,7 +3208,6 @@ unsafe extern "C" fn gen_picture(c: *mut Dav1dContext) -> core::ffi::c_int {
         if res < 0 as ptrdiff_t {
             dav1d_data_unref_internal(in_0);
         } else {
-            #[cfg(debug_assertions)]
             if !(res as size_t <= (*in_0).sz) as core::ffi::c_int as core::ffi::c_long
                 != 0
             {

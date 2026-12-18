@@ -2319,7 +2319,6 @@ unsafe extern "C" fn insert_tasks_between(
     if crate::platform::atomic_load_seqcst((*(*f).c).flush) != 0 {
         return;
     }
-    #[cfg(debug_assertions)]
     if !(a.is_null() || (*a).next == b) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2409,7 +2408,6 @@ unsafe extern "C" fn insert_tasks(
         }
         match current_block_22 {
             3 => {
-                #[cfg(debug_assertions)]
                 if !((*first).type_0 as core::ffi::c_uint
                     == DAV1D_TASK_TYPE_TILE_RECONSTRUCTION as core::ffi::c_int
                         as core::ffi::c_uint
@@ -2430,7 +2428,6 @@ unsafe extern "C" fn insert_tasks(
                             as *const u8 as *const core::ffi::c_char,
                     );
                 } else {};
-                #[cfg(debug_assertions)]
                 if !((*first).type_0 as core::ffi::c_uint
                     == (*t_ptr).type_0 as core::ffi::c_uint) as core::ffi::c_int
                     as core::ffi::c_long != 0
@@ -2447,7 +2444,6 @@ unsafe extern "C" fn insert_tasks(
                             as *const core::ffi::c_char,
                     );
                 } else {};
-                #[cfg(debug_assertions)]
                 if !((*t_ptr).sby == (*first).sby) as core::ffi::c_int
                     as core::ffi::c_long != 0
                 {
@@ -2472,7 +2468,6 @@ unsafe extern "C" fn insert_tasks(
                 let p_tile_idx: core::ffi::c_int = t_ptr
                     .offset_from((*f).task_thread.tile_tasks[p as usize])
                     as core::ffi::c_long as core::ffi::c_int;
-                #[cfg(debug_assertions)]
                 if !(t_tile_idx != p_tile_idx) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -2684,7 +2679,6 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
         (*f).task_thread.tile_tasks[1 as core::ffi::c_int as usize] = tasks
             .offset(n_tasks_per_pass as isize) as *mut Dav1dTask;
     }
-    #[cfg(debug_assertions)]
     if !(n_tasks <= (*f).task_thread.num_tile_tasks) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2758,7 +2752,6 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     );
     if pass & 1 as core::ffi::c_int == 0 {
         pthread_mutex_lock(&raw mut (*f).task_thread.pending_tasks.lock);
-        #[cfg(debug_assertions)]
         if !((*f).task_thread.pending_tasks.head).is_null() as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -3319,7 +3312,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                             let mut error: core::ffi::c_int = crate::platform::atomic_load_seqcst(
                                                 &raw mut (*f).task_thread.error,
                                             );
-                                            #[cfg(debug_assertions)]
                                             if !(crate::platform::atomic_load_seqcst(
                                                 &raw mut *((*f).task_thread.done)
                                                     .as_mut_ptr()
@@ -3444,7 +3436,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                                 continue 's_107;
                                             }
                                         } else {
-                                            #[cfg(debug_assertions)]
                                             if ((*t).deblock_progress == 0) as core::ffi::c_int
                                                 as core::ffi::c_long != 0
                                             {
@@ -3534,7 +3525,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                             sby = (*t).sby;
                             match (*t).type_0 as core::ffi::c_uint {
                                 0 => {
-                                    #[cfg(debug_assertions)]
                                     if !((*c).n_fc > 1 as core::ffi::c_uint) as core::ffi::c_int
                                         as core::ffi::c_long != 0
                                     {
@@ -3576,7 +3566,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                     }
                                 }
                                 1 => {
-                                    #[cfg(debug_assertions)]
                                     if !((*c).n_fc > 1 as core::ffi::c_uint) as core::ffi::c_int
                                         as core::ffi::c_long != 0
                                     {
@@ -3762,7 +3751,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                             (*f).n_tile_data = 0 as core::ffi::c_int;
                                             pthread_cond_signal(&raw mut (*f).task_thread.cond);
                                         }
-                                        #[cfg(debug_assertions)]
                                         if !(crate::platform::atomic_load_seqcst(
                                             &raw mut (*f).task_thread.task_counter as *mut atomic_int,
                                         ) >= 0 as core::ffi::c_int) as core::ffi::c_int
@@ -3991,7 +3979,6 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                 ((sby + 1 as core::ffi::c_int) as core::ffi::c_uint)
                                     .wrapping_mul(sbsz as core::ffi::c_uint)
                             };
-                            #[cfg(debug_assertions)]
                             if !((*c).n_fc > 1 as core::ffi::c_uint) as core::ffi::c_int
                                 as core::ffi::c_long != 0
                             {

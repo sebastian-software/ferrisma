@@ -2330,7 +2330,6 @@ unsafe extern "C" fn picture_alloc(
         );
         return -(1 as core::ffi::c_int);
     }
-    #[cfg(debug_assertions)]
     if !(bpc > 0 as core::ffi::c_int && bpc <= 16 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -2547,7 +2546,6 @@ pub unsafe extern "C" fn dav1d_picture_ref(
     dst: *mut Dav1dPicture,
     src: *const Dav1dPicture,
 ) {
-    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2560,7 +2558,6 @@ pub unsafe extern "C" fn dav1d_picture_ref(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !((*dst).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2575,7 +2572,6 @@ pub unsafe extern "C" fn dav1d_picture_ref(
             b"dst->data[0] == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2589,7 +2585,6 @@ pub unsafe extern "C" fn dav1d_picture_ref(
         );
     } else {};
     if !((*src).ref_0).is_null() {
-        #[cfg(debug_assertions)]
         if ((*src).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -2632,7 +2627,6 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
     dst: *mut Dav1dPicture,
     src: *mut Dav1dPicture,
 ) {
-    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2645,7 +2639,6 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !((*dst).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2660,7 +2653,6 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
             b"dst->data[0] == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2674,7 +2666,6 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
         );
     } else {};
     if !((*src).ref_0).is_null() {
-        #[cfg(debug_assertions)]
         if ((*src).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
             as core::ffi::c_long != 0
         {

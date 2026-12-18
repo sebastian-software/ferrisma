@@ -271,7 +271,6 @@ unsafe extern "C" fn cdef_filter_block_c(
     edges: CdefEdgeFlags,
 ) {
     let tmp_stride: ptrdiff_t = 12 as ptrdiff_t;
-    #[cfg(debug_assertions)]
     if !((w == 4 as core::ffi::c_int || w == 8 as core::ffi::c_int)
         && (h == 4 as core::ffi::c_int || h == 8 as core::ffi::c_int))
         as core::ffi::c_int as core::ffi::c_long != 0
@@ -427,7 +426,6 @@ unsafe extern "C" fn cdef_filter_block_c(
             }
         }
     } else {
-        #[cfg(debug_assertions)]
         if (sec_strength == 0) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<

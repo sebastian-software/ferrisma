@@ -161,7 +161,6 @@ pub unsafe extern "C" fn dav1d_prepare_intra_edges_8bpc(
     topleft_out: *mut pixel,
 ) -> IntraPredMode {
     let bitdepth: core::ffi::c_int = 8 as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(y < h && x < w) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

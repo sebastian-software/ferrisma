@@ -39,16 +39,17 @@ pub struct Aligned32<T>(pub T);
 #[repr(C, align(64))]
 pub struct Aligned64<T>(pub T);
 
-/// C `assert` failure. Active only under `debug_assertions`, matching upstream
-/// `#ifndef NDEBUG`.
-#[cfg(debug_assertions)]
+/// C `assert` failure. Aborts with the C diagnostic under `debug_assertions`
+/// (`#ifndef NDEBUG`) and panics via `unreachable!()` in Release builds,
+/// matching upstream dav1d's `assert()` (`__builtin_unreachable()` under
+/// `NDEBUG` as translated by C2Rust).
 pub(crate) unsafe fn assertion(
     function: *const c_char,
     file: *const c_char,
     line: c_int,
     expression: *const c_char,
 ) -> ! {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(debug_assertions, target_os = "macos"))]
     {
         extern "C" {
             fn __assert_rtn(
@@ -61,7 +62,7 @@ pub(crate) unsafe fn assertion(
         // SAFETY: callers supply static NUL-terminated strings.
         __assert_rtn(function, file, line, expression)
     }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(debug_assertions, target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {
             fn __assert_fail(
@@ -74,10 +75,13 @@ pub(crate) unsafe fn assertion(
         // SAFETY: callers supply static NUL-terminated strings.
         __assert_fail(expression, file, line as core::ffi::c_uint, function)
     }
-    #[cfg(not(any(
-        target_os = "macos",
-        all(target_os = "linux", target_env = "gnu")
-    )))]
+    #[cfg(all(
+        debug_assertions,
+        not(any(
+            target_os = "macos",
+            all(target_os = "linux", target_env = "gnu")
+        ))
+    ))]
     {
         // SAFETY: callers supply static NUL-terminated strings.
         let func = core::ffi::CStr::from_ptr(function).to_string_lossy();
@@ -85,6 +89,11 @@ pub(crate) unsafe fn assertion(
         let expr = core::ffi::CStr::from_ptr(expression).to_string_lossy();
         eprintln!("Assertion failed: ({expr}), function {func}, file {path}, line {line}.");
         std::process::abort()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (function, file, line, expression);
+        unreachable!()
     }
 }
 
@@ -162,11 +171,33 @@ pub(crate) unsafe fn errno_ptr() -> *mut c_int {
     }
 }
 
-/// Logical processor count via Rust `std`, honoring OS/cgroup affinity.
+/// Logical processor count matching upstream dav1d (`src/cpu.c`):
+/// on Linux, count the CPUs in the calling thread's affinity mask (both glibc
+/// and musl, without clamping by cgroup CPU quotas so `dav1d_get_frame_delay`
+/// stays identical to upstream); elsewhere, query Rust `std` (`hw.logicalcpu`
+/// on macOS).
 pub(crate) fn logical_processors() -> Option<c_int> {
-    std::thread::available_parallelism()
-        .ok()
-        .and_then(|n| c_int::try_from(n.get()).ok())
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `cpu_set_t` is plain zero-initializable data; `sched_getaffinity`
+        // with pid 0 writes the calling thread's affinity mask into `set`.
+        unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            if libc::sched_getaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+                let count = libc::CPU_COUNT(&set);
+                if count > 0 {
+                    return Some(count as c_int);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::thread::available_parallelism()
+            .ok()
+            .and_then(|n| c_int::try_from(n.get()).ok())
+    }
 }
 
 /// Sets the calling thread's name where the OS supports it.

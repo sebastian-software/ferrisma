@@ -92,6 +92,9 @@ class Dav1dDispatchAndPortabilityTest(unittest.TestCase):
         hi_tok = (source / 'msac.c').read_text().split('dav1d_msac_decode_hi_tok_c(', 1)[1].split('\n}', 1)[0]
         self.assertEqual([int(m[1]) for m in call.finditer(hi_tok)], dispatch.SYMBOL_ADAPT['common/msac.rs'])
 
+    def test_cli_check_passes_on_owned_tree(self):
+        dispatch.check()
+
     def test_no_os_specific_libc_symbols_remain_in_owned_units(self):
         forbidden = (
             '__stderrp',

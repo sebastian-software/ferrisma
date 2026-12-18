@@ -65,7 +65,6 @@ unsafe extern "C" fn pal_idx_finish_c(
     w: core::ffi::c_int,
     h: core::ffi::c_int,
 ) {
-    #[cfg(debug_assertions)]
     if !(bw >= 4 as core::ffi::c_int && bw <= 64 as core::ffi::c_int
         && bw & bw - 1 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
         != 0
@@ -82,7 +81,6 @@ unsafe extern "C" fn pal_idx_finish_c(
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(bh >= 4 as core::ffi::c_int && bh <= 64 as core::ffi::c_int
         && bh & bh - 1 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
         != 0
@@ -99,7 +97,6 @@ unsafe extern "C" fn pal_idx_finish_c(
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(w >= 4 as core::ffi::c_int && w <= bw && w & 3 as core::ffi::c_int == 0)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -114,7 +111,6 @@ unsafe extern "C" fn pal_idx_finish_c(
             b"w >= 4 && w <= bw && !(w & 3)\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(h >= 4 as core::ffi::c_int && h <= bh && h & 3 as core::ffi::c_int == 0)
         as core::ffi::c_int as core::ffi::c_long != 0
     {

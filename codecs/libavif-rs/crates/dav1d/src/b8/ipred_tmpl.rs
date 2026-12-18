@@ -176,7 +176,6 @@ unsafe extern "C" fn splat_dc(
     height: core::ffi::c_int,
     dc: core::ffi::c_int,
 ) {
-    #[cfg(debug_assertions)]
     if !(dc <= 0xff as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"splat_dc\0"))
@@ -718,7 +717,6 @@ unsafe extern "C" fn filter_edge(
             2 as core::ffi::c_int as uint8_t,
         ],
     ];
-    #[cfg(debug_assertions)]
     if !(strength > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -829,7 +827,6 @@ unsafe extern "C" fn ipred_z1_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(angle < 90 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -934,7 +931,6 @@ unsafe extern "C" fn ipred_z2_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(angle > 90 as core::ffi::c_int && angle < 180 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1065,7 +1061,6 @@ unsafe extern "C" fn ipred_z2_c(
                         as core::ffi::c_int * frac_x;
             } else {
                 let base_y: core::ffi::c_int = ypos >> 6 as core::ffi::c_int;
-                #[cfg(debug_assertions)]
                 if !(base_y >= -(1 as core::ffi::c_int + upsample_left))
                     as core::ffi::c_int as core::ffi::c_long != 0
                 {
@@ -1112,7 +1107,6 @@ unsafe extern "C" fn ipred_z3_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(angle > 180 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1228,7 +1222,6 @@ unsafe extern "C" fn ipred_filter_c(
     max_height: core::ffi::c_int,
 ) {
     filt_idx &= 511 as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(filt_idx < 5 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -1325,7 +1318,6 @@ unsafe extern "C" fn cfl_ac_c(
     let mut y: core::ffi::c_int = 0;
     let mut x: core::ffi::c_int = 0;
     let ac_orig: *mut int16_t = ac;
-    #[cfg(debug_assertions)]
     if !(w_pad >= 0 as core::ffi::c_int && (w_pad * 4 as core::ffi::c_int) < width)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1337,7 +1329,6 @@ unsafe extern "C" fn cfl_ac_c(
             b"w_pad >= 0 && w_pad * 4 < width\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(h_pad >= 0 as core::ffi::c_int && (h_pad * 4 as core::ffi::c_int) < height)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1505,7 +1496,6 @@ unsafe extern "C" fn pal_pred_c(
             let fresh0 = idx;
             idx = idx.offset(1);
             let i: core::ffi::c_int = *fresh0 as core::ffi::c_int;
-            #[cfg(debug_assertions)]
             if (i & 0x88 as core::ffi::c_int != 0) as core::ffi::c_int
                 as core::ffi::c_long != 0
             {

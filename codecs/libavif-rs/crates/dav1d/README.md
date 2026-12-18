@@ -57,8 +57,9 @@ stack-buffer alignment.
 ## SIMD kernels
 
 dav1d's speed is in its assembly, which this crate does not contain. Under
-engine ADR-0044 D2 the kernels live in `src/simd/` and are dispatched by
-`tools/enable_dav1d_dispatch.py` (list in `dispatch.txt`): libavif-rs ADR
+engine ADR-0044 D2 the kernels live in `src/simd/` and are dispatched directly
+via `#[cfg(target_arch = ...)]` in the owned units (listed in `dispatch.txt`
+and verified by `tools/enable_dav1d_dispatch.py --check`): libavif-rs ADR
 0062. CDEF and the inverse transforms are written from the C algorithm on
 the portable vector types of `fearless_simd`, one implementation for NEON
 and AVX2, in the crate `ferrisma-dav1d-kernels` (`../dav1d-kernels`,

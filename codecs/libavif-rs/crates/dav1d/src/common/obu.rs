@@ -2356,7 +2356,6 @@ unsafe extern "C" fn get_poc_diff(
 }
 #[inline]
 unsafe extern "C" fn dav1d_bytealign_get_bits(mut c: *mut GetBits) {
-    #[cfg(debug_assertions)]
     if !((*c).bits_left <= 7 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2854,7 +2853,6 @@ pub unsafe extern "C" fn dav1d_parse_sequence_header(
         if gb.error != 0 {
             return -(22 as core::ffi::c_int);
         }
-        #[cfg(debug_assertions)]
         if !(gb.state == 0 as uint64_t && gb.bits_left == 0 as core::ffi::c_int)
             as core::ffi::c_int as core::ffi::c_long != 0
         {
@@ -3276,7 +3274,6 @@ unsafe extern "C" fn parse_frame_hdr(
                                 .offset(
                                     (*hdr).refidx[3 as core::ffi::c_int as usize] as isize,
                                 ) = INT_MIN;
-                            #[cfg(debug_assertions)]
                             if !(earliest_ref >= 0 as core::ffi::c_int)
                                 as core::ffi::c_int as core::ffi::c_long != 0
                             {
@@ -3769,7 +3766,6 @@ unsafe extern "C" fn parse_frame_hdr(
                                 }
                                 current_block = 12;
                             } else {
-                                #[cfg(debug_assertions)]
                                 if !((*hdr).primary_ref_frame as core::ffi::c_int
                                     != 7 as core::ffi::c_int) as core::ffi::c_int
                                     as core::ffi::c_long != 0
@@ -4745,7 +4741,6 @@ pub unsafe extern "C" fn dav1d_parse_obus(
             22 => {}
             _ => {
                 if !(gb.error != 0) {
-                    #[cfg(debug_assertions)]
                     if !(gb.bits_left == 0 as core::ffi::c_int) as core::ffi::c_int
                         as core::ffi::c_long != 0
                     {
@@ -5054,7 +5049,6 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                 let mut itut_t35_ctx: *mut itut_t35_ctx_context = 0
                                                     as *mut itut_t35_ctx_context;
                                                 if (*c).n_itut_t35 == 0 {
-                                                    #[cfg(debug_assertions)]
                                                     if !((*c).itut_t35_ref).is_null() as core::ffi::c_int
                                                         as core::ffi::c_long != 0
                                                     {
@@ -5092,7 +5086,6 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                         current_block = 27;
                                                     }
                                                 } else {
-                                                    #[cfg(debug_assertions)]
                                                     if !(!((*c).itut_t35_ref).is_null()
                                                         && crate::platform::atomic_load_seqcst(
                                                             &raw mut (*(*c).itut_t35_ref).ref_cnt as *mut atomic_int,
@@ -5136,7 +5129,6 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                             (*itut_t35_metadata).country_code_extension_byte = country_code_extension_byte
                                                                 as uint8_t;
                                                             (*itut_t35_metadata).payload_size = payload_size as size_t;
-                                                            #[cfg(debug_assertions)]
                                                             if !(gb.bits_left == 0 as core::ffi::c_int)
                                                                 as core::ffi::c_int as core::ffi::c_long != 0
                                                             {
@@ -5722,7 +5714,6 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                                 if res < 0 as core::ffi::c_int {
                                                                     return res as ptrdiff_t;
                                                                 }
-                                                                #[cfg(debug_assertions)]
                                                                 if ((*c).n_tile_data != 0) as core::ffi::c_int
                                                                     as core::ffi::c_long != 0
                                                                 {

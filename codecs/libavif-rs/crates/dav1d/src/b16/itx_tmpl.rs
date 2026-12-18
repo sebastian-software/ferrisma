@@ -150,7 +150,6 @@ unsafe extern "C" fn iclip(
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
-    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -179,7 +178,6 @@ unsafe extern "C" fn inv_txfm_add_c(
     let h: core::ffi::c_int = 4 as core::ffi::c_int * (*t_dim).h as core::ffi::c_int;
     let has_dconly: core::ffi::c_int = (txtp as core::ffi::c_uint
         == DCT_DCT as core::ffi::c_int as core::ffi::c_uint) as core::ffi::c_int;
-    #[cfg(debug_assertions)]
     if !(w >= 4 as core::ffi::c_int && w <= 64 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -194,7 +192,6 @@ unsafe extern "C" fn inv_txfm_add_c(
             b"w >= 4 && w <= 64\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(h >= 4 as core::ffi::c_int && h <= 64 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -209,7 +206,6 @@ unsafe extern "C" fn inv_txfm_add_c(
             b"h >= 4 && h <= 64\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(eob >= 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -287,7 +283,6 @@ unsafe extern "C" fn inv_txfm_add_c(
         last_nonzero_col = *(dav1d_last_nonzero_col_from_eob[tx as usize])
             .offset(eob as isize) as core::ffi::c_int;
     }
-    #[cfg(debug_assertions)]
     if !(last_nonzero_col < sh) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

@@ -81,7 +81,6 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     sz: size_t,
     align: size_t,
 ) -> *mut core::ffi::c_void {
-    #[cfg(debug_assertions)]
     if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -126,7 +125,6 @@ pub unsafe extern "C" fn dav1d_mem_pool_push(
         (*buf).next = (*pool).buf as *mut Dav1dMemPoolBuffer;
         (*pool).buf = buf;
         pthread_mutex_unlock(&raw mut (*pool).lock);
-        #[cfg(debug_assertions)]
         if !(ref_cnt > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long
             != 0
         {

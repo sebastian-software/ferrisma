@@ -284,7 +284,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
         1 as core::ffi::c_int,
         0 as core::ffi::c_int,
     );
-    #[cfg(debug_assertions)]
     if !(mem.nwc[BL_128X128 as core::ffi::c_int as usize]
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
             .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
@@ -302,7 +301,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(mem.nwc[BL_64X64 as core::ffi::c_int as usize]
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
             .offset(
@@ -322,7 +320,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(mem.nwc[BL_32X32 as core::ffi::c_int as usize]
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
             .offset(
@@ -342,7 +339,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(mem.nt
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb128).cast::<EdgeTip>().offset(256 as core::ffi::c_int as isize)
             as *mut EdgeTip) as core::ffi::c_int as core::ffi::c_long != 0
@@ -372,7 +368,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
         1 as core::ffi::c_int,
         0 as core::ffi::c_int,
     );
-    #[cfg(debug_assertions)]
     if !(mem.nwc[BL_64X64 as core::ffi::c_int as usize]
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
             .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
@@ -390,7 +385,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(mem.nwc[BL_32X32 as core::ffi::c_int as usize]
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
             .offset(
@@ -410,7 +404,6 @@ pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
                 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if !(mem.nt
         == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb64).cast::<EdgeTip>().offset(64 as core::ffi::c_int as isize)
             as *mut EdgeTip) as core::ffi::c_int as core::ffi::c_long != 0

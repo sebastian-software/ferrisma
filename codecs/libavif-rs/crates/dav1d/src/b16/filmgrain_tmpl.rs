@@ -142,7 +142,6 @@ unsafe extern "C" fn iclip(
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
-    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -469,7 +468,6 @@ unsafe extern "C" fn fgy_32x32xn_c(
                 & 0xff as core::ffi::c_int) as core::ffi::c_uint;
         i += 1;
     }
-    #[cfg(debug_assertions)]
     if !((stride as usize)
         .wrapping_rem(
             (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),
@@ -791,7 +789,6 @@ unsafe extern "C" fn fguv_32x32xn_c(
                 & 0xff as core::ffi::c_int) as core::ffi::c_uint;
         i += 1;
     }
-    #[cfg(debug_assertions)]
     if !((stride as usize)
         .wrapping_rem(
             (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),

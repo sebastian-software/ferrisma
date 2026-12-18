@@ -2514,7 +2514,6 @@ unsafe extern "C" fn clz(mask: core::ffi::c_uint) -> core::ffi::c_int {
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
-    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -2698,7 +2697,6 @@ unsafe extern "C" fn dav1d_memset_likely_pow2(
     value: core::ffi::c_int,
     n: core::ffi::c_int,
 ) {
-    #[cfg(debug_assertions)]
     if !(n >= 1 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2827,7 +2825,6 @@ unsafe extern "C" fn get_skip_ctx(
                 current_block_4 = 1;
             }
             _ => {
-                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -2874,7 +2871,6 @@ unsafe extern "C" fn get_skip_ctx(
                 current_block_10 = 3;
             }
             _ => {
-                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -3014,7 +3010,6 @@ unsafe extern "C" fn get_skip_ctx(
                 current_block_71 = 5;
             }
             _ => {
-                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -3160,7 +3155,6 @@ unsafe extern "C" fn get_skip_ctx(
                 current_block_128 = 7;
             }
             _ => {
-                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -3444,7 +3438,6 @@ unsafe extern "C" fn get_dc_sign_ctx(
             current_block_62 = 9;
         }
         _ => {
-            #[cfg(debug_assertions)]
             if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long != 0
             {
                 crate::platform::assertion(
@@ -3599,7 +3592,6 @@ unsafe extern "C" fn decode_coefs(
         return -(1 as core::ffi::c_int);
     }
     if lossless != 0 {
-        #[cfg(debug_assertions)]
         if !((*t_dim).max as core::ffi::c_int == TX_4X4 as core::ffi::c_int)
             as core::ffi::c_int as core::ffi::c_long != 0
         {
@@ -3862,7 +3854,6 @@ unsafe extern "C" fn decode_coefs(
             );
         }
     }
-    #[cfg(debug_assertions)]
     if !(eob >= 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -4025,7 +4016,6 @@ unsafe extern "C" fn decode_coefs(
                         y = (i >> shift) as core::ffi::c_uint;
                         rc_i = x << shift2 | y;
                     }
-                    #[cfg(debug_assertions)]
                     if !(x < 32 as core::ffi::c_uint && y < 32 as core::ffi::c_uint)
                         as core::ffi::c_int as core::ffi::c_long != 0
                     {
@@ -4316,7 +4306,6 @@ unsafe extern "C" fn decode_coefs(
                         y_0 = (i_0 >> shift_0) as core::ffi::c_uint;
                         rc_i_0 = x_0 << shift2_0 | y_0;
                     }
-                    #[cfg(debug_assertions)]
                     if !(x_0 < 32 as core::ffi::c_uint && y_0 < 32 as core::ffi::c_uint)
                         as core::ffi::c_int as core::ffi::c_long != 0
                     {
@@ -4611,7 +4600,6 @@ unsafe extern "C" fn decode_coefs(
                         y_1 = (i_1 >> shift_1) as core::ffi::c_uint;
                         rc_i_1 = x_1 << shift2_1 | y_1;
                     }
-                    #[cfg(debug_assertions)]
                     if !(x_1 < 32 as core::ffi::c_uint && y_1 < 32 as core::ffi::c_uint)
                         as core::ffi::c_int as core::ffi::c_long != 0
                     {
@@ -4797,7 +4785,6 @@ unsafe extern "C" fn decode_coefs(
                 }
             }
             _ => {
-                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -4922,7 +4909,6 @@ unsafe extern "C" fn decode_coefs(
             } else {
                 dc_dq = (dc_dq as core::ffi::c_uint).wrapping_mul(dc_tok)
                     as core::ffi::c_int as core::ffi::c_int;
-                #[cfg(debug_assertions)]
                 if !(dc_dq <= 0xffffff as core::ffi::c_int) as core::ffi::c_int
                     as core::ffi::c_long != 0
                 {
@@ -4977,7 +4963,6 @@ unsafe extern "C" fn decode_coefs(
             } else {
                 dc_dq = ((dc_dq as core::ffi::c_uint).wrapping_mul(dc_tok) >> dq_shift)
                     as core::ffi::c_int;
-                #[cfg(debug_assertions)]
                 if !(dc_dq <= cf_max) as core::ffi::c_int as core::ffi::c_long != 0 {
                     crate::platform::assertion(
                         (::core::mem::transmute::<
@@ -5049,7 +5034,6 @@ unsafe extern "C" fn decode_coefs(
                 } else {
                     tok_0 = rc_tok >> 11 as core::ffi::c_int;
                     dq = dq.wrapping_mul(tok_0);
-                    #[cfg(debug_assertions)]
                     if !(dq <= 0xffffff as core::ffi::c_uint) as core::ffi::c_int
                         as core::ffi::c_long != 0
                     {
@@ -5123,7 +5107,6 @@ unsafe extern "C" fn decode_coefs(
                 } else {
                     tok_1 = rc_tok_0 >> 11 as core::ffi::c_int;
                     dq_0 = (ac_dq_0.wrapping_mul(tok_1) >> dq_shift) as core::ffi::c_int;
-                    #[cfg(debug_assertions)]
                     if !(dq_0 <= cf_max) as core::ffi::c_int as core::ffi::c_long != 0 {
                         crate::platform::assertion(
                             (::core::mem::transmute::<
@@ -5261,7 +5244,6 @@ unsafe extern "C" fn read_coef_tree(
         let mut cf: *mut coef = 0 as *mut coef;
         if (*t).frame_thread.pass != 0 {
             let p: core::ffi::c_int = (*t).frame_thread.pass & 1 as core::ffi::c_int;
-            #[cfg(debug_assertions)]
             if ((*ts).frame_thread[p as usize].cf).is_null() as core::ffi::c_int
                 as core::ffi::c_long != 0
             {
@@ -5394,7 +5376,6 @@ unsafe extern "C" fn read_coef_tree(
                     }
                 }
                 _ => {
-                    #[cfg(debug_assertions)]
                     if (0 as core::ffi::c_int == 0) as core::ffi::c_int
                         as core::ffi::c_long != 0
                     {
@@ -5432,7 +5413,6 @@ unsafe extern "C" fn read_coef_tree(
             txtp = (cbi & 0x1f as core::ffi::c_int) as TxfmType;
         }
         if (*t).frame_thread.pass & 1 as core::ffi::c_int == 0 {
-            #[cfg(debug_assertions)]
             if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
                 crate::platform::assertion(
                     (::core::mem::transmute::<
@@ -5594,7 +5574,6 @@ pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
     let h4: core::ffi::c_int = imin(bh4, (*f).bh - (*t).by) as core::ffi::c_int;
     let cw4: core::ffi::c_int = w4 + ss_hor >> ss_hor;
     let ch4: core::ffi::c_int = h4 + ss_ver >> ss_ver;
-    #[cfg(debug_assertions)]
     if !((*t).frame_thread.pass == 1 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -5609,7 +5588,6 @@ pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
             b"t->frame_thread.pass == 1\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    #[cfg(debug_assertions)]
     if ((*b).skip != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -5883,7 +5861,6 @@ unsafe extern "C" fn mc(
     refidx: core::ffi::c_int,
     filter_2d: Filter2d,
 ) -> core::ffi::c_int {
-    #[cfg(debug_assertions)]
     if ((dst8 != 0 as *mut core::ffi::c_void as *mut pixel) as core::ffi::c_int
         ^ (dst16 != 0 as *mut core::ffi::c_void as *mut int16_t) as core::ffi::c_int
         == 0) as core::ffi::c_int as core::ffi::c_long != 0
@@ -6007,7 +5984,6 @@ unsafe extern "C" fn mc(
             );
         }
     } else {
-        #[cfg(debug_assertions)]
         if !(refp != &(*f).sr_cur as *const Dav1dThreadPicture) as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -6169,7 +6145,6 @@ unsafe extern "C" fn obmc(
     w4: core::ffi::c_int,
     h4: core::ffi::c_int,
 ) -> core::ffi::c_int {
-    #[cfg(debug_assertions)]
     if !((*t).bx & 1 as core::ffi::c_int == 0 && (*t).by & 1 as core::ffi::c_int == 0)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -6387,7 +6362,6 @@ unsafe extern "C" fn warp_affine(
     refp: *const Dav1dThreadPicture,
     wmp: *const Dav1dWarpedMotionParams,
 ) -> core::ffi::c_int {
-    #[cfg(debug_assertions)]
     if ((dst8 != 0 as *mut core::ffi::c_void as *mut pixel) as core::ffi::c_int
         ^ (dst16 != 0 as *mut core::ffi::c_void as *mut int16_t) as core::ffi::c_int
         == 0) as core::ffi::c_int as core::ffi::c_long != 0
@@ -6416,7 +6390,6 @@ unsafe extern "C" fn warp_affine(
         as core::ffi::c_int;
     let h_mul: core::ffi::c_int = 4 as core::ffi::c_int >> ss_hor;
     let v_mul: core::ffi::c_int = 4 as core::ffi::c_int >> ss_ver;
-    #[cfg(debug_assertions)]
     if !(*b_dim.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int * h_mul
         & 7 as core::ffi::c_int == 0
         && *b_dim.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int * v_mul
@@ -6629,7 +6602,6 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                 if (*t).frame_thread.pass != 0 {
                     let p: core::ffi::c_int = (*t).frame_thread.pass
                         & 1 as core::ffi::c_int;
-                    #[cfg(debug_assertions)]
                     if ((*ts).frame_thread[p as usize].pal_idx).is_null()
                         as core::ffi::c_int as core::ffi::c_long != 0
                     {
@@ -7015,7 +6987,6 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                 if (*b).c2rust_unnamed.c2rust_unnamed.uv_mode as core::ffi::c_int
                     == CFL_PRED as core::ffi::c_int
                 {
-                    #[cfg(debug_assertions)]
                     if !(init_x == 0 && init_y == 0) as core::ffi::c_int
                         as core::ffi::c_long != 0
                     {
@@ -7181,7 +7152,6 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                     if (*t).frame_thread.pass != 0 {
                         let p_1: core::ffi::c_int = (*t).frame_thread.pass
                             & 1 as core::ffi::c_int;
-                        #[cfg(debug_assertions)]
                         if ((*ts).frame_thread[p_1 as usize].pal_idx).is_null()
                             as core::ffi::c_int as core::ffi::c_long != 0
                         {
@@ -7693,7 +7663,6 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                 * PXSTRIDE((*f).cur.stride[1 as core::ffi::c_int as usize])
                     as ptrdiff_t);
     if (*(*f).frame_hdr).frame_type as core::ffi::c_uint & 1 as core::ffi::c_uint == 0 {
-        #[cfg(debug_assertions)]
         if ((*(*f).frame_hdr).super_res.enabled != 0) as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -7988,7 +7957,6 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
             is_sub8x8 = (bw4 == ss_hor || bh4 == ss_ver) as core::ffi::c_int;
             r = 0 as *const *mut refmvs_block;
             if is_sub8x8 != 0 {
-                #[cfg(debug_assertions)]
                 if !(ss_hor == 1 as core::ffi::c_int) as core::ffi::c_int
                     as core::ffi::c_long != 0
                 {
@@ -8035,7 +8003,6 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                 }
             }
             if is_sub8x8 != 0 {
-                #[cfg(debug_assertions)]
                 if !(ss_hor == 1 as core::ffi::c_int) as core::ffi::c_int
                     as core::ffi::c_long != 0
                 {
@@ -9945,7 +9912,6 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_16bpc(
                 n_0 = n_0 + 1;
                 *pal.offset(i as isize) = used_cache[fresh20 as usize];
             } else {
-                #[cfg(debug_assertions)]
                 if !(m < pal_sz) as core::ffi::c_int as core::ffi::c_long != 0 {
                     crate::platform::assertion(
                         (::core::mem::transmute::<

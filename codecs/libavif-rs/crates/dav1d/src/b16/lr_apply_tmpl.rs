@@ -2130,7 +2130,6 @@ unsafe extern "C" fn imin(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
-    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -2257,7 +2256,6 @@ unsafe extern "C" fn lr_stripe(
                 .offset(1 as core::ffi::c_int as isize))[0 as core::ffi::c_int as usize]
                 as core::ffi::c_int == 0) as core::ffi::c_int as usize];
     } else {
-        #[cfg(debug_assertions)]
         if !((*lr).type_0 as core::ffi::c_int
             >= DAV1D_RESTORATION_SGRPROJ as core::ffi::c_int) as core::ffi::c_int
             as core::ffi::c_long != 0
