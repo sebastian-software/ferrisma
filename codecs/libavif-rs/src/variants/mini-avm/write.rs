@@ -860,7 +860,7 @@ pub struct avifEncoderItemReferenceArray {
     pub capacity: uint32_t,
 }
 pub type avifEncoderItemReference = *mut avifEncoderItem;
-pub type time_t = __darwin_time_t;
+pub type time_t = libc::time_t;
 pub const AVIF_CODEC_TYPE_AV2: avifCodecType = 2;
 pub type avifCodecType = core::ffi::c_uint;
 pub const AVIF_CODEC_TYPE_AV1: avifCodecType = 1;

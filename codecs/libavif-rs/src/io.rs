@@ -131,7 +131,7 @@ pub struct avifIOFileReader {
     pub buffer: avifRWData,
     pub f: *mut FILE,
 }
-pub type FILE = __sFILE;
+pub type FILE = libc::FILE;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct __sFILE {
@@ -178,7 +178,7 @@ pub struct __sbuf {
     pub _size: core::ffi::c_int,
 }
 pub type avif_off_t = off_t;
-pub type off_t = __darwin_off_t;
+pub type off_t = libc::off_t;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const INT64_MAX: core::ffi::c_longlong = 9223372036854775807
     as core::ffi::c_longlong;

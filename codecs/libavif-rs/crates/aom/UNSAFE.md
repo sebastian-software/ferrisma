@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 0.38 % |
-| Function-body lines | 513,638 |
-| Safe function-body lines | 1,978 |
-| `unsafe` function-body lines | 511,660 |
+| Function-body lines | 513,657 |
+| Safe function-body lines | 1,989 |
+| `unsafe` function-body lines | 511,668 |
 | `unsafe` regions | 10,842 |
 | Regions without a `SAFETY:` comment | 10,831 |
 | Modules | 303 |
@@ -237,7 +237,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 13,692 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 217 | translated C |
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 201 | translated C |
-| `platform.rs` | 7 | 1 | 0 | 44 | foreign call |
+| `platform.rs` | 7 | 1 | 0 | 52 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
@@ -302,7 +302,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/txfm_common_sse2.rs` | 3 | 3 | 0 | 6 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 42 | 42 | 0 | 678 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 49 | 49 | 0 | 654 | SIMD kernel |
-| `simd/aom_ports/aarch64_cpudetect.rs` | 5 | 5 | 0 | 44 | CPU feature dispatch |
+| `simd/aom_ports/aarch64_cpudetect.rs` | 5 | 5 | 11 | 44 | CPU feature dispatch |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 50 | 49 | 66 | 3,337 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 1 | 0 | 13 | SIMD kernel |
 | `simd/av1/common/arm/cdef_block_neon.rs` | 22 | 22 | 5 | 857 | SIMD kernel |

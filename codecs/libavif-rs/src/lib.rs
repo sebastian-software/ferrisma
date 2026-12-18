@@ -4,10 +4,8 @@
 //! source contract, and their exported functions are `unsafe`. Use [`safe`]
 //! for RAII ownership, lifetime-checked I/O, and typed errors.
 //!
-//! This translation targets macOS on AArch64 and, through generated native
-//! profiles, GNU Linux on x86-64 for the feature sets with production evidence.
-//! Other targets require regeneration and independent ABI and behavioral
-//! validation.
+//! All supported targets compile the same owned Rust tree (`modules.rs`;
+//! issue #627).
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Generated identifiers and temporaries intentionally match the C source.
@@ -40,12 +38,7 @@ extern crate sharpyuv as _;
 extern crate dav1d as _;
 extern crate aom as _;
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 include!("modules.rs");
-
-// GNU Linux compiles the generated profile of its identical original C build.
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-include!("linux_profiles.rs");
 
 #[warn(
     unreachable_code,

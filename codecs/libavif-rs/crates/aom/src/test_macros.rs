@@ -3,7 +3,7 @@
 include!("macros-macos-debug.rs");
 #[cfg(all(target_os = "macos", not(debug_assertions)))]
 include!("macros-macos-release.rs");
-#[cfg(all(target_os = "linux", debug_assertions))]
+#[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
 include!("macros-linux-debug.rs");
-#[cfg(all(target_os = "linux", not(debug_assertions)))]
+#[cfg(all(target_os = "linux", not(all(target_env = "gnu", debug_assertions))))]
 include!("macros-linux-release.rs");

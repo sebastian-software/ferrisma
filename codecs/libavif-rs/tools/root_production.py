@@ -7,9 +7,9 @@ import platform
 ROOT = Path(__file__).resolve().parents[1]
 LINUX = 'x86_64-unknown-linux-gnu'
 MACOS = 'aarch64-apple-darwin'
-# The crate root and the target-level selector that includes a profile's own
-# module selector. They contain no translated implementation.
-SELECTORS = {LINUX: 'src/linux_profiles.rs', MACOS: 'src/modules.rs'}
+# All supported targets compile the single owned portable Rust tree via
+# `src/modules.rs` (issue #627).
+SELECTORS = {LINUX: 'src/modules.rs', MACOS: 'src/modules.rs'}
 # Project-owned code that every selector composes into a translated module and
 # that is therefore compiled beside the profile's units. It is not a
 # translation: it is excluded from the translation equality by name, must be
@@ -132,3 +132,53 @@ def verify_build(proof, manifest, target):
         raise SystemExit('A compiled production source changed after its build')
     match_profile(current, record, target)
     return record
+
+
+def match_owned_sources(compiled, variant, target):
+    """Verify that the owned production package compiled only the single tree."""
+    compiled = dict(compiled)
+    for required in ['src/lib.rs', 'src/modules.rs', *OWNED, *ROOT_MODULES]:
+        if compiled.pop(required, None) is None:
+            raise SystemExit(f'The production package did not compile its required source: {required}')
+    for name in compiled:
+        if name.startswith('src/profiles/') or name == 'src/linux_profiles.rs':
+            raise SystemExit(f'Retired profile source compiled into owned production package: {name}')
+    import root_variants
+    expected_count = len(root_variants.sources(variant))
+    if len(compiled) != expected_count:
+        raise SystemExit(
+            f'The owned production package compiled {len(compiled)} units for {variant}, expected {expected_count}'
+        )
+    return dict(units=len(compiled), selector='src/modules.rs',
+                exact_profile_paths=True, owned_sources=[*OWNED, *ROOT_MODULES], target=target)
+
+
+def record_owned_build(target_dir, rust_profile, features, command, target):
+    """Record the owned single-tree production package's artifacts and compiled sources."""
+    variant = '-'.join(features) or 'default'
+    output = Path(target_dir) / rust_profile
+    suffix = '.dylib' if target and 'darwin' in target else '.so'
+    artifacts = {name: dict(path=str(output / name), sha256=digest(output / name))
+                 for name in ['libavif.a', 'libavif.rlib', 'libavif' + suffix]}
+    compiled = dependency_sources(output / 'libavif.d')
+    return dict(package='ferrisma-libavif', target=target, rust_profile=rust_profile,
+                debug_assertions=rust_profile == 'debug', features=list(features), variant=variant,
+                command=[str(value) for value in command], artifacts=artifacts, compiled_sources=compiled,
+                owned_tree=match_owned_sources(compiled, variant, target))
+
+
+def verify_owned_build(proof, target, rust_profile, variant):
+    """Recheck a recorded owned production build against current files."""
+    if (proof.get('package') != 'ferrisma-libavif' or proof.get('target') != target
+            or proof.get('rust_profile') != rust_profile
+            or proof.get('debug_assertions') != (rust_profile == 'debug')
+            or proof.get('variant') != variant):
+        raise SystemExit('The owned production build proof differs from the requested configuration')
+    for item in proof['artifacts'].values():
+        if digest(item['path']) != item['sha256']:
+            raise SystemExit('The production root artifact changed after its build')
+    current = {name: digest(ROOT / name) for name in proof['compiled_sources']}
+    if current != proof['compiled_sources']:
+        raise SystemExit('A compiled production source changed after its build')
+    match_owned_sources(current, variant, target)
+    return proof

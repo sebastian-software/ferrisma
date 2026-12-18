@@ -91,6 +91,7 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
+      package: production
     name: 'AVIF: linux-asan-nightly'
   linux-asan-deep:
     if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
@@ -107,6 +108,7 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
+      package: production
     name: 'AVIF: linux-asan-deep'
   macos-nightly:
     if: (inputs.tier || 'nightly') != 'debug'
@@ -121,7 +123,7 @@ jobs:
       profile: both
       variant: ${{ matrix.variant }}
       tier: full
-      package: profile
+      package: production
     name: 'AVIF: macos-nightly'
   macos-debug-reference:
     if: (inputs.tier || 'nightly') == 'debug'
@@ -140,7 +142,7 @@ jobs:
       profile: debug
       variant: ${{ matrix.variant }}
       tier: full
-      package: profile
+      package: production
     name: 'AVIF: macos-debug-reference'
   macos-production-nightly:
     if: (inputs.tier || 'nightly') != 'debug'
@@ -175,4 +177,5 @@ jobs:
       variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
+      package: production
     name: 'AVIF: macos-asan-deep'

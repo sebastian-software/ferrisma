@@ -25,7 +25,7 @@ extern "C-unwind" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
     fn aom_free(memblk: *mut core::ffi::c_void);
 }
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 #[repr(C)]
 pub struct ferrisma_pthread([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type size_t = usize;
@@ -75,7 +75,7 @@ pub struct AVxWorkerInterface {
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const THREAD_EXIT_SUCCESS: *mut core::ffi::c_void = NULL;
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 unsafe extern "C-unwind" fn thread_loop(
     mut ptr: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
@@ -152,7 +152,7 @@ unsafe extern "C-unwind" fn thread_loop(
     pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
     return THREAD_EXIT_SUCCESS;
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_os = "linux")]
 unsafe extern "C-unwind" fn thread_loop(
     mut ptr: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
@@ -494,7 +494,7 @@ extern "C" {
         thread: pthread_t,
         result: *mut *mut core::ffi::c_void,
     ) -> core::ffi::c_int;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "linux")]
     fn pthread_self() -> pthread_t;
     fn pthread_attr_init(attributes: *mut pthread_attr_t) -> core::ffi::c_int;
     fn pthread_attr_destroy(attributes: *mut pthread_attr_t) -> core::ffi::c_int;
@@ -523,9 +523,9 @@ extern "C" {
         condition: *mut pthread_cond_t,
         mutex: *mut pthread_mutex_t,
     ) -> core::ffi::c_int;
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(target_os = "macos")]
     fn pthread_setname_np(name: *const core::ffi::c_char) -> core::ffi::c_int;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "linux")]
     fn pthread_setname_np(
         thread: pthread_t,
         name: *const core::ffi::c_char,

@@ -51,6 +51,10 @@ def main():
     parser.add_argument('--root-profile', type=Path, help='Native generated profile used by the isolated consumer build')
     parser.add_argument('--production-profile', type=Path,
                         help='Probe the production package, which compiles this generated native profile')
+    parser.add_argument('--production', action='store_true',
+                        help='Probe the single owned production package directly (issue #627)')
+    parser.add_argument('--profile', choices=['release', 'debug'], default='release',
+                        help='Rust compilation profile when using --production')
     args = parser.parse_args()
     entries = [entry for entry in json.loads((args.build / "compile_commands.json").read_text())
                if "avif_obj.dir" in entry["command"]]
@@ -65,9 +69,17 @@ def main():
             if Path(unit["source"]).stem.startswith("codec_") or "libyuv" in features:
                 manifest[unit["source"]] = unit
     work = ROOT / "build/abi"
-    if args.root_profile and args.production_profile:
-        parser.error('Probe either an isolated native profile or the production package')
+    if sum(bool(flag) for flag in (args.root_profile, args.production_profile, args.production)) > 1:
+        parser.error('Probe either an isolated native profile, a production profile, or owned --production')
     production_target = None
+    if args.production:
+        from root_production import cargo_target, native_target
+        target = native_target()
+        variant = '-'.join(features) or 'default'
+        rust_profile = args.profile
+        work = ROOT / f'build/abi-production-{target}-{rust_profile}-{variant}'
+        production_target = cargo_target(features)
+        os.environ.setdefault('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', str(ROOT))
     if args.production_profile:
         from check_root_profile import validate_profile
         from root_production import cargo_target, native_target
@@ -96,7 +108,7 @@ def main():
             parser.error('Build the isolated native root profile before probing its ABI')
         rust_profile = generated['preprocessing_profile']
         work = ROOT / f'build/abi-{target}-{rust_profile}-{generated["variant"]}'
-    if args.root_profile or args.production_profile:
+    if args.root_profile or args.production_profile or args.production:
         expected_build_type = 'Debug' if rust_profile == 'debug' else 'Release'
         cache_path = args.build / 'CMakeCache.txt'
         if not cache_path.is_file():
@@ -192,10 +204,11 @@ def main():
     # path for the same locally built AVM dylib that CMake consumers link.
     local_avm = ROOT / "build/deps/avm-build"
     links = [f"cargo:rustc-link-arg=-Wl,-rpath,{local_avm}"] if "avm" in features and local_avm.exists() else []
-    if args.root_profile or args.production_profile:
+    if args.root_profile or args.production_profile or args.production:
         # Selected shared optional engines likewise resolve through the probe.
         from root_variants import native_links
-        links += [f"cargo:rustc-link-arg=-Wl,-rpath,{path}" for path in native_links(generated['variant'])[1]]
+        probe_variant = generated['variant'] if (args.root_profile or args.production_profile) else variant
+        links += [f"cargo:rustc-link-arg=-Wl,-rpath,{path}" for path in native_links(probe_variant)[1]]
     (work / "build.rs").write_text(
         "fn main() {" + "".join(f" println!({json.dumps(link)});" for link in links) + " }\n"
     )

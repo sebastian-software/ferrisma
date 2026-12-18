@@ -344,7 +344,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--port', type=Path, required=True)
-    parser.add_argument('--root-profile', type=Path, required=True)
+    parser.add_argument('--root-profile', type=Path,
+                        help='Generated profile manifest (optional when using --production on the owned tree)')
+    parser.add_argument('--profile', choices=['release', 'debug'], default='release',
+                        help='Compilation profile when validating the owned tree without --root-profile')
+    parser.add_argument('--variant', default='default',
+                        help='Container/codec variant when validating the owned tree without --root-profile')
     parser.add_argument('--aom-reference-build', type=Path, help='Read an existing matching original AOM archive without rebuilding it')
     parser.add_argument('--tier', choices=['smoke', 'regression', 'full'], required=True)
     parser.add_argument('--jobs', type=int, default=2)
@@ -361,19 +366,33 @@ def main():
         parser.error('--sanitizer and --reference-baseline must be used together')
     if args.sanitizer and args.tier != 'full':
         parser.error('Sanitizer parity requires the complete original suite')
-    if args.sanitizer and args.production:
+    if args.sanitizer and args.production and args.root_profile:
         parser.error('Production sanitizer parity is not yet part of the admission evidence')
+    if not args.root_profile and not args.production:
+        parser.error('--root-profile is required unless validating the owned tree with --production')
     baseline, port = args.baseline.resolve(), args.port.resolve()
-    manifest = args.root_profile.resolve()
-    record = json.loads(manifest.read_text())
-    validate_profile(manifest, record['generation_target'])
+    owned_production = args.production and not args.root_profile
+    manifest = args.root_profile.resolve() if args.root_profile else None
+    if owned_production:
+        from root_production import native_target
+        target = native_target()
+        record = dict(
+            generation_target=target,
+            preprocessing_profile=args.profile,
+            variant=args.variant,
+            original_translation_units=len(root_variants.sources(args.variant)),
+        )
+    else:
+        record = json.loads(manifest.read_text())
+        validate_profile(manifest, record['generation_target'])
     if args.sanitizer and record['preprocessing_profile'] != 'release':
         parser.error('The sanitizer configuration uses original Release preprocessing')
     generating = args.reference_baseline.resolve() if args.sanitizer else baseline
-    if digest(generating / 'compile_commands.json') != record['original_compile_commands_sha256']:
-        raise SystemExit('The original root reference differs from the generated profile compilation database')
-    if digest(generating / 'CMakeCache.txt') != record['original_cmake_cache_sha256']:
-        raise SystemExit('The original root reference configuration differs from the generated profile')
+    if manifest is not None:
+        if digest(generating / 'compile_commands.json') != record['original_compile_commands_sha256']:
+            raise SystemExit('The original root reference differs from the generated profile compilation database')
+        if digest(generating / 'CMakeCache.txt') != record['original_cmake_cache_sha256']:
+            raise SystemExit('The original root reference configuration differs from the generated profile')
     c_reference = verify_c_reference(baseline, port, record, sanitizer=args.sanitizer, generating=generating)
     sanitizer_record = None
     if args.sanitizer:
@@ -412,7 +431,12 @@ def main():
     if not set(expected).issubset(full):
         raise SystemExit('The original native reference is missing required smoke registrations')
     production = None
-    if args.production:
+    if owned_production:
+        from root_production import verify_owned_build
+        production = json.loads((port / 'production-package.json').read_text())
+        verify_owned_build(production, record['generation_target'], record['preprocessing_profile'], record['variant'])
+        proof = production
+    elif args.production:
         from root_production import verify_build
         production = json.loads((port / 'production-package.json').read_text())
         verify_build(production, manifest, record['generation_target'])
@@ -426,8 +450,12 @@ def main():
     summary = output / 'summary.json'
     feature = [] if record['variant'] == 'default' else ['--features', root_variants.cargo_features(record['variant'])]
     if not args.sanitizer:
-        run(['python3', 'tools/check_abi.py', '--build', baseline,
-             '--production-profile' if production else '--root-profile', manifest, *feature])
+        if owned_production:
+            run(['python3', 'tools/check_abi.py', '--build', baseline,
+                 '--production', '--profile', record['preprocessing_profile'], *feature])
+        else:
+            run(['python3', 'tools/check_abi.py', '--build', baseline,
+                 '--production-profile' if production else '--root-profile', manifest, *feature])
     archive = Path(proof['artifacts']['libavif.a']['path'])
     if args.sanitizer:
         c_archive = baseline / 'libavif.a'
@@ -471,10 +499,12 @@ def main():
     if args.tier != 'regression' and not args.sanitizer:
         run(['python3', 'tools/smoke_shared.py', '--library', shared])
     run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif', '--tracked'])
-    if production:
+    if owned_production:
+        verify_owned_build(production, record['generation_target'], record['preprocessing_profile'], record['variant'])
+    elif production:
         # Every test above used the recorded production artifacts unchanged.
         verify_build(production, manifest, record['generation_target'])
-    snapshots = {manifest: output / 'configuration/translation.json'}
+    snapshots = ({manifest: output / 'configuration/translation.json'} if manifest is not None else {})
     if args.sanitizer:
         snapshots[aom_reference / 'build.json'] = output / 'configuration/aom-asan-reference.json'
         for name in ['CMakeCache.txt', 'compile_commands.json']:
@@ -499,13 +529,18 @@ def main():
         c_reference=c_reference,
         **({'sanitizer_parity': sanitizer_record} if sanitizer_record else {}),
         all_features_acceptance_claimed=False, production_target_admission_claimed=False,
-        **({'production_package': dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],
-                                       debug_assertions=production['debug_assertions'],
-                                       compiled_profile=production['root_profile'],
-                                       committed_profile_manifest_reproduced=committed(manifest),
-                                       committed_profile_sources_reproduced=all(
-                                           committed(ROOT / name) for name in
-                                           [unit['rust'] for unit in record['units']] + [record['selector']]))}
+        **({'production_package': (
+            dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],
+                 debug_assertions=production['debug_assertions'],
+                 owned_tree=production['owned_tree'])
+            if owned_production else
+            dict(package='ferrisma-libavif', rust_profile=production['rust_profile'],
+                 debug_assertions=production['debug_assertions'],
+                 compiled_profile=production['root_profile'],
+                 committed_profile_manifest_reproduced=committed(manifest),
+                 committed_profile_sources_reproduced=all(
+                     committed(ROOT / name) for name in
+                     [unit['rust'] for unit in record['units']] + [record['selector']])))}
            if production else {}),
         original_ctest_registrations=len(full), executed_ctest_registrations=len(expected),
         configuration_origins={str(destination.relative_to(output)): str(source.relative_to(ROOT))

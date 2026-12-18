@@ -443,14 +443,14 @@ pub struct YUVToRGBThreadData {
     pub result: avifResult,
     pub threadCreated: avifBool,
 }
-pub type pthread_t = __darwin_pthread_t;
+pub type pthread_t = libc::pthread_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union avifF16 {
     pub f: core::ffi::c_float,
     pub u32_0: uint32_t,
 }
-pub type pthread_attr_t = __darwin_pthread_attr_t;
+pub type pthread_attr_t = libc::pthread_attr_t;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;

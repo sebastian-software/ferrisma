@@ -251,7 +251,7 @@ class RootConfigurationGuards(unittest.TestCase):
                 with self.subTest(variant=variant, native=native):
                     args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
                         ['--phase', 'all', '--profile', 'release', '--tier', 'full',
-                         '--sanitizer', 'address', '--variant', variant,
+                         '--sanitizer', 'address', '--package', 'profile', '--variant', variant,
                          '--clang-include', '/clang/include', '--jobs', '2'],
                         system=system, machine=machine,
                     )
@@ -287,7 +287,6 @@ class RootConfigurationGuards(unittest.TestCase):
         for variant, extra, fragment in [
             ('avm', [], 'Unknown or noncanonical'),
             ('libgav1-avm', [], 'Unknown or noncanonical'),
-            ('libgav1-rav1e-svt-libyuv', ['--package', 'production'], 'Production sanitizer parity'),
             ('libgav1-rav1e-svt-libyuv', ['--profile', 'debug'], 'complete original suite'),
             ('libgav1-rav1e-svt-libyuv', ['--tier', 'smoke'], 'complete original suite'),
         ]:
@@ -821,10 +820,7 @@ class DebugReferenceGuards(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'isolated native root build proof'):
                     validator.verify_isolated_proof(bad, manifest, record)
 
-    def test_production_proof_rejects_macos_debug_with_release_manifest(self):
-        manifest = REPOSITORY / 'translations/root-macos-release-default.json'
-        with self.assertRaisesRegex(SystemExit, 'differs from the native profile preprocessing'):
-            root_production.record_build(self.root, 'debug', [], ['cargo', 'build'], manifest, root_production.MACOS)
+    def test_production_proof_rejects_debug_vs_release_mismatch(self):
         proof = dict(
             package='ferrisma-libavif',
             target=root_production.MACOS,
@@ -833,73 +829,47 @@ class DebugReferenceGuards(unittest.TestCase):
             variant='default',
             artifacts={},
             compiled_sources={},
-            root_profile=dict(manifest_sha256=subject.digest(manifest), preprocessing_profile='release'),
         )
-        with self.assertRaisesRegex(SystemExit, 'production build proof differs'):
-            root_production.verify_build(proof, manifest, root_production.MACOS)
+        with self.assertRaisesRegex(SystemExit, 'owned production build proof differs'):
+            root_production.verify_owned_build(proof, root_production.MACOS, 'release', 'default')
 
     def test_pipeline_plans_matching_debug_reference_on_macos_and_linux(self):
-        for system, machine, native, triple, package in [
-            ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin', 'profile'),
-            ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu', 'production'),
+        for system, machine, native, triple in [
+            ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin'),
+            ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu'),
         ]:
-            with self.subTest(native=native, package=package):
+            with self.subTest(native=native):
                 args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
-                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke', '--package', package,
+                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke', '--package', 'production',
                      '--variant', 'default', '--clang-include', '/clang/include', '--jobs', '2'],
                     system=system, machine=machine,
                 )
                 self.assertEqual((resolved_native, resolved_triple), (native, triple))
                 plan = dict((phase, commands) for phase, profile, commands in pipeline.plan_commands(
                     args, selected, engines, resolved_native, resolved_triple) if profile == 'debug')
-                self.assertEqual(list(plan), ['references', 'generate', 'consumers', 'validate'])
+                self.assertEqual(list(plan), ['references', 'consumers', 'validate'])
                 refs = f'build/root-references-{triple}-debug'
                 baseline = f'build/root-c-{native}-debug-default'
-                candidate = f'build/root-rust-{"production-" if package == "production" else ""}{native}-debug-default'
-                manifest = f'translations/root-{native}-debug-default.json'
+                candidate = f'build/root-rust-production-{native}-debug-default'
                 self.assertIn(['python3', 'tools/build_root_references.py', '--jobs', 2, '--debug'], plan['references'])
                 self.assertIn(['python3', 'tools/build_aom.py', '--jobs', 2, '--library-only', '--debug'], plan['references'])
                 self.assertIn(['python3', 'tools/build.py', 'baseline', '--fetch-deps', '--jobs', 2, '--debug',
                                '--upstream-debug', '--aom-reference-build', 'build/aom-native-debug',
                                '--root-references', refs, '--build-dir', baseline], plan['references'])
-                self.assertIn(['python3', 'tools/transpile_root.py', '--build', baseline, '--profile', 'debug',
-                               '--variant', 'default', '--clang-include', Path('/clang/include')], plan['generate'])
                 self.assertEqual(plan['consumers'], [[
                     'python3', 'tools/build.py', 'port', '--jobs', 2, '--debug', '--upstream-debug',
-                    '--root-references', refs,
-                    '--production-profile' if package == 'production' else '--root-profile', manifest,
-                    '--build-dir', candidate,
+                    '--root-references', refs, '--owned-production', '--build-dir', candidate,
                 ]])
                 self.assertEqual(plan['validate'], [[
                     'python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
-                    '--root-profile', manifest, '--tier', 'smoke', '--jobs', 2,
-                    *(['--production'] if package == 'production' else []),
+                    '--production', '--profile', 'debug', '--variant', 'default', '--tier', 'smoke', '--jobs', 2,
                 ]])
-
-    def test_pipeline_rejects_macos_production_debug_with_isolated_guidance(self):
-        stderr = io.StringIO()
-        with redirect_stderr(stderr), self.assertRaises(SystemExit):
-            pipeline.parse_args(
-                ['--phase', 'validate', '--profile', 'debug', '--tier', 'full',
-                 '--package', 'production', '--clang-include', '/clang/include'],
-                system='Darwin', machine='arm64',
-            )
-        self.assertIn('--package profile --profile debug', stderr.getvalue())
 
     def test_check_abi_rejects_release_c_build_paired_with_debug_profile(self):
         release_baseline = self.make_build('abi-c-release', profile='release')
-        native = 'macos' if platform.system() == 'Darwin' else 'linux'
-        manifest = REPOSITORY / f'translations/root-{native}-debug-default.json'
-        record = json.loads(manifest.read_text())
-        work = subject.profile_work(record)
-        created_cargo = not (work / 'Cargo.toml').is_file()
-        if created_cargo:
-            work.mkdir(parents=True, exist_ok=True)
-            (work / 'Cargo.toml').write_text('[package]\nname = "fixture"\nversion = "0.0.0"\n')
-            self.addCleanup(lambda: (work / 'Cargo.toml').unlink(missing_ok=True))
         result = subprocess.run(
             [sys.executable, str(REPOSITORY / 'tools/check_abi.py'),
-             '--build', str(release_baseline), '--root-profile', str(manifest)],
+             '--build', str(release_baseline), '--production', '--profile', 'debug'],
             cwd=REPOSITORY, capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0)
