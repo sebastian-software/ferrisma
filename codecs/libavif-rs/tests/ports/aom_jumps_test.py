@@ -49,6 +49,17 @@ pub unsafe extern "C" fn example(target: *mut Buffer) -> core::ffi::c_int {
         self.assertEqual(changes['system-and-vmaf-c-abi-declarations'], 3)
         self.assertEqual(original['system-and-vmaf-c-abi-declarations'], 4)
 
+    def test_owned_libaom_sources_contain_no_unmapped_libc_nonlocal_jumps(self):
+        aom_root = Path(__file__).resolve().parents[2] / 'crates/aom/src/libaom'
+        sources = sorted(aom_root.rglob('*.rs'))
+        self.assertGreater(len(sources), 0)
+        offenders = [
+            str(path.relative_to(aom_root))
+            for path in sources
+            if NONLOCAL_CALL.search(path.read_text())
+        ]
+        self.assertEqual(offenders, [], f'Unmapped libc nonlocal error transfers: {offenders}')
+
 
 if __name__ == '__main__':
     unittest.main()

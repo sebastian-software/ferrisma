@@ -78,7 +78,7 @@ python3 tools/run_tests.py build/baseline-aom-reference
 python3 tools/build.py port
 python3 tools/run_tests.py build/port
 python3 tools/compare_results.py --baseline build/baseline-aom-reference-results.xml
-python3 tools/check_translation.py
+cargo xtask provenance --codec avif
 python3 tools/check_abi.py --build build/baseline-aom-reference
 python3 tools/smoke_shared.py
 ```
