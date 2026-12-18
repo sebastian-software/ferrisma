@@ -255,7 +255,7 @@ pub fn jpeg_make_d_derived_tbl(
         /* code is now 1 more than the last code used for codelength si; but
          * it must still fit in si bits, since no code is allowed to be all ones.
          */
-        if JLONG::from(code) >= JLONG::from(1_i32) << si {
+        if i64::from(code) >= 1_i64 << si {
             return Err(ERREXIT(cinfo, J_MESSAGE_CODE::JERR_BAD_HUFF_TABLE));
         }
         code <<= 1;
@@ -270,9 +270,10 @@ pub fn jpeg_make_d_derived_tbl(
             /* valoffset[l] = huffval[] index of 1st symbol of code length l,
              * minus the minimum code of length l
              */
-            dtbl.valoffset[l] = JLONG::from(p) - JLONG::from(huffcode[p as usize]);
+            dtbl.valoffset[l] =
+                JLONG::from(p) - crate::jmorecfg::u32_to_c_long(huffcode[p as usize]);
             p += i32::from(htbl.bits[l]);
-            dtbl.maxcode[l] = JLONG::from(huffcode[(p - 1) as usize]); /* maximum code of length l */
+            dtbl.maxcode[l] = crate::jmorecfg::u32_to_c_long(huffcode[(p - 1) as usize]); /* maximum code of length l */
         } else {
             dtbl.maxcode[l] = -1; /* -1 if no codes of this length */
         }
@@ -1322,10 +1323,10 @@ fn exact_huff_decode_msb_slow(
 ) -> Result<Option<(i32, u64, u32)>, ErrorExit> {
     if min_bits > HUFF_LOOKAHEAD && bits_left >= 16 {
         let mut l = min_bits as u32;
-        let mut code: JLONG = (bit_buf >> (64 - l)).cast_signed();
+        let mut code: JLONG = crate::jmorecfg::u32_to_c_long((bit_buf >> (64 - l)) as u32);
         while l <= 16 && code > tbl.maxcode[l as usize] {
             l += 1;
-            code = (bit_buf >> (64 - l)).cast_signed();
+            code = crate::jmorecfg::u32_to_c_long((bit_buf >> (64 - l)) as u32);
         }
         if l <= 16 {
             let sym =

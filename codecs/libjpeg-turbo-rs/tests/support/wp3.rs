@@ -341,10 +341,11 @@ fn print_rows(log: &Log, coef: &FakeCoef) {
 }
 
 /// The probe's `AllocateImage`.
-#[expect(
+#[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "C's conversions of the rounded sizes"
+    clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions
 )]
 fn allocate_image(cinfo: &jpeg_decompress_struct<'_>) -> Vec<Vec<Vec<JBLOCK>>> {
     cinfo
@@ -352,12 +353,10 @@ fn allocate_image(cinfo: &jpeg_decompress_struct<'_>) -> Vec<Vec<Vec<JBLOCK>>> {
         .iter()
         .take(cinfo.num_components as usize)
         .map(|compptr| {
-            let rows = jround_up(
-                compptr.height_in_blocks.into(),
-                compptr.v_samp_factor.into(),
-            ) as usize;
-            let cols =
-                jround_up(compptr.width_in_blocks.into(), compptr.h_samp_factor.into()) as usize;
+            let height_in_blocks = core::ffi::c_long::try_from(compptr.height_in_blocks).unwrap();
+            let width_in_blocks = core::ffi::c_long::try_from(compptr.width_in_blocks).unwrap();
+            let rows = jround_up(height_in_blocks, compptr.v_samp_factor.into()) as usize;
+            let cols = jround_up(width_in_blocks, compptr.h_samp_factor.into()) as usize;
             vec![vec![[0; DCTSIZE2]; cols]; rows]
         })
         .collect()

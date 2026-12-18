@@ -192,6 +192,34 @@ jobs:
           cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-dav1d --lib
           cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma-avif-read -p ferrisma-avif-write --lib
           cargo test --locked --offline --release --target "${{ matrix.target }}" -p ferrisma --features cli --test supported_matrix --test own_avif_cli --test avif_icc_nclx
+  windows-msvc:
+    needs: affected
+    if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' || needs.affected.outputs.workspace == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve LF line endings in checked-out fixtures
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore windows-msvc build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: core-windows-msvc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: |
+            core-windows-msvc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+      - run: cargo fetch --locked
+      - run: cargo run --locked --offline -p ferrisma-kernels --example detect
+      - run: cargo test --locked --offline -p ferrisma-kernels -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-testkit --all-targets
+      - run: cargo test --locked --offline --profile checked -p ferrisma-libjpeg-turbo
+      - run: cargo test --locked --offline --profile checked -p ferrisma-libwebp --lib
+      - run: cargo test --locked --offline --profile checked -p ferrisma-libjxl --lib
+      - run: cargo test --locked --offline --release -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
+      - run: cargo clippy --locked --offline -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc --no-deps -- -D warnings
+      - run: cargo clippy --locked --offline -p ferrisma-kernels -p ferrisma-libjpeg-turbo --all-targets --no-deps -- -D warnings
   native-adapters:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
@@ -390,7 +418,7 @@ jobs:
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [affected, rust, minimum-rust, kernels-arm, linux-musl, native-adapters, workspace, codecs, release-gate]
+    needs: [affected, rust, minimum-rust, kernels-arm, linux-musl, windows-msvc, native-adapters, workspace, codecs, release-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -398,6 +426,7 @@ jobs:
       CORE: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' }}
       ARM_NEEDED: ${{ needs.affected.outputs.kernels == 'true' || needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
       MUSL_NEEDED: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
+      WINDOWS_NEEDED: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' || needs.affected.outputs.workspace == 'true' }}
       WORKSPACE: ${{ needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true' }}
       CODECS: ${{ needs.affected.outputs.has-codecs }}
       READERS: ${{ needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true' }}
@@ -406,6 +435,7 @@ jobs:
       MSRV: ${{ needs.minimum-rust.result }}
       ARM: ${{ needs.kernels-arm.result }}
       MUSL: ${{ needs.linux-musl.result }}
+      WINDOWS: ${{ needs.windows-msvc.result }}
       INTEGRATION: ${{ needs.workspace.result }}
       NATIVE: ${{ needs.native-adapters.result }}
       CODEC_RESULT: ${{ needs.codecs.result }}
@@ -414,4 +444,4 @@ jobs:
       - run: |
           [ "$DETECTOR" = success ] || exit 1
           check() { if [ "$1" = true ]; then [ "$2" = success ]; else [ "$2" = skipped ]; fi; }
-          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$ARM_NEEDED" "$ARM" && check "$MUSL_NEEDED" "$MUSL" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"
+          check "$CORE" "$RUST" && check "$CORE" "$MSRV" && check "$ARM_NEEDED" "$ARM" && check "$MUSL_NEEDED" "$MUSL" && check "$WINDOWS_NEEDED" "$WINDOWS" && check "$READERS" "$NATIVE" && check "$WORKSPACE" "$INTEGRATION" && check "$CODECS" "$CODEC_RESULT" && check "$RELEASE_PR" "$RELEASE_GATE"

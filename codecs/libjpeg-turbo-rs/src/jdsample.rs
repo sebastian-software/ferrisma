@@ -902,7 +902,7 @@ fn select_methods(
         }
         if need_buffer && !cinfo.master().pub_.jinit_upsampler_no_alloc {
             let samplesperrow = jround_up(
-                c_long::from(cinfo.output_width),
+                crate::jmorecfg::u32_to_c_long(cinfo.output_width),
                 c_long::from(cinfo.max_h_samp_factor),
             ) as JDIMENSION;
             let numrows = cinfo.max_v_samp_factor as JDIMENSION;

@@ -158,12 +158,14 @@ impl jpeg_progress_methods for Progress {
         let mgr = cinfo.progress.as_deref().expect("progress");
         self.calls.set(self.calls.get() + 1);
         let mut hash = self.hash.get();
-        for value in [
-            mgr.pass_counter,
-            mgr.pass_limit,
+        #[allow(clippy::useless_conversion)]
+        let values = [
+            i64::from(mgr.pass_counter),
+            i64::from(mgr.pass_limit),
             i64::from(mgr.completed_passes),
             i64::from(mgr.total_passes),
-        ] {
+        ];
+        for value in values {
             hash = (hash ^ value.cast_unsigned()).wrapping_mul(FNV_PRIME);
         }
         self.hash.set(hash);

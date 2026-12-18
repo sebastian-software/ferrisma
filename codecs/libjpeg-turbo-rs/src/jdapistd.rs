@@ -114,7 +114,7 @@ pub fn jpeg_start_decompress(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, Er
                     progress.pass_counter += 1;
                     if progress.pass_counter >= progress.pass_limit {
                         /* jdmaster underestimated number of scans; ratchet up one scan */
-                        progress.pass_limit += core::ffi::c_long::from(total_iMCU_rows);
+                        progress.pass_limit += crate::jmorecfg::u32_to_c_long(total_iMCU_rows);
                     }
                 }
             }
@@ -298,8 +298,10 @@ pub fn jpeg_crop_scanline(
     {
         let master = &mut cinfo.master_mut().pub_;
         master.first_iMCU_col = (i64::from(*xoffset) / i64::from(align)) as JDIMENSION;
-        master.last_iMCU_col = (jdiv_round_up(i64::from(*xoffset + output_width), i64::from(align))
-            as JDIMENSION)
+        master.last_iMCU_col = (jdiv_round_up(
+            crate::jmorecfg::u32_to_c_long(*xoffset + output_width),
+            core::ffi::c_long::from(align),
+        ) as JDIMENSION)
             .wrapping_sub(1);
     }
 
@@ -320,8 +322,9 @@ pub fn jpeg_crop_scanline(
         /* Set downsampled_width to the new output width. */
         let orig_downsampled_width = compptr.downsampled_width as i32;
         compptr.downsampled_width = jdiv_round_up(
-            i64::from(output_width) * i64::from(compptr.h_samp_factor * compptr.DCT_scaled_size),
-            i64::from(max_h_samp_factor * min_DCT_scaled_size),
+            crate::jmorecfg::u32_to_c_long(output_width)
+                * core::ffi::c_long::from(compptr.h_samp_factor * compptr.DCT_scaled_size),
+            core::ffi::c_long::from(max_h_samp_factor * min_DCT_scaled_size),
         ) as JDIMENSION;
         if compptr.downsampled_width < 2
             && !(UPSAMPLE_MERGING_SUPPORTED && using_merged_upsample)
@@ -337,8 +340,10 @@ pub fn jpeg_crop_scanline(
         master.first_MCU_col[ci] =
             (i64::from(xoffset.wrapping_mul(hsf as JDIMENSION)) / i64::from(align)) as JDIMENSION;
         master.last_MCU_col[ci] = (jdiv_round_up(
-            i64::from((*xoffset + output_width).wrapping_mul(hsf as JDIMENSION)),
-            i64::from(align),
+            crate::jmorecfg::u32_to_c_long(
+                (*xoffset + output_width).wrapping_mul(hsf as JDIMENSION),
+            ),
+            core::ffi::c_long::from(align),
         ) as JDIMENSION)
             .wrapping_sub(1);
     }
@@ -424,8 +429,8 @@ pub fn jpeg_read_scanlines(
 fn report_progress(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
     let (output_scanline, output_height) = (cinfo.output_scanline, cinfo.output_height);
     if let Some(progress) = cinfo.progress.as_deref_mut() {
-        progress.pass_counter = core::ffi::c_long::from(output_scanline);
-        progress.pass_limit = core::ffi::c_long::from(output_height);
+        progress.pass_counter = crate::jmorecfg::u32_to_c_long(output_scanline);
+        progress.pass_limit = crate::jmorecfg::u32_to_c_long(output_height);
         call_progress_monitor(cinfo)?;
     }
     Ok(())

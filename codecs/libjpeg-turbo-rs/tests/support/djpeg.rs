@@ -526,14 +526,13 @@ fn jinit_write_ppm(cinfo: &mut jpeg_decompress_struct<'_>) -> Result<PpmDest, Er
     };
 
     /* Calculate output image dimensions so we can allocate space */
-    if i64::from(cinfo.image_width) > JPEG_MAX_DIMENSION
-        || i64::from(cinfo.image_height) > JPEG_MAX_DIMENSION
+    #[allow(clippy::useless_conversion)]
+    let max_dimension = i64::from(JPEG_MAX_DIMENSION);
+    if i64::from(cinfo.image_width) > max_dimension || i64::from(cinfo.image_height) > max_dimension
     {
-        return Err(ERREXIT1(
-            cinfo,
-            J_MESSAGE_CODE::JERR_IMAGE_TOO_BIG,
-            i32::try_from(JPEG_MAX_DIMENSION).unwrap(),
-        ));
+        #[allow(clippy::useless_conversion)]
+        let max_dim = i32::try_from(JPEG_MAX_DIMENSION).unwrap();
+        return Err(ERREXIT1(cinfo, J_MESSAGE_CODE::JERR_IMAGE_TOO_BIG, max_dim));
     }
     jpeg_calc_output_dimensions(cinfo)?;
 
@@ -762,6 +761,8 @@ pub fn djpeg(args: &[&str], data: &[u8]) -> Result<Output, String> {
     let num_warnings = cinfo.err.num_warnings;
     jpeg_destroy_decompress(&mut cinfo).map_err(|_| fail(&cinfo))?;
 
+    #[allow(clippy::useless_conversion)]
+    let num_warnings = i64::from(num_warnings);
     Ok(Output {
         image: dest.output_file,
         icc,

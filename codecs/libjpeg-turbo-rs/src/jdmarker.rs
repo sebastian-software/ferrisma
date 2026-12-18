@@ -275,7 +275,7 @@ fn input_length(
     if !INPUT_2BYTES(cinfo, vars, &mut length)? {
         return Ok(None);
     }
-    Ok(Some(JLONG::from(length)))
+    Ok(Some(crate::jmorecfg::u32_to_c_long(length)))
 }
 
 // upstream: src/jdmarker.c get_soi
@@ -876,7 +876,7 @@ fn examine_app0(
     datalen: u32,
     remaining: JLONG,
 ) -> Result<(), ErrorExit> {
-    let mut totallen = JLONG::from(datalen) + remaining;
+    let mut totallen = crate::jmorecfg::u32_to_c_long(datalen) + remaining;
 
     if datalen >= APP0_DATA_LEN
         && data[0] == 0x4A
@@ -927,7 +927,7 @@ fn examine_app0(
                 i32::from(data[13]),
             )?;
         }
-        totallen -= JLONG::from(APP0_DATA_LEN);
+        totallen -= crate::jmorecfg::u32_to_c_long(APP0_DATA_LEN);
         if totallen != JLONG::from(data[12]) * JLONG::from(data[13]) * 3 {
             TRACEMS1(
                 cinfo,
@@ -1014,7 +1014,7 @@ fn examine_app14(
             cinfo,
             1,
             J_MESSAGE_CODE::JTRC_APP14,
-            (JLONG::from(datalen) + remaining) as i32,
+            (crate::jmorecfg::u32_to_c_long(datalen) + remaining) as i32,
         )?;
     }
     Ok(())
@@ -1038,7 +1038,7 @@ fn get_interesting_appn(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, ErrorEx
     length -= 2;
 
     /* get the interesting part of the marker data */
-    let numtoread: u32 = if length >= JLONG::from(APPN_DATA_LEN) {
+    let numtoread: u32 = if length >= crate::jmorecfg::u32_to_c_long(APPN_DATA_LEN) {
         APPN_DATA_LEN
     } else if length > 0 {
         length as u32
@@ -1051,7 +1051,7 @@ fn get_interesting_appn(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, ErrorEx
         };
         b[i] = byte;
     }
-    length -= JLONG::from(numtoread);
+    length -= crate::jmorecfg::u32_to_c_long(numtoread);
 
     /* process it */
     match JPEG_MARKER(cinfo.unread_marker.cast_unsigned()) {
@@ -1195,7 +1195,7 @@ fn save_marker(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, ErrorExit> {
         let shown = cur_marker.data.len().min(APPN_DATA_LEN as usize);
         data[..shown].copy_from_slice(&cur_marker.data[..shown]);
         /* Reset pointer & calc remaining data length */
-        length = JLONG::from(cur_marker.original_length - data_length);
+        length = crate::jmorecfg::u32_to_c_long(cur_marker.original_length - data_length);
         /* Add new marker to end of list */
         append_marker(cinfo, cur_marker);
     }
@@ -1211,7 +1211,7 @@ fn save_marker(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, ErrorExit> {
             1,
             J_MESSAGE_CODE::JTRC_MISC_MARKER,
             cinfo.unread_marker,
-            (JLONG::from(data_length) + length) as i32,
+            (crate::jmorecfg::u32_to_c_long(data_length) + length) as i32,
         )?,
     }
 
@@ -1712,7 +1712,7 @@ pub fn jpeg_save_markers(
      */
     let maxlength = (cinfo.mem().pub_.max_alloc_chunk as usize)
         .wrapping_sub(SIZEOF_jpeg_marker_struct) as c_long;
-    if c_long::from(length_limit) > maxlength {
+    if i64::from(length_limit) > crate::jmorecfg::c_long_to_i64(maxlength) {
         length_limit = maxlength as u32;
     }
 

@@ -276,7 +276,9 @@ impl jpeg_marker_processor for Counter {
             format!("{}:{length}", cinfo.unread_marker),
         );
         if length > 2 {
-            call_skip_input_data(cinfo, core::ffi::c_long::from(length) - 2)?;
+            #[allow(clippy::unnecessary_fallible_conversions)]
+            let skip = core::ffi::c_long::try_from(length - 2).unwrap();
+            call_skip_input_data(cinfo, skip)?;
         }
         Ok(true)
     }

@@ -495,7 +495,9 @@ pub fn alloc_sarray(
         return Err(out_of_memory(cinfo, 5)); /* safety check */
     }
 
-    if samplesperrow == 0 || c_long::from(samplesperrow) > MAX_ALLOC_CHUNK {
+    if samplesperrow == 0
+        || i64::from(samplesperrow) > crate::jmorecfg::c_long_to_i64(MAX_ALLOC_CHUNK)
+    {
         /* This prevents overflow/wrap-around in round_up_pow2() if sizeofobject
         is close to SIZE_MAX. */
         return Err(out_of_memory(cinfo, 9));
@@ -505,12 +507,11 @@ pub fn alloc_sarray(
 
     /* Calculate max # of rows allowed in one allocation chunk */
     let ltemp = ((MAX_ALLOC_CHUNK_SIZE - SIZEOF_large_pool_hdr)
-        / ((c_long::from(samplesperrow) * sample_size as c_long) as usize))
-        as c_long;
+        / (samplesperrow as usize).wrapping_mul(sample_size)) as c_long;
     if ltemp <= 0 {
         return Err(ERREXIT(cinfo, J_MESSAGE_CODE::JERR_WIDTH_OVERFLOW));
     }
-    let mut rowsperchunk = if ltemp < c_long::from(numrows) {
+    let mut rowsperchunk = if crate::jmorecfg::c_long_to_i64(ltemp) < i64::from(numrows) {
         ltemp as JDIMENSION
     } else {
         numrows
@@ -595,12 +596,11 @@ pub fn alloc_barray(
 
     /* Calculate max # of rows allowed in one allocation chunk */
     let ltemp = ((MAX_ALLOC_CHUNK_SIZE - SIZEOF_large_pool_hdr)
-        / (c_long::from(blocksperrow) as usize).wrapping_mul(SIZEOF_JBLOCK))
-        as c_long;
+        / (blocksperrow as usize).wrapping_mul(SIZEOF_JBLOCK)) as c_long;
     if ltemp <= 0 {
         return Err(ERREXIT(cinfo, J_MESSAGE_CODE::JERR_WIDTH_OVERFLOW));
     }
-    let mut rowsperchunk = if ltemp < c_long::from(numrows) {
+    let mut rowsperchunk = if crate::jmorecfg::c_long_to_i64(ltemp) < i64::from(numrows) {
         ltemp as JDIMENSION
     } else {
         numrows
@@ -757,8 +757,7 @@ pub fn realize_virt_arrays(cinfo: j_common_ptr<'_, '_>) -> Result<(), ErrorExit>
             let rows_in_array = bptr.rows_in_array;
             let blocksperrow = bptr.blocksperrow;
             let maxaccess = bptr.maxaccess;
-            let minheights =
-                ((c_long::from(rows_in_array) - 1) / c_long::from(maxaccess) + 1) as usize;
+            let minheights = ((i64::from(rows_in_array) - 1) / i64::from(maxaccess) + 1) as usize;
             if minheights <= max_minheights {
                 /* This buffer fits in memory */
                 cinfo.mem_mut().virt_barray_list[index].rows_in_mem = rows_in_array;

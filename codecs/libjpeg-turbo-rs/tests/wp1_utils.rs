@@ -59,10 +59,16 @@ fn rust_fields() -> Fields {
     let natural: Vec<String> = jpeg_natural_order.iter().map(i32::to_string).collect();
     fields = fields.with("jpeg_natural_order", natural.join(","));
     for (index, (a, b)) in OPERANDS.iter().enumerate() {
-        fields = fields.with(
-            &format!("round{index}"),
-            format!("{},{}", jdiv_round_up(*a, *b), jround_up(*a, *b)),
-        );
+        #[allow(irrefutable_let_patterns, clippy::unnecessary_fallible_conversions)]
+        if let (Ok(a), Ok(b)) = (
+            core::ffi::c_long::try_from(*a),
+            core::ffi::c_long::try_from(*b),
+        ) {
+            fields = fields.with(
+                &format!("round{index}"),
+                format!("{},{}", jdiv_round_up(a, b), jround_up(a, b)),
+            );
+        }
     }
 
     // Four rows of 16 samples, numbered 0..64; rows 0 and 1 onto rows 2 and
