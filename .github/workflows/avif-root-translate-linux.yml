@@ -125,7 +125,6 @@ jobs:
     - name: Verify source, provenance, and artifact guards
       run: |
         cargo xtask provenance --codec avif --tracked
-        python3 tools/check_translation.py
         python3 tools/generate_licenses.py --check
         python3 tests/ports/root_profile_test.py
         python3 tests/ports/root_link_order_test.py

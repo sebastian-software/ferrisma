@@ -22,8 +22,8 @@ System and optional external library symbols (`libc`, `libm`, `pthread`, `libyuv
 are left untouched.
 
 This tool is deterministic and idempotent: running it on its own output makes
-zero changes, and `tools/check_owned_sources_replay.py` replays it from `--base`
-as part of the owned-sources replay gate.
+zero changes. Compiled symbol isolation is verified by `tests/symbol_isolation.rs`
+and `tools/check_symbol_isolation.py`.
 """
 from __future__ import annotations
 
