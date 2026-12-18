@@ -576,6 +576,7 @@ unsafe extern "C" fn imin(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
+    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -594,6 +595,7 @@ unsafe extern "C" fn generate_scaling(
     num: core::ffi::c_int,
     mut scaling: *mut uint8_t,
 ) {
+    #[cfg(debug_assertions)]
     if !(bitdepth > 8 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -641,6 +643,7 @@ unsafe extern "C" fn generate_scaling(
             ))[1 as core::ffi::c_int as usize] as core::ffi::c_int;
         let dx: core::ffi::c_int = ex - bx;
         let dy: core::ffi::c_int = ey - by;
+        #[cfg(debug_assertions)]
         if !(dx > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -787,6 +790,7 @@ pub unsafe extern "C" fn dav1d_prep_grain_16bpc(
             (*scaling.offset(2 as core::ffi::c_int as isize)).as_mut_ptr(),
         );
     }
+    #[cfg(debug_assertions)]
     if !((*out).stride[0 as core::ffi::c_int as usize]
         == (*in_0).stride[0 as core::ffi::c_int as usize]) as core::ffi::c_int
         as core::ffi::c_long != 0
@@ -827,6 +831,7 @@ pub unsafe extern "C" fn dav1d_prep_grain_16bpc(
         != DAV1D_PIXEL_LAYOUT_I400 as core::ffi::c_int as core::ffi::c_uint
         && (*data).chroma_scaling_from_luma == 0
     {
+        #[cfg(debug_assertions)]
         if !((*out).stride[1 as core::ffi::c_int as usize]
             == (*in_0).stride[1 as core::ffi::c_int as usize]) as core::ffi::c_int
             as core::ffi::c_long != 0

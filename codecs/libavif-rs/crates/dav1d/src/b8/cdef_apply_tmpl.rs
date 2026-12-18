@@ -2655,6 +2655,7 @@ pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
                             );
                         }
                         if !(uv_lvl == 0) {
+                            #[cfg(debug_assertions)]
                             if !(layout as core::ffi::c_uint
                                 != DAV1D_PIXEL_LAYOUT_I400 as core::ffi::c_int
                                     as core::ffi::c_uint) as core::ffi::c_int

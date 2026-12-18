@@ -113,6 +113,7 @@ unsafe extern "C" fn ulog2(v: core::ffi::c_uint) -> core::ffi::c_int {
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
+    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -286,6 +287,7 @@ unsafe extern "C" fn cdef_filter_block_c(
     bitdepth_max: core::ffi::c_int,
 ) {
     let tmp_stride: ptrdiff_t = 12 as ptrdiff_t;
+    #[cfg(debug_assertions)]
     if !((w == 4 as core::ffi::c_int || w == 8 as core::ffi::c_int)
         && (h == 4 as core::ffi::c_int || h == 8 as core::ffi::c_int))
         as core::ffi::c_int as core::ffi::c_long != 0
@@ -442,6 +444,7 @@ unsafe extern "C" fn cdef_filter_block_c(
             }
         }
     } else {
+        #[cfg(debug_assertions)]
         if (sec_strength == 0) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -830,5 +833,8 @@ pub unsafe extern "C" fn dav1d_cdef_dsp_init_16bpc(c: *mut Dav1dCdefDSPContext) 
                 core::ffi::c_int,
             ) -> (),
     ) as cdef_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::cdef::cdef_dsp_init_arm_16bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::cdef::cdef_dsp_init_x86_16bpc(c.cast()); // dav1d-dispatch
 }

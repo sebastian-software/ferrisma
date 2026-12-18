@@ -75,6 +75,7 @@ pub unsafe extern "C" fn dav1d_init_get_bits(
     data: *const uint8_t,
     sz: size_t,
 ) {
+    #[cfg(debug_assertions)]
     if (sz == 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -116,6 +117,7 @@ pub unsafe extern "C" fn dav1d_get_bit(c: *mut GetBits) -> core::ffi::c_uint {
 }
 #[inline]
 unsafe extern "C" fn refill(c: *mut GetBits, n: core::ffi::c_int) {
+    #[cfg(debug_assertions)]
     if !((*c).bits_left >= 0 as core::ffi::c_int
         && (*c).bits_left < 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
@@ -155,6 +157,7 @@ pub unsafe extern "C" fn dav1d_get_bits(
     c: *mut GetBits,
     n: core::ffi::c_int,
 ) -> core::ffi::c_uint {
+    #[cfg(debug_assertions)]
     if !(n > 0 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -183,6 +186,7 @@ pub unsafe extern "C" fn dav1d_get_sbits(
     c: *mut GetBits,
     n: core::ffi::c_int,
 ) -> core::ffi::c_int {
+    #[cfg(debug_assertions)]
     if !(n > 0 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -233,6 +237,7 @@ pub unsafe extern "C" fn dav1d_get_uniform(
     c: *mut GetBits,
     max: core::ffi::c_uint,
 ) -> core::ffi::c_uint {
+    #[cfg(debug_assertions)]
     if !(max > 1 as core::ffi::c_uint) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -246,6 +251,7 @@ pub unsafe extern "C" fn dav1d_get_uniform(
         );
     } else {};
     let l: core::ffi::c_int = ulog2(max) as core::ffi::c_int + 1 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(l > 1 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

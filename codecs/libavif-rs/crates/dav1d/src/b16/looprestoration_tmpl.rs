@@ -94,6 +94,7 @@ unsafe extern "C" fn clz(mask: core::ffi::c_uint) -> core::ffi::c_int {
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
+    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -2916,5 +2917,6 @@ pub unsafe extern "C" fn dav1d_loop_restoration_dsp_init_16bpc(
                 core::ffi::c_int,
             ) -> (),
     ) as looprestorationfilter_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_16bpc(c.cast(), bpc); // dav1d-dispatch
 }

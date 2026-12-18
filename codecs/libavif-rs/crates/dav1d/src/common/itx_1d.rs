@@ -62,6 +62,7 @@ unsafe extern "C" fn inv_dct4_1d_internal_c(
     max: core::ffi::c_int,
     tx64: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -123,6 +124,7 @@ unsafe extern "C" fn inv_dct8_1d_internal_c(
     max: core::ffi::c_int,
     tx64: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -202,6 +204,7 @@ unsafe extern "C" fn inv_dct16_1d_internal_c(
     max: core::ffi::c_int,
     mut tx64: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -358,6 +361,7 @@ unsafe extern "C" fn inv_dct32_1d_internal_c(
     max: core::ffi::c_int,
     tx64: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -682,6 +686,7 @@ unsafe extern "C" fn inv_dct64_1d_c(
     min: core::ffi::c_int,
     max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1238,6 +1243,7 @@ unsafe extern "C" fn inv_adst4_1d_internal_c(
     out: *mut int32_t,
     out_s: ptrdiff_t,
 ) {
+    #[cfg(debug_assertions)]
     if !(in_s > 0 as ptrdiff_t && out_s != 0 as ptrdiff_t) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -1288,6 +1294,7 @@ unsafe extern "C" fn inv_adst8_1d_internal_c(
     out: *mut int32_t,
     out_s: ptrdiff_t,
 ) {
+    #[cfg(debug_assertions)]
     if !(in_s > 0 as ptrdiff_t && out_s != 0 as ptrdiff_t) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -1385,6 +1392,7 @@ unsafe extern "C" fn inv_adst16_1d_internal_c(
     out: *mut int32_t,
     out_s: ptrdiff_t,
 ) {
+    #[cfg(debug_assertions)]
     if !(in_s > 0 as ptrdiff_t && out_s != 0 as ptrdiff_t) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -1684,6 +1692,7 @@ unsafe extern "C" fn inv_identity4_1d_c(
     min: core::ffi::c_int,
     max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1711,6 +1720,7 @@ unsafe extern "C" fn inv_identity8_1d_c(
     min: core::ffi::c_int,
     max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1736,6 +1746,7 @@ unsafe extern "C" fn inv_identity16_1d_c(
     min: core::ffi::c_int,
     max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1763,6 +1774,7 @@ unsafe extern "C" fn inv_identity32_1d_c(
     min: core::ffi::c_int,
     max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1961,6 +1973,7 @@ pub static mut dav1d_tx1d_types: [[uint8_t; 2]; 16] = [
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_inv_wht4_1d_c")]
 pub unsafe extern "C" fn dav1d_inv_wht4_1d_c(c: *mut int32_t, stride: ptrdiff_t) {
+    #[cfg(debug_assertions)]
     if !(stride > 0 as ptrdiff_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

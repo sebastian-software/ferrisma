@@ -609,6 +609,7 @@ unsafe extern "C" fn generate_scaling(
             ))[1 as core::ffi::c_int as usize] as core::ffi::c_int;
         let dx: core::ffi::c_int = ex - bx;
         let dy: core::ffi::c_int = ey - by;
+        #[cfg(debug_assertions)]
         if !(dx > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -717,6 +718,7 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
             (*scaling.offset(2 as core::ffi::c_int as isize)).as_mut_ptr(),
         );
     }
+    #[cfg(debug_assertions)]
     if !((*out).stride[0 as core::ffi::c_int as usize]
         == (*in_0).stride[0 as core::ffi::c_int as usize]) as core::ffi::c_int
         as core::ffi::c_long != 0
@@ -757,6 +759,7 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
         != DAV1D_PIXEL_LAYOUT_I400 as core::ffi::c_int as core::ffi::c_uint
         && (*data).chroma_scaling_from_luma == 0
     {
+        #[cfg(debug_assertions)]
         if !((*out).stride[1 as core::ffi::c_int as usize]
             == (*in_0).stride[1 as core::ffi::c_int as usize]) as core::ffi::c_int
             as core::ffi::c_long != 0
@@ -959,17 +962,17 @@ pub unsafe extern "C" fn dav1d_apply_grain_8bpc(
     in_0: *const Dav1dPicture,
 ) {
     let mut grain_lut: crate::platform::Aligned16<[[[entry; 82]; 74]; 3]> = crate::platform::Aligned16([[[0; 82]; 74]; 3]);
-    let mut scaling: [[uint8_t; 256]; 3] = [[0; 256]; 3];
+    let mut scaling: crate::platform::Aligned64<[[uint8_t; 256]; 3]> = crate::platform::Aligned64([[0; 256]; 3]);
     let rows: core::ffi::c_int = ((*out).p.h + FG_BLOCK_SIZE - 1 as core::ffi::c_int)
         / FG_BLOCK_SIZE;
-    dav1d_prep_grain_8bpc(dsp, out, in_0, scaling.as_mut_ptr(), grain_lut.0.as_mut_ptr());
+    dav1d_prep_grain_8bpc(dsp, out, in_0, scaling.0.as_mut_ptr(), grain_lut.0.as_mut_ptr());
     let mut row: core::ffi::c_int = 0 as core::ffi::c_int;
     while row < rows {
         dav1d_apply_grain_row_8bpc(
             dsp,
             out,
             in_0,
-            scaling.as_mut_ptr() as *const [uint8_t; 256],
+            scaling.0.as_mut_ptr() as *const [uint8_t; 256],
             grain_lut.0.as_mut_ptr() as *const [[entry; 82]; 74],
             row,
         );

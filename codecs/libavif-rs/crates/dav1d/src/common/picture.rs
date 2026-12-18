@@ -28,7 +28,6 @@
 // Mechanically translated from upstream/dav1d/src/picture.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
-    static mut __stderrp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     fn free(_: *mut core::ffi::c_void);
     fn abort() -> !;
@@ -99,7 +98,7 @@ pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
 pub type __darwin_pthread_t = *mut _opaque_pthread_t;
 pub type intptr_t = isize;
 pub type uintptr_t = usize;
-pub type va_list = __darwin_va_list;
+pub type va_list<'a> = core::ffi::VaList<'a>;
 pub type size_t = __darwin_size_t;
 pub type fpos_t = __darwin_off_t;
 #[derive(Copy, Clone)]
@@ -2331,6 +2330,7 @@ unsafe extern "C" fn picture_alloc(
         );
         return -(1 as core::ffi::c_int);
     }
+    #[cfg(debug_assertions)]
     if !(bpc > 0 as core::ffi::c_int && bpc <= 16 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -2547,6 +2547,7 @@ pub unsafe extern "C" fn dav1d_picture_ref(
     dst: *mut Dav1dPicture,
     src: *const Dav1dPicture,
 ) {
+    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2559,6 +2560,7 @@ pub unsafe extern "C" fn dav1d_picture_ref(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !((*dst).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2573,6 +2575,7 @@ pub unsafe extern "C" fn dav1d_picture_ref(
             b"dst->data[0] == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2586,6 +2589,7 @@ pub unsafe extern "C" fn dav1d_picture_ref(
         );
     } else {};
     if !((*src).ref_0).is_null() {
+        #[cfg(debug_assertions)]
         if ((*src).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -2628,6 +2632,7 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
     dst: *mut Dav1dPicture,
     src: *mut Dav1dPicture,
 ) {
+    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2640,6 +2645,7 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !((*dst).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -2654,6 +2660,7 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
             b"dst->data[0] == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2667,6 +2674,7 @@ pub unsafe extern "C" fn dav1d_picture_move_ref(
         );
     } else {};
     if !((*src).ref_0).is_null() {
+        #[cfg(debug_assertions)]
         if ((*src).data[0 as core::ffi::c_int as usize]).is_null() as core::ffi::c_int
             as core::ffi::c_long != 0
         {
@@ -2722,33 +2730,23 @@ pub unsafe extern "C" fn dav1d_thread_picture_move_ref(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_picture_unref_internal")]
 pub unsafe extern "C" fn dav1d_picture_unref_internal(p: *mut Dav1dPicture) {
     if p.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"p != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"dav1d_picture_unref_internal\0"))
-                .as_ptr(),
+            b"dav1d_picture_unref_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return;
     }
     if !((*p).ref_0).is_null() {
         if ((*p).data[0 as core::ffi::c_int as usize]).is_null() {
-            fprintf(
-                __stderrp,
-                b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                    as *const core::ffi::c_char,
+            #[cfg(debug_assertions)]
+            crate::platform::validation_fail(
                 b"p->data[0] != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-                (::core::mem::transmute::<
-                    [u8; 29],
-                    [core::ffi::c_char; 29],
-                >(*b"dav1d_picture_unref_internal\0"))
-                    .as_ptr(),
+                b"dav1d_picture_unref_internal\0" as *const u8 as *const core::ffi::c_char,
             );
-            abort();
+            #[cfg(not(debug_assertions))]
+            return;
         }
         dav1d_ref_dec(&raw mut (*p).ref_0);
     }

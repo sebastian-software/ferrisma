@@ -35,7 +35,6 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
-    static mut __stderrp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create")]
     fn dav1d_ref_create(size: size_t) -> *mut Dav1dRef;
@@ -177,18 +176,13 @@ pub unsafe extern "C" fn dav1d_data_create_internal(
     sz: size_t,
 ) -> *mut uint8_t {
     if buf.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_data_create_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_create_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return 0 as *mut uint8_t;
     }
     if sz > (SIZE_MAX as size_t).wrapping_div(2 as size_t) {
         return 0 as *mut uint8_t;
@@ -215,46 +209,31 @@ pub unsafe extern "C" fn dav1d_data_wrap_internal(
     cookie: *mut core::ffi::c_void,
 ) -> core::ffi::c_int {
     if buf.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"dav1d_data_wrap_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_wrap_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if ptr.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"ptr != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"dav1d_data_wrap_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_wrap_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if free_callback.is_none() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"free_callback != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"dav1d_data_wrap_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_wrap_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if sz > (SIZE_MAX as size_t).wrapping_div(2 as size_t) {
         return -(22 as core::ffi::c_int);
@@ -288,32 +267,22 @@ pub unsafe extern "C" fn dav1d_data_wrap_user_data_internal(
     cookie: *mut core::ffi::c_void,
 ) -> core::ffi::c_int {
     if buf.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 35],
-                [core::ffi::c_char; 35],
-            >(*b"dav1d_data_wrap_user_data_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_wrap_user_data_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if free_callback.is_none() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"free_callback != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 35],
-                [core::ffi::c_char; 35],
-            >(*b"dav1d_data_wrap_user_data_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_wrap_user_data_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     let ref_0: *mut Dav1dRef = malloc(::core::mem::size_of::<Dav1dRef>() as size_t)
         as *mut Dav1dRef;
@@ -333,6 +302,7 @@ pub unsafe extern "C" fn dav1d_data_wrap_user_data_internal(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_ref")]
 pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dData) {
+    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -345,6 +315,7 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !((*dst).data).is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -357,6 +328,7 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
             b"dst->data == NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -370,6 +342,7 @@ pub unsafe extern "C" fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dDa
         );
     } else {};
     if !((*src).ref_0).is_null() {
+        #[cfg(debug_assertions)]
         if ((*src).data).is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -395,6 +368,7 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
     dst: *mut Dav1dDataProps,
     src: *const Dav1dDataProps,
 ) {
+    #[cfg(debug_assertions)]
     if dst.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -407,6 +381,7 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
             b"dst != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if src.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -428,6 +403,7 @@ pub unsafe extern "C" fn dav1d_data_props_copy(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_set_defaults")]
 pub unsafe extern "C" fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProps) {
+    #[cfg(debug_assertions)]
     if props.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -452,18 +428,13 @@ pub unsafe extern "C" fn dav1d_data_props_set_defaults(props: *mut Dav1dDataProp
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_props_unref_internal")]
 pub unsafe extern "C" fn dav1d_data_props_unref_internal(props: *mut Dav1dDataProps) {
     if props.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"props != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"dav1d_data_props_unref_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_props_unref_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return;
     }
     let mut user_data_ref: *mut Dav1dRef = (*props).user_data.ref_0 as *mut Dav1dRef;
     dav1d_data_props_set_defaults(props);
@@ -473,34 +444,24 @@ pub unsafe extern "C" fn dav1d_data_props_unref_internal(props: *mut Dav1dDataPr
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_data_unref_internal")]
 pub unsafe extern "C" fn dav1d_data_unref_internal(buf: *mut Dav1dData) {
     if buf.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"buf != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"dav1d_data_unref_internal\0"))
-                .as_ptr(),
+            b"dav1d_data_unref_internal\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return;
     }
     let mut user_data_ref: *mut Dav1dRef = (*buf).m.user_data.ref_0 as *mut Dav1dRef;
     if !((*buf).ref_0).is_null() {
         if ((*buf).data).is_null() {
-            fprintf(
-                __stderrp,
-                b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                    as *const core::ffi::c_char,
+            #[cfg(debug_assertions)]
+            crate::platform::validation_fail(
                 b"buf->data != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-                (::core::mem::transmute::<
-                    [u8; 26],
-                    [core::ffi::c_char; 26],
-                >(*b"dav1d_data_unref_internal\0"))
-                    .as_ptr(),
+                b"dav1d_data_unref_internal\0" as *const u8 as *const core::ffi::c_char,
             );
-            abort();
+            #[cfg(not(debug_assertions))]
+            return;
         }
         dav1d_ref_dec(&raw mut (*buf).ref_0);
     }

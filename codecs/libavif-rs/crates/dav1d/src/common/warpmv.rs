@@ -392,6 +392,7 @@ unsafe extern "C" fn resolve_divisor_32(
     } else {
         e << 8 as core::ffi::c_int - *shift
     };
+    #[cfg(debug_assertions)]
     if !(f <= 256 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -469,6 +470,7 @@ unsafe extern "C" fn resolve_divisor_64(
     } else {
         e << 8 as core::ffi::c_int - *shift
     };
+    #[cfg(debug_assertions)]
     if !(f <= 256 as int64_t) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<

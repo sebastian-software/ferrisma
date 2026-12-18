@@ -448,6 +448,7 @@ unsafe extern "C" fn dav1d_memset_likely_pow2(
     value: core::ffi::c_int,
     n: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(n >= 1 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -726,6 +727,7 @@ unsafe extern "C" fn decomp_tx(
                 }
             }
             _ => {
+                #[cfg(debug_assertions)]
                 if (0 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
                     != 0
                 {
@@ -1178,6 +1180,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
     ) as core::ffi::c_int;
     let bx4: core::ffi::c_int = bx & 31 as core::ffi::c_int;
     let by4: core::ffi::c_int = by & 31 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(bw4 >= 0 as core::ffi::c_int && bh4 >= 0 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1243,6 +1246,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
         *b_dim.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int + ss_ver
             >> ss_ver,
     ) as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(cbw4 >= 0 as core::ffi::c_int && cbh4 >= 0 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1329,6 +1333,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
     ) as core::ffi::c_int;
     let bx4: core::ffi::c_int = bx & 31 as core::ffi::c_int;
     let by4: core::ffi::c_int = by & 31 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(bw4 >= 0 as core::ffi::c_int && bh4 >= 0 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1396,6 +1401,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
         *b_dim.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int + ss_ver
             >> ss_ver,
     ) as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(cbw4 >= 0 as core::ffi::c_int && cbh4 >= 0 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {

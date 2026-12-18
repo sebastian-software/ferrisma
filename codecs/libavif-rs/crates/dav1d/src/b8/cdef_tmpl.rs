@@ -271,6 +271,7 @@ unsafe extern "C" fn cdef_filter_block_c(
     edges: CdefEdgeFlags,
 ) {
     let tmp_stride: ptrdiff_t = 12 as ptrdiff_t;
+    #[cfg(debug_assertions)]
     if !((w == 4 as core::ffi::c_int || w == 8 as core::ffi::c_int)
         && (h == 4 as core::ffi::c_int || h == 8 as core::ffi::c_int))
         as core::ffi::c_int as core::ffi::c_long != 0
@@ -426,6 +427,7 @@ unsafe extern "C" fn cdef_filter_block_c(
             }
         }
     } else {
+        #[cfg(debug_assertions)]
         if (sec_strength == 0) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -801,5 +803,8 @@ pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
                 CdefEdgeFlags,
             ) -> (),
     ) as cdef_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::cdef::cdef_dsp_init_arm_8bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::cdef::cdef_dsp_init_x86_8bpc(c.cast()); // dav1d-dispatch
 }

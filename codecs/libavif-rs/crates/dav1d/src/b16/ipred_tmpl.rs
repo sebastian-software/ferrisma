@@ -175,6 +175,7 @@ unsafe extern "C" fn pixel_set(
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
+    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -195,6 +196,7 @@ unsafe extern "C" fn splat_dc(
     dc: core::ffi::c_int,
     bitdepth_max: core::ffi::c_int,
 ) {
+    #[cfg(debug_assertions)]
     if !(dc <= bitdepth_max) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"splat_dc\0"))
@@ -764,6 +766,7 @@ unsafe extern "C" fn filter_edge(
             2 as core::ffi::c_int as uint8_t,
         ],
     ];
+    #[cfg(debug_assertions)]
     if !(strength > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -878,6 +881,7 @@ unsafe extern "C" fn ipred_z1_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(angle < 90 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -984,6 +988,7 @@ unsafe extern "C" fn ipred_z2_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(angle > 90 as core::ffi::c_int && angle < 180 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1116,6 +1121,7 @@ unsafe extern "C" fn ipred_z2_c(
                         as core::ffi::c_int * frac_x;
             } else {
                 let base_y: core::ffi::c_int = ypos >> 6 as core::ffi::c_int;
+                #[cfg(debug_assertions)]
                 if !(base_y >= -(1 as core::ffi::c_int + upsample_left))
                     as core::ffi::c_int as core::ffi::c_long != 0
                 {
@@ -1163,6 +1169,7 @@ unsafe extern "C" fn ipred_z3_c(
         & 0x1 as core::ffi::c_int;
     let enable_intra_edge_filter: core::ffi::c_int = angle >> 10 as core::ffi::c_int;
     angle &= 511 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(angle > 180 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1268,6 +1275,9 @@ unsafe extern "C" fn ipred_z3_c(
         ypos += dy;
     }
 }
+#[cfg(target_arch = "x86_64")]
+pub const FLT_INCR: core::ffi::c_int = 2 as core::ffi::c_int;
+#[cfg(not(target_arch = "x86_64"))]
 pub const FLT_INCR: core::ffi::c_int = 1 as core::ffi::c_int;
 unsafe extern "C" fn ipred_filter_c(
     mut dst: *mut pixel,
@@ -1281,6 +1291,7 @@ unsafe extern "C" fn ipred_filter_c(
     bitdepth_max: core::ffi::c_int,
 ) {
     filt_idx &= 511 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(filt_idx < 5 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0
     {
         crate::platform::assertion(
@@ -1324,17 +1335,19 @@ unsafe extern "C" fn ipred_filter_c(
             while yy < 2 as core::ffi::c_int {
                 let mut xx: core::ffi::c_int = 0 as core::ffi::c_int;
                 while xx < 4 as core::ffi::c_int {
+                    let (o1, o3, o5): (isize, isize, isize) =
+                        if cfg!(target_arch = "x86_64") { (1, 17, 33) } else { (8, 24, 40) };
                     let acc: core::ffi::c_int = *flt_ptr
                         .offset(0 as core::ffi::c_int as isize) as core::ffi::c_int * p0
-                        + *flt_ptr.offset(8 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o1)
                             as core::ffi::c_int * p1
                         + *flt_ptr.offset(16 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p2
-                        + *flt_ptr.offset(24 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o3)
                             as core::ffi::c_int * p3
                         + *flt_ptr.offset(32 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p4
-                        + *flt_ptr.offset(40 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o5)
                             as core::ffi::c_int * p5
                         + *flt_ptr.offset(48 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p6;
@@ -1385,6 +1398,7 @@ unsafe extern "C" fn cfl_ac_c(
     let mut y: core::ffi::c_int = 0;
     let mut x: core::ffi::c_int = 0;
     let ac_orig: *mut int16_t = ac;
+    #[cfg(debug_assertions)]
     if !(w_pad >= 0 as core::ffi::c_int && (w_pad * 4 as core::ffi::c_int) < width)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1396,6 +1410,7 @@ unsafe extern "C" fn cfl_ac_c(
             b"w_pad >= 0 && w_pad * 4 < width\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !(h_pad >= 0 as core::ffi::c_int && (h_pad * 4 as core::ffi::c_int) < height)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1564,6 +1579,7 @@ unsafe extern "C" fn pal_pred_c(
             let fresh0 = idx;
             idx = idx.offset(1);
             let i: core::ffi::c_int = *fresh0 as core::ffi::c_int;
+            #[cfg(debug_assertions)]
             if (i & 0x88 as core::ffi::c_int != 0) as core::ffi::c_int
                 as core::ffi::c_long != 0
             {
@@ -1895,5 +1911,8 @@ pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_16bpc(
                 core::ffi::c_int,
             ) -> (),
     ) as pal_pred_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::ipred::intra_pred_dsp_init_arm_16bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::ipred::intra_pred_dsp_init_x86_16bpc(c.cast()); // dav1d-dispatch
 }

@@ -102,6 +102,11 @@ pub mod x86 {
     pub mod msac;
 }
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) use arm::msac;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use x86::msac;
+
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod loopfilter_tests;
 

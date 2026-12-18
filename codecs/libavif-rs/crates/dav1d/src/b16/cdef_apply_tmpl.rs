@@ -2135,6 +2135,7 @@ unsafe extern "C" fn ulog2(v: core::ffi::c_uint) -> core::ffi::c_int {
 }
 #[inline]
 unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
+    #[cfg(debug_assertions)]
     if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
@@ -2709,6 +2710,7 @@ pub unsafe extern "C" fn dav1d_cdef_brow_16bpc(
                             );
                         }
                         if !(uv_lvl == 0) {
+                            #[cfg(debug_assertions)]
                             if !(layout as core::ffi::c_uint
                                 != DAV1D_PIXEL_LAYOUT_I400 as core::ffi::c_int
                                     as core::ffi::c_uint) as core::ffi::c_int

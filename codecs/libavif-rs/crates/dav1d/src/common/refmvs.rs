@@ -671,6 +671,7 @@ unsafe extern "C" fn get_gmv_2d(
 ) -> mv {
     match (*gmv).type_0 as core::ffi::c_uint {
         2 => {
+            #[cfg(debug_assertions)]
             if !((*gmv).matrix[5 as core::ffi::c_int as usize]
                 == (*gmv).matrix[2 as core::ffi::c_int as usize]) as core::ffi::c_int
                 as core::ffi::c_long != 0
@@ -687,6 +688,7 @@ unsafe extern "C" fn get_gmv_2d(
                         as *const core::ffi::c_char,
                 );
             } else {};
+            #[cfg(debug_assertions)]
             if !((*gmv).matrix[4 as core::ffi::c_int as usize]
                 == -(*gmv).matrix[3 as core::ffi::c_int as usize]) as core::ffi::c_int
                 as core::ffi::c_long != 0
@@ -775,6 +777,7 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     sz: size_t,
     align: size_t,
 ) -> *mut core::ffi::c_void {
+    #[cfg(debug_assertions)]
     if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -960,6 +963,7 @@ unsafe extern "C" fn scan_row(
         cand_b = &*b.offset(x as isize) as *const refmvs_block;
         cand_bw4 = dav1d_block_dimensions[(*cand_b).bs
             as usize][0 as core::ffi::c_int as usize] as core::ffi::c_int;
+        #[cfg(debug_assertions)]
         if !(cand_bw4 < bw4) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -1043,6 +1047,7 @@ unsafe extern "C" fn scan_col(
         cand_b = &raw mut *(*b.offset(y as isize)).offset(bx4 as isize) as *mut refmvs_block;
         cand_bh4 = dav1d_block_dimensions[(*cand_b).bs
             as usize][1 as core::ffi::c_int as usize] as core::ffi::c_int;
+        #[cfg(debug_assertions)]
         if !(cand_bh4 < bh4) as core::ffi::c_int as core::ffi::c_long != 0 {
             crate::platform::assertion(
                 (::core::mem::transmute::<
@@ -1098,6 +1103,7 @@ unsafe extern "C" fn mv_projection(
         546 as core::ffi::c_int as uint16_t,
         528 as core::ffi::c_int as uint16_t,
     ];
+    #[cfg(debug_assertions)]
     if !(den > 0 as core::ffi::c_int && den < 32 as core::ffi::c_int) as core::ffi::c_int
         as core::ffi::c_long != 0
     {
@@ -1112,6 +1118,7 @@ unsafe extern "C" fn mv_projection(
             b"den > 0 && den < 32\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !(num > -(32 as core::ffi::c_int) && num < 32 as core::ffi::c_int)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
@@ -1424,6 +1431,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
         c2rust_unnamed: C2RustUnnamed_12 { y: 0, x: 0 },
     }; 2];
     *cnt = 0 as core::ffi::c_int;
+    #[cfg(debug_assertions)]
     if !(ref_0.ref_0[0 as core::ffi::c_int as usize] as core::ffi::c_int
         >= 0 as core::ffi::c_int
         && ref_0.ref_0[0 as core::ffi::c_int as usize] as core::ffi::c_int
@@ -1711,6 +1719,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
             }
         }
     }
+    #[cfg(debug_assertions)]
     if !(*cnt <= 8 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -1802,6 +1811,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
         }
         n_0 += 1;
     }
+    #[cfg(debug_assertions)]
     if !(*cnt <= 8 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2126,6 +2136,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
             }
         }
     }
+    #[cfg(debug_assertions)]
     if !(*cnt <= 8 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<
@@ -2274,6 +2285,7 @@ unsafe extern "C" fn load_tmvs_c(
     if (*rf).n_tile_threads == 1 as core::ffi::c_int {
         tile_row_idx = 0 as core::ffi::c_int;
     }
+    #[cfg(debug_assertions)]
     if !(row_start8 >= 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long
         != 0
     {
@@ -2288,6 +2300,7 @@ unsafe extern "C" fn load_tmvs_c(
             b"row_start8 >= 0\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
+    #[cfg(debug_assertions)]
     if !((row_end8 - row_start8) as core::ffi::c_uint <= 16 as core::ffi::c_uint)
         as core::ffi::c_int as core::ffi::c_long != 0
     {
