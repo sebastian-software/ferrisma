@@ -114,6 +114,8 @@ def main():
                         help="Build an isolated native generated profile for pre-admission original consumer checks")
     parser.add_argument("--production-profile", type=Path,
                         help="Record that the production package compiled exactly this generated native profile")
+    parser.add_argument("--owned-production", action="store_true",
+                        help="Record the owned single-tree production package build proof (issue #627)")
     parser.add_argument("--build-dir", type=Path, help="Isolated output directory inside this checkout's build directory")
     parser.add_argument("--asan", action="store_true", help="Instrument the library and original test consumers with AddressSanitizer")
     parser.add_argument("--instrumented-aom-reference", action="store_true",
@@ -132,12 +134,8 @@ def main():
         parser.error('--root-profile requires port consumers with a generated AV1 codec closure; AVM is separate')
     if args.production_profile and (args.implementation != 'port' or args.root_profile or args.asan):
         parser.error('--production-profile records ordinary production port consumers')
-    if sys.platform == 'linux' and args.implementation == 'port' and not args.root_profile:
-        # The Linux package selects Debug preprocessing with debug assertions;
-        # its consumers must use the identical original C configuration.
-        if not args.production_profile:
-            parser.error('Linux production consumers must name the generated profile they validate; '
-                         'sanitized consumers use --root-profile')
+    if args.owned_production and (args.implementation != 'port' or args.root_profile or args.production_profile):
+        parser.error('--owned-production records owned single-tree port consumers')
     if args.asan and args.debug:
         parser.error('The sanitizer configuration uses original Release preprocessing')
     if args.instrumented_aom_reference and (args.implementation != 'baseline' or not args.asan):
@@ -301,6 +299,13 @@ def main():
             build.mkdir(parents=True, exist_ok=True)
             (build / "production-package.json").write_text(json.dumps(proof, indent=2) + "\n")
             print(f"Production package compiled the {proof['root_profile']['units']}-unit {proof['variant']} profile")
+        elif args.owned_production:
+            from root_production import native_target, record_owned_build
+            proof = record_owned_build(target, "debug" if args.debug else "release", features, cargo,
+                                       native_target())
+            build.mkdir(parents=True, exist_ok=True)
+            (build / "production-package.json").write_text(json.dumps(proof, indent=2) + "\n")
+            print(f"Production package compiled the owned {proof['owned_tree']['units']}-unit {proof['variant']} tree")
         command += [f"-DLIBAVIF_RS_ARCHIVE={archive}"]
     run(command)
     run(["cmake", "--build", build, "-j", args.jobs])

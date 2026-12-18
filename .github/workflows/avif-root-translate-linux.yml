@@ -45,13 +45,6 @@ name: 'AVIF: Native root profiles'
         - none
         - address
         default: none
-      package:
-        description: Link consumers to the isolated generated profile or to the production libavif package
-        type: choice
-        options:
-        - profile
-        - production
-        default: profile
   workflow_call:
     inputs:
       runner:
@@ -69,9 +62,6 @@ name: 'AVIF: Native root profiles'
       sanitizer:
         type: string
         default: none
-      package:
-        type: string
-        default: profile
 permissions:
   contents: read
 jobs:
@@ -86,39 +76,27 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Prepare native GNU Linux translation tools
+    - name: Prepare native GNU Linux validation tools
       if: inputs.runner == 'ubuntu-24.04'
       run: |
         test "$(uname -m)" = x86_64
         sudo apt-get -o Acquire::Retries=5 update
-        sudo apt-get -o Acquire::Retries=5 install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev nasm libssl-dev
-        {
-          echo LLVM_CONFIG_PATH=/usr/bin/llvm-config-16
-          echo LIBCLANG_PATH=/usr/lib/llvm-16/lib
-          echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include
-        } >> "$GITHUB_ENV"
-    - name: Prepare native macOS ARM64 translation tools
+        sudo apt-get -o Acquire::Retries=5 install -y clang-16 llvm-16 ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev nasm libssl-dev
+        echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include >> "$GITHUB_ENV"
+    - name: Prepare native macOS ARM64 validation tools
       if: inputs.runner == 'macos-26'
       run: |
         test "$(uname -m)" = arm64
-        for root_tool in llvm@16 cmake ninja pkg-config libpng jpeg-turbo libxml2; do
+        for root_tool in cmake ninja pkg-config libpng jpeg-turbo libxml2; do
           brew list --formula "$root_tool" >/dev/null 2>&1 || brew install "$root_tool"
         done
-        root_llvm_prefix="$(brew --prefix llvm@16)"
-        "$root_llvm_prefix/bin/llvm-config" --version | grep -x 16.0.6
         {
-          echo "LIBAVIF_RS_LLVM_PREFIX=$root_llvm_prefix"
-          echo "LLVM_CONFIG_PATH=$root_llvm_prefix/bin/llvm-config"
-          echo "LIBCLANG_PATH=$root_llvm_prefix/lib"
-          echo "C2RUST_LIBRARY_PATH=$root_llvm_prefix/lib:$(brew --prefix)/lib"
-          echo "CLANG_INCLUDE=$root_llvm_prefix/lib/clang/16/include"
+          echo "CLANG_INCLUDE=$(clang -print-resource-dir)/include"
           echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig"
         } >> "$GITHUB_ENV"
-    - name: Install pinned translation and reference prerequisites
+    - name: Install reference prerequisites
       run: |
         rustup show active-toolchain
-        rustup toolchain install 1.80.1 --profile minimal
-        cargo +1.80.1 install c2rust --version 0.21.0 --locked
         python3 -m venv build/root-tools
         build/root-tools/bin/python -m pip install meson==1.7.2
         echo "$GITHUB_WORKSPACE/codecs/libavif-rs/build/root-tools/bin" >> "$GITHUB_PATH"
@@ -131,7 +109,6 @@ jobs:
         python3 tests/ports/root_assertions_test.py
         python3 tests/ports/root_case_outcomes_test.py
         python3 tests/ports/root_production_test.py
-        python3 tools/update_production_selection.py --check
         cargo fetch --locked
     - name: Build complete pinned original root references
       env:
@@ -139,34 +116,21 @@ jobs:
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase references --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
-    - name: Generate and typecheck native root source profiles
-      env:
-        REQUESTED_PROFILE: ${{ inputs.profile }}
-        REQUESTED_VARIANT: ${{ inputs.variant }}
-        REQUESTED_TIER: ${{ inputs.tier }}
-        REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
-      run: |
-        python3 tools/root_pipeline.py --phase generate --profile "$REQUESTED_PROFILE" \
-          --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
-    - name: Build unchanged original consumers against native Rust profiles
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
+    - name: Build unchanged original consumers against owned Rust package
       if: inputs.tier != 'prepare'
       env:
         REQUESTED_PROFILE: ${{ inputs.profile }}
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase consumers --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
     - name: Run original C/Rust suites, ABI, ownership, and strict bytes
       if: inputs.tier != 'prepare'
       env:
@@ -174,22 +138,17 @@ jobs:
         REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
-        REQUESTED_PACKAGE: ${{ inputs.package }}
       run: |
         python3 tools/root_pipeline.py --phase validate --profile "$REQUESTED_PROFILE" \
           --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
-          --sanitizer "$REQUESTED_SANITIZER" --package "$REQUESTED_PACKAGE" --clang-include "$CLANG_INCLUDE"
+          --sanitizer "$REQUESTED_SANITIZER" --package production --clang-include "$CLANG_INCLUDE"
     - name: Preserve generated source, exact C configuration, and typecheck evidence
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-${{ inputs.package == 'production'
-          && 'production-' || '' }}${{ inputs.tier }}-${{ inputs.profile }}-${{ inputs.variant }}${{ inputs.sanitizer
+        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-production-${{ inputs.tier }}-${{ inputs.profile }}-${{ inputs.variant }}${{ inputs.sanitizer
           != 'none' && format('-{0}', inputs.sanitizer) || '' }}
         path: |
-          codecs/libavif-rs/src/profiles/
-          codecs/libavif-rs/translations/root-*.json
-          codecs/libavif-rs/build/root-translate-*/
           codecs/libavif-rs/build/root-c-*/CMakeCache.txt
           codecs/libavif-rs/build/root-c-*/compile_commands.json
           codecs/libavif-rs/build/root-c-*/Testing/Temporary/

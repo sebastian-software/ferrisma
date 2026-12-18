@@ -1128,13 +1128,13 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
     loop {
         if !(dav1dData.data).is_null() {
             res = dav1d_send_data((*(*codec).internal).dav1dContext, &mut dav1dData);
-            if res < 0 as core::ffi::c_int && res != -(35 as core::ffi::c_int) {
+            if res < 0 as core::ffi::c_int && res != -libc::EAGAIN {
                 dav1d_data_unref(&mut dav1dData);
                 return AVIF_FALSE;
             }
         }
         res = dav1d_get_picture((*(*codec).internal).dav1dContext, &mut nextFrame);
-        if res == -(35 as core::ffi::c_int) {
+        if res == -libc::EAGAIN {
             if !(dav1dData.data).is_null() {
                 continue;
             }
@@ -1200,7 +1200,7 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
     loop {
         res = dav1d_get_picture((*(*codec).internal).dav1dContext, &mut bufferedFrame);
         if res < 0 as core::ffi::c_int {
-            if res != -(35 as core::ffi::c_int) {
+            if res != -libc::EAGAIN {
                 if gotPicture != 0 {
                     dav1d_picture_unref(&mut nextFrame);
                 }

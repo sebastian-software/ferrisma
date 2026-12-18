@@ -279,8 +279,7 @@ extern "C" {
         gainMap: *const avifGainMap,
         diag: *mut avifDiagnostics,
     ) -> avifResult;
-    static mut _DefaultRuneLocale: _RuneLocale;
-    fn __maskrune(_: __darwin_ct_rune_t, _: core::ffi::c_ulong) -> core::ffi::c_int;
+    fn isprint(_: core::ffi::c_int) -> core::ffi::c_int;
     fn floorf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn lround(_: core::ffi::c_double) -> core::ffi::c_long;
     fn snprintf(
@@ -1435,22 +1434,6 @@ pub const _CTYPE_R: core::ffi::c_long = 0x40000 as core::ffi::c_long;
 unsafe extern "C" fn isascii(mut _c: core::ffi::c_int) -> core::ffi::c_int {
     return (_c & !(0x7f as core::ffi::c_int) == 0 as core::ffi::c_int)
         as core::ffi::c_int;
-}
-#[inline]
-unsafe extern "C" fn __istype(
-    mut _c: __darwin_ct_rune_t,
-    mut _f: core::ffi::c_ulong,
-) -> core::ffi::c_int {
-    return if isascii(_c as core::ffi::c_int) != 0 {
-        (_DefaultRuneLocale.__runetype[_c as usize] as core::ffi::c_ulong & _f != 0)
-            as core::ffi::c_int
-    } else {
-        (__maskrune(_c, _f) != 0) as core::ffi::c_int
-    };
-}
-#[inline]
-unsafe extern "C" fn isprint(mut _c: core::ffi::c_int) -> core::ffi::c_int {
-    return __istype(_c as __darwin_ct_rune_t, _CTYPE_R as core::ffi::c_ulong);
 }
 static mut VISUALSAMPLEENTRY_SIZE: size_t = 78 as size_t;
 pub const MAX_IPMA_VERSION_AND_FLAGS_SEEN: core::ffi::c_int = 4 as core::ffi::c_int;

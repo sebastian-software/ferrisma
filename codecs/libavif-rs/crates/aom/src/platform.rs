@@ -83,7 +83,7 @@ pub(crate) unsafe fn ferrisma_assert_fail(expression: *const c_char, file: *cons
         // SAFETY: the translation passes the original static NUL-terminated strings.
         __assert_rtn(function, file, line as c_int, expression)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {
             fn __assert_fail(expression: *const c_char, file: *const c_char,
@@ -91,6 +91,15 @@ pub(crate) unsafe fn ferrisma_assert_fail(expression: *const c_char, file: *cons
         }
         // SAFETY: as above.
         __assert_fail(expression, file, line, function)
+    }
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    {
+        // SAFETY: the translation passes static NUL-terminated strings.
+        let func = core::ffi::CStr::from_ptr(function).to_string_lossy();
+        let path = core::ffi::CStr::from_ptr(file).to_string_lossy();
+        let expr = core::ffi::CStr::from_ptr(expression).to_string_lossy();
+        eprintln!("Assertion failed: ({expr}), function {func}, file {path}, line {line}.");
+        std::process::abort()
     }
 }
 
@@ -131,16 +140,17 @@ pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
 }
 
 /// `feenableexcept` exactly where the original calls it: its GNU Linux Debug
-/// build (`HAVE_FEXCEPT && CONFIG_DEBUG` in aom_encoder.c). Elsewhere the
-/// original's macros are empty; -1 makes the translated restore a no-op.
+/// build (`HAVE_FEXCEPT && CONFIG_DEBUG` in aom_encoder.c). Elsewhere (including
+/// musl, which omits `feenableexcept`) the original's macros are empty; -1 makes
+/// the translated restore a no-op.
 pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
         extern "C" { fn feenableexcept(excepts: c_int) -> c_int; }
         // SAFETY: changes only the calling thread's floating-point trap mask.
         return feenableexcept(excepts);
     }
-    #[cfg(not(all(target_os = "linux", debug_assertions)))]
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", debug_assertions)))]
     {
         let _ = excepts;
         -1
@@ -149,13 +159,13 @@ pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
 
 /// `fedisableexcept`, under the same condition as `ferrisma_feenableexcept`.
 pub(crate) unsafe fn ferrisma_fedisableexcept(excepts: c_int) -> c_int {
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
         extern "C" { fn fedisableexcept(excepts: c_int) -> c_int; }
         // SAFETY: changes only the calling thread's floating-point trap mask.
         return fedisableexcept(excepts);
     }
-    #[cfg(not(all(target_os = "linux", debug_assertions)))]
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", debug_assertions)))]
     {
         let _ = excepts;
         -1
@@ -169,11 +179,19 @@ pub(crate) unsafe fn ferrisma_fedisableexcept(excepts: c_int) -> c_int {
 pub type jmp_buf = [c_int; 48];
 #[cfg(target_os = "linux")]
 pub type jmp_buf = [JmpBufTag; 1];
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct JmpBufTag {
     registers: [core::ffi::c_long; 8],
+    mask_was_saved: c_int,
+    mask: [core::ffi::c_ulong; 16],
+}
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[derive(Copy, Clone)]
+#[repr(C, align(16))]
+pub struct JmpBufTag {
+    registers: [u64; 22],
     mask_was_saved: c_int,
     mask: [core::ffi::c_ulong; 16],
 }

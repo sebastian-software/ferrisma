@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-"""Check production root selection against the admitted native profiles (ADR 0054)."""
-import itertools
-import json
+"""Verify single-tree owned ferrisma-libavif production layout and build proof (issue #627)."""
 from pathlib import Path
-import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,153 +9,107 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
 import root_production as production
 import root_variants
-import update_production_selection as selection
-
-LINUX = {'target_os': 'linux', 'target_arch': 'x86_64', 'target_env': 'gnu'}
 
 
-def tokens(text):
-    return re.findall(r'"[^"]*"|\w+|[(),=]', text)
+class OwnedLibavifLayout(unittest.TestCase):
+    def test_retired_profile_trees_and_manifests_are_absent(self):
+        self.assertFalse((REPOSITORY / 'src/profiles').exists())
+        self.assertFalse((REPOSITORY / 'src/linux_profiles.rs').exists())
+        self.assertFalse((REPOSITORY / 'tools/update_production_selection.py').exists())
+        self.assertEqual(list((REPOSITORY / 'translations').glob('root-*.json')), [])
 
-
-def evaluate(expression, features, debug, target=LINUX):
-    """Evaluate the cfg predicates used by the generated selector."""
-    items, position = tokens(expression), 0
-
-    def parse():
-        nonlocal position
-        name = items[position]
-        position += 1
-        if name in ['all', 'any', 'not']:
-            assert items[position] == '('
-            position += 1
-            values = []
-            while items[position] != ')':
-                values.append(parse())
-                if items[position] == ',':
-                    position += 1
-            position += 1
-            if name == 'not':
-                assert len(values) == 1
-                return not values[0]
-            return all(values) if name == 'all' else any(values)
-        if name == 'debug_assertions':
-            return debug
-        assert items[position] == '='
-        value = items[position + 1].strip('"')
-        position += 2
-        return value in features if name == 'feature' else target[name] == value
-
-    result = parse()
-    assert position == len(items), expression
-    return result
-
-
-def selector_items():
-    blocks = selection.OUTPUT.read_text().split('\n\n')
-    guard = re.fullmatch(r'(?:// .*\n)*#\[cfg\((.*)\)\]\ncompile_error!.*', blocks[0], re.S).group(1)
-    includes = [re.fullmatch(r'#\[cfg\((.*)\)\]\ninclude!\("([^"]+)"\);\n?', block, re.S).groups()
-                for block in blocks[1:]]
-    return guard, includes
-
-
-class ProductionSelection(unittest.TestCase):
-    def test_selector_is_generated_from_the_admitted_configurations(self):
-        self.assertEqual(selection.render(), selection.OUTPUT.read_text())
-
-    def test_each_feature_set_selects_exactly_its_admitted_profile(self):
-        guard, includes = selector_items()
-        self.assertEqual(len(includes), 2 * len(root_variants.LINUX_PRODUCTION))
-        for count in range(len(selection.FEATURES) + 1):
-            for selected in itertools.combinations(selection.FEATURES, count):
-                variant = '-'.join(name for name in selection.FEATURES if name in selected) or 'default'
-                admitted = variant in root_variants.LINUX_PRODUCTION
-                for profile, debug in [('release', False), ('debug', True)]:
-                    with self.subTest(features=selected, profile=profile):
-                        chosen = [path for condition, path in includes if evaluate(condition, set(selected), debug)]
-                        self.assertEqual(evaluate(guard, set(selected), debug), not admitted)
-                        self.assertEqual(chosen, [f'profiles/linux/{profile}/{variant}/modules.rs'] if admitted else [])
-
-    def test_other_targets_include_no_linux_profile(self):
-        _, includes = selector_items()
-        macos = dict(target_os='macos', target_arch='aarch64', target_env='')
-        musl = dict(LINUX, target_env='musl')
-        for target in [macos, musl]:
-            self.assertFalse(any(evaluate(condition, set(), debug, target)
-                                 for condition, _ in includes for debug in [False, True]))
-
-    def test_each_admitted_profile_is_a_complete_generated_manifest(self):
-        for variant in root_variants.LINUX_PRODUCTION:
-            # build.rs links engines only as the verified complete set.
-            self.assertIn(root_variants.engines(variant), [[], root_variants.ENGINES])
-            for profile in ['release', 'debug']:
-                record = json.loads((REPOSITORY / f'translations/root-linux-{profile}-{variant}.json').read_text())
-                self.assertEqual(record['selector'], f'src/profiles/linux/{profile}/{variant}/modules.rs')
-                self.assertEqual(len(record['units']), len(root_variants.sources(variant)))
-
-    def test_crate_root_keeps_the_macos_tree_and_gates_linux(self):
+    def test_crate_root_includes_single_modules_tree_and_guards_linux_engines(self):
         text = (REPOSITORY / 'src/lib.rs').read_text()
-        self.assertIn('#[cfg(all(target_os = "macos", target_arch = "aarch64"))]\ninclude!("modules.rs");', text)
-        self.assertIn('#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]\n'
-                      'include!("linux_profiles.rs");', text)
-        self.assertIn('compile_error!("This generated configuration is validated only for aarch64-apple-darwin '
-                      'and x86_64-unknown-linux-gnu")', text)
+        self.assertIn('\ninclude!("modules.rs");\n', text)
+        self.assertNotIn('linux_profiles.rs', text)
+        self.assertNotIn('profiles/linux', text)
+        self.assertIn('On Linux, optional external engine features must either all be disabled or', text)
+
+    def test_modules_selector_composes_owned_read_sample_access(self):
+        text = (REPOSITORY / 'src/modules.rs').read_text()
+        for owned in production.OWNED:
+            self.assertIn(f'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/{owned}"));', text)
+
+    def test_expected_owned_sources_exist_for_every_admitted_variant(self):
+        for variant in root_variants.LINUX_PRODUCTION:
+            with self.subTest(variant=variant):
+                paths = production.expected_owned_sources(variant)
+                self.assertEqual(len(paths), len(root_variants.sources(variant)))
+                for rel in paths:
+                    self.assertTrue((REPOSITORY / rel).is_file(), f'{variant}: missing {rel}')
+
+    def test_no_os_specific_libc_symbols_remain_in_owned_tree(self):
+        forbidden = (
+            '_DefaultRuneLocale',
+            '__maskrune',
+            '__ctype_b_loc',
+            'pub type FILE = __sFILE;',
+            'pub type off_t = __darwin_off_t;',
+            'pub type pthread_t = __darwin_pthread_t;',
+            'pub type pthread_attr_t = __darwin_pthread_attr_t;',
+            'pub type time_t = __darwin_time_t;',
+            '-(35 as core::ffi::c_int)',
+        )
+        for path in sorted((REPOSITORY / 'src').rglob('*.rs')):
+            if path.name == 'safe.rs':
+                continue
+            text = path.read_text()
+            for token in forbidden:
+                self.assertNotIn(token, text, f'{path.relative_to(REPOSITORY)} still contains {token!r}')
 
 
-class ProductionSourceProof(unittest.TestCase):
-    def record(self, profile='release', variant='default', native='linux'):
-        return json.loads((REPOSITORY / f'translations/root-{native}-{profile}-{variant}.json').read_text())
-
-    def linux_sources(self, record):
-        compiled = {unit['rust']: unit['rust_sha256'] for unit in record['units']}
-        compiled[record['selector']] = record['selector_sha256']
-        compiled.update({'src/lib.rs': 'root', 'src/linux_profiles.rs': 'selection'})
-        compiled.update({name: production.digest(REPOSITORY / name)
-                         for name in [*production.OWNED, *production.ROOT_MODULES]})
+class OwnedProductionProof(unittest.TestCase):
+    def make_compiled(self, variant='default'):
+        compiled = {
+            'src/lib.rs': 'root',
+            'src/modules.rs': 'selector',
+            'src/read_sample_access.rs': 'owned',
+            'src/safe.rs': 'safe',
+        }
+        for rel in sorted(production.expected_owned_sources(variant)):
+            compiled[rel] = f'hash-{rel}'
         return compiled
 
-    def test_linux_package_must_compile_exactly_the_profile(self):
-        record = self.record('debug', 'mini-extended-pixi')
-        compiled = self.linux_sources(record)
-        self.assertEqual(production.match_profile(compiled, record, production.LINUX)['units'], 28)
-        for change in ['missing', 'extra', 'hash', 'release', 'selector', 'owned']:
-            with self.subTest(change=change):
-                altered = dict(compiled)
-                unit = record['units'][0]
-                if change == 'missing':
-                    del altered[unit['rust']]
-                elif change == 'extra':
-                    altered['src/avif.rs'] = 'macos'
-                elif change == 'hash':
-                    altered[unit['rust']] = '0' * 64
-                elif change == 'release':
-                    altered = self.linux_sources(self.record('release', 'mini-extended-pixi'))
-                elif change == 'selector':
-                    del altered['src/linux_profiles.rs']
-                else:
-                    del altered[production.OWNED[0]]
-                with self.assertRaises(SystemExit):
-                    production.match_profile(altered, record, production.LINUX)
+    def test_match_owned_sources_accepts_exact_variant_and_rejects_substitutions(self):
+        compiled = self.make_compiled('mini-extended-pixi')
+        result = production.match_owned_sources(compiled, 'mini-extended-pixi', production.LINUX)
+        self.assertEqual(result['units'], 28)
+        self.assertEqual(result['selector'], 'src/modules.rs')
 
-    def test_macos_package_units_must_equal_the_profile_bytes(self):
-        record = self.record('release', 'mini-extended-pixi', 'macos')
-        compiled = {'src/lib.rs': 'root', 'src/modules.rs': 'selection'}
-        all_owned = [*production.OWNED, *production.ROOT_MODULES]
-        compiled.update({name: production.digest(REPOSITORY / name) for name in all_owned})
-        for unit in record['units']:
-            name = Path(unit['rust']).relative_to('src/profiles/macos/release/mini-extended-pixi')
-            source = next(path for path in [Path('src/variants/mini-extended-pixi') / name, Path('src') / name]
-                          if (REPOSITORY / path).is_file())
-            compiled[str(source)] = production.digest(REPOSITORY / source)
-        self.assertFalse(production.match_profile(compiled, record, production.MACOS)['exact_profile_paths'])
-        without_owned = {name: value for name, value in compiled.items() if name not in all_owned}
-        with self.assertRaises(SystemExit):
-            production.match_profile(without_owned, record, production.MACOS)
-        compiled['src/read.rs'] = production.digest(REPOSITORY / 'src/read.rs')
-        with self.assertRaises(SystemExit):
-            production.match_profile(compiled, record, production.MACOS)
-        with self.assertRaises(SystemExit):
-            production.match_profile(compiled, record, production.LINUX)
+        # Same-count substitution: default's 28 files must NOT pass as mini-extended-pixi.
+        default_compiled = self.make_compiled('default')
+        self.assertEqual(len(default_compiled), len(compiled))
+        with self.assertRaisesRegex(SystemExit, 'mismatched units'):
+            production.match_owned_sources(default_compiled, 'mini-extended-pixi', production.LINUX)
+
+        for bad_kind in ('missing_selector', 'missing_owned', 'retired_profile', 'wrong_count'):
+            with self.subTest(bad_kind=bad_kind):
+                altered = dict(compiled)
+                if bad_kind == 'missing_selector':
+                    del altered['src/modules.rs']
+                elif bad_kind == 'missing_owned':
+                    del altered['src/safe.rs']
+                elif bad_kind == 'retired_profile':
+                    altered.pop('src/alpha.rs')
+                    altered['src/profiles/linux/release/default/alpha.rs'] = 'retired'
+                else:
+                    altered.pop('src/alpha.rs')
+                with self.assertRaises(SystemExit):
+                    production.match_owned_sources(altered, 'mini-extended-pixi', production.LINUX)
+
+    def test_verify_owned_build_requires_explicit_libavif_c_assertions_false(self):
+        proof = dict(
+            package='ferrisma-libavif',
+            target=production.LINUX,
+            rust_profile='debug',
+            debug_assertions=True,
+            libavif_c_assertions=True,
+            variant='default',
+            artifacts={},
+            compiled_sources={},
+        )
+        with self.assertRaisesRegex(SystemExit, 'owned production build proof differs'):
+            production.verify_owned_build(proof, production.LINUX, 'debug', 'default')
 
     def test_dep_info_names_only_sources_below_src(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -168,41 +118,12 @@ class ProductionSourceProof(unittest.TestCase):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(name)
             info = root / 'libavif.d'
-            info.write_text(f'{root}/target/libavif.a {root}/target/libavif.so: {root}/build.rs \\\n'
-                            f' {root}/src/lib.rs {root}/src/a\\ b.rs {root}/crates/aom/src/lib.rs\n\n'
-                            f'{root}/src/lib.rs:\n')
+            info.write_text(
+                f'{root}/target/libavif.a {root}/target/libavif.so: {root}/build.rs \\\n'
+                f' {root}/src/lib.rs {root}/src/a\\ b.rs {root}/crates/aom/src/lib.rs\n\n'
+                f'{root}/src/lib.rs:\n'
+            )
             self.assertEqual(list(production.dependency_sources(info, root)), ['src/a b.rs', 'src/lib.rs'])
-
-    def test_every_selector_composes_each_declared_owned_source(self):
-        # The selectors name owned code only through package-relative includes,
-        # which the isolated profile crate resolves (check_root_profile.py).
-        selectors = [REPOSITORY / 'src/modules.rs', *sorted((REPOSITORY / 'src/profiles').glob('*/*/*/modules.rs'))]
-        self.assertTrue(selectors)
-        for selector in selectors:
-            text = selector.read_text()
-            for owned in production.OWNED:
-                with self.subTest(selector=str(selector.relative_to(REPOSITORY)), owned=owned):
-                    self.assertIn(f'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/{owned}"));', text)
-
-
-class ProductionCommandGuards(unittest.TestCase):
-    def pipeline(self, *arguments):
-        return subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
-                               '--clang-include', '/nonexistent', '--package', 'production', *arguments],
-                              cwd=REPOSITORY, capture_output=True, text=True)
-
-    def test_production_sanitizer_is_not_claimed(self):
-        result = self.pipeline('--sanitizer', 'address', '--profile', 'release', '--tier', 'full')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Production sanitizer parity', result.stderr)
-
-    def test_production_validator_rejects_sanitizer(self):
-        result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/validate_root_profile.py'), '--baseline',
-                                 'build/none', '--port', 'build/none', '--root-profile', 'none.json', '--tier', 'full',
-                                 '--sanitizer', 'address', '--reference-baseline', 'build/none', '--production'],
-                                cwd=REPOSITORY, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Production sanitizer parity', result.stderr)
 
 
 if __name__ == '__main__':

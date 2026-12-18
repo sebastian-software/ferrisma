@@ -10,11 +10,12 @@
  */
 
 // Translated by hand from upstream/aom/aom_ports/aarch64_cpudetect.c and the
-// environment helpers in aom_ports/arm_cpudetect.h (ADR 0056). Only the
-// `__APPLE__` runtime-detection branch applies to the supported Arm target.
-// The HAVE_* switches take the values of upstream's default arm64 Apple
-// configuration (Neon, CRC32, DotProd, and I8MM enabled; SVE unavailable).
-use core::ffi::{c_char, c_int, c_void, CStr};
+// environment helpers in aom_ports/arm_cpudetect.h (ADR 0056, issue #627).
+// Uses `sysctlbyname` on macOS and `std::arch::is_aarch64_feature_detected!`
+// (AT_HWCAP/AT_HWCAP2 via auxval on glibc and musl) on Linux.
+use core::ffi::{c_char, c_int};
+#[cfg(target_os = "macos")]
+use core::ffi::{c_void, CStr};
 
 // aom_ports/arm.h
 pub const HAS_NEON: c_int = 1 << 0;
@@ -27,6 +28,7 @@ pub const HAS_SVE2: c_int = 1 << 5;
 extern "C" {
     fn getenv(name: *const c_char) -> *mut c_char;
     fn strtol(text: *const c_char, end: *mut *mut c_char, base: c_int) -> core::ffi::c_long;
+    #[cfg(target_os = "macos")]
     fn sysctlbyname(name: *const c_char, old: *mut c_void, old_size: *mut usize,
                     new: *mut c_void, new_size: usize) -> c_int;
 }
@@ -47,6 +49,7 @@ unsafe fn arm_cpu_env_mask() -> c_int {
 
 // sysctlbyname() parameter documentation for instruction set characteristics:
 // https://developer.apple.com/documentation/kernel/1387446-sysctlbyname/determining_instruction_set_characteristics
+#[cfg(target_os = "macos")]
 #[inline]
 unsafe fn have_feature(feature: &CStr) -> bool {
     let mut feature_present: i64 = 0;
@@ -58,6 +61,7 @@ unsafe fn have_feature(feature: &CStr) -> bool {
     feature_present != 0
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn arm_get_cpu_caps() -> c_int {
     let mut flags: c_int = 0;
     flags |= HAS_NEON;
@@ -68,6 +72,21 @@ unsafe fn arm_get_cpu_caps() -> c_int {
         flags |= HAS_NEON_DOTPROD;
     }
     if have_feature(c"hw.optional.arm.FEAT_I8MM") {
+        flags |= HAS_NEON_I8MM;
+    }
+    flags
+}
+
+#[cfg(target_os = "linux")]
+fn arm_get_cpu_caps() -> c_int {
+    let mut flags: c_int = HAS_NEON;
+    if std::arch::is_aarch64_feature_detected!("crc") {
+        flags |= HAS_ARM_CRC32;
+    }
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        flags |= HAS_NEON_DOTPROD;
+    }
+    if std::arch::is_aarch64_feature_detected!("i8mm") {
         flags |= HAS_NEON_I8MM;
     }
     flags

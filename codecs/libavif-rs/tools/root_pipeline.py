@@ -41,8 +41,8 @@ def parse_args(argv=None, system=None, machine=None):
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--sanitizer', choices=['none', 'address'], default='none',
                         help='Also build and compare separately instrumented original C and Rust consumers')
-    parser.add_argument('--package', choices=['profile', 'production'], default='profile',
-                        help='Link consumers to an isolated generated profile or to the production package')
+    parser.add_argument('--package', choices=['profile', 'production'], default='production',
+                        help='Link consumers to the owned production package (default) or an isolated profile')
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -54,8 +54,6 @@ def parse_args(argv=None, system=None, machine=None):
         parser.error(str(error))
     engines = root_variants.engines(args.variant)
     production = args.package == 'production'
-    if production and args.sanitizer != 'none':
-        parser.error('Production sanitizer parity is not yet part of the admission evidence')
     host_system = platform.system() if system is None else system
     host_machine = platform.machine() if machine is None else machine
     if (host_system, host_machine) == ('Linux', 'x86_64'):
@@ -64,14 +62,6 @@ def parse_args(argv=None, system=None, machine=None):
         native, triple = 'macos', 'aarch64-apple-darwin'
     else:
         parser.error('Native root preparation currently requires GNU Linux x86-64 or macOS ARM64')
-    if production and native == 'linux' and args.variant not in root_variants.LINUX_PRODUCTION:
-        parser.error('The production package admits no Linux profile for this configuration; validate it isolated first')
-    if production and native == 'macos' and args.profile != 'release':
-        # The macOS production crate (src/modules.rs) has no debug_assertions
-        # profile switch yet; macOS Debug parity compares against the matching
-        # C Debug reference through the isolated profile (`--package profile`).
-        parser.error('macOS production consumers currently admit only Release; '
-                     'use --package profile --profile debug for matching macOS Debug parity')
     return args, selected, engines, native, triple
 
 
@@ -110,28 +100,28 @@ def plan_commands(args, selected, engines, native, triple):
                                      '--jobs', args.jobs, *features, '--root-references', references,
                                      '--build-dir', baseline + '-asan'])
             elif phase == 'generate':
+                if production:
+                    # Single portable owned Rust tree (issue #627); no C2Rust profile generation needed.
+                    continue
                 commands.append(['python3', 'tools/transpile_root.py', '--build', baseline, '--profile', profile,
                                  '--variant', args.variant, '--clang-include', args.clang_include])
-                if production:
-                    # The package compiles the committed profile; regeneration
-                    # from this host's actual C reference must not change it.
-                    commands.append(['git', 'diff', '--exit-code', '--', f'src/profiles/{native}/{profile}/{args.variant}'])
-                    commands.append(['python3', 'tools/update_production_selection.py', '--check'])
-                else:
-                    commands.append(['python3', 'tools/check_root_profile.py', manifest])
+                commands.append(['python3', 'tools/check_root_profile.py', manifest])
             elif phase == 'consumers':
                 commands.append(['python3', 'tools/build.py', 'port', '--jobs', args.jobs, *debug, *original_debug, *features,
                                  *(['--asan'] if asan else []), '--root-references', references,
-                                 '--production-profile' if production else '--root-profile', manifest,
+                                 *(['--owned-production'] if production else ['--root-profile', manifest]),
                                  '--build-dir', candidate + ('-asan' if asan else '')])
             elif asan:
                 commands.append(['python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
                                  '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
-                                 '--root-profile', manifest, '--tier', args.tier, '--jobs', args.jobs])
+                                 *(['--production', '--profile', profile, '--variant', args.variant] if production
+                                   else ['--root-profile', manifest]),
+                                 '--tier', args.tier, '--jobs', args.jobs])
             else:
                 commands.append(['python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
-                                 '--root-profile', manifest, '--tier', args.tier, '--jobs', args.jobs,
-                                 *(['--production'] if production else [])])
+                                 *(['--production', '--profile', profile, '--variant', args.variant] if production
+                                   else ['--root-profile', manifest]),
+                                 '--tier', args.tier, '--jobs', args.jobs])
             plan.append((phase, profile, commands))
     return plan
 
