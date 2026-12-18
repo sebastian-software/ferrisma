@@ -1136,88 +1136,128 @@ fn run_plan_cli(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn run_execute_cli(args: &[String]) -> Result<()> {
-    let (flags, tail) = split_at_double_dash(args);
-    let mut granularity: Option<Granularity> = None;
-    let mut partition: Option<(usize, usize)> = None;
-    let mut group: Option<String> = None;
-    let mut raw_group = false;
-    let mut label: Option<String> = None;
-    let mut rotation: Option<usize> = None;
-    let mut root: Option<PathBuf> = None;
-    let mut record_path: Option<PathBuf> = None;
-    let mut append = false;
-    let mut heavy: Vec<String> = Vec::new();
-    let mut test_args: Vec<String> = Vec::new();
-    let mut counts_file: Option<PathBuf> = None;
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ExecuteFlags {
+    granularity: Option<Granularity>,
+    partition: Option<(usize, usize)>,
+    group: Option<String>,
+    raw_group: bool,
+    label: Option<String>,
+    rotation: Option<usize>,
+    root: Option<PathBuf>,
+    record_path: Option<PathBuf>,
+    append: bool,
+    heavy: Vec<String>,
+    test_args: Vec<String>,
+    counts_file: Option<PathBuf>,
+}
+
+fn parse_execute_flags(flags: &[String]) -> Result<ExecuteFlags> {
+    let mut parsed = ExecuteFlags::default();
 
     let mut i = 0;
     while i < flags.len() {
         match flags[i].as_str() {
             "--granularity" => {
                 let val = take_flag_value(flags, i, "--granularity")?;
-                set_singleton(&mut granularity, Granularity::parse(val)?, "--granularity")?;
+                set_singleton(
+                    &mut parsed.granularity,
+                    Granularity::parse(val)?,
+                    "--granularity",
+                )?;
                 i += 2;
             }
             "--partition" => {
                 let val = take_flag_value(flags, i, "--partition")?;
-                set_singleton(&mut partition, parse_partition(val)?, "--partition")?;
+                set_singleton(&mut parsed.partition, parse_partition(val)?, "--partition")?;
                 i += 2;
             }
             "--group" => {
                 let val = take_flag_value(flags, i, "--group")?;
-                set_singleton(&mut group, val.to_owned(), "--group")?;
+                set_singleton(&mut parsed.group, val.to_owned(), "--group")?;
                 i += 2;
             }
             "--raw-group" => {
-                set_switch(&mut raw_group, "--raw-group")?;
+                set_switch(&mut parsed.raw_group, "--raw-group")?;
                 i += 1;
             }
             "--label" => {
-                let val = take_flag_value(flags, i, "--label")?;
-                set_singleton(&mut label, val.to_owned(), "--label")?;
+                // Labels are free-form run identifiers and legitimately start with `--`
+                // (e.g. JPEG's `check.py` passes `--release` and `--profile checked`).
+                let val = flags
+                    .get(i + 1)
+                    .map(String::as_str)
+                    .filter(|v| !v.is_empty())
+                    .ok_or("missing value for --label")?;
+                set_singleton(&mut parsed.label, val.to_owned(), "--label")?;
                 i += 2;
+            }
+            arg if let Some(val) = arg.strip_prefix("--label=") => {
+                if val.is_empty() {
+                    return Err("missing value for --label".into());
+                }
+                set_singleton(&mut parsed.label, val.to_owned(), "--label")?;
+                i += 1;
             }
             "--rotation" => {
                 let val = take_flag_value(flags, i, "--rotation")?;
-                let parsed = val
+                let rot = val
                     .parse()
                     .map_err(|_| format!("invalid --rotation '{val}'"))?;
-                set_singleton(&mut rotation, parsed, "--rotation")?;
+                set_singleton(&mut parsed.rotation, rot, "--rotation")?;
                 i += 2;
             }
             "--root" => {
                 let val = take_flag_value(flags, i, "--root")?;
-                set_singleton(&mut root, PathBuf::from(val), "--root")?;
+                set_singleton(&mut parsed.root, PathBuf::from(val), "--root")?;
                 i += 2;
             }
             "--record" => {
                 let val = take_flag_value(flags, i, "--record")?;
-                set_singleton(&mut record_path, PathBuf::from(val), "--record")?;
+                set_singleton(&mut parsed.record_path, PathBuf::from(val), "--record")?;
                 i += 2;
             }
             "--append" => {
-                set_switch(&mut append, "--append")?;
+                set_switch(&mut parsed.append, "--append")?;
                 i += 1;
             }
             "--heavy" => {
                 let val = take_flag_value(flags, i, "--heavy")?;
-                heavy.push(val.to_owned());
+                parsed.heavy.push(val.to_owned());
                 i += 2;
             }
             "--test-arg" => {
                 let val = flags.get(i + 1).ok_or("missing value for --test-arg")?;
-                test_args.push(val.clone());
+                parsed.test_args.push(val.clone());
                 i += 2;
             }
             "--counts-file" => {
                 let val = take_flag_value(flags, i, "--counts-file")?;
-                set_singleton(&mut counts_file, PathBuf::from(val), "--counts-file")?;
+                set_singleton(&mut parsed.counts_file, PathBuf::from(val), "--counts-file")?;
                 i += 2;
             }
             other => return Err(format!("unknown argument for partition run: {other}").into()),
         }
     }
+    Ok(parsed)
+}
+
+fn run_execute_cli(args: &[String]) -> Result<()> {
+    let (flags, tail) = split_at_double_dash(args);
+    let ExecuteFlags {
+        granularity,
+        partition,
+        group,
+        raw_group,
+        label,
+        rotation,
+        root,
+        record_path,
+        append,
+        heavy,
+        test_args,
+        counts_file,
+    } = parse_execute_flags(flags)?;
 
     let granularity = granularity.ok_or("missing --granularity")?;
     let workdir = match root {
@@ -2126,5 +2166,85 @@ mod tests {
             .is_err()
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn execute_flags_accept_dash_prefixed_labels_and_reject_empty_or_duplicate() {
+        let to_vec =
+            |raw: &[&str]| -> Vec<String> { raw.iter().map(|s| (*s).to_owned()).collect() };
+
+        // Exact invocation shapes produced by `codecs/libjpeg-turbo-rs/tools/check.py` (#631-#634).
+        let release_flags = parse_execute_flags(&to_vec(&[
+            "--granularity",
+            "target",
+            "--partition",
+            "1/1",
+            "--group",
+            "release",
+            "--label",
+            "--release",
+            "--rotation",
+            "1",
+            "--append",
+            "--heavy",
+            "test:wp2_header",
+        ]))
+        .unwrap();
+        assert_eq!(release_flags.label.as_deref(), Some("--release"));
+        assert_eq!(release_flags.rotation, Some(1));
+        assert!(release_flags.append);
+
+        let checked_flags = parse_execute_flags(&to_vec(&[
+            "--granularity",
+            "target",
+            "--partition",
+            "2/2",
+            "--group",
+            "release",
+            "--label",
+            "--profile checked",
+            "--rotation",
+            "2",
+            "--append",
+        ]))
+        .unwrap();
+        assert_eq!(checked_flags.label.as_deref(), Some("--profile checked"));
+
+        let equals_flags = parse_execute_flags(&to_vec(&[
+            "--granularity",
+            "target",
+            "--partition",
+            "1/1",
+            "--group",
+            "release",
+            "--label=--release",
+        ]))
+        .unwrap();
+        assert_eq!(equals_flags.label.as_deref(), Some("--release"));
+
+        for bad in [
+            &["--granularity", "target", "--label"][..],
+            &["--granularity", "target", "--label", ""],
+            &["--granularity", "target", "--label="],
+            &[
+                "--granularity",
+                "target",
+                "--label",
+                "--release",
+                "--label",
+                "other",
+            ],
+            &[
+                "--granularity",
+                "target",
+                "--label=--release",
+                "--label=--profile checked",
+            ],
+        ] {
+            assert!(
+                parse_execute_flags(&to_vec(bad)).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
     }
 }
