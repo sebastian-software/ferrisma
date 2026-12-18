@@ -690,8 +690,8 @@ fn master_selection(cinfo: j_decompress_ptr<'_, '_>) -> Result<(), ErrorExit> {
             let enable_2pass_quant = cinfo.enable_2pass_quant;
             let progress = cinfo.progress.as_deref_mut().expect("checked above");
             progress.pass_counter = 0;
-            progress.pass_limit =
-                crate::jmorecfg::u32_to_c_long(total_iMCU_rows) * c_long::from(nscans);
+            progress.pass_limit = crate::jmorecfg::u32_to_c_long(total_iMCU_rows)
+                .saturating_mul(c_long::from(nscans));
             progress.completed_passes = 0;
             progress.total_passes = if enable_2pass_quant { 3 } else { 2 };
             /* Count the input pass as done */

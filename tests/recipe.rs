@@ -993,6 +993,9 @@ mod webp_execution {
                 width: 8,
                 height: 8,
             })
+            .with_output(ferrisma::pipeline::OutputSettings::default_for(
+                OutputFormat::WebP,
+            ))
             .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing),
         )
         .unwrap();

@@ -111,11 +111,7 @@ pub fn jpeg_start_decompress(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, Er
                 if let Some(progress) = cinfo.progress.as_deref_mut()
                     && (retcode == JPEG_ROW_COMPLETED || retcode == JPEG_REACHED_SOS)
                 {
-                    progress.pass_counter += 1;
-                    if progress.pass_counter >= progress.pass_limit {
-                        /* jdmaster underestimated number of scans; ratchet up one scan */
-                        progress.pass_limit += crate::jmorecfg::u32_to_c_long(total_iMCU_rows);
-                    }
+                    advance_progress(progress, total_iMCU_rows);
                 }
             }
         }
@@ -1010,4 +1006,46 @@ pub fn jpeg_finish_output(cinfo: j_decompress_ptr<'_, '_>) -> Result<bool, Error
     }
     cinfo.global_state = DSTATE_BUFIMAGE;
     Ok(true)
+}
+
+/// Advances the multi-scan input progress counter without signed overflow on
+/// LLP64 (`c_long = i32`) when a caller sets a very high scan budget.
+#[expect(non_snake_case, reason = "C field name")]
+fn advance_progress(
+    progress: &mut crate::jpeglib::jpeg_progress_mgr<'_>,
+    total_iMCU_rows: JDIMENSION,
+) {
+    progress.pass_counter = progress.pass_counter.saturating_add(1);
+    if progress.pass_counter >= progress.pass_limit {
+        /* jdmaster underestimated number of scans; ratchet up one scan */
+        progress.pass_limit = progress
+            .pass_limit
+            .saturating_add(crate::jmorecfg::u32_to_c_long(total_iMCU_rows));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::ffi::c_long;
+
+    use super::advance_progress;
+    use crate::jpeglib::jpeg_progress_mgr;
+
+    #[test]
+    fn progress_counters_saturate_at_c_long_max() {
+        let mut progress = jpeg_progress_mgr {
+            methods: None,
+            pass_counter: c_long::MAX - 1,
+            pass_limit: c_long::MAX - 1,
+            completed_passes: 0,
+            total_passes: 1,
+        };
+        advance_progress(&mut progress, 16);
+        assert_eq!(progress.pass_counter, c_long::MAX);
+        assert_eq!(progress.pass_limit, c_long::MAX);
+
+        advance_progress(&mut progress, 16);
+        assert_eq!(progress.pass_counter, c_long::MAX);
+        assert_eq!(progress.pass_limit, c_long::MAX);
+    }
 }
