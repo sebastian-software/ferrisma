@@ -28,10 +28,6 @@
 // Mechanically translated from upstream/dav1d/src/scan.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
-    fn pthread_once(
-        _: *mut pthread_once_t,
-        _: Option<unsafe extern "C" fn() -> ()>,
-    ) -> core::ffi::c_int;
 }
 pub type uint8_t = u8;
 pub type uint16_t = u16;
@@ -3573,8 +3569,8 @@ unsafe extern "C" fn init_internal() {
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_last_nonzero_col_from_eob_tables")]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_last_nonzero_col_from_eob_tables() {
-    static mut initted: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut initted, Some(init_internal as unsafe extern "C" fn() -> ()));
+    static INITTED: std::sync::Once = std::sync::Once::new();
+    crate::platform::run_once(&INITTED, init_internal);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_last_nonzero_col_from_eob")]

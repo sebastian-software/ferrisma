@@ -63,7 +63,7 @@ python3 tools/transpile.py --variant mini-extended-pixi-avm \
   --build build/baseline-mini-extended-pixi-avm \
   --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
 python3 tools/update_modules.py
-python3 tools/check_translation.py
+cargo xtask codecs --codec avif --stage static
 ```
 
 All seven non-default profile manifests must exist before updating module
@@ -106,7 +106,8 @@ python3 tools/translate_optional.py \
 
 This also regenerates the all-codec registration table directly from `avif.c`.
 After changing that table, re-import the base and experimental configurations
-before running `tools/check_translation.py`; their manifests cover shared files.
+before running `cargo xtask codecs --codec avif --stage static`; the static
+stage checks upstream provenance, licenses, and port tests.
 
 ## Sanitizer and differential checks
 
@@ -244,8 +245,7 @@ python3 -m venv build/dav1d-tools
 build/dav1d-tools/bin/python -m pip install meson==1.7.2
 python3 tools/build_dav1d.py --debug
 python3 tools/build_dav1d.py
-python3 tools/transpile_dav1d.py --check
-python3 tools/transpile_dav1d.py --release --check
+python3 tools/enable_dav1d_dispatch.py --check
 python3 tools/check_dav1d_abi.py
 python3 tools/build_dav1d_consumers.py
 python3 tools/run_dav1d_tests.py build/dav1d-rust-release --jobs 2
@@ -272,9 +272,9 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-debug --no-rebuild --n
 build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild --num-processes 2
 ```
 
-`tools/transpile_dav1d.py --check` and `--release --check` reproduce the matching
-host profiles; the Linux workflow builds C2Rust 0.21.0 with Rust 1.80.1 and
-LLVM 16, while the decoder uses the workspace nightly toolchain. The candidate
+The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
+shared across Debug and Release profiles (ADR 0059, issue #627); `tools/enable_dav1d_dispatch.py --check`
+verifies the `#[cfg(target_arch = ...)]` SIMD dispatch hooks. The candidate
 consumers keep the exact original Meson test definitions with only the
 executable location replaced. Run the root build with its default features
 before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo
@@ -298,7 +298,7 @@ python3 tools/generate_licenses.py --check
 python3 tools/build_aom.py --debug
 python3 tools/build_aom.py
 python3 tools/fetch_aom_test_data.py
-python3 tools/check_translation.py
+cargo xtask codecs --codec avif --stage static
 python3 tools/build_aom_consumers.py --debug
 python3 tools/build_aom_consumers.py
 python3 tools/check_aom_linkage.py --debug

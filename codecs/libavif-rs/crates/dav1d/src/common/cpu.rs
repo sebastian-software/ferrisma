@@ -28,21 +28,13 @@
 // Mechanically translated from upstream/dav1d/src/cpu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
-    fn __error() -> *mut core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_log")]
     fn dav1d_log(c: *mut Dav1dContext, format: *const core::ffi::c_char, ...);
-    fn sysctlbyname(
-        _: *const core::ffi::c_char,
-        _: *mut core::ffi::c_void,
-        oldlenp: *mut size_t,
-        _: *mut core::ffi::c_void,
-        newlen: size_t,
-    ) -> core::ffi::c_int;
 }
 #[repr(C)]
 pub struct Dav1dContext([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type size_t = usize;
-pub const ENOSYS: core::ffi::c_int = 78 as core::ffi::c_int;
+pub const ENOSYS: core::ffi::c_int = libc::ENOSYS;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cpu_flags")]
@@ -68,16 +60,7 @@ pub unsafe extern "C" fn dav1d_set_cpu_flags_mask(mask: core::ffi::c_uint) {
 pub unsafe extern "C" fn dav1d_num_logical_processors(
     c: *mut Dav1dContext,
 ) -> core::ffi::c_int {
-    let mut num_processors: core::ffi::c_int = 0;
-    let mut length: size_t = ::core::mem::size_of::<core::ffi::c_int>() as size_t;
-    if sysctlbyname(
-        b"hw.logicalcpu\0" as *const u8 as *const core::ffi::c_char,
-        &raw mut num_processors as *mut core::ffi::c_int as *mut core::ffi::c_void,
-        &raw mut length,
-        NULL,
-        0 as size_t,
-    ) == 0
-    {
+    if let Some(num_processors) = crate::platform::logical_processors() {
         return num_processors;
     }
     if !c.is_null() {
@@ -95,6 +78,6 @@ pub unsafe extern "C" fn dav1d_num_logical_processors(
 pub unsafe extern "C" fn dav1d_getauxval(
     mut type_0: core::ffi::c_ulong,
 ) -> core::ffi::c_ulong {
-    *__error() = ENOSYS;
+    *crate::platform::errno_ptr() = ENOSYS;
     return 0 as core::ffi::c_ulong;
 }

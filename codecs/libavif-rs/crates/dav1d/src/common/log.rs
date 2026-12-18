@@ -27,7 +27,6 @@
 // Mechanically translated from upstream/dav1d/src/log.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
-    static mut __stderrp: *mut FILE;
     fn vfprintf(
         _: *mut FILE,
         _: *const core::ffi::c_char,
@@ -2150,7 +2149,7 @@ pub unsafe extern "C" fn dav1d_log_default_callback(
     format: *const core::ffi::c_char,
     mut ap: va_list,
 ) {
-    vfprintf(__stderrp, format, ap);
+    vfprintf(crate::platform::stderr(), format, ap);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_log")]

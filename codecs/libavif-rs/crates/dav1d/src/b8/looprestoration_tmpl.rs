@@ -2837,5 +2837,6 @@ pub unsafe extern "C" fn dav1d_loop_restoration_dsp_init_8bpc(
                 LrEdgeFlags,
             ) -> (),
     ) as looprestorationfilter_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_8bpc(c.cast(), bpc); // dav1d-dispatch
 }

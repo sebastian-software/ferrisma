@@ -801,5 +801,8 @@ pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
                 CdefEdgeFlags,
             ) -> (),
     ) as cdef_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::cdef::cdef_dsp_init_arm_8bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::cdef::cdef_dsp_init_x86_8bpc(c.cast()); // dav1d-dispatch
 }

@@ -1207,6 +1207,9 @@ unsafe extern "C" fn ipred_z3_c(
         ypos += dy;
     }
 }
+#[cfg(target_arch = "x86_64")]
+pub const FLT_INCR: core::ffi::c_int = 2 as core::ffi::c_int;
+#[cfg(not(target_arch = "x86_64"))]
 pub const FLT_INCR: core::ffi::c_int = 1 as core::ffi::c_int;
 unsafe extern "C" fn ipred_filter_c(
     mut dst: *mut pixel,
@@ -1262,17 +1265,19 @@ unsafe extern "C" fn ipred_filter_c(
             while yy < 2 as core::ffi::c_int {
                 let mut xx: core::ffi::c_int = 0 as core::ffi::c_int;
                 while xx < 4 as core::ffi::c_int {
+                    let (o1, o3, o5): (isize, isize, isize) =
+                        if cfg!(target_arch = "x86_64") { (1, 17, 33) } else { (8, 24, 40) };
                     let acc: core::ffi::c_int = *flt_ptr
                         .offset(0 as core::ffi::c_int as isize) as core::ffi::c_int * p0
-                        + *flt_ptr.offset(8 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o1)
                             as core::ffi::c_int * p1
                         + *flt_ptr.offset(16 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p2
-                        + *flt_ptr.offset(24 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o3)
                             as core::ffi::c_int * p3
                         + *flt_ptr.offset(32 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p4
-                        + *flt_ptr.offset(40 as core::ffi::c_int as isize)
+                        + *flt_ptr.offset(o5)
                             as core::ffi::c_int * p5
                         + *flt_ptr.offset(48 as core::ffi::c_int as isize)
                             as core::ffi::c_int * p6;
@@ -1804,5 +1809,8 @@ pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_8bpc(
                 core::ffi::c_int,
             ) -> (),
     ) as pal_pred_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::ipred::intra_pred_dsp_init_arm_8bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::ipred::intra_pred_dsp_init_x86_8bpc(c.cast()); // dav1d-dispatch
 }

@@ -28,7 +28,6 @@
 // Mechanically translated from upstream/dav1d/src/obu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
-    static mut __stderrp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn realloc(__ptr: *mut core::ffi::c_void, __size: size_t) -> *mut core::ffi::c_void;
@@ -168,7 +167,7 @@ pub type int32_t = i32;
 pub type int64_t = i64;
 pub type intptr_t = isize;
 pub type uintptr_t = usize;
-pub type va_list = __darwin_va_list;
+pub type va_list<'a> = core::ffi::VaList<'a>;
 pub type size_t = __darwin_size_t;
 pub type fpos_t = __darwin_off_t;
 #[derive(Copy, Clone)]
@@ -2782,48 +2781,33 @@ pub unsafe extern "C" fn dav1d_parse_sequence_header(
     sz: size_t,
 ) -> core::ffi::c_int {
     if out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"dav1d_parse_sequence_header\0"))
-                .as_ptr(),
+            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if ptr.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"ptr != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"dav1d_parse_sequence_header\0"))
-                .as_ptr(),
+            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !(sz > 0 as size_t
         && sz <= (18446744073709551615 as size_t).wrapping_div(2 as size_t))
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"sz > 0 && sz <= SIZE_MAX / 2\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"dav1d_parse_sequence_header\0"))
-                .as_ptr(),
+            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     let mut gb: GetBits = GetBits {
         state: 0,
@@ -5233,6 +5217,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                 return -(12 as core::ffi::c_int) as ptrdiff_t;
                                             }
                                         }
+                                        #[cfg(debug_assertions)]
                                         if (dav1d_ref_is_writable((*c).frame_hdr_ref) == 0)
                                             as core::ffi::c_int as core::ffi::c_long != 0
                                         {

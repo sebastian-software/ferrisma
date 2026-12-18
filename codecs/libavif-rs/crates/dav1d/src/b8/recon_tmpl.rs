@@ -39,7 +39,6 @@ extern "C" {
         __len: size_t,
     ) -> *mut core::ffi::c_void;
     fn printf(_: *const core::ffi::c_char, ...) -> core::ffi::c_int;
-    static mut __stdoutp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     fn llabs(_: core::ffi::c_longlong) -> core::ffi::c_longlong;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_block_dimensions")]
@@ -184,7 +183,7 @@ pub type int32_t = i32;
 pub type int64_t = i64;
 pub type intptr_t = isize;
 pub type uintptr_t = usize;
-pub type va_list = __darwin_va_list;
+pub type va_list<'a> = core::ffi::VaList<'a>;
 pub type fpos_t = __darwin_off_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -2520,7 +2519,7 @@ unsafe extern "C" fn hex_dump(
     mut h: core::ffi::c_int,
     mut what: *const core::ffi::c_char,
 ) {
-    hex_fdump(__stdoutp, buf, stride, w, h, what);
+    hex_fdump(crate::platform::stdout(), buf, stride, w, h, what);
 }
 #[inline]
 unsafe extern "C" fn coef_dump(
@@ -2643,7 +2642,7 @@ unsafe extern "C" fn dav1d_msac_decode_bools(
         if !(fresh2 != 0) {
             break;
         }
-        v = v << 1 as core::ffi::c_int | crate::simd::arm::msac::dav1d_msac_decode_bool_equi(s);
+        v = v << 1 as core::ffi::c_int | crate::simd::msac::dav1d_msac_decode_bool_equi(s);
     }
     return v;
 }
@@ -2719,7 +2718,7 @@ unsafe extern "C" fn sm_uv_flag(
 unsafe extern "C" fn read_golomb(msac: *mut MsacContext) -> core::ffi::c_uint {
     let mut len: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut val: core::ffi::c_uint = 1 as core::ffi::c_uint;
-    while crate::simd::arm::msac::dav1d_msac_decode_bool_equi(msac) == 0 && len < 32 as core::ffi::c_int {
+    while crate::simd::msac::dav1d_msac_decode_bool_equi(msac) == 0 && len < 32 as core::ffi::c_int {
         len += 1;
     }
     loop {
@@ -2729,7 +2728,7 @@ unsafe extern "C" fn read_golomb(msac: *mut MsacContext) -> core::ffi::c_uint {
             break;
         }
         val = (val << 1 as core::ffi::c_int)
-            .wrapping_add(crate::simd::arm::msac::dav1d_msac_decode_bool_equi(msac));
+            .wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_equi(msac));
     }
     return val.wrapping_sub(1 as core::ffi::c_uint);
 }
@@ -3529,7 +3528,7 @@ unsafe extern "C" fn decode_coefs(
     }
     let sctx: core::ffi::c_int = get_skip_ctx(t_dim, bs, a, l, chroma, (*f).cur.p.layout)
         as core::ffi::c_int;
-    let all_skip: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_bool_adapt(
+    let all_skip: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_bool_adapt(
         &raw mut (*ts).msac,
         ((*ts).cdf.coef.skip[(*t_dim).ctx as usize][sctx as usize]).as_mut_ptr(),
     ) as core::ffi::c_int;
@@ -3591,7 +3590,7 @@ unsafe extern "C" fn decode_coefs(
             if (*(*f).frame_hdr).reduced_txtp_set as core::ffi::c_int != 0
                 || (*t_dim).min as core::ffi::c_int == TX_16X16 as core::ffi::c_int
             {
-                idx = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+                idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                     &raw mut (*ts).msac,
                     ((*ts)
                         .cdf
@@ -3603,7 +3602,7 @@ unsafe extern "C" fn decode_coefs(
                 *txtp = dav1d_tx_types_per_set[idx.wrapping_add(0 as core::ffi::c_uint)
                     as usize] as TxfmType;
             } else {
-                idx = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+                idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                     &raw mut (*ts).msac,
                     ((*ts)
                         .cdf
@@ -3631,14 +3630,14 @@ unsafe extern "C" fn decode_coefs(
             if (*(*f).frame_hdr).reduced_txtp_set as core::ffi::c_int != 0
                 || (*t_dim).max as core::ffi::c_int == TX_32X32 as core::ffi::c_int
             {
-                idx = crate::simd::arm::msac::dav1d_msac_decode_bool_adapt(
+                idx = crate::simd::msac::dav1d_msac_decode_bool_adapt(
                     &raw mut (*ts).msac,
                     ((*ts).cdf.m.txtp_inter3[(*t_dim).min as usize]).as_mut_ptr(),
                 );
                 *txtp = (idx.wrapping_sub(1 as core::ffi::c_uint)
                     & IDTX as core::ffi::c_int as core::ffi::c_uint) as TxfmType;
             } else if (*t_dim).min as core::ffi::c_int == TX_16X16 as core::ffi::c_int {
-                idx = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt16(
+                idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
                     &raw mut (*ts).msac,
                     ((*ts).cdf.m.txtp_inter2).as_mut_ptr(),
                     11 as size_t,
@@ -3646,7 +3645,7 @@ unsafe extern "C" fn decode_coefs(
                 *txtp = dav1d_tx_types_per_set[idx.wrapping_add(12 as core::ffi::c_uint)
                     as usize] as TxfmType;
             } else {
-                idx = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt16(
+                idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
                     &raw mut (*ts).msac,
                     ((*ts).cdf.m.txtp_inter1[(*t_dim).min as usize]).as_mut_ptr(),
                     15 as size_t,
@@ -3687,7 +3686,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_16[chroma as usize][is_1d as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                 &raw mut (*ts).msac,
                 eob_bin_cdf,
                 (4 as core::ffi::c_int + 0 as core::ffi::c_int) as size_t,
@@ -3699,7 +3698,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_32[chroma as usize][is_1d as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_0,
                 (4 as core::ffi::c_int + 1 as core::ffi::c_int) as size_t,
@@ -3711,7 +3710,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_64[chroma as usize][is_1d as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_1,
                 (4 as core::ffi::c_int + 2 as core::ffi::c_int) as size_t,
@@ -3723,7 +3722,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_128[chroma as usize][is_1d as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_2,
                 (4 as core::ffi::c_int + 3 as core::ffi::c_int) as size_t,
@@ -3735,7 +3734,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_256[chroma as usize][is_1d as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt16(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_3,
                 (4 as core::ffi::c_int + 4 as core::ffi::c_int) as size_t,
@@ -3747,7 +3746,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_512[chroma as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt16(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_4,
                 (4 as core::ffi::c_int + 5 as core::ffi::c_int) as size_t,
@@ -3759,7 +3758,7 @@ unsafe extern "C" fn decode_coefs(
                 .coef
                 .eob_bin_1024[chroma as usize])
                 .as_mut_ptr();
-            eob = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt16(
+            eob = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
                 &raw mut (*ts).msac,
                 eob_bin_cdf_5,
                 (4 as core::ffi::c_int + 6 as core::ffi::c_int) as size_t,
@@ -3785,7 +3784,7 @@ unsafe extern "C" fn decode_coefs(
             .coef
             .eob_hi_bit[(*t_dim).ctx as usize][chroma as usize][eob_bin as usize])
             .as_mut_ptr();
-        let eob_hi_bit: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_bool_adapt(
+        let eob_hi_bit: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_bool_adapt(
             &raw mut (*ts).msac,
             eob_hi_bit_cdf,
         ) as core::ffi::c_int;
@@ -3848,7 +3847,7 @@ unsafe extern "C" fn decode_coefs(
             + (eob > (2 as core::ffi::c_int) << tx2dszctx) as core::ffi::c_int
             + (eob > (4 as core::ffi::c_int) << tx2dszctx) as core::ffi::c_int)
             as core::ffi::c_uint;
-        let mut eob_tok: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+        let mut eob_tok: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
             &raw mut (*ts).msac,
             (*eob_cdf.offset(ctx as isize)).as_mut_ptr(),
             2 as size_t,
@@ -3923,7 +3922,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         7 as core::ffi::c_int
                     }) as core::ffi::c_uint;
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     ) as core::ffi::c_int;
@@ -4009,7 +4008,7 @@ unsafe extern "C" fn decode_coefs(
                     {
                         y |= x;
                     }
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                    tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                         &raw mut (*ts).msac,
                         (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                         3 as size_t,
@@ -4046,7 +4045,7 @@ unsafe extern "C" fn decode_coefs(
                                         >> 1 as core::ffi::c_int
                                 }),
                             );
-                        tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                        tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                         ) as core::ffi::c_int;
@@ -4100,7 +4099,7 @@ unsafe extern "C" fn decode_coefs(
                         stride,
                     )
                 };
-                dc_tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                dc_tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                     &raw mut (*ts).msac,
                     (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                     3 as size_t,
@@ -4135,7 +4134,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         mag.wrapping_add(1 as core::ffi::c_uint) >> 1 as core::ffi::c_int
                     };
-                    dc_tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    dc_tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     );
@@ -4213,7 +4212,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         7 as core::ffi::c_int
                     }) as core::ffi::c_uint;
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     ) as core::ffi::c_int;
@@ -4299,7 +4298,7 @@ unsafe extern "C" fn decode_coefs(
                     {
                         y_0 |= x_0;
                     }
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                    tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                         &raw mut (*ts).msac,
                         (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                         3 as size_t,
@@ -4336,7 +4335,7 @@ unsafe extern "C" fn decode_coefs(
                                         >> 1 as core::ffi::c_int
                                 }),
                             );
-                        tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                        tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                         ) as core::ffi::c_int;
@@ -4390,7 +4389,7 @@ unsafe extern "C" fn decode_coefs(
                         stride_0,
                     )
                 };
-                dc_tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                dc_tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                     &raw mut (*ts).msac,
                     (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                     3 as size_t,
@@ -4428,7 +4427,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         mag.wrapping_add(1 as core::ffi::c_uint) >> 1 as core::ffi::c_int
                     };
-                    dc_tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    dc_tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     );
@@ -4507,7 +4506,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         7 as core::ffi::c_int
                     }) as core::ffi::c_uint;
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     ) as core::ffi::c_int;
@@ -4593,7 +4592,7 @@ unsafe extern "C" fn decode_coefs(
                     {
                         y_1 |= x_1;
                     }
-                    tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                    tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                         &raw mut (*ts).msac,
                         (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                         3 as size_t,
@@ -4630,7 +4629,7 @@ unsafe extern "C" fn decode_coefs(
                                         >> 1 as core::ffi::c_int
                                 }),
                             );
-                        tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                        tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                         ) as core::ffi::c_int;
@@ -4684,7 +4683,7 @@ unsafe extern "C" fn decode_coefs(
                         stride_1,
                     )
                 };
-                dc_tok = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+                dc_tok = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                     &raw mut (*ts).msac,
                     (*lo_cdf.offset(ctx as isize)).as_mut_ptr(),
                     3 as size_t,
@@ -4722,7 +4721,7 @@ unsafe extern "C" fn decode_coefs(
                     } else {
                         mag.wrapping_add(1 as core::ffi::c_uint) >> 1 as core::ffi::c_int
                     };
-                    dc_tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+                    dc_tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                         &raw mut (*ts).msac,
                         (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
                     );
@@ -4759,7 +4758,7 @@ unsafe extern "C" fn decode_coefs(
             }
         }
     } else {
-        let mut tok_br: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt4(
+        let mut tok_br: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
             &raw mut (*ts).msac,
             (*eob_cdf.offset(0 as core::ffi::c_int as isize)).as_mut_ptr(),
             2 as size_t,
@@ -4777,7 +4776,7 @@ unsafe extern "C" fn decode_coefs(
             );
         }
         if tok_br == 2 as core::ffi::c_int {
-            dc_tok = crate::simd::arm::msac::dav1d_msac_decode_hi_tok(
+            dc_tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                 &raw mut (*ts).msac,
                 (*hi_cdf.offset(0 as core::ffi::c_int as isize)).as_mut_ptr(),
             );
@@ -4829,7 +4828,7 @@ unsafe extern "C" fn decode_coefs(
         dc_sign_ctx = get_dc_sign_ctx(tx as core::ffi::c_int, a, l) as core::ffi::c_int;
         dc_sign_cdf = ((*ts).cdf.coef.dc_sign[chroma as usize][dc_sign_ctx as usize])
             .as_mut_ptr();
-        dc_sign = crate::simd::arm::msac::dav1d_msac_decode_bool_adapt(&raw mut (*ts).msac, dc_sign_cdf)
+        dc_sign = crate::simd::msac::dav1d_msac_decode_bool_adapt(&raw mut (*ts).msac, dc_sign_cdf)
             as core::ffi::c_int;
         if dbg != 0 {
             printf(
@@ -4951,7 +4950,7 @@ unsafe extern "C" fn decode_coefs(
             let ac_dq: core::ffi::c_uint = *dq_tbl.offset(1 as core::ffi::c_int as isize)
                 as core::ffi::c_uint;
             loop {
-                let sign: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_bool_equi(
+                let sign: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_bool_equi(
                     &raw mut (*ts).msac,
                 ) as core::ffi::c_int;
                 if dbg != 0 {
@@ -5022,7 +5021,7 @@ unsafe extern "C" fn decode_coefs(
             let ac_dq_0: core::ffi::c_uint = *dq_tbl
                 .offset(1 as core::ffi::c_int as isize) as core::ffi::c_uint;
             loop {
-                let sign_0: core::ffi::c_int = crate::simd::arm::msac::dav1d_msac_decode_bool_equi(
+                let sign_0: core::ffi::c_int = crate::simd::msac::dav1d_msac_decode_bool_equi(
                     &raw mut (*ts).msac,
                 ) as core::ffi::c_int;
                 if dbg != 0 {
@@ -9614,7 +9613,7 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_8bpc(
 ) {
     let ts: *mut Dav1dTileState = (*t).ts;
     let f: *const Dav1dFrameContext = (*t).f;
-    (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[pl as usize] = (crate::simd::arm::msac::dav1d_msac_decode_symbol_adapt8(
+    (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[pl as usize] = (crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
         &raw mut (*ts).msac,
         ((*ts).cdf.m.pal_sz[pl as usize][sz_ctx as usize]).as_mut_ptr(),
         6 as size_t,
@@ -9713,7 +9712,7 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_8bpc(
     let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
     let mut n: core::ffi::c_int = 0 as core::ffi::c_int;
     while n < n_cache && i < pal_sz {
-        if crate::simd::arm::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+        if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
             let fresh15 = i;
             i = i + 1;
             used_cache[fresh15 as usize] = cache[n as usize];
@@ -9908,7 +9907,7 @@ pub unsafe extern "C" fn dav1d_read_pal_uv_8bpc(
     } else {
         (*f).cur.p.bpc
     };
-    if crate::simd::arm::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+    if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
         let bits: core::ffi::c_int = ((bpc - 4 as core::ffi::c_int) as core::ffi::c_uint)
             .wrapping_add(
                 dav1d_msac_decode_bools(&raw mut (*ts).msac, 2 as core::ffi::c_uint),
@@ -9928,7 +9927,7 @@ pub unsafe extern "C" fn dav1d_read_pal_uv_8bpc(
                 &raw mut (*ts).msac,
                 bits as core::ffi::c_uint,
             ) as core::ffi::c_int;
-            if delta != 0 && crate::simd::arm::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+            if delta != 0 && crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
                 delta = -delta;
             }
             let fresh23 = &raw mut *pal.offset(i as isize);

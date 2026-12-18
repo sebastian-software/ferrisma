@@ -33,7 +33,6 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
-    static mut __stderrp: *mut FILE;
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn free(_: *mut core::ffi::c_void);
@@ -88,10 +87,6 @@ extern "C" {
     ) -> core::ffi::c_int;
     fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_once(
-        _: *mut pthread_once_t,
-        _: Option<unsafe extern "C" fn() -> ()>,
-    ) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_init")]
     fn dav1d_mem_pool_init(pool: *mut *mut Dav1dMemPool) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_end")]
@@ -2583,52 +2578,37 @@ pub unsafe extern "C" fn dav1d_get_frame_delay(
     let mut n_tc: core::ffi::c_uint = 0;
     let mut n_fc: core::ffi::c_uint = 0;
     if s.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"dav1d_get_frame_delay\0"))
-                .as_ptr(),
+            b"dav1d_get_frame_delay\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).n_threads >= 0 as core::ffi::c_int
         && (*s).n_threads <= 256 as core::ffi::c_int)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->n_threads >= 0 && s->n_threads <= DAV1D_MAX_THREADS\0" as *const u8
                 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"dav1d_get_frame_delay\0"))
-                .as_ptr(),
+            b"dav1d_get_frame_delay\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).max_frame_delay >= 0 as core::ffi::c_int
         && (*s).max_frame_delay <= 256 as core::ffi::c_int)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->max_frame_delay >= 0 && s->max_frame_delay <= DAV1D_MAX_FRAME_DELAY\0"
                 as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"dav1d_get_frame_delay\0"))
-                .as_ptr(),
+            b"dav1d_get_frame_delay\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     get_num_threads(0 as *mut Dav1dContext, s, &raw mut n_tc, &raw mut n_fc);
     return n_fc as core::ffi::c_int;
@@ -2641,142 +2621,103 @@ pub unsafe extern "C" fn dav1d_open(
     s: *const Dav1dSettings,
 ) -> core::ffi::c_int {
     let mut current_block: u64;
-    static mut initted: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut initted, Some(init_internal as unsafe extern "C" fn() -> ()));
+    static INITTED: std::sync::Once = std::sync::Once::new();
+    crate::platform::run_once(&INITTED, init_internal);
     if c_out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c_out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if s.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).n_threads >= 0 as core::ffi::c_int
         && (*s).n_threads <= 256 as core::ffi::c_int)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->n_threads >= 0 && s->n_threads <= DAV1D_MAX_THREADS\0" as *const u8
                 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).max_frame_delay >= 0 as core::ffi::c_int
         && (*s).max_frame_delay <= 256 as core::ffi::c_int)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->max_frame_delay >= 0 && s->max_frame_delay <= DAV1D_MAX_FRAME_DELAY\0"
                 as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if ((*s).allocator.alloc_picture_callback).is_none() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->allocator.alloc_picture_callback != NULL\0" as *const u8
                 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if ((*s).allocator.release_picture_callback).is_none() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->allocator.release_picture_callback != NULL\0" as *const u8
                 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).operating_point >= 0 as core::ffi::c_int
         && (*s).operating_point <= 31 as core::ffi::c_int)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->operating_point >= 0 && s->operating_point <= 31\0" as *const u8
                 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*s).decode_frame_type as core::ffi::c_uint
         >= DAV1D_DECODEFRAMETYPE_ALL as core::ffi::c_int as core::ffi::c_uint
         && (*s).decode_frame_type as core::ffi::c_uint
             <= DAV1D_DECODEFRAMETYPE_KEY as core::ffi::c_int as core::ffi::c_uint)
     {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"s->decode_frame_type >= DAV1D_DECODEFRAMETYPE_ALL && s->decode_frame_type <= DAV1D_DECODEFRAMETYPE_KEY\0"
                 as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 11],
-                [core::ffi::c_char; 11],
-            >(*b"dav1d_open\0"))
-                .as_ptr(),
+            b"dav1d_open\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     let mut thread_attr: pthread_attr_t = core::mem::zeroed();
     if pthread_attr_init(&raw mut thread_attr) != 0 {
         return -(12 as core::ffi::c_int);
     }
-    let mut stack_size: size_t = (1024 as core::ffi::c_int * 1024 as core::ffi::c_int
-        + 0 as core::ffi::c_int) as size_t;
+    let mut stack_size: size_t = ((1024 as core::ffi::c_int * 1024 as core::ffi::c_int)
+        as size_t)
+        .wrapping_add(crate::platform::glibc_extra_stack_size(&raw mut thread_attr));
     pthread_attr_setstacksize(&raw mut thread_attr, stack_size);
     *c_out = dav1d_alloc_aligned_internal(
         ::core::mem::size_of::<Dav1dContext>() as size_t,
@@ -3255,7 +3196,7 @@ unsafe extern "C" fn drain_picture(
     if output_picture_ready(c, 1 as core::ffi::c_int) != 0 {
         return output_image(c, out);
     }
-    return -(35 as core::ffi::c_int);
+    return -libc::EAGAIN;
 }
 unsafe extern "C" fn gen_picture(c: *mut Dav1dContext) -> core::ffi::c_int {
     let in_0: *mut Dav1dData = &raw mut (*c).in_0;
@@ -3303,55 +3244,40 @@ pub unsafe extern "C" fn dav1d_send_data(
     in_0: *mut Dav1dData,
 ) -> core::ffi::c_int {
     if c.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 16],
-                [core::ffi::c_char; 16],
-            >(*b"dav1d_send_data\0"))
-                .as_ptr(),
+            b"dav1d_send_data\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if in_0.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"in != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 16],
-                [core::ffi::c_char; 16],
-            >(*b"dav1d_send_data\0"))
-                .as_ptr(),
+            b"dav1d_send_data\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if !((*in_0).data).is_null() {
         if !((*in_0).sz > 0 as size_t
             && (*in_0).sz <= (18446744073709551615 as size_t).wrapping_div(2 as size_t))
         {
-            fprintf(
-                __stderrp,
-                b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                    as *const core::ffi::c_char,
+            #[cfg(debug_assertions)]
+            crate::platform::validation_fail(
                 b"in->sz > 0 && in->sz <= SIZE_MAX / 2\0" as *const u8
                     as *const core::ffi::c_char,
-                (::core::mem::transmute::<
-                    [u8; 16],
-                    [core::ffi::c_char; 16],
-                >(*b"dav1d_send_data\0"))
-                    .as_ptr(),
+                b"dav1d_send_data\0" as *const u8 as *const core::ffi::c_char,
             );
-            abort();
+            #[cfg(not(debug_assertions))]
+            return -libc::EINVAL;
         }
         (*c).drain = 0 as core::ffi::c_int;
     }
     if !((*c).in_0.data).is_null() {
-        return -(35 as core::ffi::c_int);
+        return -libc::EAGAIN;
     }
     dav1d_data_ref(&raw mut (*c).in_0, in_0);
     let mut res: core::ffi::c_int = gen_picture(c);
@@ -3367,32 +3293,22 @@ pub unsafe extern "C" fn dav1d_get_picture(
     out: *mut Dav1dPicture,
 ) -> core::ffi::c_int {
     if c.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_get_picture\0"))
-                .as_ptr(),
+            b"dav1d_get_picture\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_get_picture\0"))
-                .as_ptr(),
+            b"dav1d_get_picture\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     let drain: core::ffi::c_int = (*c).drain;
     (*c).drain = 1 as core::ffi::c_int;
@@ -3413,7 +3329,7 @@ pub unsafe extern "C" fn dav1d_get_picture(
     if (*c).n_fc > 1 as core::ffi::c_uint && drain != 0 {
         return drain_picture(c, out);
     }
-    return -(35 as core::ffi::c_int);
+    return -libc::EAGAIN;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_apply_grain")]
@@ -3423,46 +3339,31 @@ pub unsafe extern "C" fn dav1d_apply_grain(
     in_0: *const Dav1dPicture,
 ) -> core::ffi::c_int {
     if c.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_apply_grain\0"))
-                .as_ptr(),
+            b"dav1d_apply_grain\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_apply_grain\0"))
-                .as_ptr(),
+            b"dav1d_apply_grain\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if in_0.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"in != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_apply_grain\0"))
-                .as_ptr(),
+            b"dav1d_apply_grain\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if has_grain(in_0) == 0 {
         dav1d_picture_ref(out, in_0);
@@ -3631,18 +3532,13 @@ pub unsafe extern "C" fn dav1d_flush(c: *mut Dav1dContext) {
 #[cold]
 pub unsafe extern "C" fn dav1d_close(c_out: *mut *mut Dav1dContext) {
     if c_out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c_out != ((void*)0)\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 12],
-                [core::ffi::c_char; 12],
-            >(*b"dav1d_close\0"))
-                .as_ptr(),
+            b"dav1d_close\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return;
     }
     close_internal(c_out, 1 as core::ffi::c_int);
 }
@@ -3791,32 +3687,22 @@ pub unsafe extern "C" fn dav1d_get_event_flags(
     flags: *mut Dav1dEventFlags,
 ) -> core::ffi::c_int {
     if c.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"dav1d_get_event_flags\0"))
-                .as_ptr(),
+            b"dav1d_get_event_flags\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if flags.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"flags != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"dav1d_get_event_flags\0"))
-                .as_ptr(),
+            b"dav1d_get_event_flags\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     *flags = (*c).event_flags;
     (*c).event_flags = 0 as Dav1dEventFlags;
@@ -3829,32 +3715,22 @@ pub unsafe extern "C" fn dav1d_get_decode_error_data_props(
     out: *mut Dav1dDataProps,
 ) -> core::ffi::c_int {
     if c.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"c != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 34],
-                [core::ffi::c_char; 34],
-            >(*b"dav1d_get_decode_error_data_props\0"))
-                .as_ptr(),
+            b"dav1d_get_decode_error_data_props\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     if out.is_null() {
-        fprintf(
-            __stderrp,
-            b"Input validation check '%s' failed in %s!\n\0" as *const u8
-                as *const core::ffi::c_char,
+        #[cfg(debug_assertions)]
+        crate::platform::validation_fail(
             b"out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            (::core::mem::transmute::<
-                [u8; 34],
-                [core::ffi::c_char; 34],
-            >(*b"dav1d_get_decode_error_data_props\0"))
-                .as_ptr(),
+            b"dav1d_get_decode_error_data_props\0" as *const u8 as *const core::ffi::c_char,
         );
-        abort();
+        #[cfg(not(debug_assertions))]
+        return -libc::EINVAL;
     }
     dav1d_data_props_unref_internal(out);
     *out = (*c).cached_error_props;

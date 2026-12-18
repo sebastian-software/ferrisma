@@ -14,21 +14,23 @@ test infrastructure. The optional xxHash output muxer is outside the decoder and
 is disabled; the original built-in MD5 verifier stays enabled.
 
 The Rust API keeps the original unsafe contracts; see the crate documentation.
-Source translation uses C2Rust 0.21.0 and LLVM 16.0.6. The Linux translator is
-built with Rust 1.80.1 for compatibility with its legacy dependencies; the
-decoder itself uses the nightly in `rust-toolchain.toml` on both targets.
-`tools/transpile_dav1d.py --check` and `--release --check` reproduce the matching
-host profiles. ADRs 0025 to 0034 document the configuration, the mechanical
-corrections, and the test bridges.
+The 51 translated C units (`src/common`, `src/b8`, `src/b16`) are maintained
+directly as one portable owned Rust tree across Debug and Release profiles
+(ADR 0059, issue #627). Debug-only assertions and input-validation checks are
+gated on `debug_assertions`, architecture-specific SIMD dispatch and filter
+intra tap layouts on `target_arch`, and OS runtime hooks (`stderr`, `stdout`,
+`errno`, processor count, thread naming, glibc stack headroom, and one-time
+init) live in `src/platform.rs`. ADRs 0025 to 0034 and 0059 to 0062 document
+the original translation provenance, mechanical corrections, and test bridges.
 
 ## Alignment
 
-Both Debug and Release keep their own original C preprocessing. The corrections
-preserve field alignment, C11 atomic operations and orderings, raw address-taking,
-and target runtime types. ADR 0033 additionally restores explicit local and
-static object alignment that C2Rust omitted. The original Linux Release suite
-passed before that correction; 1,182 Debug failures in `lf_mask` exposed the
-missing stack-buffer alignment.
+The owned units preserve field alignment, C11 atomic operations and orderings,
+raw address-taking, and target runtime types (`libc::pthread_*`, `libc::FILE`,
+`core::ffi::VaList`). ADR 0033 additionally restores explicit local and static
+object alignment that C2Rust omitted. The original Linux Release suite passed
+before that correction; 1,182 Debug failures in `lf_mask` exposed the missing
+stack-buffer alignment.
 
 ## Test infrastructure
 
@@ -55,8 +57,9 @@ missing stack-buffer alignment.
 ## SIMD kernels
 
 dav1d's speed is in its assembly, which this crate does not contain. Under
-engine ADR-0044 D2 the kernels live in `src/simd/` and are dispatched by
-`tools/enable_dav1d_dispatch.py` (list in `dispatch.txt`): libavif-rs ADR
+engine ADR-0044 D2 the kernels live in `src/simd/` and are dispatched directly
+via `#[cfg(target_arch = ...)]` in the owned units (listed in `dispatch.txt`
+and verified by `tools/enable_dav1d_dispatch.py --check`): libavif-rs ADR
 0062. CDEF and the inverse transforms are written from the C algorithm on
 the portable vector types of `fearless_simd`, one implementation for NEON
 and AVX2, in the crate `ferrisma-dav1d-kernels` (`../dav1d-kernels`,

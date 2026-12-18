@@ -676,5 +676,8 @@ pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_16bpc(
                 core::ffi::c_int,
             ) -> (),
     ) as loopfilter_sb_fn;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_16bpc(c.cast()); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_16bpc(c.cast()); // dav1d-dispatch
 }

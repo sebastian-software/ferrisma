@@ -42,7 +42,6 @@ extern "C" {
     ) -> core::ffi::c_int;
     fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_setname_np(_: *const core::ffi::c_char) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_cdf_thread_update")]
     fn dav1d_cdf_thread_update(
         hdr: *const Dav1dFrameHeader,
@@ -2162,7 +2161,7 @@ unsafe extern "C" fn ctz(mask: core::ffi::c_uint) -> core::ffi::c_int {
 }
 #[inline]
 unsafe extern "C" fn dav1d_set_thread_name(name: *const core::ffi::c_char) {
-    pthread_setname_np(name as *const core::ffi::c_char);
+    crate::platform::set_thread_name(name);
 }
 #[inline]
 unsafe extern "C" fn imax(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi::c_int {

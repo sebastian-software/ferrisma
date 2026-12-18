@@ -34,7 +34,7 @@ def main():
         group = 'b8' if 'bitdepth_8.' in entry['output'] else 'b16' if 'bitdepth_16.' in entry['output'] else 'common'
         source = (Path(entry['directory']) / entry['file']).resolve()
         module = 'dav1d::' + group + '::r#' + ('decoder' if source.stem == 'lib' else source.stem)
-        translated = (ROOT / 'crates/dav1d/src' / ('linux' if sys.platform == 'linux' else '') / group / source.with_suffix('.rs').name).read_text()
+        translated = (ROOT / 'crates/dav1d/src' / group / source.with_suffix('.rs').name).read_text()
         rust_records = parse_rust_records(translated, ignore_field_prefixes=('__dav1d_align_',))
         rust_statics = parse_rust_statics(translated)
         flags = compiler_flags(entry)

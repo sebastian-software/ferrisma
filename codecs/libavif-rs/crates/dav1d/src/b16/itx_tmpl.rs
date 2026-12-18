@@ -5098,7 +5098,10 @@ pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(
             ) -> (),
     ) as itxfm_fn;
     let mut all_simd: core::ffi::c_int = 0 as core::ffi::c_int;
+    #[cfg(target_arch = "aarch64")]
     crate::simd::arm::itx::itx_dsp_init_arm_16bpc(c.cast(), bpc, &raw mut all_simd); // dav1d-dispatch
+    #[cfg(target_arch = "x86_64")]
+    crate::simd::x86::itx::itx_dsp_init_x86_16bpc(c.cast(), bpc, &raw mut all_simd); // dav1d-dispatch
     if all_simd == 0 {
         dav1d_init_last_nonzero_col_from_eob_tables();
     }

@@ -63,14 +63,11 @@ mod platform;
     clashing_extern_declarations
 )]
 pub mod simd;
-#[cfg(all(target_os = "macos", debug_assertions))]
+// One portable owned Rust tree for both Debug and Release across targets
+// (issue #627). Debug-only assertions and input validation checks are gated
+// on `debug_assertions`; architecture-specific SIMD dispatch is gated on
+// `target_arch`.
 include!("modules.rs");
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
-include!("modules-release.rs");
-#[cfg(all(target_os = "linux", debug_assertions))]
-include!("modules-linux.rs");
-#[cfg(all(target_os = "linux", not(debug_assertions)))]
-include!("modules-linux-release.rs");
 
 pub use common::decoder::*;
 pub use common::cpu::dav1d_set_cpu_flags_mask;
