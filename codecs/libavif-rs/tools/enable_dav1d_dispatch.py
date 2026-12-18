@@ -328,6 +328,9 @@ def check(entries=None):
                     errors.append(f'{rel}: unlisted dispatch present for {entry}')
     size_re = re.compile(r'crate::simd::msac::dav1d_msac_decode_symbol_adapt(4|8|16)\(')
     msac_listed = {'msac_arm', 'msac_x86'} & listed
+    if msac_listed and msac_listed != {'msac_arm', 'msac_x86'}:
+        missing = sorted({'msac_arm', 'msac_x86'} - msac_listed)
+        errors.append(f'crates/dav1d/dispatch.txt: single-tree msac requires both architectures (missing {missing})')
     for unit, expected_sizes in SYMBOL_ADAPT.items():
         rel = f'crates/dav1d/src/{unit}'
         checked_units.add(rel)
@@ -335,12 +338,11 @@ def check(entries=None):
         if 'crate::simd::arm::msac::' in text or 'crate::simd::x86::msac::' in text:
             errors.append(f'{rel}: arch-specific msac path should use crate::simd::msac::')
         found = [int(m[1]) for m in size_re.finditer(text)]
-        if msac_listed == {'msac_arm', 'msac_x86'}:
+        if msac_listed:
             if found != expected_sizes:
                 errors.append(f'{rel}: msac symbol_adapt sizes {found} != {expected_sizes}')
         elif found:
-            missing = sorted({'msac_arm', 'msac_x86'} - msac_listed)
-            errors.append(f'{rel}: msac dispatch active in tree but missing from manifest: {missing}')
+            errors.append(f'{rel}: unlisted msac dispatch active in tree')
     if errors:
         for err in errors:
             print(err)
