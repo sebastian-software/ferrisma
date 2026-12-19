@@ -85,15 +85,28 @@ jobs:
         echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include >> "$GITHUB_ENV"
     - name: Prepare native macOS ARM64 validation tools
       if: inputs.runner == 'macos-26'
+      env:
+        REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
       run: |
         test "$(uname -m)" = arm64
         for root_tool in cmake ninja pkg-config libpng jpeg-turbo libxml2; do
           brew list --formula "$root_tool" >/dev/null 2>&1 || brew install "$root_tool"
         done
-        {
-          echo "CLANG_INCLUDE=$(clang -print-resource-dir)/include"
-          echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig"
-        } >> "$GITHUB_ENV"
+        if [ "$REQUESTED_SANITIZER" = address ]; then
+          brew list --formula llvm@16 >/dev/null 2>&1 || brew install llvm@16
+          root_llvm_prefix="$(brew --prefix llvm@16)"
+          "$root_llvm_prefix/bin/llvm-config" --version | grep -q '^16\.'
+          {
+            echo "LIBAVIF_RS_LLVM_PREFIX=$root_llvm_prefix"
+            echo "CLANG_INCLUDE=$root_llvm_prefix/lib/clang/16/include"
+            echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig"
+          } >> "$GITHUB_ENV"
+        else
+          {
+            echo "CLANG_INCLUDE=$(clang -print-resource-dir)/include"
+            echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig"
+          } >> "$GITHUB_ENV"
+        fi
     - name: Install reference prerequisites
       run: |
         rustup show active-toolchain
