@@ -1477,6 +1477,17 @@ pub fn call_resync_to_restart(
     cinfo: j_decompress_ptr<'_, '_>,
     desired: i32,
 ) -> Result<bool, ErrorExit> {
+    let use_default = cinfo
+        .src
+        .as_deref()
+        .expect("cinfo->src is NULL")
+        .methods
+        .as_deref()
+        .expect("the source manager's methods are NULL")
+        .uses_default_resync();
+    if use_default {
+        return crate::jdmarker::jpeg_resync_to_restart(cinfo, desired);
+    }
     let mut methods = take_source_methods(cinfo);
     let result = methods.resync_to_restart(cinfo, desired);
     restore_source_methods(cinfo, methods);
@@ -1756,6 +1767,11 @@ pub trait jpeg_source_methods {
 
     /// `resync_to_restart`.
     ///
+    /// Sources that delegate to [`crate::jdmarker::jpeg_resync_to_restart`]
+    /// should also return `true` from [`Self::uses_default_resync`] so
+    /// [`call_resync_to_restart`] keeps `cinfo.src.methods` installed while
+    /// `jpeg_resync_to_restart` scans forward and calls `fill_input_buffer`.
+    ///
     /// # Errors
     ///
     /// A libjpeg error, recorded in `cinfo.err`.
@@ -1776,6 +1792,16 @@ pub trait jpeg_source_methods {
     /// port's form of upstream's test `cinfo->src->init_source ==
     /// init_mem_source`. Not an upstream item.
     fn is_mem_source(&self) -> bool {
+        false
+    }
+
+    /// Whether `resync_to_restart` uses upstream's default
+    /// [`crate::jdmarker::jpeg_resync_to_restart`] routine without touching
+    /// source-manager state directly. When `true`, [`call_resync_to_restart`]
+    /// invokes `jpeg_resync_to_restart` directly without removing
+    /// `cinfo.src.methods`, allowing re-entrant `fill_input_buffer` calls when
+    /// resynchronization scans past the current buffer. Not an upstream item.
+    fn uses_default_resync(&self) -> bool {
         false
     }
 }

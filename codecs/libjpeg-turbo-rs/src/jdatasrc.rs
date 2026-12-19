@@ -84,6 +84,10 @@ impl jpeg_source_methods for MemSourceMethods {
     fn is_mem_source(&self) -> bool {
         true
     }
+
+    fn uses_default_resync(&self) -> bool {
+        true
+    }
 }
 
 // upstream: src/jdatasrc.c init_mem_source
