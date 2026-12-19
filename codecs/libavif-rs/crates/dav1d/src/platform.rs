@@ -290,12 +290,19 @@ pub(crate) unsafe fn alloc_aligned(sz: usize, align: usize) -> *mut c_void {
     }
     #[cfg(target_os = "windows")]
     {
+        // MSVC's `_aligned_malloc` invokes the CRT invalid-parameter handler
+        // (terminating the process) when `size == 0` or `alignment` is not a
+        // power of two. Reject invalid alignments cleanly as null and allocate
+        // 1 byte for zero-sized requests so callers receive a valid aligned
+        // pointer freeable by `_aligned_free` (matching `posix_memalign`).
+        if !align.is_power_of_two() {
+            return core::ptr::null_mut();
+        }
         extern "C" {
             fn _aligned_malloc(size: usize, alignment: usize) -> *mut c_void;
         }
-        // SAFETY: caller ensures `align` is a power of two; `_aligned_malloc`
-        // returns null on failure.
-        _aligned_malloc(sz, align)
+        // SAFETY: `align` is a non-zero power of two and `size >= 1`.
+        _aligned_malloc(sz.max(1), align)
     }
 }
 
@@ -799,9 +806,27 @@ pub(crate) unsafe fn atomic_cxchg_seqcst_seqcst<T: AtomicWord>(p: *mut T, curren
 mod tests {
     use super::*;
 
+    /// 188-byte AV1 OBU sequence+frame extracted from `tests/fixtures/orientation/avif-1.avif`.
+    const AV1_OBU_FIXTURE: &[u8] = &[
+        0x12, 0x00, 0x0a, 0x09, 0x18, 0x10, 0xef, 0xec, 0x10, 0x10, 0xd0, 0x68, 0x40, 0x32, 0xac,
+        0x01, 0x10, 0x00, 0x00, 0xf1, 0xfd, 0x9f, 0xe9, 0x16, 0x69, 0x42, 0xb8, 0x29, 0xde, 0x44,
+        0xdd, 0x91, 0x10, 0x63, 0xd4, 0x9f, 0x87, 0xff, 0xaf, 0xad, 0xbb, 0x1e, 0x4d, 0x14, 0xd0,
+        0x2a, 0x79, 0x83, 0x3f, 0x3d, 0xaf, 0xa6, 0x15, 0xa5, 0x38, 0x95, 0xb8, 0x36, 0xc9, 0x55,
+        0x26, 0x9f, 0xda, 0x6e, 0xeb, 0xba, 0xe8, 0xbe, 0xbf, 0xef, 0x26, 0xc6, 0x92, 0xe6, 0xaa,
+        0x42, 0x67, 0x4a, 0xe3, 0xa4, 0xcd, 0x13, 0xf2, 0xf9, 0x39, 0x58, 0x15, 0xb7, 0xde, 0xe9,
+        0x44, 0x25, 0xda, 0x12, 0x42, 0x52, 0x27, 0xda, 0xb2, 0x3e, 0x3d, 0x9b, 0x0a, 0xbd, 0xfd,
+        0x65, 0xca, 0xad, 0x90, 0xf9, 0x1e, 0xc0, 0x6b, 0x30, 0x7f, 0xb5, 0x38, 0xfd, 0x0c, 0x92,
+        0x7f, 0x8a, 0x58, 0xa6, 0xef, 0xf0, 0x3a, 0x45, 0xa5, 0x22, 0x0b, 0xcf, 0x22, 0x97, 0xaa,
+        0xfa, 0x13, 0x7e, 0x2b, 0x3a, 0x71, 0xc6, 0x58, 0xcc, 0xd1, 0x7e, 0x47, 0x92, 0x14, 0x11,
+        0x4f, 0x96, 0x00, 0xa2, 0xdd, 0xbf, 0xf1, 0xee, 0x4d, 0x97, 0xf1, 0xa8, 0x6e, 0x70, 0xfd,
+        0x0f, 0x05, 0x5e, 0xd6, 0x64, 0x54, 0x1a, 0x92, 0x30, 0xc9, 0xa8, 0x04, 0x5b, 0xfb, 0x0c,
+        0x94, 0x1d, 0x58, 0x82, 0xec, 0xa8, 0xaa, 0x40,
+    ];
+
     #[test]
     fn aligned_allocation_round_trip() {
-        // SAFETY: power-of-two alignment 64, size 256, freed with matching `free_aligned`.
+        // SAFETY: exercises valid, zero-size, and invalid-alignment inputs to
+        // `alloc_aligned` and pairs every returned pointer with `free_aligned`.
         unsafe {
             let ptr = alloc_aligned(256, 64);
             assert!(!ptr.is_null());
@@ -809,6 +834,19 @@ mod tests {
             core::ptr::write_bytes(ptr.cast::<u8>(), 0x5a, 256);
             assert_eq!(*ptr.cast::<u8>().add(255), 0x5a);
             free_aligned(ptr);
+
+            // Zero-byte allocation must never trip MSVC's invalid-parameter handler.
+            let zero = alloc_aligned(0, 64);
+            if !zero.is_null() {
+                assert_eq!((zero as usize) % 64, 0);
+            }
+            free_aligned(zero);
+
+            // Non-power-of-two alignments (including 0) must return null cleanly.
+            assert!(alloc_aligned(64, 0).is_null());
+            assert!(alloc_aligned(64, 3).is_null());
+            assert!(alloc_aligned(64, 48).is_null());
+
             free_aligned(core::ptr::null_mut());
         }
     }
@@ -824,21 +862,23 @@ mod tests {
         }
 
         unsafe extern "C" fn worker(arg: *mut c_void) -> *mut c_void {
-            let shared = &mut *arg.cast::<Shared>();
-            assert_eq!(pthread_mutex_lock(&raw mut shared.lock), 0);
-            shared.value = 42;
-            shared.ready = true;
-            assert_eq!(pthread_cond_signal(&raw mut shared.cond), 0);
-            assert_eq!(pthread_mutex_unlock(&raw mut shared.lock), 0);
+            let shared = arg.cast::<Shared>();
+            assert_eq!(pthread_mutex_lock(&raw mut (*shared).lock), 0);
+            (*shared).value = 42;
+            (*shared).ready = true;
+            assert_eq!(pthread_cond_signal(&raw mut (*shared).cond), 0);
+            assert_eq!(pthread_mutex_unlock(&raw mut (*shared).lock), 0);
             0x1234usize as *mut c_void
         }
 
         // SAFETY: `shared` outlives the joined worker thread; every pthread primitive
-        // is initialized before use and destroyed after the thread joins.
+        // is initialized before use and destroyed after the thread joins, and all
+        // cross-thread accesses use raw pointers rather than `&mut Shared`.
         unsafe {
             let mut shared: Shared = core::mem::zeroed();
-            assert_eq!(pthread_mutex_init(&raw mut shared.lock, core::ptr::null()), 0);
-            assert_eq!(pthread_cond_init(&raw mut shared.cond, core::ptr::null()), 0);
+            let shared_ptr: *mut Shared = &raw mut shared;
+            assert_eq!(pthread_mutex_init(&raw mut (*shared_ptr).lock, core::ptr::null()), 0);
+            assert_eq!(pthread_cond_init(&raw mut (*shared_ptr).cond, core::ptr::null()), 0);
 
             let mut attr: pthread_attr_t = core::mem::zeroed();
             assert_eq!(pthread_attr_init(&raw mut attr), 0);
@@ -850,41 +890,98 @@ mod tests {
                     &raw mut thread,
                     &raw const attr,
                     Some(worker),
-                    (&raw mut shared).cast::<c_void>(),
+                    shared_ptr.cast::<c_void>(),
                 ),
                 0
             );
             assert_eq!(pthread_attr_destroy(&raw mut attr), 0);
 
-            assert_eq!(pthread_mutex_lock(&raw mut shared.lock), 0);
-            while !shared.ready {
-                assert_eq!(pthread_cond_wait(&raw mut shared.cond, &raw mut shared.lock), 0);
+            assert_eq!(pthread_mutex_lock(&raw mut (*shared_ptr).lock), 0);
+            while !(*shared_ptr).ready {
+                assert_eq!(
+                    pthread_cond_wait(&raw mut (*shared_ptr).cond, &raw mut (*shared_ptr).lock),
+                    0
+                );
             }
-            assert_eq!(shared.value, 42);
-            assert_eq!(pthread_mutex_unlock(&raw mut shared.lock), 0);
+            assert_eq!((*shared_ptr).value, 42);
+            assert_eq!(pthread_mutex_unlock(&raw mut (*shared_ptr).lock), 0);
 
             let mut ret: *mut c_void = core::ptr::null_mut();
             assert_eq!(pthread_join(thread, &raw mut ret), 0);
             assert_eq!(ret as usize, 0x1234);
 
-            assert_eq!(pthread_cond_destroy(&raw mut shared.cond), 0);
-            assert_eq!(pthread_mutex_destroy(&raw mut shared.lock), 0);
+            assert_eq!(pthread_cond_destroy(&raw mut (*shared_ptr).cond), 0);
+            assert_eq!(pthread_mutex_destroy(&raw mut (*shared_ptr).lock), 0);
+        }
+    }
+
+    fn decode_fixture_planes(n_threads: c_int, max_frame_delay: c_int) -> (c_int, c_int, c_int, Vec<u8>) {
+        // SAFETY: exercises the full dav1d C ABI lifecycle (settings, open,
+        // data_create, send_data, get_picture, picture_unref, close) on a pinned
+        // AV1 OBU fixture so worker dispatch, aligned allocation, intra prediction,
+        // and `.CRT$XCU` static initializers are all executed at runtime.
+        unsafe {
+            let mut settings: crate::Dav1dSettings = core::mem::zeroed();
+            crate::dav1d_default_settings(&raw mut settings);
+            settings.n_threads = n_threads;
+            settings.max_frame_delay = max_frame_delay;
+            let mut ctx: *mut crate::Dav1dContext = core::ptr::null_mut();
+            assert_eq!(crate::dav1d_open(&raw mut ctx, &raw const settings), 0);
+            assert!(!ctx.is_null());
+
+            let mut data: crate::Dav1dData = core::mem::zeroed();
+            let dst = crate::dav1d_data_create(&raw mut data, AV1_OBU_FIXTURE.len());
+            assert!(!dst.is_null());
+            core::ptr::copy_nonoverlapping(AV1_OBU_FIXTURE.as_ptr(), dst, AV1_OBU_FIXTURE.len());
+            assert_eq!(crate::dav1d_send_data(ctx, &raw mut data), 0);
+
+            let mut pic: crate::Dav1dPicture = core::mem::zeroed();
+            let mut res = crate::dav1d_get_picture(ctx, &raw mut pic);
+            while res == -libc::EAGAIN {
+                let mut empty: crate::Dav1dData = core::mem::zeroed();
+                let _ = crate::dav1d_send_data(ctx, &raw mut empty);
+                res = crate::dav1d_get_picture(ctx, &raw mut pic);
+            }
+            assert_eq!(res, 0, "dav1d_get_picture failed with {res}");
+
+            let w = pic.p.w;
+            let h = pic.p.h;
+            let bpc = pic.p.bpc;
+            assert!(w > 0 && h > 0 && bpc == 8);
+
+            let mut bytes = Vec::new();
+            let y_ptr = pic.data[0].cast::<u8>();
+            let y_stride = pic.stride[0];
+            for row in 0..h as isize {
+                let slice = core::slice::from_raw_parts(y_ptr.offset(row * y_stride), w as usize);
+                bytes.extend_from_slice(slice);
+            }
+            let uv_w = ((w + 1) / 2) as usize;
+            let uv_h = ((h + 1) / 2) as isize;
+            let uv_stride = pic.stride[1];
+            for plane in 1..=2 {
+                let p_ptr = pic.data[plane].cast::<u8>();
+                for row in 0..uv_h {
+                    let slice = core::slice::from_raw_parts(p_ptr.offset(row * uv_stride), uv_w);
+                    bytes.extend_from_slice(slice);
+                }
+            }
+
+            crate::dav1d_picture_unref(&raw mut pic);
+            crate::dav1d_close(&raw mut ctx);
+            assert!(ctx.is_null());
+            (w, h, bpc, bytes)
         }
     }
 
     #[test]
-    fn multithreaded_dav1d_open_and_close() {
-        // SAFETY: `settings` and `ctx` are stack-allocated and follow dav1d's C API.
-        unsafe {
-            let mut settings: crate::Dav1dSettings = core::mem::zeroed();
-            crate::dav1d_default_settings(&raw mut settings);
-            settings.n_threads = 4;
-            settings.max_frame_delay = 2;
-            let mut ctx: *mut crate::Dav1dContext = core::ptr::null_mut();
-            assert_eq!(crate::dav1d_open(&raw mut ctx, &raw const settings), 0);
-            assert!(!ctx.is_null());
-            crate::dav1d_close(&raw mut ctx);
-            assert!(ctx.is_null());
-        }
+    fn multithreaded_dav1d_decodes_av1_frame() {
+        let (w1, h1, bpc1, single) = decode_fixture_planes(1, 1);
+        let (w4, h4, bpc4, multi) = decode_fixture_planes(4, 2);
+        assert_eq!((w1, h1, bpc1), (w4, h4, bpc4));
+        assert_eq!(single, multi);
+        assert!(!single.is_empty());
+        // Verify non-trivial decoded pixels (not all zero / uninitialized).
+        assert!(single.iter().any(|&b| b != single[0]));
     }
 }
