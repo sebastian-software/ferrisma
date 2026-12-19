@@ -218,6 +218,10 @@ impl jpeg_source_methods for SuspendingSource {
     fn term_source(&mut self, _cinfo: &mut jpeg_decompress_struct<'_>) -> Result<(), ErrorExit> {
         Ok(())
     }
+
+    fn uses_default_resync(&self) -> bool {
+        true
+    }
 }
 
 /// The probe's `Wp2Release`.

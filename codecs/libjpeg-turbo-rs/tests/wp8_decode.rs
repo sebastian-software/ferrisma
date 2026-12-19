@@ -965,3 +965,69 @@ fn default_format_is_independent_of_previous_probes() {
         assert_eq!(actual_row, fresh_row, "{label}");
     }
 }
+
+/// A truncated DRI JPEG whose restart resynchronization scans forward past EOF
+/// must not panic when `call_resync_to_restart` -> `jpeg_resync_to_restart`
+/// calls `next_marker` -> `call_fill_input_buffer` re-entrantly.
+#[test]
+fn resync_to_restart_past_eof_does_not_panic_on_reentrant_fill() {
+    // Minimal 16x8 baseline 8-bit grayscale JPEG with DRI=1 (2 MCUs):
+    // SOI, DQT(table 0, all 1s), SOF0(8-bit, 16x8, 1 comp 1x1),
+    // DHT(DC table 0: 1 symbol 0 -> bit '0'), DHT(AC table 0: 1 symbol EOB 0x00 -> bit '0'),
+    // DRI(1), SOS(comp 1, DC0/AC0), MCU 0 ("00" padded = 0x3F),
+    // then prior restart marker RST7 (0xFF 0xD7) instead of expected RST0 (0xFF 0xD0),
+    // immediately followed by EOF (no trailing EOI).
+    // When `read_restart_marker` sees RST7 while expecting RST0, `jpeg_resync_to_restart`
+    // chooses action 2 (prior restart, scan forward via `next_marker`), which hits
+    // `bytes_in_buffer == 0` and re-entrantly calls `fill_input_buffer`.
+    let mut data = Vec::new();
+    // SOI
+    data.extend_from_slice(&[0xFF, 0xD8]);
+    // DQT: length 67, precision=0 / id=0, 64 quantization values of 1
+    data.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+    data.extend_from_slice(&[1u8; 64]);
+    // SOF0: length 11, 8-bit, height=8, width=16, 1 component (id=1, HV=1x1, qt=0)
+    data.extend_from_slice(&[
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    // DHT DC0: length 20, 1 code of length 1 -> symbol 0x00
+    data.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01]);
+    data.extend_from_slice(&[0u8; 15]);
+    data.push(0x00);
+    // DHT AC0: length 20, 1 code of length 1 -> symbol 0x00 (EOB)
+    data.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01]);
+    data.extend_from_slice(&[0u8; 15]);
+    data.push(0x00);
+    // DRI: length 4, restart interval = 1 MCU
+    data.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04, 0x00, 0x01]);
+    // SOS: length 8, 1 component (id=1, DC0/AC0), Ss=0, Se=63, Ah/Al=0
+    data.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+    // MCU 0: DC diff=0 ('0'), AC EOB ('0'), pad bits '111111' -> 0x3F
+    data.push(0x3F);
+    // Prior restart marker RST7 (desired is RST0 -> action 2 -> scan forward -> EOF)
+    data.extend_from_slice(&[0xFF, 0xD7]);
+
+    let decoder = Decoder::new(&data).expect("valid header");
+    let mut scanlines = decoder
+        .start(&OutputOptions::default())
+        .expect("start decompress");
+    let mut rows_seen = 0u32;
+    scanlines
+        .for_each_row(8, |_y, _row| {
+            rows_seen += 1;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .expect("truncated DRI decode must recover without panicking");
+    assert_eq!(rows_seen, 8);
+    let warnings: Vec<J_MESSAGE_CODE> =
+        scanlines.report().warnings.iter().map(|w| w.code).collect();
+    assert!(
+        warnings.contains(&J_MESSAGE_CODE::JWRN_MUST_RESYNC),
+        "expected JWRN_MUST_RESYNC in {warnings:?}"
+    );
+    assert!(
+        warnings.contains(&J_MESSAGE_CODE::JWRN_JPEG_EOF),
+        "expected JWRN_JPEG_EOF in {warnings:?}"
+    );
+    scanlines.finish().expect("finish decompress");
+}
