@@ -77,6 +77,7 @@ function Ports() {
         </p>
       </MonoPassage>
       <p className="fx-section-link">
+        <a href={path("guide/codec-architecture")}>Codec selection and execution model</a>
         <a href={path("how-a-port-is-made")}>How one port is made, step by step</a>
         {PORTS.map((port) => (
           <a key={port.format} href={path(port.docs)}>

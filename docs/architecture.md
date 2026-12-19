@@ -1,6 +1,6 @@
 # Architecture sketch
 
-*Status: exploratory. This page summarizes design intent and the current implementation, not a stable API contract. Start with the [documentation guide](README.md) and [current status](status.md).*
+*Status: exploratory. This page summarizes design intent and the current implementation, not a stable API contract. Start with the [documentation guide](README.md) and [current status](status.md). For the rationale behind codec choices, zero assembly, and the CPU-first execution model, see [Codec architecture and backend selection](codec-architecture.md).*
 
 The project is named **Ferrisma**, with `https://ferrisma.dev` as its canonical
 website. [ADR-0038](adr/0038-ferrisma-project-name.md) records the rename and the

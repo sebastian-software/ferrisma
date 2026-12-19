@@ -35,6 +35,10 @@ test("rewrites GitHub anchors into guide pages to Ardo's anchors", () => {
     rewriteTarget(source, "supported-matrix.md#minimum-rust-versions"),
     "/guide/supported-matrix#minimum-rust-versions",
   );
+  assert.equal(
+    rewriteTarget(source, "codec-architecture.md#2-equivalence-gate-and-zero-assembly"),
+    "/guide/codec-architecture#2-equivalence-gate-and-zero-assembly",
+  );
 });
 
 test("reads the homepage's gate state from the quality gate guide", async () => {

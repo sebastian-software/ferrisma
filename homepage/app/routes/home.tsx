@@ -214,7 +214,12 @@ function Codecs() {
             Choose <a href={path("codecs/avif")}>AVIF</a> and the writer uses the libavif and AOM
             ports. For <a href={path("codecs/jpeg-xl")}>JPEG XL</a>, the team ported libjxl.
           </p>
-          <a href={path("how-a-port-is-made")}>Follow a port from C to Rust&nbsp;→</a>
+          <MonoActions>
+            <a href={path("how-a-port-is-made")}>Follow a port from C to Rust&nbsp;→</a>
+            <a href={path("guide/codec-architecture")}>
+              Codec selection and execution model&nbsp;→
+            </a>
+          </MonoActions>
         </div>
         <div id="safety">
           <h3>How close is the translation?</h3>

@@ -30,6 +30,7 @@ const sections: MonoDocsSection[] = [
       ["Quality gate", "/guide/quality-gate"],
       ["Supported inputs and outputs", "/guide/supported-matrix"],
       ["Architecture", "/guide/architecture"],
+      ["Codec architecture", "/guide/codec-architecture"],
       ["Color", "/guide/color"],
       ["Codec development", "/guide/codec-development"],
       ["Release gates", "/guide/release-gates"],
