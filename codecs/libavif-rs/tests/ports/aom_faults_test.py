@@ -248,6 +248,41 @@ class AomFaultsToolTest(unittest.TestCase):
             ),
             'unreached_tail',
         )
+        # Mixed work-queue tail: early side succeeded cleanly, tail side injected 1 fault and errored.
+        early_clean = make_result(calls=856, failures=0)
+        tail_err = make_result(calls=857, failures=1, operation=2, detail='Failed to allocate buffer')
+        self.assertEqual(
+            subject.validate_fault_record(
+                'mt-encoder', 857, [early_clean, tail_err], ['c', 'rust'], multithreaded=True
+            ),
+            'unreached_tail',
+        )
+        # Mixed tail rejects a silent success (operation=0) or missing fault on the tail side,
+        # and rejects an unexpected error on the early side.
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [early_clean, make_result(calls=857, failures=1, operation=0)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [early_clean, make_result(calls=857, failures=0, operation=2)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [make_result(calls=856, failures=0, operation=2), tail_err],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
 
     def test_validate_fault_record_handles_mt_inter_worker_split_shift_strictly(self):
         c_val = make_result(
