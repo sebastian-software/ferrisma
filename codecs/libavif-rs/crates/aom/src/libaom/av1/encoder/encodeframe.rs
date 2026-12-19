@@ -8212,6 +8212,22 @@ unsafe extern "C-unwind" fn lowbd_compute_gradient_info_sb(
         as core::ffi::c_int >> ss_y;
     let sb_width: core::ffi::c_int = block_size_wide[sb_size as usize]
         as core::ffi::c_int >> ss_x;
+    if sb_width >= 3 && sb_height >= 3 && stride >= sb_width {
+        let sw = sb_width as usize;
+        let sh = sb_height as usize;
+        let st = stride as usize;
+        let src_slice = core::slice::from_raw_parts(src, (sh - 1) * st + sw);
+        let grad_slice = core::slice::from_raw_parts_mut(grad_info_sb.cast(), sh * sw);
+        #[cfg(target_arch = "x86_64")]
+        if crate::fast_paths::avx2_enabled() {
+            crate::fast_paths::compute_gradient_info_sb_u8_avx2(src_slice, st, sw, sh, grad_slice);
+        } else {
+            crate::fast_paths::compute_gradient_info_sb_u8(src_slice, st, sw, sh, grad_slice);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        crate::fast_paths::compute_gradient_info_sb_u8(src_slice, st, sw, sh, grad_slice);
+        return;
+    }
     src = src.offset(stride as isize);
     let mut r: core::ffi::c_int = 1 as core::ffi::c_int;
     while r < sb_height - 1 as core::ffi::c_int {
@@ -8280,6 +8296,22 @@ unsafe extern "C-unwind" fn highbd_compute_gradient_info_sb(
         as core::ffi::c_int >> ss_y;
     let sb_width: core::ffi::c_int = block_size_wide[sb_size as usize]
         as core::ffi::c_int >> ss_x;
+    if sb_width >= 3 && sb_height >= 3 && stride >= sb_width {
+        let sw = sb_width as usize;
+        let sh = sb_height as usize;
+        let st = stride as usize;
+        let src_slice = core::slice::from_raw_parts(src, (sh - 1) * st + sw);
+        let grad_slice = core::slice::from_raw_parts_mut(grad_info_sb.cast(), sh * sw);
+        #[cfg(target_arch = "x86_64")]
+        if crate::fast_paths::avx2_enabled() {
+            crate::fast_paths::compute_gradient_info_sb_u16_avx2(src_slice, st, sw, sh, grad_slice);
+        } else {
+            crate::fast_paths::compute_gradient_info_sb_u16(src_slice, st, sw, sh, grad_slice);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        crate::fast_paths::compute_gradient_info_sb_u16(src_slice, st, sw, sh, grad_slice);
+        return;
+    }
     src = src.offset(stride as isize);
     let mut r: core::ffi::c_int = 1 as core::ffi::c_int;
     while r < sb_height - 1 as core::ffi::c_int {
