@@ -27,6 +27,7 @@
 
 // Mechanically translated from upstream/dav1d/src/obu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::{pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock};
 extern "C" {
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> core::ffi::c_int;
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
@@ -47,12 +48,6 @@ extern "C" {
         __c: core::ffi::c_int,
         __len: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_cond_wait(
-        _: *mut pthread_cond_t,
-        _: *mut pthread_mutex_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create")]
     fn dav1d_ref_create(size: size_t) -> *mut Dav1dRef;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create_using_pool")]
