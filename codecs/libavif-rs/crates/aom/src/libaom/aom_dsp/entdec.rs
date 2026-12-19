@@ -359,9 +359,8 @@ pub unsafe extern "C-unwind" fn od_ec_decode_cdf_q15(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_dec_tell")]
 pub unsafe extern "C-unwind" fn od_ec_dec_tell(mut dec: *const od_ec_dec) -> core::ffi::c_int {
-    return (((*dec).bptr).offset_from((*dec).buf) as core::ffi::c_long
-        * 8 as core::ffi::c_long - (*dec).cnt as core::ffi::c_long
-        + (*dec).tell_offs as core::ffi::c_long) as core::ffi::c_int;
+    return (((*dec).bptr).offset_from((*dec).buf) as isize * 8 as isize
+        - (*dec).cnt as isize + (*dec).tell_offs as isize) as core::ffi::c_int;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_dec_tell_frac")]

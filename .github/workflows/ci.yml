@@ -221,6 +221,9 @@ jobs:
       - run: cargo test --locked --offline --release -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads
       - run: cargo test --locked --offline --profile checked -p ferrisma-dav1d --lib
       - run: cargo test --locked --offline --release -p ferrisma-dav1d --lib
+      - run: cargo test --locked --offline --profile checked -p ferrisma-libaom --lib
+      - run: cargo test --locked --offline --release -p ferrisma-libaom --lib --test dispatch_scope --test feature_configs
+      - run: cargo run --locked --offline --release -p ferrisma-libaom --example raw_api
       - run: cargo test --locked --offline --release -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
       - run: cargo clippy --locked --offline -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc --no-deps -- -D warnings
       - run: cargo clippy --locked --offline -p ferrisma-kernels -p ferrisma-libjpeg-turbo --all-targets --no-deps -- -D warnings

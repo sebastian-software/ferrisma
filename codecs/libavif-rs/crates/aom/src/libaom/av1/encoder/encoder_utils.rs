@@ -1116,7 +1116,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -2150,7 +2150,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -5766,10 +5766,10 @@ pub const INVALID_IDX: core::ffi::c_int = -(1 as core::ffi::c_int);
 pub const MAX_LOOP_FILTER: core::ffi::c_int = 63 as core::ffi::c_int;
 pub const PRIMARY_REF_NONE: core::ffi::c_int = 7 as core::ffi::c_int;
 unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_lock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pool).pool_mutex));
 }
 unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_unlock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pool).pool_mutex));
 }
 #[inline]
 unsafe extern "C-unwind" fn get_free_fb(mut cm: *mut AV1_COMMON) -> core::ffi::c_int {
@@ -13430,6 +13430,4 @@ extern "C" {
     fn sqrt(x: core::ffi::c_double) -> core::ffi::c_double;
     fn exp(x: core::ffi::c_double) -> core::ffi::c_double;
     fn log(x: core::ffi::c_double) -> core::ffi::c_double;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

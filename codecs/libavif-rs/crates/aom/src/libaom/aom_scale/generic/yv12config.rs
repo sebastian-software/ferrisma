@@ -191,7 +191,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -334,7 +334,7 @@ unsafe extern "C-unwind" fn aom_calc_y_stride(
     return aligned_width + 2 as core::ffi::c_int * border + 31 as core::ffi::c_int
         & !(31 as core::ffi::c_int);
 }
-pub const AOM_MAX_ALLOCABLE_MEMORY: core::ffi::c_long = 8589934592 as core::ffi::c_long;
+pub const AOM_MAX_ALLOCABLE_MEMORY: u64 = 8_589_934_592;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_free_frame_buffer(
@@ -409,7 +409,7 @@ unsafe extern "C-unwind" fn realloc_frame_buffer_aligned(
         }
         if alloc_size
             > (AOM_MAX_ALLOCABLE_MEMORY
-                / REF_FRAMES as core::ffi::c_int as core::ffi::c_long) as uint64_t
+                / REF_FRAMES as core::ffi::c_int as u64) as uint64_t
         {
             return AOM_CODEC_MEM_ERROR as core::ffi::c_int;
         }

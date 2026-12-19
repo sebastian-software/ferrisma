@@ -185,7 +185,7 @@ unsafe extern "C-unwind" fn get_filter_offset(
     mut f: *const int16_t,
     mut base: *const InterpKernel,
 ) -> core::ffi::c_int {
-    return (f as intptr_t as *const InterpKernel).offset_from(base) as core::ffi::c_long
+    return (f as intptr_t as *const InterpKernel).offset_from(base) as isize
         as core::ffi::c_int;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

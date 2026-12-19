@@ -299,7 +299,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -1731,7 +1731,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -10802,8 +10802,7 @@ unsafe extern "C-unwind" fn smooth_filter_noise(
     mut first_stats: *mut FIRSTPASS_STATS,
     mut last_stats: *mut FIRSTPASS_STATS,
 ) -> core::ffi::c_int {
-    let mut len: core::ffi::c_int = last_stats.offset_from(first_stats)
-        as core::ffi::c_long as core::ffi::c_int;
+    let mut len: core::ffi::c_int = last_stats.offset_from(first_stats) as isize as core::ffi::c_int;
     let mut smooth_noise: *mut core::ffi::c_double = aom_malloc(
         (len as size_t)
             .wrapping_mul(::core::mem::size_of::<core::ffi::c_double>() as size_t),

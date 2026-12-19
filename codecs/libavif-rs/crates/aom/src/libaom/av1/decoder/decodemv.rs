@@ -553,7 +553,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1587,7 +1587,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type C2RustUnnamed_28 = core::ffi::c_uint;
 pub const TRANS_TYPES: C2RustUnnamed_28 = 4;
 pub const AFFINE: C2RustUnnamed_28 = 3;

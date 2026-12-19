@@ -266,7 +266,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -411,7 +411,7 @@ pub struct aom_internal_error_info {
     pub jmp: jmp_buf,
 }
 pub type qm_val_t = uint8_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type TX_SIZE = uint8_t;
 pub type TX_TYPE = uint8_t;
 pub type BITSTREAM_PROFILE = int8_t;
@@ -4292,9 +4292,9 @@ pub unsafe extern "C-unwind" fn av1_foreach_rest_unit_in_row(
             );
         }
         if !lr_sync.is_null() && (*lr_sync).num_workers > 1 as core::ffi::c_int {
-            pthread_mutex_lock((*lr_sync).job_mutex);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lr_sync).job_mutex));
             let lr_mt_exit: bool = (*lr_sync).lr_mt_exit;
-            pthread_mutex_unlock((*lr_sync).job_mutex);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*lr_sync).job_mutex));
             if lr_mt_exit {
                 return;
             }
@@ -4764,6 +4764,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

@@ -19,6 +19,7 @@
 
 // Mechanically translated from upstream/aom/aom_util/aom_thread.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::{sync_op, SyncOp};
 extern "C-unwind" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
     fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
@@ -29,12 +30,12 @@ extern "C-unwind" {
 #[repr(C)]
 pub struct ferrisma_pthread([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type size_t = usize;
-pub type pthread_t = libc::pthread_t;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
-pub type pthread_attr_t = libc::pthread_attr_t;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
-pub type pthread_condattr_t = libc::pthread_condattr_t;
+pub type pthread_t = crate::platform::pthread_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
+pub type pthread_attr_t = crate::platform::pthread_attr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
+pub type pthread_condattr_t = crate::platform::pthread_condattr_t;
 pub type AVxWorkerStatus = core::ffi::c_uint;
 pub const AVX_WORKER_STATUS_WORKING: AVxWorkerStatus = 2;
 pub const AVX_WORKER_STATUS_OK: AVxWorkerStatus = 1;
@@ -75,11 +76,11 @@ pub struct AVxWorkerInterface {
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const THREAD_EXIT_SUCCESS: *mut core::ffi::c_void = NULL;
-#[cfg(target_os = "macos")]
 unsafe extern "C-unwind" fn thread_loop(
     mut ptr: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
     let worker: *mut AVxWorker = ptr as *mut AVxWorker;
+    #[cfg(target_os = "macos")]
     if !((*worker).thread_name).is_null() {
         let mut thread_name: [core::ffi::c_char; 64] = [0; 64];
         strncpy(
@@ -92,71 +93,7 @@ unsafe extern "C-unwind" fn thread_loop(
             .wrapping_sub(1 as usize) as usize] = '\0' as i32 as core::ffi::c_char;
         pthread_setname_np(thread_name.as_mut_ptr());
     }
-    pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
-    loop {
-        while (*worker).status_ as core::ffi::c_uint
-            == AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
-        {
-            pthread_cond_wait(
-                &raw mut (*(*worker).impl_).condition_,
-                &raw mut (*(*worker).impl_).mutex_,
-            );
-        }
-        if (*worker).status_ as core::ffi::c_uint
-            == AVX_WORKER_STATUS_WORKING as core::ffi::c_int as core::ffi::c_uint
-        {
-            pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
-            execute(worker);
-            pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !((*worker).status_ as core::ffi::c_uint
-                    == AVX_WORKER_STATUS_WORKING as core::ffi::c_int
-                        as core::ffi::c_uint)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"worker->status_ == AVX_WORKER_STATUS_WORKING\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_util/aom_thread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    86 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 12],
-                        [core::ffi::c_char; 12],
-                    >(*b"thread_loop\0"))
-                        .as_ptr(),
-                );
-            } else {};
-            (*worker).status_ = AVX_WORKER_STATUS_OK;
-            pthread_cond_signal(&raw mut (*(*worker).impl_).condition_);
-        } else {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !((*worker).status_ as core::ffi::c_uint
-                    == AVX_WORKER_STATUS_NOT_OK as core::ffi::c_int as core::ffi::c_uint)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"worker->status_ == AVX_WORKER_STATUS_NOT_OK\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_util/aom_thread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    91 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 12],
-                        [core::ffi::c_char; 12],
-                    >(*b"thread_loop\0"))
-                        .as_ptr(),
-                );
-            } else {};
-            break;
-        }
-    }
-    pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
-    return THREAD_EXIT_SUCCESS;
-}
-#[cfg(target_os = "linux")]
-unsafe extern "C-unwind" fn thread_loop(
-    mut ptr: *mut core::ffi::c_void,
-) -> *mut core::ffi::c_void {
-    let worker: *mut AVxWorker = ptr as *mut AVxWorker;
+    #[cfg(target_os = "linux")]
     if !((*worker).thread_name).is_null() {
         let mut thread_name: [core::ffi::c_char; 16] = [0; 16];
         strncpy(
@@ -169,22 +106,22 @@ unsafe extern "C-unwind" fn thread_loop(
             .wrapping_sub(1 as usize) as usize] = '\0' as i32 as core::ffi::c_char;
         pthread_setname_np(pthread_self(), thread_name.as_mut_ptr());
     }
-    pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
+    sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
     loop {
         while (*worker).status_ as core::ffi::c_uint
             == AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
         {
-            pthread_cond_wait(
+            sync_op(SyncOp::CondWait(
                 &raw mut (*(*worker).impl_).condition_,
                 &raw mut (*(*worker).impl_).mutex_,
-            );
+            ));
         }
         if (*worker).status_ as core::ffi::c_uint
             == AVX_WORKER_STATUS_WORKING as core::ffi::c_int as core::ffi::c_uint
         {
-            pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
+            sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
             execute(worker);
-            pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
+            sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
             if cfg!(debug_assertions) as core::ffi::c_int != 0
                 && !((*worker).status_ as core::ffi::c_uint
                     == AVX_WORKER_STATUS_WORKING as core::ffi::c_int
@@ -204,7 +141,7 @@ unsafe extern "C-unwind" fn thread_loop(
                 );
             } else {};
             (*worker).status_ = AVX_WORKER_STATUS_OK;
-            pthread_cond_signal(&raw mut (*(*worker).impl_).condition_);
+            sync_op(SyncOp::CondSignal(&raw mut (*(*worker).impl_).condition_));
         } else {
             if cfg!(debug_assertions) as core::ffi::c_int != 0
                 && !((*worker).status_ as core::ffi::c_uint
@@ -226,7 +163,7 @@ unsafe extern "C-unwind" fn thread_loop(
             break;
         }
     }
-    pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
+    sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
     return THREAD_EXIT_SUCCESS;
 }
 unsafe extern "C-unwind" fn change_state(
@@ -236,26 +173,26 @@ unsafe extern "C-unwind" fn change_state(
     if ((*worker).impl_).is_null() {
         return;
     }
-    pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
+    sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
     if (*worker).status_ as core::ffi::c_uint
         >= AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
     {
         while (*worker).status_ as core::ffi::c_uint
             != AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
         {
-            pthread_cond_wait(
+            sync_op(SyncOp::CondWait(
                 &raw mut (*(*worker).impl_).condition_,
                 &raw mut (*(*worker).impl_).mutex_,
-            );
+            ));
         }
         if new_status as core::ffi::c_uint
             != AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
         {
             (*worker).status_ = new_status;
-            pthread_cond_signal(&raw mut (*(*worker).impl_).condition_);
+            sync_op(SyncOp::CondSignal(&raw mut (*(*worker).impl_).condition_));
         }
     }
-    pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
+    sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
 }
 unsafe extern "C-unwind" fn init(worker: *mut AVxWorker) {
     memset(
@@ -300,74 +237,58 @@ unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> core::ffi::c_int {
         if ((*worker).impl_).is_null() {
             return 0 as core::ffi::c_int;
         }
-        if pthread_mutex_init(
-            &raw mut (*(*worker).impl_).mutex_,
-            0 as *const pthread_mutexattr_t,
-        ) != 0
-        {
+        if sync_op(SyncOp::MutexInit(&raw mut (*(*worker).impl_).mutex_, core::ptr::null())) != 0 {
             current_block = 0;
-        } else if pthread_cond_init(
-            &raw mut (*(*worker).impl_).condition_,
-            0 as *const pthread_condattr_t,
-        ) != 0
-        {
-            pthread_mutex_destroy(&raw mut (*(*worker).impl_).mutex_);
+        } else if sync_op(SyncOp::CondInit(&raw mut (*(*worker).impl_).condition_, core::ptr::null())) != 0 {
+            sync_op(SyncOp::MutexDestroy(&raw mut (*(*worker).impl_).mutex_));
             current_block = 0;
         } else {
-            attr = core::mem::zeroed();
-            if pthread_attr_init(&raw mut attr) != 0 {
-                current_block = 1;
-            } else {
-                kMinStackSize = (256 as core::ffi::c_int * 1024 as core::ffi::c_int)
-                    as size_t;
-                stacksize = 0;
-                if pthread_attr_getstacksize(&raw mut attr, &raw mut stacksize) == 0 {
-                    if stacksize < kMinStackSize
+            #[cfg(unix)]
+            {
+                attr = core::mem::zeroed();
+                if pthread_attr_init(&raw mut attr) != 0 {
+                    current_block = 1;
+                } else {
+                    kMinStackSize = (256 as core::ffi::c_int * 1024 as core::ffi::c_int) as size_t;
+                    stacksize = 0;
+                    if pthread_attr_getstacksize(&raw mut attr, &raw mut stacksize) == 0
+                        && stacksize < kMinStackSize
                         && pthread_attr_setstacksize(&raw mut attr, kMinStackSize) != 0
                     {
                         pthread_attr_destroy(&raw mut attr);
                         current_block = 1;
                     } else {
-                        current_block = 2;
-                    }
-                } else {
-                    current_block = 2;
-                }
-                match current_block {
-                    1 => {}
-                    _ => {
-                        pthread_mutex_lock(&raw mut (*(*worker).impl_).mutex_);
+                        sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
                         ok = (pthread_create(
                             &raw mut (*(*worker).impl_).thread_,
                             &raw mut attr,
-                            Some(
-                                thread_loop
-                                    as unsafe extern "C-unwind" fn(
-                                        *mut core::ffi::c_void,
-                                    ) -> *mut core::ffi::c_void,
-                            ),
+                            Some(thread_loop as unsafe extern "C-unwind" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void),
                             worker as *mut core::ffi::c_void,
                         ) == 0) as core::ffi::c_int;
-                        if ok != 0 {
-                            (*worker).status_ = AVX_WORKER_STATUS_OK;
-                        }
-                        pthread_mutex_unlock(&raw mut (*(*worker).impl_).mutex_);
+                        if ok != 0 { (*worker).status_ = AVX_WORKER_STATUS_OK; }
+                        sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
                         pthread_attr_destroy(&raw mut attr);
-                        if ok == 0 {
-                            current_block = 1;
-                        } else {
-                            current_block = 3;
-                        }
+                        current_block = if ok == 0 { 1 } else { 3 };
                     }
                 }
             }
-            match current_block {
-                3 => {}
-                _ => {
-                    pthread_mutex_destroy(&raw mut (*(*worker).impl_).mutex_);
-                    pthread_cond_destroy(&raw mut (*(*worker).impl_).condition_);
-                    current_block = 0;
-                }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (&mut attr, &mut stacksize);
+                kMinStackSize = (256 * 1024) as size_t;
+                sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
+                let worker_addr = worker as usize;
+                ok = match std::thread::Builder::new().stack_size(kMinStackSize).spawn(move || unsafe { thread_loop(worker_addr as *mut core::ffi::c_void) as usize }) {
+                    Ok(handle) => { (*(*worker).impl_).thread_ = Box::into_raw(Box::new(handle)).cast::<core::ffi::c_void>(); (*worker).status_ = AVX_WORKER_STATUS_OK; 1 }
+                    Err(_) => 0,
+                };
+                sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
+                current_block = if ok == 0 { 1 } else { 3 };
+            }
+            if current_block != 3 {
+                sync_op(SyncOp::MutexDestroy(&raw mut (*(*worker).impl_).mutex_));
+                sync_op(SyncOp::CondDestroy(&raw mut (*(*worker).impl_).condition_));
+                current_block = 0;
             }
         }
         match current_block {
@@ -414,9 +335,16 @@ unsafe extern "C-unwind" fn launch(worker: *mut AVxWorker) {
 unsafe extern "C-unwind" fn end(worker: *mut AVxWorker) {
     if !((*worker).impl_).is_null() {
         change_state(worker, AVX_WORKER_STATUS_NOT_OK);
+        #[cfg(unix)]
         pthread_join((*(*worker).impl_).thread_, 0 as *mut *mut core::ffi::c_void);
-        pthread_mutex_destroy(&raw mut (*(*worker).impl_).mutex_);
-        pthread_cond_destroy(&raw mut (*(*worker).impl_).condition_);
+        #[cfg(target_os = "windows")]
+        if !((*(*worker).impl_).thread_).is_null() {
+            let handle = Box::from_raw((*(*worker).impl_).thread_.cast::<std::thread::JoinHandle<usize>>());
+            (*(*worker).impl_).thread_ = core::ptr::null_mut();
+            if let Err(payload) = handle.join() { std::panic::resume_unwind(payload); }
+        }
+        sync_op(SyncOp::MutexDestroy(&raw mut (*(*worker).impl_).mutex_));
+        sync_op(SyncOp::CondDestroy(&raw mut (*(*worker).impl_).condition_));
         aom_free((*worker).impl_ as *mut core::ffi::c_void);
         (*worker).impl_ = 0 as *mut AVxWorkerImpl;
     }
@@ -477,11 +405,13 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
+    #[cfg(unix)]
     fn strncpy(
         destination: *mut core::ffi::c_char,
         source: *const core::ffi::c_char,
         size: size_t,
     ) -> *mut core::ffi::c_char;
+    #[cfg(unix)]
     fn pthread_create(
         thread: *mut pthread_t,
         attributes: *const pthread_attr_t,
@@ -490,38 +420,26 @@ extern "C" {
         >,
         argument: *mut core::ffi::c_void,
     ) -> core::ffi::c_int;
+    #[cfg(unix)]
     fn pthread_join(
         thread: pthread_t,
         result: *mut *mut core::ffi::c_void,
     ) -> core::ffi::c_int;
     #[cfg(target_os = "linux")]
     fn pthread_self() -> pthread_t;
+    #[cfg(unix)]
     fn pthread_attr_init(attributes: *mut pthread_attr_t) -> core::ffi::c_int;
+    #[cfg(unix)]
     fn pthread_attr_destroy(attributes: *mut pthread_attr_t) -> core::ffi::c_int;
+    #[cfg(unix)]
     fn pthread_attr_getstacksize(
         attributes: *const pthread_attr_t,
         size: *mut size_t,
     ) -> core::ffi::c_int;
+    #[cfg(unix)]
     fn pthread_attr_setstacksize(
         attributes: *mut pthread_attr_t,
         size: size_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_cond_init(
-        condition: *mut pthread_cond_t,
-        attributes: *const pthread_condattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_cond_destroy(condition: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_signal(condition: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_wait(
-        condition: *mut pthread_cond_t,
-        mutex: *mut pthread_mutex_t,
     ) -> core::ffi::c_int;
     #[cfg(target_os = "macos")]
     fn pthread_setname_np(name: *const core::ffi::c_char) -> core::ffi::c_int;

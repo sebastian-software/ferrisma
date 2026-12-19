@@ -97,9 +97,9 @@ pub type uint32_t = u32;
 pub type uint64_t = u64;
 pub type qm_val_t = uint8_t;
 pub type tran_low_t = int32_t;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 pub type aom_cdf_prob = uint16_t;
 pub type aom_color_primaries = core::ffi::c_uint;
 pub const AOM_CICP_CP_RESERVED_23: aom_color_primaries = 23;
@@ -5720,8 +5720,8 @@ unsafe extern "C-unwind" fn get_msb(mut n: core::ffi::c_uint) -> core::ffi::c_in
     return 31 as core::ffi::c_int ^ n.leading_zeros() as i32;
 }
 unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" fn() -> ()>) {
-    static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut lock, func);
+    static LOCK: std::sync::Once = std::sync::Once::new();
+    LOCK.call_once(|| if let Some(routine) = func { unsafe { routine() } });
 }
 pub const MI_SIZE_LOG2: core::ffi::c_int = 2 as core::ffi::c_int;
 pub const MI_SIZE: core::ffi::c_int = (1 as core::ffi::c_int) << MI_SIZE_LOG2;
@@ -9842,9 +9842,5 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_once(
-        once: *mut pthread_once_t,
-        routine: Option<unsafe extern "C-unwind" fn() -> ()>,
-    ) -> core::ffi::c_int;
     fn abs(x: core::ffi::c_int) -> core::ffi::c_int;
 }

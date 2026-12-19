@@ -824,7 +824,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -1146,7 +1146,7 @@ pub struct AV1EncRowMultiThreadSync {
     pub next_mi_row: core::ffi::c_int,
     pub num_threads_working: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct RTC_REF {
@@ -6844,7 +6844,7 @@ pub type aom_codec_control_type_AV1E_SET_TILE_ROWS = core::ffi::c_uint;
 pub const AV1E_SET_TILE_ROWS: aome_enc_control_id = 34;
 pub type aom_codec_control_type_AV1E_SET_TILE_COLUMNS = core::ffi::c_uint;
 pub const AV1E_SET_TILE_COLUMNS: aome_enc_control_id = 33;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
 pub type aom_codec_control_type_AV1E_SET_FP_MT = core::ffi::c_uint;
 pub const AV1E_SET_FP_MT: aome_enc_control_id = 153;
 pub type aom_codec_control_type_AV1E_SET_ROW_MT = core::ffi::c_uint;
@@ -6941,7 +6941,7 @@ pub const CONFIG_AV1_HIGHBITDEPTH: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
 pub const INT64_MAX: core::ffi::c_longlong = 9223372036854775807
     as core::ffi::c_longlong;
-pub const SIZE_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
+pub const SIZE_MAX: usize = usize::MAX;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const AOM_IMG_FMT_HIGHBITDEPTH: core::ffi::c_int = 0x800 as core::ffi::c_int;
 pub const AOM_PLANE_Y: core::ffi::c_int = 0 as core::ffi::c_int;
@@ -11629,10 +11629,10 @@ pub unsafe extern "C-unwind" fn av1_create_context_and_bufferpool(
             aom_free(buffer_pool as *mut core::ffi::c_void);
             return AOM_CODEC_MEM_ERROR;
         }
-        if pthread_mutex_init(
+        if crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
             &raw mut (*buffer_pool).pool_mutex,
             0 as *const pthread_mutexattr_t,
-        ) != 0
+        )) != 0
         {
             aom_free((*buffer_pool).frame_bufs as *mut core::ffi::c_void);
             (*buffer_pool).frame_bufs = 0 as *mut RefCntBuffer;
@@ -11909,7 +11909,7 @@ pub unsafe extern "C-unwind" fn av1_destroy_context_and_bufferpool(
     av1_remove_compressor(cpi);
     if !(*p_buffer_pool).is_null() {
         av1_free_ref_frame_buffers(*p_buffer_pool);
-        pthread_mutex_destroy(&raw mut (**p_buffer_pool).pool_mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (**p_buffer_pool).pool_mutex));
         aom_free(*p_buffer_pool as *mut core::ffi::c_void);
         *p_buffer_pool = 0 as *mut BufferPool;
     }
@@ -18008,7 +18008,7 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 }
 #[used]
 #[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XIB")]
+#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
@@ -18043,9 +18043,4 @@ extern "C" {
         format: *const core::ffi::c_char,
         ...
     ) -> core::ffi::c_int;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

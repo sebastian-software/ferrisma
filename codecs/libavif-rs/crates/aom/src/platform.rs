@@ -1,5 +1,13 @@
-//! Target runtime for the original source assertion macro.
+//! Target runtime for the original source assertion macro and OS sync shims.
 use core::ffi::{c_char, c_int};
+#[cfg(any(target_os = "windows", test))]
+use core::ffi::c_void;
+
+// MSVC UCRT defines fprintf/fscanf/snprintf/vsnprintf as inline header wrappers;
+// link legacy_stdio_definitions so translated C extern declarations resolve cleanly.
+#[cfg(all(target_os = "windows", target_env = "msvc"))]
+#[link(name = "legacy_stdio_definitions")]
+extern "C" {}
 
 // Zero-length fields with these types retain C member alignment without
 // changing the member's value, indexing, or size.
@@ -38,7 +46,7 @@ pub struct Aligned32<T>(pub T);
 #[repr(C, align(64))]
 pub struct Aligned64<T>(pub T);
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "port-macro-tests"))]
 pub(crate) unsafe fn assertion(function: *const c_char, file: *const c_char,
                                line: c_int, expression: *const c_char) {
     #[cfg(debug_assertions)]
@@ -115,6 +123,11 @@ pub(crate) unsafe fn ferrisma_stderr() -> *mut libc::FILE {
     #[cfg(target_os = "linux")]
     // SAFETY: as above.
     return stderr;
+    #[cfg(target_os = "windows")]
+    extern "C" { fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE; }
+    #[cfg(target_os = "windows")]
+    // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
+    return __acrt_iob_func(2);
 }
 
 /// The C library's `stdout`.
@@ -129,14 +142,25 @@ pub(crate) unsafe fn ferrisma_stdout() -> *mut libc::FILE {
     #[cfg(target_os = "linux")]
     // SAFETY: as above.
     return stdout;
+    #[cfg(target_os = "windows")]
+    extern "C" { fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE; }
+    #[cfg(target_os = "windows")]
+    // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
+    return __acrt_iob_func(1);
 }
 
 /// The calling thread's `errno`.
 pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
+    // SAFETY: each C runtime returns a valid thread-local pointer to `errno`.
     #[cfg(target_os = "macos")]
     return libc::__error();
     #[cfg(target_os = "linux")]
     return libc::__errno_location();
+    #[cfg(target_os = "windows")]
+    {
+        extern "C" { fn _errno() -> *mut c_int; }
+        return _errno();
+    }
 }
 
 /// `feenableexcept` exactly where the original calls it: its GNU Linux Debug
@@ -194,4 +218,253 @@ pub struct JmpBufTag {
     registers: [u64; 22],
     mask_was_saved: c_int,
     mask: [core::ffi::c_ulong; 16],
+}
+// MSVC x64 `jmp_buf` is `_JBTYPE[16]` where `_JBTYPE` is 16-byte aligned
+// `SETJMP_FLOAT128` (256 bytes total).
+#[cfg(target_os = "windows")]
+pub type jmp_buf = [JmpBufTag; 1];
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C, align(16))]
+pub struct JmpBufTag {
+    words: [u64; 32],
+}
+
+#[cfg(unix)]
+pub type pthread_t = libc::pthread_t;
+#[cfg(unix)]
+pub type pthread_attr_t = libc::pthread_attr_t;
+#[cfg(unix)]
+pub type pthread_mutex_t = libc::pthread_mutex_t;
+#[cfg(unix)]
+pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+#[cfg(unix)]
+pub type pthread_cond_t = libc::pthread_cond_t;
+#[cfg(unix)]
+pub type pthread_condattr_t = libc::pthread_condattr_t;
+#[cfg(unix)]
+pub type pthread_once_t = libc::pthread_once_t;
+
+// Windows native synchronization types (`SRWLOCK` + `CONDITION_VARIABLE` +
+// boxed `std::thread::JoinHandle` pointer for `pthread_t`).
+#[cfg(target_os = "windows")]
+pub type pthread_t = *mut c_void;
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_attr_t {
+    pub stack_size: usize,
+}
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_mutex_t {
+    pub ptr: *mut c_void,
+}
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_mutexattr_t {
+    pub _unused: c_int,
+}
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_cond_t {
+    pub ptr: *mut c_void,
+}
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_condattr_t {
+    pub _unused: c_int,
+}
+#[cfg(target_os = "windows")]
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct pthread_once_t {
+    pub _unused: c_int,
+}
+
+#[cfg(target_os = "windows")]
+const WIN32_INFINITE: u32 = 0xffff_ffff;
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn InitializeSRWLock(lock: *mut pthread_mutex_t);
+    fn AcquireSRWLockExclusive(lock: *mut pthread_mutex_t);
+    fn ReleaseSRWLockExclusive(lock: *mut pthread_mutex_t);
+    fn InitializeConditionVariable(cond: *mut pthread_cond_t);
+    fn SleepConditionVariableSRW(
+        cond: *mut pthread_cond_t,
+        lock: *mut pthread_mutex_t,
+        milliseconds: u32,
+        flags: u32,
+    ) -> c_int;
+    fn WakeConditionVariable(cond: *mut pthread_cond_t);
+    fn WakeAllConditionVariable(cond: *mut pthread_cond_t);
+}
+
+pub(crate) enum SyncOp {
+    MutexInit(*mut pthread_mutex_t, *const pthread_mutexattr_t),
+    MutexDestroy(*mut pthread_mutex_t),
+    MutexLock(*mut pthread_mutex_t),
+    MutexUnlock(*mut pthread_mutex_t),
+    CondInit(*mut pthread_cond_t, *const pthread_condattr_t),
+    CondDestroy(*mut pthread_cond_t),
+    CondWait(*mut pthread_cond_t, *mut pthread_mutex_t),
+    CondSignal(*mut pthread_cond_t),
+    CondBroadcast(*mut pthread_cond_t),
+}
+
+/// Dispatches translated POSIX mutex and condition-variable calls to `libc` on
+/// Unix (preserving `--wrap` fault-injection symbols) and to native Win32
+/// `SRWLOCK`/`CONDITION_VARIABLE` primitives on Windows.
+#[inline(always)]
+pub(crate) unsafe fn sync_op(op: SyncOp) -> c_int {
+    // SAFETY: callers uphold POSIX mutex/condvar initialization, lock ownership,
+    // and lifetime contracts for the pointed-to synchronization objects.
+    #[cfg(unix)]
+    match op {
+        SyncOp::MutexInit(m, a) => libc::pthread_mutex_init(m, a),
+        SyncOp::MutexDestroy(m) => libc::pthread_mutex_destroy(m),
+        SyncOp::MutexLock(m) => libc::pthread_mutex_lock(m),
+        SyncOp::MutexUnlock(m) => libc::pthread_mutex_unlock(m),
+        SyncOp::CondInit(c, a) => libc::pthread_cond_init(c, a),
+        SyncOp::CondDestroy(c) => libc::pthread_cond_destroy(c),
+        SyncOp::CondWait(c, m) => libc::pthread_cond_wait(c, m),
+        SyncOp::CondSignal(c) => libc::pthread_cond_signal(c),
+        SyncOp::CondBroadcast(c) => libc::pthread_cond_broadcast(c),
+    }
+    #[cfg(target_os = "windows")]
+    match op {
+        SyncOp::MutexInit(m, _) => if m.is_null() { libc::EINVAL } else { InitializeSRWLock(m); 0 },
+        SyncOp::MutexDestroy(m) => if m.is_null() { libc::EINVAL } else { 0 },
+        SyncOp::MutexLock(m) => if m.is_null() { libc::EINVAL } else { AcquireSRWLockExclusive(m); 0 },
+        SyncOp::MutexUnlock(m) => if m.is_null() { libc::EINVAL } else { ReleaseSRWLockExclusive(m); 0 },
+        SyncOp::CondInit(c, _) => if c.is_null() { libc::EINVAL } else { InitializeConditionVariable(c); 0 },
+        SyncOp::CondDestroy(c) => if c.is_null() { libc::EINVAL } else { 0 },
+        SyncOp::CondWait(c, m) => if c.is_null() || m.is_null() || SleepConditionVariableSRW(c, m, WIN32_INFINITE, 0) == 0 { libc::EINVAL } else { 0 },
+        SyncOp::CondSignal(c) => if c.is_null() { libc::EINVAL } else { WakeConditionVariable(c); 0 },
+        SyncOp::CondBroadcast(c) => if c.is_null() { libc::EINVAL } else { WakeAllConditionVariable(c); 0 },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avx_worker_multithreaded_round_trip() {
+        use crate::aom_util__aom_thread::{aom_get_worker_interface, AVxWorker};
+
+        unsafe extern "C-unwind" fn hook(data1: *mut c_void, data2: *mut c_void) -> c_int {
+            let input = *(data1.cast::<i32>());
+            *(data2.cast::<i32>()) = input * 3 + 7;
+            1
+        }
+
+        // SAFETY: exercises `aom_get_worker_interface()` init/reset/launch/sync/end
+        // end-to-end on a worker thread with disjoint stack inputs/outputs.
+        unsafe {
+            let iface = &*aom_get_worker_interface();
+            let mut worker: AVxWorker = core::mem::zeroed();
+            let mut input: i32 = 19;
+            let mut output: i32 = 0;
+
+            (iface.init.unwrap())(&raw mut worker);
+            worker.thread_name = b"aom-test\0".as_ptr().cast();
+            assert_eq!((iface.reset.unwrap())(&raw mut worker), 1);
+            worker.hook = Some(hook);
+            worker.data1 = (&raw mut input).cast();
+            worker.data2 = (&raw mut output).cast();
+            (iface.launch.unwrap())(&raw mut worker);
+            assert_eq!((iface.sync.unwrap())(&raw mut worker), 1);
+            assert_eq!(output, 64);
+            (iface.end.unwrap())(&raw mut worker);
+        }
+    }
+
+    #[cfg(all(feature = "encode", feature = "decode"))]
+    #[test]
+    fn multithreaded_aom_encode_decode_round_trip() {
+        use crate::raw::*;
+
+        // SAFETY: allocates a small 64x64 YUV420 frame, encodes it with 4 encoder
+        // threads via `aom_codec_av1_cx()`, and decodes the resulting OBU packet
+        // via `aom_codec_av1_dx()`, exercising `.CRT$XCU`, `aom_once`, `SyncOp`,
+        // `AVxWorker`, `AOM_MAX_ALLOCABLE_MEMORY`, and native SIMD dispatch.
+        unsafe {
+            let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
+            assert_eq!(aom_codec_enc_config_default(aom_codec_av1_cx(), &raw mut cfg, 0), AOM_CODEC_OK);
+            cfg.g_w = 64;
+            cfg.g_h = 64;
+            cfg.g_threads = 4;
+            cfg.g_lag_in_frames = 0;
+            cfg.rc_end_usage = AOM_Q;
+
+            let mut enc: aom_codec_ctx_t = core::mem::zeroed();
+            assert_eq!(
+                aom_codec_enc_init_ver(&raw mut enc, aom_codec_av1_cx(), &raw const cfg, 0, AOM_ENCODER_ABI_VERSION),
+                AOM_CODEC_OK
+            );
+            assert_eq!(aom_codec_control(&raw mut enc, AOME_SET_CPUUSED as c_int, 8 as c_int), AOM_CODEC_OK);
+            assert_eq!(aom_codec_control(&raw mut enc, AOME_SET_CQ_LEVEL as c_int, 30 as c_int), AOM_CODEC_OK);
+
+            let img = aom_img_alloc(core::ptr::null_mut(), AOM_IMG_FMT_I420, 64, 64, 16);
+            assert!(!img.is_null());
+            for row in 0..64isize {
+                let y = (*img).planes[0].offset(row * (*img).stride[0] as isize);
+                for col in 0..64isize {
+                    *y.offset(col) = ((row * 3 + col * 2) & 0xff) as u8;
+                }
+            }
+            for plane in 1..=2 {
+                for row in 0..32isize {
+                    let p = (*img).planes[plane].offset(row * (*img).stride[plane] as isize);
+                    core::ptr::write_bytes(p, 128, 32);
+                }
+            }
+
+            let mut packet_bytes = Vec::new();
+            for frame in [img as *const aom_image_t, core::ptr::null()] {
+                let dur = if frame.is_null() { 0 } else { 1 };
+                assert_eq!(aom_codec_encode(&raw mut enc, frame, 0, dur, 0), AOM_CODEC_OK);
+                let mut iter: aom_codec_iter_t = core::ptr::null();
+                loop {
+                    let pkt = aom_codec_get_cx_data(&raw mut enc, &raw mut iter);
+                    if pkt.is_null() {
+                        break;
+                    }
+                    if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
+                        let buf = (*pkt).data.frame.buf.cast::<u8>();
+                        let sz = (*pkt).data.frame.sz;
+                        packet_bytes.extend_from_slice(core::slice::from_raw_parts(buf, sz));
+                    }
+                }
+            }
+            assert!(!packet_bytes.is_empty());
+
+            aom_img_free(img);
+            assert_eq!(aom_codec_destroy(&raw mut enc), AOM_CODEC_OK);
+
+            let mut dec_cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
+            dec_cfg.threads = 4;
+            let mut dec: aom_codec_ctx_t = core::mem::zeroed();
+            assert_eq!(
+                aom_codec_dec_init_ver(&raw mut dec, aom_codec_av1_dx(), &raw const dec_cfg, 0, AOM_DECODER_ABI_VERSION),
+                AOM_CODEC_OK
+            );
+            assert_eq!(
+                aom_codec_decode(&raw mut dec, packet_bytes.as_ptr(), packet_bytes.len(), core::ptr::null_mut()),
+                AOM_CODEC_OK
+            );
+            let mut dec_iter: aom_codec_iter_t = core::ptr::null();
+            let decoded = aom_codec_get_frame(&raw mut dec, &raw mut dec_iter);
+            assert!(!decoded.is_null());
+            assert_eq!(((*decoded).d_w, (*decoded).d_h), (64, 64));
+            assert_eq!(aom_codec_destroy(&raw mut dec), AOM_CODEC_OK);
+        }
+    }
 }

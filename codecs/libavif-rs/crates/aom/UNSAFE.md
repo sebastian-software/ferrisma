@@ -25,11 +25,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 0.38 % |
-| Function-body lines | 513,657 |
+| Function-body lines | 513,605 |
 | Safe function-body lines | 1,989 |
-| `unsafe` function-body lines | 511,668 |
-| `unsafe` regions | 10,842 |
-| Regions without a `SAFETY:` comment | 10,831 |
+| `unsafe` function-body lines | 511,616 |
+| `unsafe` regions | 10,841 |
+| Regions without a `SAFETY:` comment | 10,829 |
 | Modules | 303 |
 | Modules without an `unsafe` region | 7 |
 | Modules under `#![forbid(unsafe_code)]` | 1 |
@@ -44,10 +44,10 @@ No region is a measured exception so far.
 
 | Category | Regions | Without `SAFETY:` | Rule |
 | --- | ---: | ---: | --- |
-| foreign call | 7 | 1 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
+| foreign call | 7 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 7,846 | 7,846 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 7,845 | 7,845 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -60,12 +60,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/av1/common/av1_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
-| `platform.rs` | `fn assertion` | foreign call | Translation supplies the original static NUL-terminated strings. The C assertion runtime terminates without unwinding. |
 | `platform.rs` | `fn ferrisma_assert_fail` | foreign call | the translation passes the original static NUL-terminated strings. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_stdout` | foreign call | the C library initializes its standard streams before main. |
+| `platform.rs` | `fn ferrisma_errno` | foreign call | each C runtime returns a valid thread-local pointer to `errno`. |
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
+| `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX mutex/condvar initialization, lock ownership, and lifetime contracts for the pointed-to synchronization objects. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `unsafe` block in `get_flip_cfg` | SIMD kernel | the callers pass pointers to their own locals. |
 | `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `unsafe` block in `get_flip_cfg` | SIMD kernel | the callers pass pointers to their own locals. |
 
@@ -92,7 +93,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 269 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 1 | 0 | 14 | translated C |
 | `libaom/aom_dsp/entcode.rs` | 1 | 1 | 0 | 19 | translated C |
-| `libaom/aom_dsp/entdec.rs` | 8 | 8 | 0 | 289 | translated C |
+| `libaom/aom_dsp/entdec.rs` | 8 | 8 | 0 | 288 | translated C |
 | `libaom/aom_dsp/entenc.rs` | 15 | 15 | 0 | 433 | translated C |
 | `libaom/aom_dsp/fft.rs` | 28 | 28 | 0 | 4,150 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 7 | 7 | 0 | 227 | translated C |
@@ -107,7 +108,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_model.rs` | 58 | 58 | 0 | 3,128 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 9 | 9 | 0 | 435 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 1,002 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 9 | 9 | 0 | 461 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 9 | 9 | 0 | 456 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 17 | 17 | 0 | 728 | translated C |
 | `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 2,373 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 92 | 92 | 0 | 1,660 | translated C |
@@ -116,11 +117,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/subtract.rs` | 2 | 2 | 0 | 34 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 90 | translated C |
 | `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 15,370 | translated C |
-| `libaom/aom_mem/aom_mem.rs` | 9 | 9 | 0 | 107 | translated C |
+| `libaom/aom_mem/aom_mem.rs` | 9 | 9 | 0 | 106 | translated C |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 144 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 8 | 8 | 0 | 302 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 928 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 12 | 12 | 0 | 343 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 276 | translated C |
 | `libaom/av1/arg_defs.rs` | 1 | 1 | 0 | 0 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 236 | 236 | 24 | 7,022 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 82 | 82 | 18 | 2,241 | translated C |
@@ -163,7 +164,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/decodetxb.rs` | 47 | 47 | 18 | 1,826 | translated C |
 | `libaom/av1/decoder/detokenize.rs` | 12 | 12 | 18 | 436 | translated C |
 | `libaom/av1/decoder/grain_synthesis.rs` | 18 | 18 | 0 | 2,281 | translated C |
-| `libaom/av1/decoder/obu.rs` | 28 | 28 | 18 | 1,512 | translated C |
+| `libaom/av1/decoder/obu.rs` | 28 | 28 | 18 | 1,510 | translated C |
 | `libaom/av1/encoder/allintra_vis.rs` | 35 | 35 | 24 | 2,201 | translated C |
 | `libaom/av1/encoder/aq_complexity.rs` | 9 | 9 | 24 | 183 | translated C |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | 32 | 32 | 24 | 1,025 | translated C |
@@ -173,7 +174,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 32 | 32 | 0 | 945 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 5 | 5 | 24 | 379 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 42 | 42 | 24 | 1,929 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 258 | 258 | 24 | 10,396 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 258 | 258 | 24 | 10,395 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 35 | 35 | 0 | 2,552 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 70 | 70 | 24 | 4,200 | translated C |
 | `libaom/av1/encoder/context_tree.rs` | 14 | 14 | 24 | 777 | translated C |
@@ -210,7 +211,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/palette.rs` | 65 | 65 | 24 | 3,320 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 209 | 209 | 24 | 10,241 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 105 | 105 | 24 | 5,647 | translated C |
-| `libaom/av1/encoder/pass2_strategy.rs` | 104 | 104 | 24 | 5,836 | translated C |
+| `libaom/av1/encoder/pass2_strategy.rs` | 104 | 104 | 24 | 5,835 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 27 | 27 | 24 | 2,035 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 12 | 12 | 24 | 717 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 59 | 59 | 24 | 3,556 | translated C |
@@ -237,7 +238,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 13,692 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 217 | translated C |
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 201 | translated C |
-| `platform.rs` | 7 | 1 | 0 | 52 | foreign call |
+| `platform.rs` | 7 | 0 | 0 | 78 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |

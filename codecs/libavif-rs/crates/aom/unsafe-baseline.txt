@@ -6,7 +6,7 @@
 # lines <safe> <unsafe>: the function-body lines of the non-test sources.
 # module <file below src> <unsafe regions> <of these without a SAFETY: comment>
 #   [forbid]: the file is under #![forbid(unsafe_code)].
-lines 1989 511668
+lines 1989 511616
 module api.rs 0 0
 module jump.rs 0 0 forbid
 module lib.rs 0 0
@@ -58,7 +58,7 @@ module libaom/aom_mem/aom_mem.rs 9 9
 module libaom/aom_scale/aom_scale_rtcd.rs 7 6
 module libaom/aom_scale/generic/yv12config.rs 8 8
 module libaom/aom_scale/generic/yv12extend.rs 18 18
-module libaom/aom_util/aom_thread.rs 12 12
+module libaom/aom_util/aom_thread.rs 11 11
 module libaom/av1/arg_defs.rs 1 1
 module libaom/av1/av1_cx_iface.rs 236 236
 module libaom/av1/av1_dx_iface.rs 82 82
@@ -177,7 +177,7 @@ module libaom/third_party/fastfeat/fast_9.rs 4 4
 module libaom/third_party/fastfeat/nonmax.rs 1 1
 module libaom/third_party/vector/vector.rs 14 14
 module modules.rs 0 0
-module platform.rs 7 1
+module platform.rs 7 0
 module simd/aom_dsp/arm/blk_sse_sum_neon.rs 4 4
 module simd/aom_dsp/arm/hadamard_neon.rs 9 9
 module simd/aom_dsp/arm/highbd_hadamard_neon.rs 5 5

@@ -227,8 +227,8 @@ pub struct AVxWorkerImpl([u8; 0], core::marker::PhantomData<(*mut u8, core::mark
 pub struct aom_denoise_and_model_t([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type ptrdiff_t = isize;
 pub type size_t = usize;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type int8_t = i8;
 pub type int16_t = i16;
 pub type int32_t = i32;
@@ -6918,9 +6918,9 @@ pub unsafe extern "C-unwind" fn av1_calc_mb_wiener_var_row(
             };
             if num_workers > 1 as core::ffi::c_int {
                 let enc_row_mt: *const AV1EncRowMultiThreadInfo = &(*mt_info).enc_row_mt;
-                pthread_mutex_lock((*enc_row_mt).mutex_);
+                crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*enc_row_mt).mutex_));
                 let exit: bool = (*enc_row_mt).mb_wiener_mt_exit;
-                pthread_mutex_unlock((*enc_row_mt).mutex_);
+                crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*enc_row_mt).mutex_));
                 if exit {
                     break;
                 }
@@ -8325,8 +8325,6 @@ pub const __INT_MAX__: core::ffi::c_int = 2147483647 as core::ffi::c_int;
 pub const INT_MAX: core::ffi::c_int = __INT_MAX__;
 
 extern "C" {
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn memset(
         destination: *mut core::ffi::c_void,
         value: core::ffi::c_int,

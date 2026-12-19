@@ -792,7 +792,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1998,7 +1998,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -8934,9 +8934,9 @@ pub unsafe extern "C-unwind" fn av1_first_pass_row(
                 "non-null function pointer",
             )(row_mt_sync, unit_row_in_tile, unit_col_in_tile);
         if (*(*cpi).ppi).p_mt_info.num_workers > 1 as core::ffi::c_int {
-            pthread_mutex_lock((*enc_row_mt).mutex_);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*enc_row_mt).mutex_));
             let mut firstpass_mt_exit: bool = (*enc_row_mt).firstpass_mt_exit;
-            pthread_mutex_unlock((*enc_row_mt).mutex_);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*enc_row_mt).mutex_));
             if firstpass_mt_exit {
                 return;
             }
@@ -9763,6 +9763,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

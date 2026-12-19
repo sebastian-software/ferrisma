@@ -156,7 +156,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -271,7 +271,7 @@ pub struct C2RustUnnamed_10 {
     pub uv_width: core::ffi::c_int,
 }
 pub type YV12_BUFFER_CONFIG = yv12_buffer_config;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
 pub type ImagePyramid = image_pyramid;
 pub type CornerList = corner_list;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
@@ -295,7 +295,7 @@ pub unsafe extern "C-unwind" fn av1_alloc_corner_list() -> *mut CornerList {
         return 0 as *mut CornerList;
     }
     (*corners).valid = false_0 != 0;
-    pthread_mutex_init(&raw mut (*corners).mutex, 0 as *const pthread_mutexattr_t);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexInit(&raw mut (*corners).mutex, 0 as *const pthread_mutexattr_t));
     return corners;
 }
 unsafe extern "C-unwind" fn compute_corner_list(
@@ -491,7 +491,7 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
                 .as_ptr(),
         );
     } else {};
-    pthread_mutex_lock(&raw mut (*corners).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*corners).mutex));
     if !(*corners).valid {
         (*corners).valid = compute_corner_list(
             frame,
@@ -501,7 +501,7 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
         );
     }
     let mut valid: bool = (*corners).valid;
-    pthread_mutex_unlock(&raw mut (*corners).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*corners).mutex));
     return valid;
 }
 #[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
@@ -520,25 +520,25 @@ pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(mut corners: *mut Corne
                 .as_ptr(),
         );
     } else {};
-    pthread_mutex_lock(&raw mut (*corners).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*corners).mutex));
     let mut valid: bool = (*corners).valid;
-    pthread_mutex_unlock(&raw mut (*corners).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*corners).mutex));
     return valid;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_invalidate_corner_list")]
 pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(mut corners: *mut CornerList) {
     if !corners.is_null() {
-        pthread_mutex_lock(&raw mut (*corners).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*corners).mutex));
         (*corners).valid = false_0 != 0;
-        pthread_mutex_unlock(&raw mut (*corners).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*corners).mutex));
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_corner_list")]
 pub unsafe extern "C-unwind" fn av1_free_corner_list(mut corners: *mut CornerList) {
     if !corners.is_null() {
-        pthread_mutex_destroy(&raw mut (*corners).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (*corners).mutex));
         aom_free(corners as *mut core::ffi::c_void);
     }
 }
@@ -550,11 +550,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

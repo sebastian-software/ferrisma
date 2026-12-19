@@ -323,7 +323,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -1553,7 +1553,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct eob_info {
@@ -2514,8 +2514,7 @@ unsafe extern "C-unwind" fn read_one_tile_group_obu(
         end_tile,
         is_first_tg,
     );
-    let mut tg_payload_size: uint32_t = (*p_data_end).offset_from(data)
-        as core::ffi::c_long as uint32_t;
+    let mut tg_payload_size: uint32_t = (*p_data_end).offset_from(data) as isize as uint32_t;
     *is_last_tg = (end_tile
         == (*cm).tiles.rows * (*cm).tiles.cols - 1 as core::ffi::c_int)
         as core::ffi::c_int;
@@ -2840,7 +2839,7 @@ unsafe extern "C-unwind" fn read_and_decode_one_tile_list(
         (*pbi).coded_tile_data_size = (aom_rb_read_literal(rb, 16 as core::ffi::c_int)
             + 1 as core::ffi::c_int) as uint32_t;
         data = data.offset(tile_info_bytes as isize);
-        if (data_end.offset_from(data) as core::ffi::c_long as size_t)
+        if (data_end.offset_from(data) as isize as size_t)
             < (*pbi).coded_tile_data_size as size_t
         {
             (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
@@ -2855,8 +2854,7 @@ unsafe extern "C-unwind" fn read_and_decode_one_tile_list(
             end_tile,
             0 as core::ffi::c_int,
         );
-        let mut tile_payload_size: uint32_t = (*p_data_end).offset_from(data)
-            as core::ffi::c_long as uint32_t;
+        let mut tile_payload_size: uint32_t = (*p_data_end).offset_from(data) as isize as uint32_t;
         tile_list_payload_size = tile_list_payload_size
             .wrapping_add(tile_info_bytes.wrapping_add(tile_payload_size));
         data = *p_data_end;
@@ -3368,7 +3366,7 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
         let mut decoded_payload_size: size_t = 0 as size_t;
         let mut obu_payload_offset: size_t = 0 as size_t;
         let mut bytes_read: size_t = 0 as size_t;
-        let bytes_available: size_t = data_end.offset_from(data) as core::ffi::c_long
+        let bytes_available: size_t = data_end.offset_from(data) as isize
             as size_t;
         if bytes_available == 0 as size_t && (*pbi).seen_frame_header == 0 {
             *p_data_end = data;
@@ -3392,7 +3390,7 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
             (*pbi).obu_size_hdr.data = data.offset(obu_header.size as isize);
             (*pbi).obu_size_hdr.size = bytes_read.wrapping_sub(obu_header.size);
             data = data.offset(bytes_read as isize);
-            if (data_end.offset_from(data) as core::ffi::c_long as size_t) < payload_size
+            if (data_end.offset_from(data) as isize as size_t) < payload_size
             {
                 (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
                 return -(1 as core::ffi::c_int);

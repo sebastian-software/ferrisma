@@ -112,9 +112,9 @@ pub type size_t = usize;
 pub type FILE = libc::FILE;
 pub type qm_val_t = uint8_t;
 pub type tran_low_t = int32_t;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 pub type aom_color_primaries = core::ffi::c_uint;
 pub const AOM_CICP_CP_RESERVED_23: aom_color_primaries = 23;
 pub const AOM_CICP_CP_EBU_3213: aom_color_primaries = 22;
@@ -5513,8 +5513,8 @@ unsafe extern "C-unwind" fn saturate_cast_double_to_int(
     return d as core::ffi::c_int;
 }
 unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" fn() -> ()>) {
-    static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut lock, func);
+    static LOCK: std::sync::Once = std::sync::Once::new();
+    LOCK.call_once(|| if let Some(routine) = func { unsafe { routine() } });
 }
 pub const INVALID_IDX: core::ffi::c_int = -(1 as core::ffi::c_int);
 pub const MI_SIZE_LOG2: core::ffi::c_int = 2 as core::ffi::c_int;
@@ -16327,8 +16327,4 @@ extern "C" {
         source: *const core::ffi::c_void,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_once(
-        once: *mut pthread_once_t,
-        routine: Option<unsafe extern "C-unwind" fn() -> ()>,
-    ) -> core::ffi::c_int;
 }

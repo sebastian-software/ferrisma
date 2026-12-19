@@ -5466,7 +5466,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -6662,7 +6662,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 pub type MACROBLOCKD = macroblockd;
 pub type AV1_COMMON = AV1Common;
 pub type intra_high_pred_fn = Option<
@@ -7108,8 +7108,8 @@ unsafe extern "C-unwind" fn get_plane_block_size(
         as usize][subsampling_x as usize][subsampling_y as usize];
 }
 unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" fn() -> ()>) {
-    static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut lock, func);
+    static LOCK: std::sync::Once = std::sync::Once::new();
+    LOCK.call_once(|| if let Some(routine) = func { unsafe { routine() } });
 }
 #[inline]
 unsafe extern "C-unwind" fn is_cfl_allowed(mut xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
@@ -15873,8 +15873,4 @@ extern "C" {
         size: size_t,
     ) -> *mut core::ffi::c_void;
     fn abs(x: core::ffi::c_int) -> core::ffi::c_int;
-    fn pthread_once(
-        once: *mut pthread_once_t,
-        routine: Option<unsafe extern "C-unwind" fn() -> ()>,
-    ) -> core::ffi::c_int;
 }

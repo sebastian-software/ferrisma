@@ -1033,7 +1033,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -2072,7 +2072,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type C2RustUnnamed_33 = core::ffi::c_uint;
 pub const TRANS_TYPES: C2RustUnnamed_33 = 4;
 pub const AFFINE: C2RustUnnamed_33 = 3;
@@ -18631,8 +18631,7 @@ unsafe extern "C-unwind" fn write_tile_obu_size(
     }
     let mut tile_size_bytes: core::ffi::c_int = 4 as core::ffi::c_int;
     let mut unused: core::ffi::c_int = 0;
-    let tile_data_offset: uint32_t = tile_data_start.offset_from(dst)
-        as core::ffi::c_long as uint32_t;
+    let tile_data_offset: uint32_t = tile_data_start.offset_from(dst) as isize as uint32_t;
     let tile_data_size: uint32_t = (*total_size).wrapping_sub(tile_data_offset);
     *total_size = remux_tiles(
         tiles,
@@ -19207,7 +19206,7 @@ pub unsafe extern "C-unwind" fn av1_pack_bitstream(
         data = data.offset(bytes_written_1 as isize);
         data_size = data_size.wrapping_sub(bytes_written_1);
     }
-    *size = data.offset_from(dst) as core::ffi::c_long as size_t;
+    *size = data.offset_from(dst) as isize as size_t;
     return AOM_CODEC_OK as core::ffi::c_int;
 }
 pub const CHAR_BIT: core::ffi::c_int = __CHAR_BIT__;
