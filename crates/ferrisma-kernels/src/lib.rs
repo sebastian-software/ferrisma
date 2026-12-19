@@ -80,6 +80,7 @@
 mod body;
 mod dispatch;
 mod lanes;
+mod rgb_to_yuv;
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -298,6 +299,137 @@ impl Taps {
     pub fn source_pixels(&self) -> usize {
         self.source_pixels
     }
+}
+
+/// Chroma subsampling layout for [`Kernels::rgb_u8_to_yuv_u8`],
+/// [`Kernels::rgb_u8_to_yuv_u16`], and [`Kernels::rgb_u16_to_yuv_u16`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvChroma {
+    /// Full-resolution chroma (`width` by `height`).
+    Yuv444,
+    /// Horizontally 2x subsampled chroma (`ceil(width / 2)` by `height`).
+    Yuv422,
+    /// Horizontally and vertically 2x subsampled chroma (`ceil(width / 2)` by
+    /// `ceil(height / 2)`).
+    Yuv420,
+}
+
+impl YuvChroma {
+    const fn chroma_dimensions(self, width: usize, height: usize) -> (usize, usize) {
+        match self {
+            Self::Yuv444 => (width, height),
+            Self::Yuv422 => (width.div_ceil(2), height),
+            Self::Yuv420 => (width.div_ceil(2), height.div_ceil(2)),
+        }
+    }
+}
+
+/// Matrix and quantization parameters for RGB-to-YUV conversion matching
+/// `libavif`'s `avifReformatState` (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RgbToYuvParams {
+    /// Red luma coefficient `Kr`.
+    pub kr: f32,
+    /// Green luma coefficient `Kg = 1.0 - Kr - Kb`.
+    pub kg: f32,
+    /// Blue luma coefficient `Kb`.
+    pub kb: f32,
+    /// Maximum input RGB sample value as `f32` (`255.0`, `1023.0`, or `4095.0`).
+    pub rgb_max: f32,
+    /// Luma quantization range (`219 << (depth - 8)` limited, `(1 << depth) - 1` full).
+    pub range_y: f32,
+    /// Luma quantization bias (`16 << (depth - 8)` limited, `0.0` full).
+    pub bias_y: f32,
+    /// Chroma quantization range (`224 << (depth - 8)` limited, `(1 << depth) - 1` full).
+    pub range_uv: f32,
+    /// Chroma quantization bias (`1 << (depth - 1)`).
+    pub bias_uv: f32,
+    /// Maximum output YUV sample value (`255`, `1023`, or `4095`).
+    pub yuv_max: u16,
+    /// Output chroma subsampling layout.
+    pub chroma: YuvChroma,
+    /// Packed input channels per pixel: `3` (RGB) or `4` (RGBA, alpha ignored).
+    pub channels: u8,
+}
+
+/// Borrowed strided RGB or RGBA input plane for RGB-to-YUV conversion.
+#[derive(Clone, Copy, Debug)]
+pub struct RgbPlane<'a, T> {
+    /// Interleaved RGB or RGBA samples, row-major with row stride `stride` samples.
+    pub data: &'a [T],
+    /// Distance in samples between consecutive rows (`>= width * channels`).
+    pub stride: usize,
+    /// Image width in pixels.
+    pub width: usize,
+    /// Image height in pixels.
+    pub height: usize,
+}
+
+/// Mutable strided Y, U, and V output planes for RGB-to-YUV conversion.
+#[derive(Debug)]
+pub struct YuvPlanesMut<'a, T> {
+    /// Luma plane samples, row-major with stride `y_stride` samples.
+    pub y: &'a mut [T],
+    /// Distance in samples between consecutive `y` rows (`>= width`).
+    pub y_stride: usize,
+    /// Cb (`U`) plane samples, row-major with stride `u_stride` samples.
+    pub u: &'a mut [T],
+    /// Distance in samples between consecutive `u` rows (`>= chroma_width`).
+    pub u_stride: usize,
+    /// Cr (`V`) plane samples, row-major with stride `v_stride` samples.
+    pub v: &'a mut [T],
+    /// Distance in samples between consecutive `v` rows (`>= chroma_width`).
+    pub v_stride: usize,
+}
+
+fn validate_plane_len(len: usize, stride: usize, min_row: usize, height: usize) -> bool {
+    if height == 0 || min_row == 0 {
+        return true;
+    }
+    if stride < min_row {
+        return false;
+    }
+    (height - 1)
+        .checked_mul(stride)
+        .and_then(|rows| rows.checked_add(min_row))
+        .is_some_and(|needed| len >= needed)
+}
+
+fn validate_rgb_to_yuv<S, D>(
+    params: &RgbToYuvParams,
+    src: &RgbPlane<'_, S>,
+    dst: &YuvPlanesMut<'_, D>,
+    max_dst_cap: u16,
+) -> Result<(), KernelError> {
+    if !matches!(params.channels, 3 | 4) || params.yuv_max > max_dst_cap {
+        return Err(KernelError::LengthMismatch);
+    }
+    if !(params.kr.is_finite()
+        && params.kg.is_finite()
+        && params.kb.is_finite()
+        && params.rgb_max.is_finite()
+        && params.rgb_max > 0.0
+        && params.range_y.is_finite()
+        && params.bias_y.is_finite()
+        && params.range_uv.is_finite()
+        && params.bias_uv.is_finite()
+        && (1.0_f32 - params.kb) != 0.0
+        && (1.0_f32 - params.kr) != 0.0)
+    {
+        return Err(KernelError::NonFiniteSample);
+    }
+    let Some(min_src_row) = src.width.checked_mul(usize::from(params.channels)) else {
+        return Err(KernelError::LengthMismatch);
+    };
+    let (cw, ch) = params.chroma.chroma_dimensions(src.width, src.height);
+    if !validate_plane_len(src.data.len(), src.stride, min_src_row, src.height)
+        || !validate_plane_len(dst.y.len(), dst.y_stride, src.width, src.height)
+        || !validate_plane_len(dst.u.len(), dst.u_stride, cw, ch)
+        || !validate_plane_len(dst.v.len(), dst.v_stride, cw, ch)
+    {
+        return Err(KernelError::LengthMismatch);
+    }
+    Ok(())
 }
 
 /// A table of kernels for one instruction-set level.
@@ -664,6 +796,76 @@ impl Kernels {
             return Err(KernelError::NonFiniteSample);
         }
         (self.table.linear_to_hlg_u16)(linear, max, out);
+        Ok(())
+    }
+
+    /// Convert packed 8-bit RGB or RGBA rows to 8-bit planar Y, U, and V
+    /// samples using `libavif`'s exact IEEE-754 `f32` matrix coefficients,
+    /// row-major chroma averaging, and `floor(x + 0.5)` quantization.
+    /// Bit-identical across `Scalar`, `Neon`, and `Avx2` and to `libavif`'s
+    /// `avifImageRGBToYUV` (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`).
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `params.channels` is not 3 or 4,
+    /// `params.yuv_max > 255`, or any plane slice/stride is too short.
+    /// [`KernelError::NonFiniteSample`] if any coefficient or scale is
+    /// non-finite or causes division by zero.
+    pub fn rgb_u8_to_yuv_u8(
+        &self,
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) -> Result<(), KernelError> {
+        validate_rgb_to_yuv(params, &src, &dst, 255)?;
+        if src.width == 0 || src.height == 0 {
+            return Ok(());
+        }
+        (self.table.rgb_u8_to_yuv_u8)(params, src, dst);
+        Ok(())
+    }
+
+    /// Convert packed 8-bit RGB or RGBA rows to 10- or 12-bit (`u16`) planar
+    /// Y, U, and V samples, bit-identical to `libavif`'s `avifImageRGBToYUV`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `params.channels` is not 3 or 4,
+    /// `params.yuv_max > 4095`, or any plane slice/stride is too short.
+    /// [`KernelError::NonFiniteSample`] if any coefficient or scale is
+    /// non-finite or causes division by zero.
+    pub fn rgb_u8_to_yuv_u16(
+        &self,
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) -> Result<(), KernelError> {
+        validate_rgb_to_yuv(params, &src, &dst, 4095)?;
+        if src.width == 0 || src.height == 0 {
+            return Ok(());
+        }
+        (self.table.rgb_u8_to_yuv_u16)(params, src, dst);
+        Ok(())
+    }
+
+    /// Convert packed 10- or 12-bit (`u16`) RGB or RGBA rows to 10- or 12-bit
+    /// (`u16`) planar Y, U, and V samples, bit-identical to `libavif`'s
+    /// `avifImageRGBToYUV`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `params.channels` is not 3 or 4,
+    /// `params.yuv_max > 4095`, or any plane slice/stride is too short.
+    /// [`KernelError::NonFiniteSample`] if any coefficient or scale is
+    /// non-finite or causes division by zero.
+    pub fn rgb_u16_to_yuv_u16(
+        &self,
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) -> Result<(), KernelError> {
+        validate_rgb_to_yuv(params, &src, &dst, 4095)?;
+        if src.width == 0 || src.height == 0 {
+            return Ok(());
+        }
+        (self.table.rgb_u16_to_yuv_u16)(params, src, dst);
         Ok(())
     }
 }

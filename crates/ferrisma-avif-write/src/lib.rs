@@ -10,6 +10,7 @@
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 use avif::{avif as image_api, rawdata, reformat, write};
+use ferrisma_kernels::{Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 use std::ffi::CStr;
 
 /// Output chroma layout.
@@ -496,8 +497,16 @@ impl Frame {
         if self.request.has_alpha {
             buf.extend_from_slice(rgba);
         } else {
-            for pixel in rgba.as_chunks::<4>().0 {
-                buf.extend_from_slice(&pixel[..3]);
+            let start = buf.len();
+            let dst_len = self.request.width as usize * 3;
+            buf.resize(start + dst_len, 0);
+            for (dst, pixel) in buf[start..]
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(rgba.as_chunks::<4>().0)
+            {
+                *dst = [pixel[0], pixel[1], pixel[2]];
             }
         }
         self.finish_row(y)
@@ -513,8 +522,10 @@ impl Frame {
     pub fn write_row_u16(&mut self, y: u32, rgba: &[u16]) -> Result<(), EncodeError> {
         self.check_not_poisoned()?;
         self.check_row(y, rgba.len(), self.request.depth.max(9))?;
-        let max = (1_u32 << self.request.depth) - 1;
-        if rgba.iter().any(|&sample| u32::from(sample) > max) {
+        let max = ((1_u32 << self.request.depth) - 1) as u16;
+        // `max` is `2^depth - 1` (`0x03FF` or `0x0FFF`), so any sample above
+        // `max` sets a bit outside `max` in the branchless bitwise OR fold.
+        if (rgba.iter().fold(0_u16, |acc, &sample| acc | sample) & !max) != 0 {
             return Err(EncodeError::new(
                 ErrorKind::Failed,
                 "libavif-rs backend received a sample above the image depth",
@@ -529,8 +540,16 @@ impl Frame {
         if self.request.has_alpha {
             buf.extend_from_slice(rgba);
         } else {
-            for pixel in rgba.as_chunks::<4>().0 {
-                buf.extend_from_slice(&pixel[..3]);
+            let start = buf.len();
+            let dst_len = self.request.width as usize * 3;
+            buf.resize(start + dst_len, 0);
+            for (dst, pixel) in buf[start..]
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(rgba.as_chunks::<4>().0)
+            {
+                *dst = [pixel[0], pixel[1], pixel[2]];
             }
         }
         self.finish_row(y)
@@ -1326,12 +1345,19 @@ unsafe fn configure_rgb_image(
 }
 
 /// Convert one band of RGB (opaque) or RGBA (alpha) rows into `target`'s planes.
+///
+/// Uses `ferrisma-kernels`'s bit-identical SIMD `rgb_*_to_yuv_*` kernels for
+/// standard `AVIF_REFORMAT_MODE_YUV_COEFFICIENTS` matrices (#626), falling back
+/// to `reformat::avifImageRGBToYUV` for special matrices (`Identity`, `YCgCo`).
 fn convert_band(
     target: *mut image_api::avifImage,
     request: &Config,
     mut band: BandSamples<'_>,
     row_bytes: u32,
 ) -> Result<(), EncodeError> {
+    if let Some(result) = convert_band_simd(target, request, &band) {
+        return result;
+    }
     let pixels = match (request.sample_depth > 8, &mut band) {
         (false, BandSamples::U8(slice)) => slice.as_mut_ptr(),
         (true, BandSamples::U16(slice)) => slice.as_mut_ptr().cast::<u8>(),
@@ -1356,6 +1382,288 @@ fn convert_band(
         Ok(())
     } else {
         Err(failure(result, "RGB to YUV conversion"))
+    }
+}
+
+/// Extract a mutable `u8` plane slice spanning `rows` rows of at least `width`
+/// bytes from a pre-allocated libavif plane pointer and byte stride.
+///
+/// # Safety
+/// `ptr` must point to at least `(rows - 1) * row_bytes + width` writable
+/// bytes exclusively owned by the current band for the duration of `'a`.
+unsafe fn plane_slice_u8_mut<'a>(
+    ptr: *mut u8,
+    row_bytes: u32,
+    width: usize,
+    rows: usize,
+) -> Option<(&'a mut [u8], usize)> {
+    let stride = usize::try_from(row_bytes).ok()?;
+    if ptr.is_null() || rows == 0 || width == 0 || stride < width {
+        return None;
+    }
+    let len = (rows - 1).checked_mul(stride)?.checked_add(width)?;
+    if isize::try_from(len).is_err() {
+        return None;
+    }
+    // SAFETY: caller guarantees exclusive access to `len` writable bytes at `ptr`.
+    Some((unsafe { std::slice::from_raw_parts_mut(ptr, len) }, stride))
+}
+
+/// Extract a mutable `u16` plane slice spanning `rows` rows of at least `width`
+/// samples from a pre-allocated libavif 16-bit plane pointer and byte stride.
+///
+/// # Safety
+/// `ptr` must point to at least `((rows - 1) * (row_bytes / 2) + width) * 2`
+/// writable bytes exclusively owned by the current band for the duration of `'a`.
+unsafe fn plane_slice_u16_mut<'a>(
+    ptr: *mut u8,
+    row_bytes: u32,
+    width: usize,
+    rows: usize,
+) -> Option<(&'a mut [u16], usize)> {
+    let row_bytes = usize::try_from(row_bytes).ok()?;
+    if ptr.is_null()
+        || rows == 0
+        || width == 0
+        || row_bytes % 2 != 0
+        || !(ptr as usize).is_multiple_of(align_of::<u16>())
+    {
+        return None;
+    }
+    let stride = row_bytes / 2;
+    if stride < width {
+        return None;
+    }
+    let len = (rows - 1).checked_mul(stride)?.checked_add(width)?;
+    if isize::try_from(len.checked_mul(2)?).is_err() {
+        return None;
+    }
+    // SAFETY: `ptr` is non-null and 2-byte aligned, and caller guarantees
+    // exclusive access to `len * 2` writable bytes at `ptr`.
+    Some((
+        unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u16>(), len) },
+        stride,
+    ))
+}
+
+/// Bit-identical SIMD RGB(A)->YUV band conversion via `ferrisma-kernels` (#626).
+/// Returns `None` to fall back to `avifImageRGBToYUV` for special matrices
+/// (`Identity`, `YCgCo`) or unexpected plane layouts.
+fn convert_band_simd(
+    target: *mut image_api::avifImage,
+    request: &Config,
+    band: &BandSamples<'_>,
+) -> Option<Result<(), EncodeError>> {
+    const AVIF_MATRIX_IDENTITY: u16 = 0;
+    const AVIF_MATRIX_YCGCO: u16 = 8;
+    const AVIF_MATRIX_YCGCO_RE: u16 = 16;
+    const AVIF_MATRIX_YCGCO_RO: u16 = 17;
+
+    // SAFETY: `target` is a valid, exclusively owned `avifImage` or band `View`
+    // with pre-allocated YUV (and optional alpha) planes for this band.
+    let (width, height, matrix, alpha_premul, y_ptr, u_ptr, v_ptr, a_ptr, y_rb, u_rb, v_rb, a_rb) = unsafe {
+        let img = &*target;
+        (
+            usize::try_from(img.width).ok()?,
+            usize::try_from(img.height).ok()?,
+            img.matrixCoefficients,
+            img.alphaPremultiplied,
+            img.yuvPlanes[0],
+            img.yuvPlanes[1],
+            img.yuvPlanes[2],
+            img.alphaPlane,
+            img.yuvRowBytes[0],
+            img.yuvRowBytes[1],
+            img.yuvRowBytes[2],
+            img.alphaRowBytes,
+        )
+    };
+    if alpha_premul != 0
+        || matches!(
+            matrix,
+            AVIF_MATRIX_IDENTITY | AVIF_MATRIX_YCGCO | AVIF_MATRIX_YCGCO_RE | AVIF_MATRIX_YCGCO_RO
+        )
+        || width == 0
+        || height == 0
+    {
+        return None;
+    }
+
+    // SAFETY: all-zero `avifYUVColorSpaceInfo` is valid and populated below by
+    // `avifGetYUVColorSpaceInfo`.
+    let mut yuv_info: reformat::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `target` is a valid `avifImage` and `yuv_info` is writable.
+    let ok = unsafe { reformat::avifGetYUVColorSpaceInfo(target.cast(), &raw mut yuv_info) };
+    if ok == 0 {
+        return None;
+    }
+
+    let chroma = match request.chroma {
+        Chroma::Yuv444 => YuvChroma::Yuv444,
+        Chroma::Yuv422 => YuvChroma::Yuv422,
+        Chroma::Yuv420 => YuvChroma::Yuv420,
+    };
+    let (cw, ch_h) = request
+        .chroma
+        .chroma_dimensions(u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let (cw, ch_h) = (usize::try_from(cw).ok()?, usize::try_from(ch_h).ok()?);
+    let channels = u8::try_from(rgb_channels(request)).ok()?;
+    let src_stride = width.checked_mul(usize::from(channels))?;
+    let yuv_max = u16::try_from(yuv_info.maxChannel).ok()?;
+    let rgb_max = ((1_u32 << request.sample_depth) - 1) as f32;
+    let params = RgbToYuvParams {
+        kr: yuv_info.kr,
+        kg: yuv_info.kg,
+        kb: yuv_info.kb,
+        rgb_max,
+        range_y: yuv_info.rangeY,
+        bias_y: yuv_info.biasY,
+        range_uv: yuv_info.rangeUV,
+        bias_uv: yuv_info.biasUV,
+        yuv_max,
+        chroma,
+        channels,
+    };
+
+    let kernels = Kernels::best();
+    let map_err = |err: ferrisma_kernels::KernelError| {
+        EncodeError::new(
+            ErrorKind::Failed,
+            format!("RGB to YUV kernel failed: {err}"),
+        )
+    };
+
+    match (request.depth > 8, band) {
+        (false, BandSamples::U8(src)) => {
+            // SAFETY: `y_ptr`, `u_ptr`, `v_ptr` are distinct pre-allocated planes of `target`
+            // exclusively owned by this band.
+            let (y, y_stride) = unsafe { plane_slice_u8_mut(y_ptr, y_rb, width, height)? };
+            // SAFETY: as above.
+            let (u, u_stride) = unsafe { plane_slice_u8_mut(u_ptr, u_rb, cw, ch_h)? };
+            // SAFETY: as above.
+            let (v, v_stride) = unsafe { plane_slice_u8_mut(v_ptr, v_rb, cw, ch_h)? };
+            let res = kernels.rgb_u8_to_yuv_u8(
+                &params,
+                RgbPlane {
+                    data: src,
+                    stride: src_stride,
+                    width,
+                    height,
+                },
+                YuvPlanesMut {
+                    y,
+                    y_stride,
+                    u,
+                    u_stride,
+                    v,
+                    v_stride,
+                },
+            );
+            if let Err(err) = res {
+                return Some(Err(map_err(err)));
+            }
+            if request.has_alpha {
+                // SAFETY: `a_ptr` is `target`'s pre-allocated alpha plane for this band.
+                let (alpha, a_stride) = unsafe { plane_slice_u8_mut(a_ptr, a_rb, width, height)? };
+                for row in 0..height {
+                    let s = &src[row * src_stride..row * src_stride + width * 4];
+                    let d = &mut alpha[row * a_stride..row * a_stride + width];
+                    for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
+                        *out = px[3];
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+        (true, BandSamples::U8(src)) => {
+            // SAFETY: `y_ptr`, `u_ptr`, `v_ptr` are distinct 16-bit planes of `target` for this band.
+            let (y, y_stride) = unsafe { plane_slice_u16_mut(y_ptr, y_rb, width, height)? };
+            // SAFETY: as above.
+            let (u, u_stride) = unsafe { plane_slice_u16_mut(u_ptr, u_rb, cw, ch_h)? };
+            // SAFETY: as above.
+            let (v, v_stride) = unsafe { plane_slice_u16_mut(v_ptr, v_rb, cw, ch_h)? };
+            let res = kernels.rgb_u8_to_yuv_u16(
+                &params,
+                RgbPlane {
+                    data: src,
+                    stride: src_stride,
+                    width,
+                    height,
+                },
+                YuvPlanesMut {
+                    y,
+                    y_stride,
+                    u,
+                    u_stride,
+                    v,
+                    v_stride,
+                },
+            );
+            if let Err(err) = res {
+                return Some(Err(map_err(err)));
+            }
+            if request.has_alpha {
+                // SAFETY: `a_ptr` is `target`'s pre-allocated 16-bit alpha plane for this band.
+                let (alpha, a_stride) = unsafe { plane_slice_u16_mut(a_ptr, a_rb, width, height)? };
+                let dst_max = i32::from(yuv_max);
+                let dst_max_f = f32::from(yuv_max);
+                let mut lut = [0_u16; 256];
+                for (i, slot) in lut.iter_mut().enumerate() {
+                    let alpha_f = (i as f32) / 255.0_f32;
+                    let scaled = (0.5_f32 + alpha_f * dst_max_f) as i32;
+                    *slot = scaled.clamp(0, dst_max) as u16;
+                }
+                for row in 0..height {
+                    let s = &src[row * src_stride..row * src_stride + width * 4];
+                    let d = &mut alpha[row * a_stride..row * a_stride + width];
+                    for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
+                        *out = lut[usize::from(px[3])];
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+        (true, BandSamples::U16(src)) => {
+            // SAFETY: `y_ptr`, `u_ptr`, `v_ptr` are distinct 16-bit planes of `target` for this band.
+            let (y, y_stride) = unsafe { plane_slice_u16_mut(y_ptr, y_rb, width, height)? };
+            // SAFETY: as above.
+            let (u, u_stride) = unsafe { plane_slice_u16_mut(u_ptr, u_rb, cw, ch_h)? };
+            // SAFETY: as above.
+            let (v, v_stride) = unsafe { plane_slice_u16_mut(v_ptr, v_rb, cw, ch_h)? };
+            let res = kernels.rgb_u16_to_yuv_u16(
+                &params,
+                RgbPlane {
+                    data: src,
+                    stride: src_stride,
+                    width,
+                    height,
+                },
+                YuvPlanesMut {
+                    y,
+                    y_stride,
+                    u,
+                    u_stride,
+                    v,
+                    v_stride,
+                },
+            );
+            if let Err(err) = res {
+                return Some(Err(map_err(err)));
+            }
+            if request.has_alpha {
+                // SAFETY: `a_ptr` is `target`'s pre-allocated 16-bit alpha plane for this band.
+                let (alpha, a_stride) = unsafe { plane_slice_u16_mut(a_ptr, a_rb, width, height)? };
+                for row in 0..height {
+                    let s = &src[row * src_stride..row * src_stride + width * 4];
+                    let d = &mut alpha[row * a_stride..row * a_stride + width];
+                    for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
+                        *out = px[3];
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+        _ => None,
     }
 }
 
@@ -2580,5 +2888,150 @@ mod tests {
         assert_eq!(err.into_parts().0, ErrorKind::InvalidOptions);
         let err = YuvFrame::new(reserved).err().unwrap();
         assert_eq!(err.into_parts().0, ErrorKind::InvalidOptions);
+    }
+
+    #[test]
+    fn simd_rgb_to_yuv_band_is_bit_identical_to_libavif_across_depths_chromas_and_matrices() {
+        let depth_pairs = [(8_u8, 8_u8), (10, 8), (12, 8), (10, 10), (12, 12)];
+        let chromas = [Chroma::Yuv444, Chroma::Yuv422, Chroma::Yuv420];
+        let matrices = [
+            ColorSignaling::SRGB, // BT.601 (6)
+            ColorSignaling {
+                color_primaries: 1,
+                transfer_characteristics: 13,
+                matrix_coefficients: 1, // BT.709
+            },
+            ColorSignaling {
+                color_primaries: 9,
+                transfer_characteristics: 16,
+                matrix_coefficients: 9, // BT.2020 NCL
+            },
+        ];
+        let dims = [(17_u32, 13_u32), (33, 19)];
+
+        let mut seed = 0x517C_C1B7_2722_0A95_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for &(depth, sample_depth) in &depth_pairs {
+            for &chroma in &chromas {
+                for has_alpha in [false, true] {
+                    for &color in &matrices {
+                        for &(width, height) in &dims {
+                            let req = Config {
+                                width,
+                                height,
+                                has_alpha,
+                                quality: 80,
+                                alpha_quality: 80,
+                                speed: 10,
+                                threads: 1,
+                                chroma,
+                                depth,
+                                sample_depth,
+                            };
+                            let px_fmt = chroma.avif_pixel_format();
+                            let simd_img = new_image_with_color(&req, px_fmt, color, None).unwrap();
+                            let ref_img = new_image_with_color(&req, px_fmt, color, None).unwrap();
+                            allocate_planes(&simd_img, has_alpha).unwrap();
+                            allocate_planes(&ref_img, has_alpha).unwrap();
+
+                            let channels = rgb_channels(&req);
+                            let row_bytes = rgb_row_bytes(&req).unwrap();
+                            let count = width as usize * height as usize * channels;
+                            let max_sample = (1_u64 << sample_depth) - 1;
+
+                            if sample_depth == 8 {
+                                let mut buf: Vec<u8> =
+                                    (0..count).map(|_| (next() & 0xFF) as u8).collect();
+                                let simd_res =
+                                    convert_band_simd(simd_img.0, &req, &BandSamples::U8(&mut buf))
+                                        .expect("standard YUV matrix must take SIMD path");
+                                simd_res.unwrap();
+                                // SAFETY: `ref_img.0` is a valid live `avifImage` and `buf` holds
+                                // `row_bytes * height` bytes.
+                                let rgb = unsafe {
+                                    configure_rgb_image(
+                                        ref_img.0,
+                                        &req,
+                                        buf.as_mut_ptr(),
+                                        row_bytes,
+                                    )
+                                };
+                                // SAFETY: `ref_img.0` and `rgb` are valid and disjoint.
+                                let rc = unsafe {
+                                    reformat::avifImageRGBToYUV(ref_img.0.cast(), &raw const rgb)
+                                };
+                                assert_eq!(rc, AVIF_RESULT_OK);
+                            } else {
+                                let mut buf: Vec<u16> =
+                                    (0..count).map(|_| (next() & max_sample) as u16).collect();
+                                let simd_res = convert_band_simd(
+                                    simd_img.0,
+                                    &req,
+                                    &BandSamples::U16(&mut buf),
+                                )
+                                .expect("standard YUV matrix must take SIMD path");
+                                simd_res.unwrap();
+                                // SAFETY: `ref_img.0` is a valid live `avifImage` and `buf` holds
+                                // `row_bytes * height` bytes (2-byte aligned).
+                                let rgb = unsafe {
+                                    configure_rgb_image(
+                                        ref_img.0,
+                                        &req,
+                                        buf.as_mut_ptr().cast::<u8>(),
+                                        row_bytes,
+                                    )
+                                };
+                                // SAFETY: `ref_img.0` and `rgb` are valid and disjoint.
+                                let rc = unsafe {
+                                    reformat::avifImageRGBToYUV(ref_img.0.cast(), &raw const rgb)
+                                };
+                                assert_eq!(rc, AVIF_RESULT_OK);
+                            }
+
+                            assert_eq!(
+                                planes(&simd_img, &req),
+                                planes(&ref_img, &req),
+                                "mismatch depth={depth} sample_depth={sample_depth} chroma={chroma:?} alpha={has_alpha} mc={} {width}x{height}",
+                                color.matrix_coefficients
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Identity matrix (0) must return `None` from `convert_band_simd` so
+        // `convert_band` delegates cleanly to `avifImageRGBToYUV`.
+        let id_req = Config {
+            width: 8,
+            height: 8,
+            has_alpha: false,
+            quality: 100,
+            alpha_quality: 100,
+            speed: 10,
+            threads: 1,
+            chroma: Chroma::Yuv444,
+            depth: 8,
+            sample_depth: 8,
+        };
+        let id_color = ColorSignaling {
+            color_primaries: 1,
+            transfer_characteristics: 13,
+            matrix_coefficients: 0,
+        };
+        let id_img =
+            new_image_with_color(&id_req, Chroma::Yuv444.avif_pixel_format(), id_color, None)
+                .unwrap();
+        allocate_planes(&id_img, false).unwrap();
+        let mut id_buf = vec![42_u8; 8 * 8 * 3];
+        assert!(convert_band_simd(id_img.0, &id_req, &BandSamples::U8(&mut id_buf)).is_none());
+        let rb = rgb_row_bytes(&id_req).unwrap();
+        convert_band(id_img.0, &id_req, BandSamples::U8(&mut id_buf), rb).unwrap();
     }
 }

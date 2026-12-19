@@ -12,4 +12,5 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src
 publish = ["crates-io"]
 
 [dependencies]
+ferrisma-kernels = { path = "../ferrisma-kernels", version = "0.2.0" }
 ferrisma-libavif = { path = "../../codecs/libavif-rs", version = "0.2.0" }
