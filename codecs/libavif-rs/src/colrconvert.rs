@@ -3,13 +3,14 @@
 
 // Mechanically translated from upstream/libavif/src/colrconvert.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::fabsf;
+
 extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifColorPrimariesGetValues")]
     fn avifColorPrimariesGetValues(
         acp: avifColorPrimaries,
         outPrimaries: *mut core::ffi::c_float,
     );
-    fn fabsf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn fabs(_: core::ffi::c_double) -> core::ffi::c_double;
 }
 pub type uint16_t = u16;

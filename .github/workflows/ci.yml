@@ -196,7 +196,7 @@ jobs:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.kernels == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -224,9 +224,16 @@ jobs:
       - run: cargo test --locked --offline --profile checked -p ferrisma-libaom --lib
       - run: cargo test --locked --offline --release -p ferrisma-libaom --lib --test dispatch_scope --test feature_configs
       - run: cargo run --locked --offline --release -p ferrisma-libaom --example raw_api
-      - run: cargo test --locked --offline --release -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
-      - run: cargo clippy --locked --offline -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc --no-deps -- -D warnings
-      - run: cargo clippy --locked --offline -p ferrisma-kernels -p ferrisma-libjpeg-turbo --all-targets --no-deps -- -D warnings
+      - run: cargo test --locked --offline --release -p ferrisma-libavif --test symbol_isolation
+      - run: cargo test --locked --offline --release -p ferrisma-libavif --features c-abi --test symbol_isolation
+      - run: cargo test --locked --offline --release -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets
+      - run: cargo test --locked --offline --release -p ferrisma --all-targets --all-features
+      - name: Verify C-confirmed AV1 golden outputs on Windows MSVC
+        run: |
+          python -c "import sys; assert sys.version_info >= (3, 9), sys.version"
+          python codecs/libavif-rs/tools/check_aom_golden.py --implementation rust
+      - run: cargo clippy --locked --offline -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder --all-targets --all-features --no-deps -- -D warnings
+      - run: cargo clippy --locked --offline -p ferrisma-libjpeg-turbo --all-targets --no-deps -- -D warnings
   native-adapters:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'

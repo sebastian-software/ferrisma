@@ -359,6 +359,12 @@ def digest_file(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def rust_encoder_binary(target_dir):
+    """Return the built `encode_still` example path for the current host OS."""
+    suffix = '.exe' if platform.system() == 'Windows' else ''
+    return Path(target_dir) / 'release' / 'examples' / f'encode_still{suffix}'
+
+
 def relative(path):
     path = path.resolve()
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
@@ -514,7 +520,7 @@ def main():
             subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'encode_still'],
                            cwd=ROOT, check=True)
             target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT.parents[1] / 'target'))
-            binary = target / 'release/examples/encode_still'
+            binary = rust_encoder_binary(target)
         work = ROOT / 'build/aom-golden'
         work.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()

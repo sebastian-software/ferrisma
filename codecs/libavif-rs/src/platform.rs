@@ -7,6 +7,13 @@ use core::ffi::{c_int, c_void};
 #[link(name = "legacy_stdio_definitions")]
 extern "C" {}
 
+/// Portable C99 `fabsf` replacement. MSVC x64 UCRT defines `fabsf` only as an
+/// inline `<math.h>` wrapper and does not export a `fabsf` symbol from `ucrtbase`.
+#[inline]
+pub(crate) fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float {
+    x.abs()
+}
+
 /// Portable 64-bit `fseeko` (`fseeko` on Unix, `_fseeki64` on Windows).
 pub(crate) unsafe fn fseeko(stream: *mut libc::FILE, offset: i64, whence: c_int) -> c_int {
     #[cfg(unix)]

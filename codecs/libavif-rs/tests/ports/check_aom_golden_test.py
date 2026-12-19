@@ -512,6 +512,20 @@ class HostProfileTest(unittest.TestCase):
             golden_mod.build_c_encoder(args, 'linux', None)
         self.assertIn('--c-references', str(ctx.exception))
 
+    def test_windows_host_profile_and_encoder_binary_suffix(self):
+        with mock.patch.object(golden_mod.platform, 'system', return_value='Windows'), \
+                mock.patch.object(golden_mod.platform, 'machine', return_value='AMD64'):
+            self.assertEqual(golden_mod.host_profile('release'), 'windows-x86_64-release')
+            self.assertEqual(
+                golden_mod.rust_encoder_binary(Path('/tmp/target')),
+                Path('/tmp/target/release/examples/encode_still.exe'),
+            )
+        with mock.patch.object(golden_mod.platform, 'system', return_value='Linux'):
+            self.assertEqual(
+                golden_mod.rust_encoder_binary(Path('/tmp/target')),
+                Path('/tmp/target/release/examples/encode_still'),
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
