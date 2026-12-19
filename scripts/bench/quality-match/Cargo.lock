@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libjxl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisma-simd",
 ]
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-simd"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "find-msvc-tools"

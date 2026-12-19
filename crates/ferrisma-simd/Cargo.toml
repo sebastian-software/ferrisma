@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-simd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # Lowest MSRV among the published crates that depend on this crate
 # (ferrisma-libjpeg-turbo is 1.93; ferrisma-libjxl is 1.94; ferrisma-libwebp is 1.95).
