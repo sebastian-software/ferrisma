@@ -888,7 +888,7 @@ pub unsafe extern "C-unwind" fn aom_codec_pkt_list_get(
         *iter = ((*list).pkts).as_mut_ptr() as aom_codec_iter_t;
     }
     pkt = *iter as *const aom_codec_cx_pkt_t;
-    if (pkt.offset_from(((*list).pkts).as_mut_ptr()) as core::ffi::c_long as size_t)
+    if (pkt.offset_from(((*list).pkts).as_mut_ptr()) as isize as size_t)
         < (*list).cnt as size_t
     {
         *iter = pkt.offset(1 as core::ffi::c_int as isize) as aom_codec_iter_t;

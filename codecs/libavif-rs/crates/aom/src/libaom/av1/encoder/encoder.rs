@@ -10108,7 +10108,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -10718,7 +10718,7 @@ pub struct SkipModeInfo {
     pub ref_frame_idx_1: core::ffi::c_int,
 }
 pub type REFERENCE_MODE = uint8_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type ImagePyramid = image_pyramid;
 pub type CornerList = corner_list;
 pub type C2RustUnnamed_18 = core::ffi::c_uint;
@@ -15354,10 +15354,10 @@ pub const MAX_NUM_SPATIAL_LAYERS: core::ffi::c_int = 4 as core::ffi::c_int;
 pub const MAX_NUM_OPERATING_POINTS: core::ffi::c_int = MAX_NUM_TEMPORAL_LAYERS
     * MAX_NUM_SPATIAL_LAYERS;
 unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_lock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pool).pool_mutex));
 }
 unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_unlock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pool).pool_mutex));
 }
 #[inline]
 unsafe extern "C-unwind" fn get_ref_frame(
@@ -49674,23 +49674,23 @@ pub unsafe extern "C-unwind" fn av1_remove_compressor(mut cpi: *mut AV1_COMP) {
     let tpl_error_mutex_: *mut pthread_mutex_t = (*mt_info).tpl_row_mt.mutex_;
     let pack_bs_mt_mutex_: *mut pthread_mutex_t = (*mt_info).pack_bs_sync.mutex_;
     if !enc_row_mt_mutex_.is_null() {
-        pthread_mutex_destroy(enc_row_mt_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(enc_row_mt_mutex_));
         aom_free(enc_row_mt_mutex_ as *mut core::ffi::c_void);
     }
     if !enc_row_mt_cond_.is_null() {
-        pthread_cond_destroy(enc_row_mt_cond_);
+        crate::platform::sync_op(crate::platform::SyncOp::CondDestroy(enc_row_mt_cond_));
         aom_free(enc_row_mt_cond_ as *mut core::ffi::c_void);
     }
     if !gm_mt_mutex_.is_null() {
-        pthread_mutex_destroy(gm_mt_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(gm_mt_mutex_));
         aom_free(gm_mt_mutex_ as *mut core::ffi::c_void);
     }
     if !tpl_error_mutex_.is_null() {
-        pthread_mutex_destroy(tpl_error_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(tpl_error_mutex_));
         aom_free(tpl_error_mutex_ as *mut core::ffi::c_void);
     }
     if !pack_bs_mt_mutex_.is_null() {
-        pthread_mutex_destroy(pack_bs_mt_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(pack_bs_mt_mutex_));
         aom_free(pack_bs_mt_mutex_ as *mut core::ffi::c_void);
     }
     av1_row_mt_mem_dealloc(cpi);
@@ -55461,8 +55461,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_cond_destroy(condition: *mut pthread_cond_t) -> core::ffi::c_int;
 }

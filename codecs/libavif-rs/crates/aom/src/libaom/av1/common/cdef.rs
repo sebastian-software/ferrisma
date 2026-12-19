@@ -203,7 +203,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -300,7 +300,7 @@ pub type int32_t = i32;
 pub type int64_t = i64;
 pub type uint16_t = u16;
 pub type uintptr_t = usize;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type qm_val_t = uint8_t;
 pub type TX_SIZE = uint8_t;
 pub type TX_TYPE = uint8_t;
@@ -2252,9 +2252,9 @@ pub unsafe extern "C-unwind" fn av1_cdef_fb_row(
     if !cdef_sync.is_null()
         && (*cm).cdef_info.allocated_num_workers > 1 as core::ffi::c_int
     {
-        pthread_mutex_lock((*cdef_sync).mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*cdef_sync).mutex_));
         let cdef_mt_exit: bool = (*cdef_sync).cdef_mt_exit;
-        pthread_mutex_unlock((*cdef_sync).mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*cdef_sync).mutex_));
         if cdef_mt_exit {
             return;
         }
@@ -2335,6 +2335,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

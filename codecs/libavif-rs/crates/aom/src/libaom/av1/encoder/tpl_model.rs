@@ -625,7 +625,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1835,7 +1835,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -12259,9 +12259,9 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
                 "non-null function pointer",
             )(&raw mut (*tpl_data).tpl_mt_sync, tplb_row, tplb_col_in_tile);
         if (*mt_info).num_workers > 1 as core::ffi::c_int {
-            pthread_mutex_lock((*tpl_row_mt).mutex_);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*tpl_row_mt).mutex_));
             let tpl_mt_exit: bool = (*tpl_row_mt).tpl_mt_exit;
-            pthread_mutex_unlock((*tpl_row_mt).mutex_);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*tpl_row_mt).mutex_));
             if tpl_mt_exit {
                 return;
             }
@@ -14131,8 +14131,6 @@ extern "C" {
             ) -> core::ffi::c_int,
         >,
     );
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn sqrt(x: core::ffi::c_double) -> core::ffi::c_double;
     fn pow(x: core::ffi::c_double, y: core::ffi::c_double) -> core::ffi::c_double;
     fn exp(x: core::ffi::c_double) -> core::ffi::c_double;

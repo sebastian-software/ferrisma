@@ -529,7 +529,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1569,7 +1569,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -5581,7 +5581,7 @@ pub struct tokenize_b_args {
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const INT8_MAX: core::ffi::c_int = 127 as core::ffi::c_int;
-pub const SIZE_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
+pub const SIZE_MAX: usize = usize::MAX;
 #[inline]
 unsafe extern "C-unwind" fn clamp(
     mut value: core::ffi::c_int,

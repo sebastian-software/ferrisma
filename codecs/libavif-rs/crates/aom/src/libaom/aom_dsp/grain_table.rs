@@ -802,13 +802,13 @@ extern "C" {
         size: size_t,
         count: size_t,
         file: *mut FILE,
-    ) -> core::ffi::c_ulong;
+    ) -> size_t;
     fn fwrite(
         buffer: *const core::ffi::c_void,
         size: size_t,
         count: size_t,
         file: *mut FILE,
-    ) -> core::ffi::c_ulong;
+    ) -> size_t;
     fn fprintf(
         file: *mut FILE,
         format: *const core::ffi::c_char,

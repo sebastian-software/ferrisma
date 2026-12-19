@@ -3492,7 +3492,7 @@ unsafe extern "C-unwind" fn get_filter_offset(
     mut f: *const int16_t,
     mut base: *const InterpKernel,
 ) -> core::ffi::c_int {
-    return (f as intptr_t as *const InterpKernel).offset_from(base) as core::ffi::c_long
+    return (f as intptr_t as *const InterpKernel).offset_from(base) as isize
         as core::ffi::c_int;
 }
 unsafe extern "C-unwind" fn convolve_add_src_horiz_hip(

@@ -605,7 +605,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -1409,7 +1409,7 @@ pub struct AV1DecRowMTInfo {
     pub mi_rows_decode_started: core::ffi::c_int,
     pub row_mt_exit: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct CB_BUFFER {
@@ -2394,7 +2394,7 @@ pub struct aom_read_bit_buffer {
 pub type aom_rb_error_handler = Option<
     unsafe extern "C-unwind" fn(*mut core::ffi::c_void) -> (),
 >;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
 pub const INTER_REFS_PER_FRAME: C2RustUnnamed_15 = 7;
 pub const REF_FRAMES: C2RustUnnamed_15 = 8;
 pub const AV1D_GET_MI_INFO: aom_dec_control_id = 295;
@@ -2526,10 +2526,10 @@ pub const LEVEL_BITS: core::ffi::c_int = 5 as core::ffi::c_int;
 pub const YV12_FLAG_HIGHBITDEPTH: core::ffi::c_int = 8 as core::ffi::c_int;
 pub const MAX_MB_PLANE: core::ffi::c_int = 3 as core::ffi::c_int;
 unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_lock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pool).pool_mutex));
 }
 unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_unlock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pool).pool_mutex));
 }
 #[inline]
 unsafe extern "C-unwind" fn get_ref_frame(
@@ -2853,7 +2853,7 @@ unsafe extern "C-unwind" fn decoder_destroy(
         }
         av1_free_ref_frame_buffers((*ctx).buffer_pool as *mut BufferPool);
         av1_free_internal_frame_buffers(&raw mut (*(*ctx).buffer_pool).int_frame_buffers);
-        pthread_mutex_destroy(&raw mut (*(*ctx).buffer_pool).pool_mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (*(*ctx).buffer_pool).pool_mutex));
     }
     aom_free((*ctx).frame_worker as *mut core::ffi::c_void);
     aom_free((*ctx).buffer_pool as *mut core::ffi::c_void);
@@ -3320,10 +3320,10 @@ unsafe extern "C-unwind" fn init_decoder(
         (*ctx).buffer_pool = 0 as *mut BufferPool;
         return AOM_CODEC_MEM_ERROR;
     }
-    if pthread_mutex_init(
+    if crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
         &raw mut (*(*ctx).buffer_pool).pool_mutex,
         0 as *const pthread_mutexattr_t,
-    ) != 0
+    )) != 0
     {
         aom_free((*(*ctx).buffer_pool).frame_bufs as *mut core::ffi::c_void);
         (*(*ctx).buffer_pool).frame_bufs = 0 as *mut RefCntBuffer;
@@ -3535,14 +3535,14 @@ unsafe extern "C-unwind" fn decoder_inspect(
         }
         data_start = data_start.offset(length_of_size as isize);
         if temporal_unit_size
-            > data_end.offset_from(data_start) as core::ffi::c_long as size_t as uint64_t
+            > data_end.offset_from(data_start) as isize as size_t as uint64_t
         {
             return AOM_CODEC_CORRUPT_FRAME;
         }
         data_end = data_start.offset(temporal_unit_size as isize);
         if aom_uleb_decode(
             data_start,
-            data_end.offset_from(data_start) as core::ffi::c_long as size_t,
+            data_end.offset_from(data_start) as isize as size_t,
             &raw mut frame_size,
             &raw mut length_of_size,
         ) != 0 as core::ffi::c_int
@@ -3551,12 +3551,12 @@ unsafe extern "C-unwind" fn decoder_inspect(
         }
         data_start = data_start.offset(length_of_size as isize);
         if frame_size
-            > data_end.offset_from(data_start) as core::ffi::c_long as size_t as uint64_t
+            > data_end.offset_from(data_start) as isize as size_t as uint64_t
         {
             return AOM_CODEC_CORRUPT_FRAME;
         }
     } else {
-        frame_size = data_end.offset_from(data_start) as core::ffi::c_long as uint64_t;
+        frame_size = data_end.offset_from(data_start) as isize as uint64_t;
     }
     if ((*ctx).frame_worker).is_null() {
         res = init_decoder(ctx);
@@ -3641,7 +3641,7 @@ unsafe extern "C-unwind" fn decoder_decode(
         }
         data_start = data_start.offset(length_of_size as isize);
         if temporal_unit_size
-            > data_end.offset_from(data_start) as core::ffi::c_long as size_t as uint64_t
+            > data_end.offset_from(data_start) as isize as size_t as uint64_t
         {
             return AOM_CODEC_CORRUPT_FRAME;
         }
@@ -3653,7 +3653,7 @@ unsafe extern "C-unwind" fn decoder_decode(
             let mut length_of_size_0: size_t = 0;
             if aom_uleb_decode(
                 data_start,
-                data_end.offset_from(data_start) as core::ffi::c_long as size_t,
+                data_end.offset_from(data_start) as isize as size_t,
                 &raw mut frame_size,
                 &raw mut length_of_size_0,
             ) != 0 as core::ffi::c_int
@@ -3662,13 +3662,13 @@ unsafe extern "C-unwind" fn decoder_decode(
             }
             data_start = data_start.offset(length_of_size_0 as isize);
             if frame_size
-                > data_end.offset_from(data_start) as core::ffi::c_long as size_t
+                > data_end.offset_from(data_start) as isize as size_t
                     as uint64_t
             {
                 return AOM_CODEC_CORRUPT_FRAME;
             }
         } else {
-            frame_size = data_end.offset_from(data_start) as core::ffi::c_long
+            frame_size = data_end.offset_from(data_start) as isize
                 as uint64_t;
         }
         res = decode_one(ctx, &raw mut data_start, frame_size as size_t, user_priv);
@@ -5928,11 +5928,4 @@ extern "C" {
         format: *const core::ffi::c_char,
         ...
     ) -> core::ffi::c_int;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
 }

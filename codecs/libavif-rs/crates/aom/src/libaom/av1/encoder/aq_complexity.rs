@@ -1433,7 +1433,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -1765,7 +1765,7 @@ pub struct AV1CdefRowSync {
     pub row_cond_: *mut pthread_cond_t,
     pub is_row_done: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct CdefBlockInfo {

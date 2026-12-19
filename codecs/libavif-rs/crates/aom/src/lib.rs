@@ -51,9 +51,16 @@ compile_error!("ferrisma-libaom requires at least one of the `encode` or `decode
         target_endian = "little",
         target_pointer_width = "64",
     ),
+    all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc",
+        target_endian = "little",
+        target_pointer_width = "64",
+    ),
 )))]
 compile_error!(
-    "ferrisma-libaom supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, and x86_64/aarch64-unknown-linux-musl"
+    "ferrisma-libaom supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, x86_64/aarch64-unknown-linux-musl, and x86_64-pc-windows-msvc"
 );
 
 #[warn(

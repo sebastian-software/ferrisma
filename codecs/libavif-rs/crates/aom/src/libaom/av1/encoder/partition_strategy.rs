@@ -476,7 +476,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1499,7 +1499,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct MotionModel {
@@ -53466,10 +53466,12 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 }
 #[used]
 #[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XIB")]
+#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
+
+use crate::platform::fabsf;
 
 extern "C" {
     fn memcpy(
@@ -53482,7 +53484,6 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn log(x: core::ffi::c_double) -> core::ffi::c_double;
     fn log1pf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn fopen(

@@ -22,7 +22,7 @@ extern "C-unwind" {
 pub type uint64_t = u64;
 #[cfg(target_arch = "x86_64")]
 pub type uint32_t = u32;
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 #[cfg(target_arch = "x86_64")]
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[cfg(target_arch = "x86_64")]
@@ -254,8 +254,8 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
     let mut flags: core::ffi::c_int = x86_simd_caps();
 }
 unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" fn() -> ()>) {
-    static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut lock, func);
+    static LOCK: std::sync::Once = std::sync::Once::new();
+    LOCK.call_once(|| if let Some(routine) = func { unsafe { routine() } });
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_scale_rtcd")]
@@ -278,8 +278,4 @@ extern "C" {
     ) -> core::ffi::c_ulong;
     #[cfg(target_arch = "x86_64")]
     fn getenv(name: *const core::ffi::c_char) -> *mut core::ffi::c_char;
-    fn pthread_once(
-        once: *mut pthread_once_t,
-        routine: Option<unsafe extern "C-unwind" fn() -> ()>,
-    ) -> core::ffi::c_int;
 }

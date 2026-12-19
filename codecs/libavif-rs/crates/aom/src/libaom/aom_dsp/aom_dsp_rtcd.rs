@@ -13341,7 +13341,7 @@ pub type uint32_t = u32;
 pub type uint64_t = u64;
 pub type intptr_t = isize;
 pub type tran_low_t = int32_t;
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 #[cfg(target_arch = "aarch64")]
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x16")]
@@ -55681,8 +55681,8 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
     }
 }
 unsafe extern "C-unwind" fn aom_once(mut func: Option<unsafe extern "C-unwind" fn() -> ()>) {
-    static mut lock: pthread_once_t = libc::PTHREAD_ONCE_INIT;
-    pthread_once(&raw mut lock, func);
+    static LOCK: std::sync::Once = std::sync::Once::new();
+    LOCK.call_once(|| if let Some(routine) = func { unsafe { routine() } });
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dsp_rtcd")]
@@ -55705,8 +55705,4 @@ extern "C" {
     ) -> core::ffi::c_ulong;
     #[cfg(target_arch = "x86_64")]
     fn getenv(name: *const core::ffi::c_char) -> *mut core::ffi::c_char;
-    fn pthread_once(
-        once: *mut pthread_once_t,
-        routine: Option<unsafe extern "C-unwind" fn() -> ()>,
-    ) -> core::ffi::c_int;
 }

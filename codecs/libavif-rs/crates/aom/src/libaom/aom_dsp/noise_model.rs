@@ -3987,9 +3987,10 @@ pub unsafe extern "C-unwind" fn aom_denoise_and_model_run(
     return 1 as core::ffi::c_int;
 }
 
+use crate::platform::fabsf;
+
 extern "C" {
     fn fabs(x: core::ffi::c_double) -> core::ffi::c_double;
-    fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn floor(x: core::ffi::c_double) -> core::ffi::c_double;
     fn ceil(x: core::ffi::c_double) -> core::ffi::c_double;
     fn round(x: core::ffi::c_double) -> core::ffi::c_double;

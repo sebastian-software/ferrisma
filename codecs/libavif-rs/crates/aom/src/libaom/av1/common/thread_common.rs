@@ -366,7 +366,7 @@ pub struct corner_list {
     pub num_corners: core::ffi::c_int,
     pub corners: [core::ffi::c_int; 8192],
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct image_pyramid {
@@ -460,9 +460,9 @@ pub struct C2RustUnnamed_10 {
 pub type qm_val_t = uint8_t;
 pub type TX_SIZE = uint8_t;
 pub type TX_TYPE = uint8_t;
-pub type pthread_cond_t = libc::pthread_cond_t;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
-pub type pthread_condattr_t = libc::pthread_condattr_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
+pub type pthread_condattr_t = crate::platform::pthread_condattr_t;
 pub type AVxWorkerStatus = core::ffi::c_uint;
 pub const AVX_WORKER_STATUS_WORKING: AVxWorkerStatus = 2;
 pub const AVX_WORKER_STATUS_OK: AVxWorkerStatus = 1;
@@ -1871,12 +1871,12 @@ unsafe extern "C-unwind" fn loop_filter_frame_mt_init(
 #[inline]
 unsafe extern "C-unwind" fn get_lf_job_info(mut lf_sync: *mut AV1LfSync) -> *mut AV1LfMTInfo {
     let mut cur_job_info: *mut AV1LfMTInfo = 0 as *mut AV1LfMTInfo;
-    pthread_mutex_lock((*lf_sync).job_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lf_sync).job_mutex));
     if !(*lf_sync).lf_mt_exit && (*lf_sync).jobs_dequeued < (*lf_sync).jobs_enqueued {
         cur_job_info = ((*lf_sync).job_queue).offset((*lf_sync).jobs_dequeued as isize);
         (*lf_sync).jobs_dequeued += 1;
     }
-    pthread_mutex_unlock((*lf_sync).job_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*lf_sync).job_mutex));
     return cur_job_info;
 }
 #[inline]
@@ -2018,11 +2018,11 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
         if !((*lf_sync).mutex_[j as usize]).is_null() {
             i = 0 as core::ffi::c_int;
             while i < rows {
-                pthread_mutex_init(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
                     &raw mut *(*((*lf_sync).mutex_).as_mut_ptr().offset(j as isize))
                         .offset(i as isize),
                     0 as *const pthread_mutexattr_t,
-                );
+                ));
                 i += 1;
             }
         }
@@ -2068,11 +2068,11 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
         if !((*lf_sync).cond_[j as usize]).is_null() {
             i = 0 as core::ffi::c_int;
             while i < rows {
-                pthread_cond_init(
+                crate::platform::sync_op(crate::platform::SyncOp::CondInit(
                     &raw mut *(*((*lf_sync).cond_).as_mut_ptr().offset(j as isize))
                         .offset(i as isize),
                     0 as *const pthread_condattr_t,
-                );
+                ));
                 i += 1;
             }
         }
@@ -2116,7 +2116,7 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
         }
     }
     if !((*lf_sync).job_mutex).is_null() {
-        pthread_mutex_init((*lf_sync).job_mutex, 0 as *const pthread_mutexattr_t);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexInit((*lf_sync).job_mutex, 0 as *const pthread_mutexattr_t));
     }
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && (*(*cm).error).setjmp == 0
     {
@@ -2253,10 +2253,10 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_dealloc(mut lf_sync: *mut AV1LfS
             if !((*lf_sync).mutex_[j as usize]).is_null() {
                 i = 0 as core::ffi::c_int;
                 while i < (*lf_sync).rows {
-                    pthread_mutex_destroy(
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
                         &raw mut *(*((*lf_sync).mutex_).as_mut_ptr().offset(j as isize))
                             .offset(i as isize),
-                    );
+                    ));
                     i += 1;
                 }
                 aom_free((*lf_sync).mutex_[j as usize] as *mut core::ffi::c_void);
@@ -2264,10 +2264,10 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_dealloc(mut lf_sync: *mut AV1LfS
             if !((*lf_sync).cond_[j as usize]).is_null() {
                 i = 0 as core::ffi::c_int;
                 while i < (*lf_sync).rows {
-                    pthread_cond_destroy(
+                    crate::platform::sync_op(crate::platform::SyncOp::CondDestroy(
                         &raw mut *(*((*lf_sync).cond_).as_mut_ptr().offset(j as isize))
                             .offset(i as isize),
-                    );
+                    ));
                     i += 1;
                 }
                 aom_free((*lf_sync).cond_[j as usize] as *mut core::ffi::c_void);
@@ -2275,7 +2275,7 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_dealloc(mut lf_sync: *mut AV1LfS
             j += 1;
         }
         if !((*lf_sync).job_mutex).is_null() {
-            pthread_mutex_destroy((*lf_sync).job_mutex);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*lf_sync).job_mutex));
             aom_free((*lf_sync).job_mutex as *mut core::ffi::c_void);
         }
         aom_free((*lf_sync).lfdata as *mut core::ffi::c_void);
@@ -2342,7 +2342,7 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_sync(
             }
         }
         if !((*cdef_sync).mutex_).is_null() {
-            pthread_mutex_init((*cdef_sync).mutex_, 0 as *const pthread_mutexattr_t);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexInit((*cdef_sync).mutex_, 0 as *const pthread_mutexattr_t));
         }
     }
 }
@@ -2353,7 +2353,7 @@ pub unsafe extern "C-unwind" fn av1_free_cdef_sync(mut cdef_sync: *mut AV1CdefSy
         return;
     }
     if !((*cdef_sync).mutex_).is_null() {
-        pthread_mutex_destroy((*cdef_sync).mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*cdef_sync).mutex_));
         aom_free((*cdef_sync).mutex_ as *mut core::ffi::c_void);
     }
 }
@@ -2366,22 +2366,22 @@ unsafe extern "C-unwind" fn cdef_row_mt_sync_read(
         return;
     }
     let cdef_row_mt: *mut AV1CdefRowSync = (*cdef_sync).cdef_row_mt;
-    pthread_mutex_lock(
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
         (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).row_mutex_,
-    );
+    ));
     while (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).is_row_done
         != 1 as core::ffi::c_int
     {
-        pthread_cond_wait(
+        crate::platform::sync_op(crate::platform::SyncOp::CondWait(
             (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).row_cond_,
             (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).row_mutex_,
-        );
+        ));
     }
     (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).is_row_done = 0
         as core::ffi::c_int;
-    pthread_mutex_unlock(
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
         (*cdef_row_mt.offset((row - 1 as core::ffi::c_int) as isize)).row_mutex_,
-    );
+    ));
 }
 #[inline]
 unsafe extern "C-unwind" fn cdef_row_mt_sync_write(
@@ -2389,10 +2389,10 @@ unsafe extern "C-unwind" fn cdef_row_mt_sync_write(
     mut row: core::ffi::c_int,
 ) {
     let cdef_row_mt: *mut AV1CdefRowSync = (*cdef_sync).cdef_row_mt;
-    pthread_mutex_lock((*cdef_row_mt.offset(row as isize)).row_mutex_);
-    pthread_cond_signal((*cdef_row_mt.offset(row as isize)).row_cond_);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*cdef_row_mt.offset(row as isize)).row_mutex_));
+    crate::platform::sync_op(crate::platform::SyncOp::CondSignal((*cdef_row_mt.offset(row as isize)).row_cond_));
     (*cdef_row_mt.offset(row as isize)).is_row_done = 1 as core::ffi::c_int;
-    pthread_mutex_unlock((*cdef_row_mt.offset(row as isize)).row_mutex_);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*cdef_row_mt.offset(row as isize)).row_mutex_));
 }
 #[inline]
 unsafe extern "C-unwind" fn sync_read(
@@ -2407,18 +2407,18 @@ unsafe extern "C-unwind" fn sync_read(
             .as_mut_ptr()
             .offset(plane as isize))
             .offset((r - 1 as core::ffi::c_int) as isize) as *mut pthread_mutex_t;
-        pthread_mutex_lock(mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(mutex));
         while c
             > *((*lf_sync).cur_sb_col[plane as usize])
                 .offset((r - 1 as core::ffi::c_int) as isize) - nsync
         {
-            pthread_cond_wait(
+            crate::platform::sync_op(crate::platform::SyncOp::CondWait(
                 &raw mut *(*((*lf_sync).cond_).as_mut_ptr().offset(plane as isize))
                     .offset((r - 1 as core::ffi::c_int) as isize),
                 mutex,
-            );
+            ));
         }
-        pthread_mutex_unlock(mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
     }
 }
 #[inline]
@@ -2441,10 +2441,10 @@ unsafe extern "C-unwind" fn sync_write(
         cur = sb_cols + nsync;
     }
     if sig != 0 {
-        pthread_mutex_lock(
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
             &raw mut *(*((*lf_sync).mutex_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
+        ));
         *((*lf_sync).cur_sb_col[plane as usize]).offset(r as isize) = if *((*lf_sync)
             .cur_sb_col[plane as usize])
             .offset(r as isize) > cur
@@ -2453,14 +2453,14 @@ unsafe extern "C-unwind" fn sync_write(
         } else {
             cur
         };
-        pthread_cond_broadcast(
+        crate::platform::sync_op(crate::platform::SyncOp::CondBroadcast(
             &raw mut *(*((*lf_sync).cond_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
-        pthread_mutex_unlock(
+        ));
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
             &raw mut *(*((*lf_sync).mutex_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
+        ));
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2572,9 +2572,9 @@ pub unsafe extern "C-unwind" fn av1_thread_loop_filter_rows(
                 sync_read(lf_sync, r + 1 as core::ffi::c_int, c, plane);
             }
             if !lf_sync.is_null() && (*lf_sync).num_workers > 1 as core::ffi::c_int {
-                pthread_mutex_lock((*lf_sync).job_mutex);
+                crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lf_sync).job_mutex));
                 let lf_mt_exit: bool = (*lf_sync).lf_mt_exit;
-                pthread_mutex_unlock((*lf_sync).job_mutex);
+                crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*lf_sync).job_mutex));
                 if lf_mt_exit {
                     return;
                 }
@@ -2729,9 +2729,9 @@ match crate::jump::value_scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
 Some(value) => return value,
 None => {
         (*error_info).setjmp = 0 as core::ffi::c_int;
-        pthread_mutex_lock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(job_mutex_));
         (*lf_sync).lf_mt_exit = true_0 != 0;
-        pthread_mutex_unlock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(job_mutex_));
         av1_set_vert_loop_filter_done(
             (*lf_data).cm as *mut AV1_COMMON,
             lf_sync,
@@ -2919,18 +2919,18 @@ unsafe extern "C-unwind" fn lr_sync_read(
             .as_mut_ptr()
             .offset(plane as isize))
             .offset((r - 1 as core::ffi::c_int) as isize) as *mut pthread_mutex_t;
-        pthread_mutex_lock(mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(mutex));
         while c
             > *((*loop_res_sync).cur_sb_col[plane as usize])
                 .offset((r - 1 as core::ffi::c_int) as isize) - nsync
         {
-            pthread_cond_wait(
+            crate::platform::sync_op(crate::platform::SyncOp::CondWait(
                 &raw mut *(*((*loop_res_sync).cond_).as_mut_ptr().offset(plane as isize))
                     .offset((r - 1 as core::ffi::c_int) as isize),
                 mutex,
-            );
+            ));
         }
-        pthread_mutex_unlock(mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
     }
 }
 #[inline]
@@ -2954,10 +2954,10 @@ unsafe extern "C-unwind" fn lr_sync_write(
         cur = sb_cols + nsync;
     }
     if sig != 0 {
-        pthread_mutex_lock(
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
             &raw mut *(*((*loop_res_sync).mutex_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
+        ));
         *((*loop_res_sync).cur_sb_col[plane as usize]).offset(r as isize) = if *((*loop_res_sync)
             .cur_sb_col[plane as usize])
             .offset(r as isize) > cur
@@ -2966,14 +2966,14 @@ unsafe extern "C-unwind" fn lr_sync_write(
         } else {
             cur
         };
-        pthread_cond_broadcast(
+        crate::platform::sync_op(crate::platform::SyncOp::CondBroadcast(
             &raw mut *(*((*loop_res_sync).cond_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
-        pthread_mutex_unlock(
+        ));
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
             &raw mut *(*((*loop_res_sync).mutex_).as_mut_ptr().offset(plane as isize))
                 .offset(r as isize),
-        );
+        ));
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -3034,11 +3034,11 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
         if !((*lr_sync).mutex_[j as usize]).is_null() {
             i = 0 as core::ffi::c_int;
             while i < num_rows_lr {
-                pthread_mutex_init(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
                     &raw mut *(*((*lr_sync).mutex_).as_mut_ptr().offset(j as isize))
                         .offset(i as isize),
                     0 as *const pthread_mutexattr_t,
-                );
+                ));
                 i += 1;
             }
         }
@@ -3084,11 +3084,11 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
         if !((*lr_sync).cond_[j as usize]).is_null() {
             i = 0 as core::ffi::c_int;
             while i < num_rows_lr {
-                pthread_cond_init(
+                crate::platform::sync_op(crate::platform::SyncOp::CondInit(
                     &raw mut *(*((*lr_sync).cond_).as_mut_ptr().offset(j as isize))
                         .offset(i as isize),
                     0 as *const pthread_condattr_t,
-                );
+                ));
                 i += 1;
             }
         }
@@ -3132,7 +3132,7 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
         }
     }
     if !((*lr_sync).job_mutex).is_null() {
-        pthread_mutex_init((*lr_sync).job_mutex, 0 as *const pthread_mutexattr_t);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexInit((*lr_sync).job_mutex, 0 as *const pthread_mutexattr_t));
     }
     if cfg!(debug_assertions) as core::ffi::c_int != 0 && (*(*cm).error).setjmp == 0
     {
@@ -3374,10 +3374,10 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_dealloc(mut lr_sync: *mut A
             if !((*lr_sync).mutex_[j as usize]).is_null() {
                 i = 0 as core::ffi::c_int;
                 while i < (*lr_sync).rows {
-                    pthread_mutex_destroy(
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
                         &raw mut *(*((*lr_sync).mutex_).as_mut_ptr().offset(j as isize))
                             .offset(i as isize),
-                    );
+                    ));
                     i += 1;
                 }
                 aom_free((*lr_sync).mutex_[j as usize] as *mut core::ffi::c_void);
@@ -3385,10 +3385,10 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_dealloc(mut lr_sync: *mut A
             if !((*lr_sync).cond_[j as usize]).is_null() {
                 i = 0 as core::ffi::c_int;
                 while i < (*lr_sync).rows {
-                    pthread_cond_destroy(
+                    crate::platform::sync_op(crate::platform::SyncOp::CondDestroy(
                         &raw mut *(*((*lr_sync).cond_).as_mut_ptr().offset(j as isize))
                             .offset(i as isize),
-                    );
+                    ));
                     i += 1;
                 }
                 aom_free((*lr_sync).cond_[j as usize] as *mut core::ffi::c_void);
@@ -3396,7 +3396,7 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_dealloc(mut lr_sync: *mut A
             j += 1;
         }
         if !((*lr_sync).job_mutex).is_null() {
-            pthread_mutex_destroy((*lr_sync).job_mutex);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*lr_sync).job_mutex));
             aom_free((*lr_sync).job_mutex as *mut core::ffi::c_void);
         }
         j = 0 as core::ffi::c_int;
@@ -3642,12 +3642,12 @@ unsafe extern "C-unwind" fn enqueue_lr_jobs(
 }
 unsafe extern "C-unwind" fn get_lr_job_info(mut lr_sync: *mut AV1LrSync) -> *mut AV1LrMTInfo {
     let mut cur_job_info: *mut AV1LrMTInfo = 0 as *mut AV1LrMTInfo;
-    pthread_mutex_lock((*lr_sync).job_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lr_sync).job_mutex));
     if !(*lr_sync).lr_mt_exit && (*lr_sync).jobs_dequeued < (*lr_sync).jobs_enqueued {
         cur_job_info = ((*lr_sync).job_queue).offset((*lr_sync).jobs_dequeued as isize);
         (*lr_sync).jobs_dequeued += 1;
     }
-    pthread_mutex_unlock((*lr_sync).job_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*lr_sync).job_mutex));
     return cur_job_info;
 }
 unsafe extern "C-unwind" fn set_loop_restoration_done(
@@ -3848,9 +3848,9 @@ match crate::jump::value_scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
 Some(value) => return value,
 None => {
         (*error_info).setjmp = 0 as core::ffi::c_int;
-        pthread_mutex_lock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(job_mutex_));
         (*lr_sync).lr_mt_exit = true_0 != 0;
-        pthread_mutex_unlock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(job_mutex_));
         set_loop_restoration_done(lr_sync, ((*lr_ctxt).ctxt).as_mut_ptr());
         return 0 as core::ffi::c_int;}
 }
@@ -4097,14 +4097,14 @@ unsafe extern "C-unwind" fn get_cdef_row_next_job(
     mut cur_fbr: *mut core::ffi::c_int,
     nvfb: core::ffi::c_int,
 ) -> core::ffi::c_int {
-    pthread_mutex_lock((*cdef_sync).mutex_);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*cdef_sync).mutex_));
     let mut do_next_row: core::ffi::c_int = 0 as core::ffi::c_int;
     if !(*cdef_sync).cdef_mt_exit && (*cdef_sync).end_of_frame == 0 as core::ffi::c_int {
         do_next_row = 1 as core::ffi::c_int;
         ::core::ptr::write_volatile(cur_fbr, (*cdef_sync).fbr);
         update_cdef_row_next_job_info(cdef_sync, nvfb);
     }
-    pthread_mutex_unlock((*cdef_sync).mutex_);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*cdef_sync).mutex_));
     return do_next_row;
 }
 unsafe extern "C-unwind" fn set_cdef_init_fb_row_done(
@@ -4178,9 +4178,9 @@ match crate::jump::value_scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
 Some(value) => return value,
 None => {
         (*error_info).setjmp = 0 as core::ffi::c_int;
-        pthread_mutex_lock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(job_mutex_));
         (*cdef_sync).cdef_mt_exit = true_0 != 0;
-        pthread_mutex_unlock(job_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(job_mutex_));
         set_cdef_init_fb_row_done(cdef_sync, nvfb);
         return 0 as core::ffi::c_int;}
 }
@@ -4410,22 +4410,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_cond_init(
-        condition: *mut pthread_cond_t,
-        attributes: *const pthread_condattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_cond_destroy(condition: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_signal(condition: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_broadcast(condition: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_wait(
-        condition: *mut pthread_cond_t,
-        mutex: *mut pthread_mutex_t,
-    ) -> core::ffi::c_int;
 }

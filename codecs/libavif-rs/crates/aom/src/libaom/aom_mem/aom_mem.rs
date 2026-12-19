@@ -14,7 +14,7 @@
 pub type size_t = usize;
 pub type uintptr_t = usize;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const AOM_MAX_ALLOCABLE_MEMORY: core::ffi::c_long = 8589934592 as core::ffi::c_long;
+pub const AOM_MAX_ALLOCABLE_MEMORY: u64 = 8_589_934_592;
 pub const ADDRESS_STORAGE_SIZE: usize = ::core::mem::size_of::<size_t>();
 pub const DEFAULT_ALIGNMENT: usize = (2 as usize)
     .wrapping_mul(::core::mem::size_of::<*mut core::ffi::c_void>() as usize);
@@ -75,8 +75,7 @@ unsafe extern "C-unwind" fn check_size_argument_overflow(
         );
     } else {};
     if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(8589934592 as core::ffi::c_ulong
-            <= 18446744073709551615 as core::ffi::c_ulong)
+        && !(8_589_934_592 as usize <= usize::MAX)
     {
         crate::platform::ferrisma_assert_fail(
             b"AOM_MAX_ALLOCABLE_MEMORY <= SIZE_MAX\0" as *const u8

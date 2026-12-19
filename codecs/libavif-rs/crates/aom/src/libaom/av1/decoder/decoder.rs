@@ -307,7 +307,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -1330,7 +1330,7 @@ pub struct buf_2d {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 pub type ImagePyramid = image_pyramid;
 pub type CornerList = corner_list;
 #[derive(Copy, Clone)]
@@ -1877,10 +1877,10 @@ unsafe extern "C-unwind" fn is_inter_block(mut mbmi: *const MB_MODE_INFO) -> cor
 pub const INVALID_IDX: core::ffi::c_int = -(1 as core::ffi::c_int);
 pub const MAX_NUM_SPATIAL_LAYERS: core::ffi::c_int = 4 as core::ffi::c_int;
 unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_lock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pool).pool_mutex));
 }
 unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    pthread_mutex_unlock(&raw mut (*pool).pool_mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pool).pool_mutex));
 }
 #[inline]
 unsafe extern "C-unwind" fn get_ref_frame(
@@ -2275,7 +2275,7 @@ None => {
 pub unsafe extern "C-unwind" fn av1_dealloc_dec_jobs(mut tile_mt_info: *mut AV1DecTileMTData) {
     if !tile_mt_info.is_null() {
         if !((*tile_mt_info).job_mutex).is_null() {
-            pthread_mutex_destroy((*tile_mt_info).job_mutex);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*tile_mt_info).job_mutex));
             aom_free((*tile_mt_info).job_mutex as *mut core::ffi::c_void);
         }
         aom_free((*tile_mt_info).job_queue as *mut core::ffi::c_void);
@@ -2326,11 +2326,11 @@ pub unsafe extern "C-unwind" fn av1_decoder_remove(mut pbi: *mut AV1Decoder) {
         i += 1;
     }
     if !((*pbi).row_mt_mutex_).is_null() {
-        pthread_mutex_destroy((*pbi).row_mt_mutex_);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*pbi).row_mt_mutex_));
         aom_free((*pbi).row_mt_mutex_ as *mut core::ffi::c_void);
     }
     if !((*pbi).row_mt_cond_).is_null() {
-        pthread_cond_destroy((*pbi).row_mt_cond_);
+        crate::platform::sync_op(crate::platform::SyncOp::CondDestroy((*pbi).row_mt_cond_));
         aom_free((*pbi).row_mt_cond_ as *mut core::ffi::c_void);
     }
     i = 0 as core::ffi::c_int;
@@ -2787,8 +2787,4 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_cond_destroy(condition: *mut pthread_cond_t) -> core::ffi::c_int;
 }

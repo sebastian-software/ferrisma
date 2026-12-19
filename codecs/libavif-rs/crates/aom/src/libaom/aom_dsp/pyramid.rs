@@ -165,7 +165,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -280,7 +280,7 @@ pub struct C2RustUnnamed_10 {
     pub uv_width: core::ffi::c_int,
 }
 pub type YV12_BUFFER_CONFIG = yv12_buffer_config;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
 pub type ImagePyramid = image_pyramid;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const YV12_FLAG_HIGHBITDEPTH: core::ffi::c_int = 8 as core::ffi::c_int;
@@ -320,16 +320,11 @@ pub unsafe extern "C-unwind" fn aom_get_pyramid_alloc_size(
         1 as core::ffi::c_int
     };
     let mut alloc_size: size_t = 0 as size_t;
-    alloc_size = (alloc_size as core::ffi::c_ulong)
-        .wrapping_add(
-            ::core::mem::size_of::<ImagePyramid>() as usize as core::ffi::c_ulong,
-        ) as size_t as size_t;
-    alloc_size = (alloc_size as core::ffi::c_ulong)
-        .wrapping_add(
-            (n_levels as usize)
-                .wrapping_mul(::core::mem::size_of::<PyramidLayer>() as usize)
-                as core::ffi::c_ulong,
-        ) as size_t as size_t;
+    alloc_size = alloc_size
+        .wrapping_add(::core::mem::size_of::<ImagePyramid>() as size_t);
+    alloc_size = alloc_size.wrapping_add(
+        (n_levels as size_t).wrapping_mul(::core::mem::size_of::<PyramidLayer>() as size_t),
+    );
     let mut buffer_size: size_t = 0 as size_t;
     let mut first_px_offset: size_t = (PYRAMID_PADDING + PYRAMID_ALIGNMENT
         - 1 as core::ffi::c_int & !(PYRAMID_ALIGNMENT - 1 as core::ffi::c_int))
@@ -458,7 +453,7 @@ pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
             .offset(*layer_offsets.offset(level_0 as isize) as isize);
         level_0 += 1;
     }
-    pthread_mutex_init(&raw mut (*pyr).mutex, 0 as *const pthread_mutexattr_t);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexInit(&raw mut (*pyr).mutex, 0 as *const pthread_mutexattr_t));
     aom_free(layer_offsets as *mut core::ffi::c_void);
     return pyr;
 }
@@ -740,7 +735,7 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
                 .as_ptr(),
         );
     } else {};
-    pthread_mutex_lock(&raw mut (*pyr).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
     n_levels = if n_levels < (*pyr).max_levels { n_levels } else { (*pyr).max_levels };
     let mut result: core::ffi::c_int = n_levels;
     if (*pyr).filled_levels < n_levels {
@@ -761,7 +756,7 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
                 .as_ptr(),
         );
     } else {};
-    pthread_mutex_unlock(&raw mut (*pyr).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     return result;
 }
 #[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
@@ -782,25 +777,25 @@ pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
                 .as_ptr(),
         );
     } else {};
-    pthread_mutex_lock(&raw mut (*pyr).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
     let mut result: bool = (*pyr).filled_levels >= n_levels;
-    pthread_mutex_unlock(&raw mut (*pyr).mutex);
+    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     return result;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_invalidate_pyramid")]
 pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(mut pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
-        pthread_mutex_lock(&raw mut (*pyr).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
         (*pyr).filled_levels = 0 as core::ffi::c_int;
-        pthread_mutex_unlock(&raw mut (*pyr).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_pyramid")]
 pub unsafe extern "C-unwind" fn aom_free_pyramid(mut pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
-        pthread_mutex_destroy(&raw mut (*pyr).mutex);
+        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (*pyr).mutex));
         aom_free((*pyr).buffer_alloc as *mut core::ffi::c_void);
         aom_free((*pyr).layers as *mut core::ffi::c_void);
         aom_free(pyr as *mut core::ffi::c_void);
@@ -809,13 +804,6 @@ pub unsafe extern "C-unwind" fn aom_free_pyramid(mut pyr: *mut ImagePyramid) {
 pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
 
 extern "C" {
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_lock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
     fn memcpy(
         destination: *mut core::ffi::c_void,
         source: *const core::ffi::c_void,

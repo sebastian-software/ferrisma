@@ -190,7 +190,7 @@ pub struct PyramidLayer {
     pub height: core::ffi::c_int,
     pub stride: core::ffi::c_int,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct corner_list {
@@ -305,9 +305,9 @@ pub struct C2RustUnnamed_10 {
     pub uv_width: core::ffi::c_int,
 }
 pub type YV12_BUFFER_CONFIG = yv12_buffer_config;
-pub type pthread_cond_t = libc::pthread_cond_t;
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
-pub type pthread_condattr_t = libc::pthread_condattr_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
+pub type pthread_condattr_t = crate::platform::pthread_condattr_t;
 pub type qm_val_t = uint8_t;
 pub type TX_SIZE = uint8_t;
 pub type TX_TYPE = uint8_t;
@@ -1536,14 +1536,14 @@ unsafe extern "C-unwind" fn free_cdef_row_sync(
     let mut row_idx: core::ffi::c_int = 0 as core::ffi::c_int;
     while row_idx < num_mi_rows {
         if !((*(*cdef_row_mt).offset(row_idx as isize)).row_mutex_).is_null() {
-            pthread_mutex_destroy((*(*cdef_row_mt).offset(row_idx as isize)).row_mutex_);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*(*cdef_row_mt).offset(row_idx as isize)).row_mutex_));
             aom_free(
                 (*(*cdef_row_mt).offset(row_idx as isize)).row_mutex_
                     as *mut core::ffi::c_void,
             );
         }
         if !((*(*cdef_row_mt).offset(row_idx as isize)).row_cond_).is_null() {
-            pthread_cond_destroy((*(*cdef_row_mt).offset(row_idx as isize)).row_cond_);
+            crate::platform::sync_op(crate::platform::SyncOp::CondDestroy((*(*cdef_row_mt).offset(row_idx as isize)).row_cond_));
             aom_free(
                 (*(*cdef_row_mt).offset(row_idx as isize)).row_cond_
                     as *mut core::ffi::c_void,
@@ -1819,10 +1819,10 @@ unsafe extern "C-unwind" fn alloc_cdef_row_sync(
                 );
             }
         }
-        pthread_mutex_init(
+        crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
             (*(*cdef_row_mt).offset(row_idx as isize)).row_mutex_,
             0 as *const pthread_mutexattr_t,
-        );
+        ));
         if cfg!(debug_assertions) as core::ffi::c_int != 0
             && (*(*cm).error).setjmp == 0
         {
@@ -1861,10 +1861,10 @@ unsafe extern "C-unwind" fn alloc_cdef_row_sync(
                 );
             }
         }
-        pthread_cond_init(
+        crate::platform::sync_op(crate::platform::SyncOp::CondInit(
             (*(*cdef_row_mt).offset(row_idx as isize)).row_cond_,
             0 as *const pthread_condattr_t,
-        );
+        ));
         row_idx += 1;
     }
 }
@@ -2524,14 +2524,4 @@ extern "C" {
         source: *const core::ffi::c_void,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn pthread_mutex_init(
-        mutex: *mut pthread_mutex_t,
-        attributes: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(mutex: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_cond_init(
-        condition: *mut pthread_cond_t,
-        attributes: *const pthread_condattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_cond_destroy(condition: *mut pthread_cond_t) -> core::ffi::c_int;
 }
