@@ -69,20 +69,19 @@ until a separately verified implementation makes the exception unnecessary.
    sanitizer, architecture, MSRV or nightly checks.
 8. Retain package-specific licenses and publication decisions. Codec membership
    does not change the M1 acceptance criteria or the adoption gates of ADR-0025.
-9. **Native target scope and AVIF portability (decided and landed 2026-12-18).**
+9. **Native target scope and AVIF portability (decided 2026-12-18; Windows MSVC landed 2026-12-19).**
    Native full-feature support (`avif-read`, `avif-write`, `cli`) covers
    `aarch64-apple-darwin`, **GNU Linux x86-64 and ARM64**
-   (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), and **Linux musl**
-   (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) (`#158`),
+   (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), **Linux musl**
+   (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) (`#158`), and
+   **Windows x86-64 MSVC** (`x86_64-pc-windows-msvc`) (`#159`),
    enabled by retiring the C2Rust replay lock and consolidating `libavif-rs`
    (`ferrisma-dav1d`, `ferrisma-libavif`, `ferrisma-libaom`, and
    `ferrisma-libavif-sharpyuv`) onto one portable owned Rust tree per crate
-   backed by Rust `std`/`libc` platform shims (`#627`).
-   **Windows x86-64 MSVC** (`#159`) is sequenced next (LLP64 `c_long` audit +
-   `clang-cl -ffp-contract=off` C oracle). **macOS x86-64**
-   (`x86_64-apple-darwin`) is explicitly out of scope and not planned (Rosetta
-   2 stays a local x86-64 cross-check for non-AVIF targets). See
-   [supported-matrix.md](../supported-matrix.md#native-targets).
+   backed by Rust `std`/`libc`/Win32 platform shims (`#627`, `#159`).
+   **macOS x86-64** (`x86_64-apple-darwin`) is explicitly out of scope and not
+   planned (Rosetta 2 stays a local x86-64 cross-check for non-AVIF targets).
+   See [supported-matrix.md](../supported-matrix.md#native-targets).
 
 ## Consequences
 
@@ -218,3 +217,4 @@ AVIF ABI contract.
 - 2026-12-11 — The JPEG XL port's C ABI (114 `#[unsafe(no_mangle)]` symbols across `decode.h`, `encode.h`, `stats.h`, `thread_parallel_runner.h`, and `resizable_parallel_runner.h`) moves out of `ferrisma-libjxl` into the workspace member `codecs/libjxl-rs/abi` (`ferrisma-libjxl-abi`, owner decision 2026-11-08, issue #496): test tooling for the port's C ABI oracle harnesses, `publish = false`, outside the default members and never a dependency of the engine or of a published package. `ferrisma-libjxl` builds only as an `rlib` and exposes the one crate-private helper (`frame_settings_encoder`) behind its doc-hidden `abi-internals` feature. The workspace has 19 members; component checks remain scoped, and the JXL check script, sanitizer runner, and `cargo xtask codecs --codec jxl` cover both JXL packages.
 - 2026-12-11 — All four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) drop `staticlib` and `cdylib` (`crate-type = ["rlib"]` only) and isolate all 5,194 defined C symbols with a `ferrisma_` prefix behind a non-default `c-abi` feature via the committed, idempotent `codecs/libavif-rs/tools/prefix_c_abi_symbols.py` tool (issue #497, libavif-rs ADR 0059). The tool runs as step 6 of `tools/check_owned_sources_replay.py` and in `ci.yml` / `cargo xtask codecs --codec avif --stage static`/`pr`; C oracle, sanitizer, and fuzzer tooling explicitly requests `cargo rustc --features c-abi --crate-type ...`.
 - 2026-12-18 — Recorded the native target roadmap in decision 9 (`GNU Linux ARM64` and `Linux musl` prioritized via `#627`/`#158`, `Windows x86-64 MSVC` sequenced after `#627` in `#159`, `macOS x86-64` explicitly out of scope).
+- 2026-12-19 — Admitted **Windows x86-64 MSVC** (`x86_64-pc-windows-msvc`, `#159`) across the engine, kernels, JPEG/WebP/JXL ports, all four AVIF crates, and `cli`, verified natively in CI `windows-msvc` (`windows-2025`, including LLP64 fixes, Win32 threading/sync/guard-page shims, `.CRT$XCU` static initializers, `legacy_stdio_definitions` / portable `fabsf`, `symbol_isolation`, full `ferrisma --all-features`, and C-confirmed AV1 golden verification).

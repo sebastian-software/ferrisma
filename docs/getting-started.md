@@ -90,7 +90,7 @@ workspace port through an isolated safe wrapper, decoding AV1 with the port's
 dav1d by default since 2026-11-22 (`--avif-decoder=libaom` or
 `TransformOptions::with_avif_decoder(AvifDecoder::Libaom)` selects the AOM
 reference decoder), so the former `rav1d`/dav1d symbol collision is gone. AVIF reading and writing need a
-supported native target (macOS ARM64, GNU Linux x86-64/ARM64, or Linux musl x86-64/ARM64); like every other
+supported native target (macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC); like every other
 feature they build on Rust 1.99 or later. See the [measured AVIF input trade-off](benchmarks/M2-avif-input.md).
 
 WebP lossy uses libwebp's own quality (`--webp-quality=`, 1–100, default

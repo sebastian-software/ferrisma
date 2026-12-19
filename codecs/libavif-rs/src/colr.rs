@@ -3,11 +3,12 @@
 
 // Mechanically translated from upstream/libavif/src/colr.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::fabsf;
+
 extern "C" {
     fn expf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn logf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn log10f(_: core::ffi::c_float) -> core::ffi::c_float;
-    fn fabsf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn powf(_: core::ffi::c_float, _: core::ffi::c_float) -> core::ffi::c_float;
     fn sqrtf(_: core::ffi::c_float) -> core::ffi::c_float;
     fn memcpy(

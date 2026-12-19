@@ -16,8 +16,8 @@ its own.
   stays opaque and is not bounded by Ferrisma's memory budget.
 - It builds on stable Rust 1.99 or later (see `rust-version`; the pinned
   nightly was required until 2026-11-15, libavif-rs ADR 0060), and for
-  macOS ARM64, GNU Linux x86-64/ARM64, and Linux musl x86-64/ARM64, the
-  targets the owned libavif crates support
+  macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, and Windows
+  x86-64 MSVC, the targets the owned libavif crates support
   ([ADR-0026](https://github.com/sebastian-software/ferrisma/blob/main/docs/adr/0026-codecs-in-one-repository-and-workspace.md)).
 - A dependent's build profile must keep `panic = "unwind"` (Cargo's default;
   `panic = "abort"` is a compile error). Turning overflow checks off for the
