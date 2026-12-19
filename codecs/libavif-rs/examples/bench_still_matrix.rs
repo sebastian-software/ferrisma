@@ -584,11 +584,12 @@ fn run_reuse(w: u32, h: u32, rgb: &[u8], threads_multi: i32, reps: usize) {
     println!("\n## Init/destroy & same-encoder reuse overhead (allintra, cq=16, 8b 4:2:0, reps={reps})");
     println!("| Geometry | Speed | Threads | Init ms | Destroy (active) ms | All-intra F1 ms | All-intra F2 ms | F1-F2 setup delta ms | Setup share |");
     println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    let full_label = format!("{w}x{h}");
     let geos: &[(u32, u32, &str)] = &[
         (480, 360, "480x360"),
         (960, 720, "960x720"),
         (1440, 1080, "1440x1080"),
-        (w, h, "3024x4032"),
+        (w, h, full_label.as_str()),
     ];
     for &(gw, gh, glabel) in geos {
         let scaled = if gw == w && gh == h {

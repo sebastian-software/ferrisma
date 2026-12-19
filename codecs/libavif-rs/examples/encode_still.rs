@@ -174,7 +174,7 @@ fn main() {
 
 /// Reports whether libaom's RTCD tables, which the first encoder set up,
 /// select the hand-translated SIMD kernels (ADR 0056) or the `_c` functions.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn rtcd_selection() -> &'static str {
     use aom::simd::av1__encoder__arm__av1_highbd_quantize_neon::av1_highbd_quantize_fp_neon;
     extern "C" {
@@ -192,7 +192,7 @@ fn rtcd_selection() -> &'static str {
 /// On x86-64 GNU Linux (ADR 0058), `av1_block_error` has only an AVX2 kernel
 /// and `av1_filter_intra_predictor` only an SSE4.1 one, so together they tell
 /// AVX2, SSE4.1, and `_c` dispatch apart.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn rtcd_selection() -> &'static str {
     use aom::simd::av1__common__x86__filterintra_sse4::av1_filter_intra_predictor_sse4_1;
     use aom::simd::av1__encoder__x86__error_intrin_avx2::av1_block_error_avx2;
@@ -218,8 +218,7 @@ fn rtcd_selection() -> &'static str {
     }
 }
 
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"),
-              all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn rtcd_selection() -> &'static str {
     "c(no dispatch on this target)"
 }
