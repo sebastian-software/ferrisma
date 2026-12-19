@@ -34,20 +34,6 @@ extern "C" {
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn free(_: *mut core::ffi::c_void);
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_mutex_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 56],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_mutexattr_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 8],
-}
-pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
-pub type __darwin_pthread_mutexattr_t = _opaque_pthread_mutexattr_t;
 pub type uintptr_t = usize;
 pub type size_t = usize;
 pub type pthread_mutex_t = crate::platform::pthread_mutex_t;

@@ -41,13 +41,6 @@ pub type size_t = usize;
 pub type uint8_t = u8;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct _opaque_pthread_mutex_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 56],
-}
-pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct Dav1dRef {
     pub data: *mut core::ffi::c_void,
     pub const_data: *const core::ffi::c_void,

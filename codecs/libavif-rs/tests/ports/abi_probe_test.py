@@ -1,6 +1,7 @@
 """Regression tests for ABI layout probing of anonymous and bitfield records."""
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -621,6 +622,40 @@ static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
         emitted = abi_probe.emit_c_bitfield_probes([case])
         self.assertIn("unsigned long long abi_bf_bytes_0_0(void);\nunsigned long long abi_bf_bytes_0_0(void) {", emitted)
         self.assertIn("unsigned long long abi_bf_read_0(void);\nunsigned long long abi_bf_read_0(void) {", emitted)
+
+    def test_owned_avif_sources_contain_no_darwin_libc_records(self):
+        # Single-tree owned AVIF crates must not retain Darwin-only libc record
+        # definitions (__sFILE, _RuneLocale, _opaque_pthread_*, etc.) that fail
+        # cross-OS ABI probing on Linux (issues #643-#649).
+        root = Path(__file__).resolve().parents[2]
+        src_dirs = [
+            root / "src",
+            root / "crates/dav1d/src",
+            root / "crates/aom/src",
+            root / "crates/sharpyuv/src",
+        ]
+        forbidden_prefixes = (
+            "__darwin_",
+            "_opaque_pthread_",
+            "_Rune",
+            "__sFILE",
+        )
+        forbidden_exact = {"__sbuf"}
+        offenders = []
+        for src_dir in src_dirs:
+            for path in sorted(src_dir.rglob("*.rs")):
+                text = path.read_text(encoding="utf-8")
+                seen = set()
+                for rec in abi_probe.parse_rust_records(text):
+                    if rec.name in forbidden_exact or rec.name.startswith(forbidden_prefixes):
+                        key = (rec.kind, rec.name)
+                        seen.add(key)
+                        offenders.append(f"{path.relative_to(root)}: {rec.kind} {rec.name}")
+                for match in re.finditer(r"^\s*pub (struct|union) (\w+)\b", text, re.M):
+                    kind, name = match.groups()
+                    if (kind, name) not in seen and (name in forbidden_exact or name.startswith(forbidden_prefixes)):
+                        offenders.append(f"{path.relative_to(root)}: {kind} {name}")
+        self.assertEqual(offenders, [], "Found Darwin-only libc records in owned AVIF crates:\n" + "\n".join(offenders))
 
 
 if __name__ == "__main__":

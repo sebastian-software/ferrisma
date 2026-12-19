@@ -75,13 +75,6 @@ pub const kSSE3: CPUFeature = 1;
 pub const kSSE2: CPUFeature = 0;
 #[cfg(unix)]
 pub type pthread_mutex_t = libc::pthread_mutex_t;
-pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_mutex_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 56],
-}
 pub const SHARPYUV_VERSION_MAJOR: core::ffi::c_int = 0 as core::ffi::c_int;
 pub const SHARPYUV_VERSION_MINOR: core::ffi::c_int = 4 as core::ffi::c_int;
 pub const SHARPYUV_VERSION: core::ffi::c_int = (0 as core::ffi::c_int)

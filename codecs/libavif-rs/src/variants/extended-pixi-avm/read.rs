@@ -1316,58 +1316,6 @@ pub const AVIF_PIXI_422: avifPixiSubsamplingType = 1;
 pub const AVIF_PIXI_444: avifPixiSubsamplingType = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct _RuneLocale {
-    pub __magic: [core::ffi::c_char; 8],
-    pub __encoding: [core::ffi::c_char; 32],
-    pub __sgetrune: Option<
-        unsafe extern "C" fn(
-            *const core::ffi::c_char,
-            __darwin_size_t,
-            *mut *const core::ffi::c_char,
-        ) -> __darwin_rune_t,
-    >,
-    pub __sputrune: Option<
-        unsafe extern "C" fn(
-            __darwin_rune_t,
-            *mut core::ffi::c_char,
-            __darwin_size_t,
-            *mut *mut core::ffi::c_char,
-        ) -> core::ffi::c_int,
-    >,
-    pub __invalid_rune: __darwin_rune_t,
-    pub __runetype: [__uint32_t; 256],
-    pub __maplower: [__darwin_rune_t; 256],
-    pub __mapupper: [__darwin_rune_t; 256],
-    pub __runetype_ext: _RuneRange,
-    pub __maplower_ext: _RuneRange,
-    pub __mapupper_ext: _RuneRange,
-    pub __variable: *mut core::ffi::c_void,
-    pub __variable_len: core::ffi::c_int,
-    pub __ncharclasses: core::ffi::c_int,
-    pub __charclasses: *mut _RuneCharClass,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _RuneCharClass {
-    pub __name: [core::ffi::c_char; 14],
-    pub __mask: __uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _RuneRange {
-    pub __nranges: core::ffi::c_int,
-    pub __ranges: *mut _RuneEntry,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _RuneEntry {
-    pub __min: __darwin_rune_t,
-    pub __max: __darwin_rune_t,
-    pub __map: __darwin_rune_t,
-    pub __types: *mut __uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct avifROStream {
     pub raw: *mut avifROData,
     pub offset: size_t,
