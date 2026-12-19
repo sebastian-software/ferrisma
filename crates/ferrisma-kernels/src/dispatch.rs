@@ -6,7 +6,7 @@
 #![allow(unsafe_code)]
 
 use crate::lanes::Scalar;
-use crate::{IsaLevel, Taps, body};
+use crate::{IsaLevel, RgbPlane, RgbToYuvParams, Taps, YuvPlanesMut, body, rgb_to_yuv};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Table {
@@ -23,12 +23,18 @@ pub(crate) struct Table {
     pub pow_positive_f64: fn(&[f64], f64, &mut [f64]),
     pub linear_to_pq_u16: fn(&[f32], u16, &mut [u16]),
     pub linear_to_hlg_u16: fn(&[f32], u16, &mut [u16]),
+    pub rgb_u8_to_yuv_u8: fn(&RgbToYuvParams, RgbPlane<'_, u8>, YuvPlanesMut<'_, u8>),
+    pub rgb_u8_to_yuv_u16: fn(&RgbToYuvParams, RgbPlane<'_, u8>, YuvPlanesMut<'_, u16>),
+    pub rgb_u16_to_yuv_u16: fn(&RgbToYuvParams, RgbPlane<'_, u16>, YuvPlanesMut<'_, u16>),
 }
 
-/// The six x86-64 CPU features enabled on `avx512::*_entry`:
-/// `avx512f`, `avx512bw`, `avx512cd`, `avx512dq`, `avx512vl`, and `fma`.
+/// The seven x86-64 CPU features enabled on `avx512::*_entry`:
+/// `avx512f`, `avx512bw`, `avx512cd`, `avx512dq`, `avx512vl`, `avx2`, and `fma`.
+/// Requiring `avx2` explicitly guards `avx512::rgb_*_to_yuv_*_entry` (which
+/// delegates to `Avx2`) even on virtualized CPUs that advertise AVX-512 flags
+/// while masking AVX2.
 #[cfg(any(target_arch = "x86_64", test))]
-fn has_avx512_features(features: [bool; 6]) -> bool {
+fn has_avx512_features(features: [bool; 7]) -> bool {
     features.into_iter().all(|present| present)
 }
 
@@ -50,6 +56,7 @@ pub(crate) fn supports(level: IsaLevel) -> bool {
             cpu.avx512cd,
             cpu.avx512dq,
             cpu.avx512vl,
+            cpu.avx2,
             cpu.fma,
         ]),
         #[allow(unreachable_patterns, reason = "the other architecture's levels")]
@@ -85,6 +92,9 @@ pub(crate) fn scalar_table() -> Table {
         pow_positive_f64: body::pow_positive_f64::<Scalar>,
         linear_to_pq_u16: body::linear_to_pq_u16::<Scalar>,
         linear_to_hlg_u16: body::linear_to_hlg_u16::<Scalar>,
+        rgb_u8_to_yuv_u8: rgb_to_yuv::rgb_u8_to_yuv_u8::<Scalar>,
+        rgb_u8_to_yuv_u16: rgb_to_yuv::rgb_u8_to_yuv_u16::<Scalar>,
+        rgb_u16_to_yuv_u16: rgb_to_yuv::rgb_u16_to_yuv_u16::<Scalar>,
     }
 }
 
@@ -111,6 +121,9 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             pow_positive_f64: neon::pow_positive_f64,
             linear_to_pq_u16: neon::linear_to_pq_u16,
             linear_to_hlg_u16: neon::linear_to_hlg_u16,
+            rgb_u8_to_yuv_u8: neon::rgb_u8_to_yuv_u8,
+            rgb_u8_to_yuv_u16: neon::rgb_u8_to_yuv_u16,
+            rgb_u16_to_yuv_u16: neon::rgb_u16_to_yuv_u16,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx2 => Some(Table {
@@ -127,6 +140,9 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             pow_positive_f64: avx2::pow_positive_f64,
             linear_to_pq_u16: avx2::linear_to_pq_u16,
             linear_to_hlg_u16: avx2::linear_to_hlg_u16,
+            rgb_u8_to_yuv_u8: avx2::rgb_u8_to_yuv_u8,
+            rgb_u8_to_yuv_u16: avx2::rgb_u8_to_yuv_u16,
+            rgb_u16_to_yuv_u16: avx2::rgb_u16_to_yuv_u16,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx512 => Some(Table {
@@ -143,6 +159,9 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             pow_positive_f64: avx512::pow_positive_f64,
             linear_to_pq_u16: avx512::linear_to_pq_u16,
             linear_to_hlg_u16: avx512::linear_to_hlg_u16,
+            rgb_u8_to_yuv_u8: avx512::rgb_u8_to_yuv_u8,
+            rgb_u8_to_yuv_u16: avx512::rgb_u8_to_yuv_u16,
+            rgb_u16_to_yuv_u16: avx512::rgb_u16_to_yuv_u16,
         }),
         _ => None,
     }
@@ -151,7 +170,7 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use crate::lanes::Neon;
-    use crate::{Taps, body};
+    use crate::{RgbPlane, RgbToYuvParams, Taps, YuvPlanesMut, body, rgb_to_yuv};
 
     #[target_feature(enable = "neon")]
     fn horizontal_rgba_entry(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -216,6 +235,33 @@ mod neon {
     #[target_feature(enable = "neon")]
     fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
         body::linear_to_hlg_u16::<Neon>(linear, max, out);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn rgb_u8_to_yuv_u8_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u8::<Neon>(params, src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn rgb_u8_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u16::<Neon>(params, src, dst);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn rgb_u16_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u16_to_yuv_u16::<Neon>(params, src, dst);
     }
 
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -283,12 +329,39 @@ mod neon {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
+
+    pub(super) fn rgb_u8_to_yuv_u8(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u8_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u8_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u16_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
     use crate::lanes::Avx2;
-    use crate::{Taps, body};
+    use crate::{RgbPlane, RgbToYuvParams, Taps, YuvPlanesMut, body, rgb_to_yuv};
 
     #[target_feature(enable = "avx2,fma")]
     fn horizontal_rgba_entry(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -353,6 +426,33 @@ mod avx2 {
     #[target_feature(enable = "avx2,fma")]
     fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
         body::linear_to_hlg_u16::<Avx2>(linear, max, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn rgb_u8_to_yuv_u8_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u8::<Avx2>(params, src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn rgb_u8_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u16::<Avx2>(params, src, dst);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn rgb_u16_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u16_to_yuv_u16::<Avx2>(params, src, dst);
     }
 
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -420,12 +520,39 @@ mod avx2 {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
+
+    pub(super) fn rgb_u8_to_yuv_u8(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u8_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u8_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u16_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 mod avx512 {
-    use crate::lanes::Avx512;
-    use crate::{Taps, body};
+    use crate::lanes::{Avx2, Avx512};
+    use crate::{RgbPlane, RgbToYuvParams, Taps, YuvPlanesMut, body, rgb_to_yuv};
 
     #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
     fn horizontal_rgba_entry(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -490,6 +617,33 @@ mod avx512 {
     #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
     fn linear_to_hlg_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
         body::linear_to_hlg_u16::<Avx512>(linear, max, out);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
+    fn rgb_u8_to_yuv_u8_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u8::<Avx2>(params, src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
+    fn rgb_u8_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u8_to_yuv_u16::<Avx2>(params, src, dst);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
+    fn rgb_u16_to_yuv_u16_entry(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        rgb_to_yuv::rgb_u16_to_yuv_u16::<Avx2>(params, src, dst);
     }
 
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
@@ -557,6 +711,33 @@ mod avx512 {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_hlg_u16_entry(linear, max, out) }
     }
+
+    pub(super) fn rgb_u8_to_yuv_u8(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u8>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u8_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u8_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u8>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u8_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn rgb_u16_to_yuv_u16(
+        params: &RgbToYuvParams,
+        src: RgbPlane<'_, u16>,
+        dst: YuvPlanesMut<'_, u16>,
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
 }
 
 #[cfg(test)]
@@ -564,10 +745,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn avx512_requires_all_five_extensions_and_fma() {
-        assert!(has_avx512_features([true; 6]));
-        for missing in 0..6 {
-            let mut flags = [true; 6];
+    fn avx512_requires_all_five_extensions_avx2_and_fma() {
+        assert!(has_avx512_features([true; 7]));
+        for missing in 0..7 {
+            let mut flags = [true; 7];
             flags[missing] = false;
             assert!(
                 !has_avx512_features(flags),
@@ -581,6 +762,7 @@ mod tests {
             assert!(std::arch::is_x86_feature_detected!("avx512cd"));
             assert!(std::arch::is_x86_feature_detected!("avx512dq"));
             assert!(std::arch::is_x86_feature_detected!("avx512vl"));
+            assert!(std::arch::is_x86_feature_detected!("avx2"));
             assert!(std::arch::is_x86_feature_detected!("fma"));
         }
     }

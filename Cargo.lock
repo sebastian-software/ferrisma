@@ -101,6 +101,7 @@ dependencies = [
 name = "ferrisma-avif-write"
 version = "0.2.0"
 dependencies = [
+ "ferrisma-kernels",
  "ferrisma-libavif",
 ]
 

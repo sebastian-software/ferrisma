@@ -206,3 +206,7 @@ required-features = ["cli"]
 [[example]]
 name = "native_avif_yuv_bench"
 required-features = ["cli"]
+
+[[example]]
+name = "avif_rgb_yuv_bench"
+required-features = ["cli"]

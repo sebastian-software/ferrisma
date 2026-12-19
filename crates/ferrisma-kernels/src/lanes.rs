@@ -10,6 +10,18 @@
 
 #![allow(unsafe_code)]
 
+use std::mem::MaybeUninit;
+
+#[inline(always)]
+fn write_uninit_array<T: Copy, const N: usize>(dst: &mut [MaybeUninit<T>], src: [T; N]) {
+    let out = dst
+        .first_chunk_mut::<N>()
+        .expect("caller provides enough output slots");
+    for (slot, val) in out.iter_mut().zip(src) {
+        slot.write(val);
+    }
+}
+
 pub(crate) trait Lanes {
     /// RGBA pixels per vector.
     const SLOTS: usize;
@@ -121,6 +133,51 @@ pub(crate) trait LanesF64 {
     /// Given `t = x + 3 * 2^51` with `round(x) = k in [-1022, 1023]`, return
     /// `2^k` as an exact power-of-two `f64` lane.
     fn exp2_scale(t: Self::V) -> Self::V;
+}
+
+/// Exact IEEE-754 `f32` lane abstraction for RGB-to-YUV conversion matching
+/// `libavif`'s `avifImageRGBToYUV` (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`) bit
+/// for bit at every ISA level (separate `mul`/`add`, exact IEEE-754 `div`,
+/// exact `floor(x + 0.5)`).
+#[allow(clippy::type_complexity)]
+pub(crate) trait LanesF32 {
+    /// `f32` elements per vector (`1` Scalar, `4` Neon, `8` Avx2).
+    const WIDTH: usize;
+    type V: Copy;
+    fn splat(value: f32) -> Self::V;
+    fn add(a: Self::V, b: Self::V) -> Self::V;
+    fn sub(a: Self::V, b: Self::V) -> Self::V;
+    fn mul(a: Self::V, b: Self::V) -> Self::V;
+    fn div(a: Self::V, b: Self::V) -> Self::V;
+    /// Floor each lane, clamp to `[0.0, max_f]`, and store `WIDTH` `u8` samples.
+    fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: Self::V, max_f: Self::V);
+    /// Floor and clamp two adjacent `WIDTH`-lane vectors and store `2 * WIDTH` `u8` samples.
+    fn store_floor_clamped_u8_x2(
+        dst: &mut [MaybeUninit<u8>],
+        lo: Self::V,
+        hi: Self::V,
+        max_f: Self::V,
+    );
+    /// Floor each lane, clamp to `[0.0, max_f]`, and store `WIDTH` `u16` samples.
+    fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: Self::V, max_f: Self::V);
+    /// Floor and clamp two adjacent `WIDTH`-lane vectors and store `2 * WIDTH` `u16` samples.
+    fn store_floor_clamped_u16_x2(
+        dst: &mut [MaybeUninit<u16>],
+        lo: Self::V,
+        hi: Self::V,
+        max_f: Self::V,
+    );
+    /// Load `2 * WIDTH` packed RGB8 pixels (`6 * WIDTH` bytes) as two `(r, g, b)` triples.
+    fn load_rgb_u8_x2(src: &[u8]) -> ((Self::V, Self::V, Self::V), (Self::V, Self::V, Self::V));
+    /// Load `2 * WIDTH` packed RGBA8 pixels (`8 * WIDTH` bytes) as two `(r, g, b)` triples.
+    fn load_rgba_u8_x2(src: &[u8]) -> ((Self::V, Self::V, Self::V), (Self::V, Self::V, Self::V));
+    /// Load `2 * WIDTH` packed RGB16 pixels (`6 * WIDTH` `u16`s) as two `(r, g, b)` triples.
+    fn load_rgb_u16_x2(src: &[u16]) -> ((Self::V, Self::V, Self::V), (Self::V, Self::V, Self::V));
+    /// Load `2 * WIDTH` packed RGBA16 pixels (`8 * WIDTH` `u16`s) as two `(r, g, b)` triples.
+    fn load_rgba_u16_x2(src: &[u16]) -> ((Self::V, Self::V, Self::V), (Self::V, Self::V, Self::V));
+    /// Deinterleave `2 * WIDTH` contiguous lanes `[0..2*W]` into `(even, odd)`
+    /// vectors (`[0, 2, 4, ...]` and `[1, 3, 5, ...]`).
+    fn unzip_even_odd(lo: Self::V, hi: Self::V) -> (Self::V, Self::V);
 }
 
 /// Portable reference: one pixel per "vector".
@@ -270,6 +327,87 @@ impl LanesF64 for Scalar {
     }
 }
 
+impl LanesF32 for Scalar {
+    const WIDTH: usize = 1;
+    type V = f32;
+    #[inline(always)]
+    fn splat(value: f32) -> f32 {
+        value
+    }
+    #[inline(always)]
+    fn add(a: f32, b: f32) -> f32 {
+        a + b
+    }
+    #[inline(always)]
+    fn sub(a: f32, b: f32) -> f32 {
+        a - b
+    }
+    #[inline(always)]
+    fn mul(a: f32, b: f32) -> f32 {
+        a * b
+    }
+    #[inline(always)]
+    fn div(a: f32, b: f32) -> f32 {
+        a / b
+    }
+    #[inline(always)]
+    fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: f32, max_f: f32) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            dst[0].write(v.floor().clamp(0.0, max_f) as u8);
+        }
+    }
+    #[inline(always)]
+    fn store_floor_clamped_u8_x2(dst: &mut [MaybeUninit<u8>], lo: f32, hi: f32, max_f: f32) {
+        Self::store_floor_clamped_u8(&mut dst[..1], lo, max_f);
+        Self::store_floor_clamped_u8(&mut dst[1..2], hi, max_f);
+    }
+    #[inline(always)]
+    fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: f32, max_f: f32) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            dst[0].write(v.floor().clamp(0.0, max_f) as u16);
+        }
+    }
+    #[inline(always)]
+    fn store_floor_clamped_u16_x2(dst: &mut [MaybeUninit<u16>], lo: f32, hi: f32, max_f: f32) {
+        Self::store_floor_clamped_u16(&mut dst[..1], lo, max_f);
+        Self::store_floor_clamped_u16(&mut dst[1..2], hi, max_f);
+    }
+    #[inline(always)]
+    fn load_rgb_u8_x2(src: &[u8]) -> ((f32, f32, f32), (f32, f32, f32)) {
+        (
+            (f32::from(src[0]), f32::from(src[1]), f32::from(src[2])),
+            (f32::from(src[3]), f32::from(src[4]), f32::from(src[5])),
+        )
+    }
+    #[inline(always)]
+    fn load_rgba_u8_x2(src: &[u8]) -> ((f32, f32, f32), (f32, f32, f32)) {
+        (
+            (f32::from(src[0]), f32::from(src[1]), f32::from(src[2])),
+            (f32::from(src[4]), f32::from(src[5]), f32::from(src[6])),
+        )
+    }
+    #[inline(always)]
+    fn load_rgb_u16_x2(src: &[u16]) -> ((f32, f32, f32), (f32, f32, f32)) {
+        (
+            (f32::from(src[0]), f32::from(src[1]), f32::from(src[2])),
+            (f32::from(src[3]), f32::from(src[4]), f32::from(src[5])),
+        )
+    }
+    #[inline(always)]
+    fn load_rgba_u16_x2(src: &[u16]) -> ((f32, f32, f32), (f32, f32, f32)) {
+        (
+            (f32::from(src[0]), f32::from(src[1]), f32::from(src[2])),
+            (f32::from(src[4]), f32::from(src[5]), f32::from(src[6])),
+        )
+    }
+    #[inline(always)]
+    fn unzip_even_odd(lo: f32, hi: f32) -> (f32, f32) {
+        (lo, hi)
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 pub(crate) use neon::Neon;
 
@@ -277,16 +415,21 @@ pub(crate) use neon::Neon;
 mod neon {
     use super::{
         F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, LOG2_SPLIT_OFF, Lanes,
-        LanesF64,
+        LanesF32, LanesF64, write_uninit_array,
     };
     use std::arch::aarch64::{
-        float32x4_t, float64x2_t, vabsq_f64, vaddq_f64, vaddq_u64, vandq_u64, vbslq_f64, vcgtq_f64,
-        vcleq_f64, vcvt_f64_f32, vcvtq_u64_f64, vdivq_f64, vdupq_n_f32, vdupq_n_f64, vdupq_n_u64,
-        vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32, vget_lane_u64, vgetq_lane_u64, vmaxnmq_f64,
-        vminnmq_f64, vminvq_u32, vmovn_u64, vmulq_f64, vorrq_u64, vreinterpret_u64_u32,
-        vreinterpretq_f64_u64, vreinterpretq_u32_u64, vreinterpretq_u64_f64, vrndaq_f64,
-        vshlq_n_u64, vshrq_n_u64, vsqrtq_f64, vsubq_f64, vsubq_u64,
+        float32x4_t, float64x2_t, uint8x8_t, uint16x4_t, uint16x8_t, vabsq_f64, vaddq_f32,
+        vaddq_f64, vaddq_u64, vandq_u64, vbslq_f64, vcgtq_f64, vcleq_f64, vcombine_u16,
+        vcvt_f64_f32, vcvtq_f32_u32, vcvtq_u32_f32, vcvtq_u64_f64, vdivq_f32, vdivq_f64,
+        vdupq_n_f32, vdupq_n_f64, vdupq_n_u64, vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32,
+        vget_high_u16, vget_lane_u32, vget_lane_u64, vget_low_u16, vgetq_lane_u64, vmaxnmq_f32,
+        vmaxnmq_f64, vminnmq_f32, vminnmq_f64, vminvq_u32, vmovl_u8, vmovl_u16, vmovn_u16,
+        vmovn_u32, vmovn_u64, vmulq_f32, vmulq_f64, vorrq_u64, vreinterpret_u8_u16,
+        vreinterpret_u32_u8, vreinterpret_u64_u32, vreinterpretq_f64_u64, vreinterpretq_u32_u64,
+        vreinterpretq_u64_f64, vrndaq_f64, vrndmq_f32, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64,
+        vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32,
     };
+    use std::mem::MaybeUninit;
 
     /// 128-bit Advanced SIMD, one pixel per vector. `horizontal_rgba`
     /// pipelines four independent output pixels using `vfmaq_laneq_f32` while
@@ -564,6 +707,217 @@ mod neon {
             unsafe { vreinterpretq_f64_u64(shifted) }
         }
     }
+
+    #[inline(always)]
+    fn neon_u16x8_to_f32x4_pair(v: uint16x8_t) -> (float32x4_t, float32x4_t) {
+        // SAFETY: NEON is available (module invariant).
+        let lo16 = unsafe { vget_low_u16(v) };
+        // SAFETY: NEON is available (module invariant).
+        let hi16 = unsafe { vget_high_u16(v) };
+        // SAFETY: NEON is available (module invariant).
+        let lo32 = unsafe { vmovl_u16(lo16) };
+        // SAFETY: NEON is available (module invariant).
+        let hi32 = unsafe { vmovl_u16(hi16) };
+        // SAFETY: NEON is available (module invariant).
+        let lo = unsafe { vcvtq_f32_u32(lo32) };
+        // SAFETY: NEON is available (module invariant).
+        let hi = unsafe { vcvtq_f32_u32(hi32) };
+        (lo, hi)
+    }
+
+    #[inline(always)]
+    fn neon_u8x8_to_f32x4_pair(v: uint8x8_t) -> (float32x4_t, float32x4_t) {
+        // SAFETY: NEON is available (module invariant).
+        let wide = unsafe { vmovl_u8(v) };
+        neon_u16x8_to_f32x4_pair(wide)
+    }
+
+    #[inline(always)]
+    fn neon_floor_clamp_u16x4(v: float32x4_t, max_f: float32x4_t) -> uint16x4_t {
+        // SAFETY: NEON is available (module invariant).
+        let floored = unsafe { vrndmq_f32(v) };
+        // SAFETY: NEON is available (module invariant).
+        let zero = unsafe { vdupq_n_f32(0.0) };
+        // SAFETY: NEON is available (module invariant).
+        let lo = unsafe { vmaxnmq_f32(floored, zero) };
+        // SAFETY: NEON is available (module invariant).
+        let clamped = unsafe { vminnmq_f32(lo, max_f) };
+        // SAFETY: NEON is available; values are exact non-negative integers in `[0, 4095]`.
+        let u32s = unsafe { vcvtq_u32_f32(clamped) };
+        // SAFETY: NEON is available (module invariant).
+        unsafe { vmovn_u32(u32s) }
+    }
+
+    impl LanesF32 for Neon {
+        const WIDTH: usize = 4;
+        type V = float32x4_t;
+        #[inline(always)]
+        fn splat(value: f32) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vdupq_n_f32(value) }
+        }
+        #[inline(always)]
+        fn add(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vaddq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vsubq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vmulq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn div(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vdivq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: float32x4_t, max_f: float32x4_t) {
+            let u16s = neon_floor_clamp_u16x4(v, max_f);
+            // SAFETY: NEON is available (module invariant).
+            let pair16 = unsafe { vcombine_u16(u16s, u16s) };
+            // SAFETY: NEON is available (module invariant).
+            let u8s = unsafe { vmovn_u16(pair16) };
+            // SAFETY: NEON is available (module invariant).
+            let as_u32 = unsafe { vreinterpret_u32_u8(u8s) };
+            // SAFETY: NEON is available (module invariant).
+            let word = unsafe { vget_lane_u32::<0>(as_u32) };
+            write_uninit_array(dst, word.to_ne_bytes());
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u8_x2(
+            dst: &mut [MaybeUninit<u8>],
+            lo: float32x4_t,
+            hi: float32x4_t,
+            max_f: float32x4_t,
+        ) {
+            let lo16 = neon_floor_clamp_u16x4(lo, max_f);
+            let hi16 = neon_floor_clamp_u16x4(hi, max_f);
+            // SAFETY: NEON is available (module invariant).
+            let combined = unsafe { vcombine_u16(lo16, hi16) };
+            // SAFETY: NEON is available (module invariant).
+            let u8s = unsafe { vmovn_u16(combined) };
+            let mut tmp = [0_u8; 8];
+            // SAFETY: NEON is available; `[u8; 8]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::neon::vst1_u8(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u16(
+            dst: &mut [MaybeUninit<u16>],
+            v: float32x4_t,
+            max_f: float32x4_t,
+        ) {
+            let u16s = neon_floor_clamp_u16x4(v, max_f);
+            // SAFETY: NEON is available (module invariant).
+            let bytes = unsafe { vreinterpret_u8_u16(u16s) };
+            let mut tmp = [0_u16; 4];
+            // SAFETY: NEON is available; `[u16; 4]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::neon::vst1_u8_bytes(&mut tmp, bytes) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u16_x2(
+            dst: &mut [MaybeUninit<u16>],
+            lo: float32x4_t,
+            hi: float32x4_t,
+            max_f: float32x4_t,
+        ) {
+            let lo16 = neon_floor_clamp_u16x4(lo, max_f);
+            let hi16 = neon_floor_clamp_u16x4(hi, max_f);
+            // SAFETY: NEON is available (module invariant).
+            let combined = unsafe { vcombine_u16(lo16, hi16) };
+            let mut tmp = [0_u16; 8];
+            // SAFETY: NEON is available; `[u16; 8]` satisfies the 8-element slice bound.
+            unsafe { ferrisma_simd::neon::vst1q_u16(&mut tmp, combined) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn load_rgb_u8_x2(
+            src: &[u8],
+        ) -> (
+            (float32x4_t, float32x4_t, float32x4_t),
+            (float32x4_t, float32x4_t, float32x4_t),
+        ) {
+            // SAFETY: NEON is available; `ferrisma_simd` enforces the 24-byte slice bound.
+            let rgb = unsafe { ferrisma_simd::neon::vld3_u8(src) };
+            let (r0, r1) = neon_u8x8_to_f32x4_pair(rgb.0);
+            let (g0, g1) = neon_u8x8_to_f32x4_pair(rgb.1);
+            let (b0, b1) = neon_u8x8_to_f32x4_pair(rgb.2);
+            ((r0, g0, b0), (r1, g1, b1))
+        }
+        #[inline(always)]
+        fn load_rgba_u8_x2(
+            src: &[u8],
+        ) -> (
+            (float32x4_t, float32x4_t, float32x4_t),
+            (float32x4_t, float32x4_t, float32x4_t),
+        ) {
+            // SAFETY: NEON is available; `ferrisma_simd` enforces the 32-byte slice bound.
+            let rgba = unsafe { ferrisma_simd::neon::vld4_u8(src) };
+            let (r0, r1) = neon_u8x8_to_f32x4_pair(rgba.0);
+            let (g0, g1) = neon_u8x8_to_f32x4_pair(rgba.1);
+            let (b0, b1) = neon_u8x8_to_f32x4_pair(rgba.2);
+            ((r0, g0, b0), (r1, g1, b1))
+        }
+        #[inline(always)]
+        fn load_rgb_u16_x2(
+            src: &[u16],
+        ) -> (
+            (float32x4_t, float32x4_t, float32x4_t),
+            (float32x4_t, float32x4_t, float32x4_t),
+        ) {
+            let chunk = src
+                .first_chunk::<24>()
+                .expect("caller provides 8 RGB16 pixels");
+            let r = [
+                chunk[0], chunk[3], chunk[6], chunk[9], chunk[12], chunk[15], chunk[18], chunk[21],
+            ];
+            let g = [
+                chunk[1], chunk[4], chunk[7], chunk[10], chunk[13], chunk[16], chunk[19], chunk[22],
+            ];
+            let b = [
+                chunk[2], chunk[5], chunk[8], chunk[11], chunk[14], chunk[17], chunk[20], chunk[23],
+            ];
+            // SAFETY: NEON is available; `[u16; 8]` satisfies the 8-element slice bound.
+            let rv = unsafe { ferrisma_simd::neon::vld1q_u16(&r) };
+            // SAFETY: NEON is available; `[u16; 8]` satisfies the 8-element slice bound.
+            let gv = unsafe { ferrisma_simd::neon::vld1q_u16(&g) };
+            // SAFETY: NEON is available; `[u16; 8]` satisfies the 8-element slice bound.
+            let bv = unsafe { ferrisma_simd::neon::vld1q_u16(&b) };
+            let (r0, r1) = neon_u16x8_to_f32x4_pair(rv);
+            let (g0, g1) = neon_u16x8_to_f32x4_pair(gv);
+            let (b0, b1) = neon_u16x8_to_f32x4_pair(bv);
+            ((r0, g0, b0), (r1, g1, b1))
+        }
+        #[inline(always)]
+        fn load_rgba_u16_x2(
+            src: &[u16],
+        ) -> (
+            (float32x4_t, float32x4_t, float32x4_t),
+            (float32x4_t, float32x4_t, float32x4_t),
+        ) {
+            // SAFETY: NEON is available; `ferrisma_simd` enforces the 32-element slice bound.
+            let rgba = unsafe { ferrisma_simd::neon::vld4q_u16(src) };
+            let (r0, r1) = neon_u16x8_to_f32x4_pair(rgba.0);
+            let (g0, g1) = neon_u16x8_to_f32x4_pair(rgba.1);
+            let (b0, b1) = neon_u16x8_to_f32x4_pair(rgba.2);
+            ((r0, g0, b0), (r1, g1, b1))
+        }
+        #[inline(always)]
+        fn unzip_even_odd(lo: float32x4_t, hi: float32x4_t) -> (float32x4_t, float32x4_t) {
+            // SAFETY: NEON is available (module invariant).
+            let even = unsafe { vuzp1q_f32(lo, hi) };
+            // SAFETY: NEON is available (module invariant).
+            let odd = unsafe { vuzp2q_f32(lo, hi) };
+            (even, odd)
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -573,19 +927,25 @@ pub(crate) use avx2::Avx2;
 mod avx2 {
     use super::{
         F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, HALF_DOWN,
-        LOG2_SPLIT_OFF, Lanes, LanesF64,
+        LOG2_SPLIT_OFF, Lanes, LanesF32, LanesF64, write_uninit_array,
     };
     use std::arch::x86_64::{
-        __m256, __m256d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64, _mm_packus_epi32,
-        _mm_set1_ps, _mm256_add_epi64, _mm256_add_pd, _mm256_and_pd, _mm256_and_si256,
-        _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256, _mm256_castps256_ps128,
-        _mm256_castsi256_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvtps_pd,
-        _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_extractf128_ps, _mm256_fmadd_pd,
-        _mm256_fmadd_ps, _mm256_max_pd, _mm256_min_pd, _mm256_movemask_pd, _mm256_mul_pd,
-        _mm256_or_pd, _mm256_or_si256, _mm256_set_m128, _mm256_set1_epi64x, _mm256_set1_pd,
-        _mm256_set1_ps, _mm256_setzero_pd, _mm256_setzero_ps, _mm256_slli_epi64, _mm256_sqrt_pd,
-        _mm256_srli_epi64, _mm256_sub_epi64, _mm256_sub_pd,
+        __m128i, __m256, __m256d, __m256i, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64,
+        _mm_packus_epi16, _mm_packus_epi32, _mm_set1_ps, _mm_setr_epi8, _mm_shuffle_epi8,
+        _mm256_add_epi64, _mm256_add_pd, _mm256_add_ps, _mm256_and_pd, _mm256_and_si256,
+        _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256, _mm256_castps_si256,
+        _mm256_castps256_ps128, _mm256_castsi256_pd, _mm256_castsi256_ps, _mm256_castsi256_si128,
+        _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvtepi32_ps, _mm256_cvtps_pd,
+        _mm256_cvttpd_epi32, _mm256_cvttps_epi32, _mm256_div_pd, _mm256_div_ps,
+        _mm256_extractf128_ps, _mm256_floor_ps, _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_max_pd,
+        _mm256_max_ps, _mm256_min_pd, _mm256_min_ps, _mm256_movemask_pd, _mm256_mul_pd,
+        _mm256_mul_ps, _mm256_or_pd, _mm256_or_si256, _mm256_packus_epi32,
+        _mm256_permute4x64_epi64, _mm256_set_m128, _mm256_set_m128i, _mm256_set1_epi32,
+        _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps, _mm256_setzero_pd, _mm256_setzero_ps,
+        _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_sqrt_pd, _mm256_srli_epi32, _mm256_srli_epi64,
+        _mm256_sub_epi64, _mm256_sub_pd, _mm256_sub_ps,
     };
+    use std::mem::MaybeUninit;
 
     /// 256-bit AVX2 with FMA, two pixels per vector: even taps accumulate in
     /// the low half and odd taps in the high half, then the two halves add.
@@ -843,6 +1203,323 @@ mod avx2 {
             let shifted = unsafe { _mm256_slli_epi64::<52>(biased) };
             // SAFETY: AVX is available (module invariant).
             unsafe { _mm256_castsi256_pd(shifted) }
+        }
+    }
+
+    #[inline(always)]
+    fn avx2_floor_clamp_u16x8(v: __m256, max_f: __m256) -> __m128i {
+        // SAFETY: AVX is available (module invariant).
+        let floored = unsafe { _mm256_floor_ps(v) };
+        // SAFETY: AVX is available (module invariant).
+        let zero = unsafe { _mm256_setzero_ps() };
+        // SAFETY: AVX is available (module invariant).
+        let lo = unsafe { _mm256_max_ps(floored, zero) };
+        // SAFETY: AVX is available (module invariant).
+        let clamped = unsafe { _mm256_min_ps(lo, max_f) };
+        // SAFETY: AVX is available; values are exact non-negative integers in `[0, 4095]`.
+        let ints = unsafe { _mm256_cvttps_epi32(clamped) };
+        // SAFETY: AVX2 is available (module invariant).
+        let packed = unsafe { _mm256_packus_epi32(ints, ints) };
+        // SAFETY: AVX2 is available; gathers lanes 0..4 and 4..8 into the low 128 bits.
+        let ordered = unsafe { _mm256_permute4x64_epi64::<0xD8>(packed) };
+        // SAFETY: AVX is available (module invariant).
+        unsafe { _mm256_castsi256_si128(ordered) }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::similar_names)]
+    fn avx2_load_rgb_u8_8px(src: &[u8]) -> (__m256, __m256, __m256) {
+        // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte slice bound.
+        let lo16 = unsafe { ferrisma_simd::x86::loadu_si128(&src[..16]) };
+        // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte slice bound (`8..24`).
+        let hi16 = unsafe { ferrisma_simd::x86::loadu_si128(&src[8..24]) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_r_lo =
+            unsafe { _mm_setr_epi8(0, -1, -1, -1, 3, -1, -1, -1, 6, -1, -1, -1, 9, -1, -1, -1) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_g_lo =
+            unsafe { _mm_setr_epi8(1, -1, -1, -1, 4, -1, -1, -1, 7, -1, -1, -1, 10, -1, -1, -1) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_b_lo =
+            unsafe { _mm_setr_epi8(2, -1, -1, -1, 5, -1, -1, -1, 8, -1, -1, -1, 11, -1, -1, -1) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_r_hi =
+            unsafe { _mm_setr_epi8(4, -1, -1, -1, 7, -1, -1, -1, 10, -1, -1, -1, 13, -1, -1, -1) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_g_hi =
+            unsafe { _mm_setr_epi8(5, -1, -1, -1, 8, -1, -1, -1, 11, -1, -1, -1, 14, -1, -1, -1) };
+        // SAFETY: SSE2 is available (module invariant).
+        let shuf_b_hi =
+            unsafe { _mm_setr_epi8(6, -1, -1, -1, 9, -1, -1, -1, 12, -1, -1, -1, 15, -1, -1, -1) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let r_lo = unsafe { _mm_shuffle_epi8(lo16, shuf_r_lo) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let r_hi = unsafe { _mm_shuffle_epi8(hi16, shuf_r_hi) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let g_lo = unsafe { _mm_shuffle_epi8(lo16, shuf_g_lo) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let g_hi = unsafe { _mm_shuffle_epi8(hi16, shuf_g_hi) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let b_lo = unsafe { _mm_shuffle_epi8(lo16, shuf_b_lo) };
+        // SAFETY: SSSE3 is implied by AVX2 (module invariant).
+        let b_hi = unsafe { _mm_shuffle_epi8(hi16, shuf_b_hi) };
+        // SAFETY: AVX is available (module invariant).
+        let r_i = unsafe { _mm256_set_m128i(r_hi, r_lo) };
+        // SAFETY: AVX is available (module invariant).
+        let g_i = unsafe { _mm256_set_m128i(g_hi, g_lo) };
+        // SAFETY: AVX is available (module invariant).
+        let b_i = unsafe { _mm256_set_m128i(b_hi, b_lo) };
+        // SAFETY: AVX is available (module invariant).
+        let r = unsafe { _mm256_cvtepi32_ps(r_i) };
+        // SAFETY: AVX is available (module invariant).
+        let g = unsafe { _mm256_cvtepi32_ps(g_i) };
+        // SAFETY: AVX is available (module invariant).
+        let b = unsafe { _mm256_cvtepi32_ps(b_i) };
+        (r, g, b)
+    }
+
+    #[inline(always)]
+    fn avx2_load_rgba_u8_8px(src: &[u8]) -> (__m256, __m256, __m256) {
+        // SAFETY: AVX is available; `ferrisma_simd` enforces the 32-byte slice bound.
+        let raw = unsafe { ferrisma_simd::x86::loadu_si256(src) };
+        // SAFETY: AVX is available (module invariant).
+        let mask = unsafe { _mm256_set1_epi32(0xFF) };
+        // SAFETY: AVX2 is available (module invariant).
+        let r_i = unsafe { _mm256_and_si256(raw, mask) };
+        // SAFETY: AVX2 is available (module invariant).
+        let g_shift = unsafe { _mm256_srli_epi32::<8>(raw) };
+        // SAFETY: AVX2 is available (module invariant).
+        let g_i = unsafe { _mm256_and_si256(g_shift, mask) };
+        // SAFETY: AVX2 is available (module invariant).
+        let b_shift = unsafe { _mm256_srli_epi32::<16>(raw) };
+        // SAFETY: AVX2 is available (module invariant).
+        let b_i = unsafe { _mm256_and_si256(b_shift, mask) };
+        // SAFETY: AVX is available (module invariant).
+        let r = unsafe { _mm256_cvtepi32_ps(r_i) };
+        // SAFETY: AVX is available (module invariant).
+        let g = unsafe { _mm256_cvtepi32_ps(g_i) };
+        // SAFETY: AVX is available (module invariant).
+        let b = unsafe { _mm256_cvtepi32_ps(b_i) };
+        (r, g, b)
+    }
+
+    #[inline(always)]
+    fn avx2_load_rgb_u16_8px(src: &[u16]) -> (__m256, __m256, __m256) {
+        let chunk = src
+            .first_chunk::<24>()
+            .expect("caller provides 8 RGB16 pixels");
+        let r_arr = [
+            i32::from(chunk[0]),
+            i32::from(chunk[3]),
+            i32::from(chunk[6]),
+            i32::from(chunk[9]),
+            i32::from(chunk[12]),
+            i32::from(chunk[15]),
+            i32::from(chunk[18]),
+            i32::from(chunk[21]),
+        ];
+        let g_arr = [
+            i32::from(chunk[1]),
+            i32::from(chunk[4]),
+            i32::from(chunk[7]),
+            i32::from(chunk[10]),
+            i32::from(chunk[13]),
+            i32::from(chunk[16]),
+            i32::from(chunk[19]),
+            i32::from(chunk[22]),
+        ];
+        let b_arr = [
+            i32::from(chunk[2]),
+            i32::from(chunk[5]),
+            i32::from(chunk[8]),
+            i32::from(chunk[11]),
+            i32::from(chunk[14]),
+            i32::from(chunk[17]),
+            i32::from(chunk[20]),
+            i32::from(chunk[23]),
+        ];
+        // SAFETY: AVX is available; `[i32; 8]` is 32 readable bytes.
+        let r_i: __m256i = unsafe { ferrisma_simd::x86::array::loadu_si256(&r_arr) };
+        // SAFETY: AVX is available; `[i32; 8]` is 32 readable bytes.
+        let g_i: __m256i = unsafe { ferrisma_simd::x86::array::loadu_si256(&g_arr) };
+        // SAFETY: AVX is available; `[i32; 8]` is 32 readable bytes.
+        let b_i: __m256i = unsafe { ferrisma_simd::x86::array::loadu_si256(&b_arr) };
+        // SAFETY: AVX is available (module invariant).
+        let r = unsafe { _mm256_cvtepi32_ps(r_i) };
+        // SAFETY: AVX is available (module invariant).
+        let g = unsafe { _mm256_cvtepi32_ps(g_i) };
+        // SAFETY: AVX is available (module invariant).
+        let b = unsafe { _mm256_cvtepi32_ps(b_i) };
+        (r, g, b)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::similar_names)]
+    fn avx2_load_rgba_u16_8px(src: &[u16]) -> (__m256, __m256, __m256) {
+        // SAFETY: AVX is available; `ferrisma_simd` enforces the 32-byte (16 `u16`) slice bound.
+        let raw0 = unsafe { ferrisma_simd::x86::loadu_si256(&src[..16]) };
+        // SAFETY: AVX is available; `ferrisma_simd` enforces the 32-byte (16 `u16`) slice bound.
+        let raw1 = unsafe { ferrisma_simd::x86::loadu_si256(&src[16..32]) };
+        // SAFETY: AVX is available (module invariant).
+        let p0 = unsafe { _mm256_castsi256_ps(raw0) };
+        // SAFETY: AVX is available (module invariant).
+        let p1 = unsafe { _mm256_castsi256_ps(raw1) };
+        // SAFETY: AVX is available; selects `[RG0, RG1, RG4, RG5 | RG2, RG3, RG6, RG7]`.
+        let rg_shuf = unsafe { _mm256_shuffle_ps::<0x88>(p0, p1) };
+        // SAFETY: AVX is available; selects `[BA0, BA1, BA4, BA5 | BA2, BA3, BA6, BA7]`.
+        let ba_shuf = unsafe { _mm256_shuffle_ps::<0xDD>(p0, p1) };
+        // SAFETY: AVX is available (module invariant).
+        let rg_i = unsafe { _mm256_castps_si256(rg_shuf) };
+        // SAFETY: AVX is available (module invariant).
+        let ba_i = unsafe { _mm256_castps_si256(ba_shuf) };
+        // SAFETY: AVX2 is available; orders lanes `0..8` sequentially.
+        let rg = unsafe { _mm256_permute4x64_epi64::<0xD8>(rg_i) };
+        // SAFETY: AVX2 is available; orders lanes `0..8` sequentially.
+        let ba = unsafe { _mm256_permute4x64_epi64::<0xD8>(ba_i) };
+        // SAFETY: AVX is available (module invariant).
+        let mask = unsafe { _mm256_set1_epi32(0xFFFF) };
+        // SAFETY: AVX2 is available (module invariant).
+        let r_i = unsafe { _mm256_and_si256(rg, mask) };
+        // SAFETY: AVX2 is available (module invariant).
+        let g_i = unsafe { _mm256_srli_epi32::<16>(rg) };
+        // SAFETY: AVX2 is available (module invariant).
+        let b_i = unsafe { _mm256_and_si256(ba, mask) };
+        // SAFETY: AVX is available (module invariant).
+        let r = unsafe { _mm256_cvtepi32_ps(r_i) };
+        // SAFETY: AVX is available (module invariant).
+        let g = unsafe { _mm256_cvtepi32_ps(g_i) };
+        // SAFETY: AVX is available (module invariant).
+        let b = unsafe { _mm256_cvtepi32_ps(b_i) };
+        (r, g, b)
+    }
+
+    impl LanesF32 for Avx2 {
+        const WIDTH: usize = 8;
+        type V = __m256;
+        #[inline(always)]
+        fn splat(value: f32) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_set1_ps(value) }
+        }
+        #[inline(always)]
+        fn add(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_add_ps(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_sub_ps(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_mul_ps(a, b) }
+        }
+        #[inline(always)]
+        fn div(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_div_ps(a, b) }
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: __m256, max_f: __m256) {
+            let u16s = avx2_floor_clamp_u16x8(v, max_f);
+            // SAFETY: SSE2 is available (module invariant).
+            let u8s = unsafe { _mm_packus_epi16(u16s, u16s) };
+            let mut tmp = [0_u8; 8];
+            // SAFETY: SSE2 is available; `[u8; 8]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::x86::storel_epi64(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u8_x2(
+            dst: &mut [MaybeUninit<u8>],
+            lo: __m256,
+            hi: __m256,
+            max_f: __m256,
+        ) {
+            let lo16 = avx2_floor_clamp_u16x8(lo, max_f);
+            let hi16 = avx2_floor_clamp_u16x8(hi, max_f);
+            // SAFETY: SSE2 is available (module invariant).
+            let u8s = unsafe { _mm_packus_epi16(lo16, hi16) };
+            let mut tmp = [0_u8; 16];
+            // SAFETY: SSE2 is available; `[u8; 16]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: __m256, max_f: __m256) {
+            let u16s = avx2_floor_clamp_u16x8(v, max_f);
+            let mut tmp = [0_u16; 8];
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut tmp, u16s) };
+            write_uninit_array(dst, tmp);
+        }
+        #[inline(always)]
+        fn store_floor_clamped_u16_x2(
+            dst: &mut [MaybeUninit<u16>],
+            lo: __m256,
+            hi: __m256,
+            max_f: __m256,
+        ) {
+            let lo16 = avx2_floor_clamp_u16x8(lo, max_f);
+            let hi16 = avx2_floor_clamp_u16x8(hi, max_f);
+            let mut lo_tmp = [0_u16; 8];
+            let mut hi_tmp = [0_u16; 8];
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut lo_tmp, lo16) };
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut hi_tmp, hi16) };
+            write_uninit_array(&mut dst[..8], lo_tmp);
+            write_uninit_array(&mut dst[8..16], hi_tmp);
+        }
+        #[inline(always)]
+        fn load_rgb_u8_x2(src: &[u8]) -> ((__m256, __m256, __m256), (__m256, __m256, __m256)) {
+            (
+                avx2_load_rgb_u8_8px(&src[..24]),
+                avx2_load_rgb_u8_8px(&src[24..48]),
+            )
+        }
+        #[inline(always)]
+        fn load_rgba_u8_x2(src: &[u8]) -> ((__m256, __m256, __m256), (__m256, __m256, __m256)) {
+            (
+                avx2_load_rgba_u8_8px(&src[..32]),
+                avx2_load_rgba_u8_8px(&src[32..64]),
+            )
+        }
+        #[inline(always)]
+        fn load_rgb_u16_x2(src: &[u16]) -> ((__m256, __m256, __m256), (__m256, __m256, __m256)) {
+            (
+                avx2_load_rgb_u16_8px(&src[..24]),
+                avx2_load_rgb_u16_8px(&src[24..48]),
+            )
+        }
+        #[inline(always)]
+        fn load_rgba_u16_x2(src: &[u16]) -> ((__m256, __m256, __m256), (__m256, __m256, __m256)) {
+            (
+                avx2_load_rgba_u16_8px(&src[..32]),
+                avx2_load_rgba_u16_8px(&src[32..64]),
+            )
+        }
+        #[inline(always)]
+        fn unzip_even_odd(lo: __m256, hi: __m256) -> (__m256, __m256) {
+            // SAFETY: AVX is available; selects `[0, 2, 8, 10 | 4, 6, 12, 14]`.
+            let even_shuf = unsafe { _mm256_shuffle_ps::<0x88>(lo, hi) };
+            // SAFETY: AVX is available; selects `[1, 3, 9, 11 | 5, 7, 13, 15]`.
+            let odd_shuf = unsafe { _mm256_shuffle_ps::<0xDD>(lo, hi) };
+            // SAFETY: AVX is available (module invariant).
+            let even_i = unsafe { _mm256_castps_si256(even_shuf) };
+            // SAFETY: AVX is available (module invariant).
+            let odd_i = unsafe { _mm256_castps_si256(odd_shuf) };
+            // SAFETY: AVX2 is available; reorders 64-bit halves to `[0, 2, 4, 6, 8, 10, 12, 14]`.
+            let even_ord = unsafe { _mm256_permute4x64_epi64::<0xD8>(even_i) };
+            // SAFETY: AVX2 is available; reorders 64-bit halves to `[1, 3, 5, 7, 9, 11, 13, 15]`.
+            let odd_ord = unsafe { _mm256_permute4x64_epi64::<0xD8>(odd_i) };
+            // SAFETY: AVX is available (module invariant).
+            let even = unsafe { _mm256_castsi256_ps(even_ord) };
+            // SAFETY: AVX is available (module invariant).
+            let odd = unsafe { _mm256_castsi256_ps(odd_ord) };
+            (even, odd)
         }
     }
 }
