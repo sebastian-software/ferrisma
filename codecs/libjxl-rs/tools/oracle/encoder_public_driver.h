@@ -595,7 +595,7 @@ class Driver {
         source->ec_stride = ec_row + pad;
         JxlEncoderStatus status =
             JxlEncoderAddChunkedFrame(Settings(f[0]), int(std::stoul(f[1])), source->Callbacks());
-        o << status << ';' << encoder_streaming::Compress(source->events);
+        o << status << ';' << source->ReportEvents();
         sources_.push_back(std::move(source));
         break;
       }
