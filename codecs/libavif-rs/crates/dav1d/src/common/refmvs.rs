@@ -29,11 +29,6 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     fn free(_: *mut core::ffi::c_void);
-    fn posix_memalign(
-        __memptr: *mut *mut core::ffi::c_void,
-        __alignment: size_t,
-        __size: size_t,
-    ) -> core::ffi::c_int;
     fn abs(_: core::ffi::c_int) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_block_dimensions")]
     static dav1d_block_dimensions: [[uint8_t; 4]; 22];
@@ -789,15 +784,11 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    let mut ptr: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-    if posix_memalign(&raw mut ptr, align, sz) != 0 {
-        return NULL;
-    }
-    return ptr;
+    return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
 unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
-    free(ptr);
+    crate::platform::free_aligned(ptr);
 }
 unsafe extern "C" fn add_spatial_candidate(
     mvstack: *mut refmvs_candidate,

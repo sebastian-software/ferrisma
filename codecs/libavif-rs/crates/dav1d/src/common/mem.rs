@@ -27,21 +27,12 @@
 
 // Mechanically translated from upstream/dav1d/src/mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::{
+    pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
+};
 extern "C" {
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn free(_: *mut core::ffi::c_void);
-    fn posix_memalign(
-        __memptr: *mut *mut core::ffi::c_void,
-        __alignment: size_t,
-        __size: size_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_destroy(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_init(
-        _: *mut pthread_mutex_t,
-        _: *const pthread_mutexattr_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -59,7 +50,7 @@ pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
 pub type __darwin_pthread_mutexattr_t = _opaque_pthread_mutexattr_t;
 pub type uintptr_t = usize;
 pub type size_t = usize;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dMemPool {
@@ -74,7 +65,7 @@ pub struct Dav1dMemPoolBuffer {
     pub next: *mut Dav1dMemPoolBuffer,
     pub size: size_t,
 }
-pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
+pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[inline]
 unsafe extern "C" fn dav1d_alloc_aligned_internal(
@@ -95,15 +86,11 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    let mut ptr: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-    if posix_memalign(&raw mut ptr, align, sz) != 0 {
-        return NULL;
-    }
-    return ptr;
+    return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
 unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
-    free(ptr);
+    crate::platform::free_aligned(ptr);
 }
 #[cold]
 unsafe extern "C" fn mem_pool_destroy(pool: *mut Dav1dMemPool) {

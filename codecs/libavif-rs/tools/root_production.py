@@ -21,7 +21,7 @@ OWNED = ['src/read_sample_access.rs']
 # Project-owned crate-root modules declared directly in `src/lib.rs` (not
 # composed into a translated module by the profile selectors). They contain no
 # translated implementation and wrap the C ABI safely.
-ROOT_MODULES = ['src/safe.rs']
+ROOT_MODULES = ['src/platform.rs', 'src/safe.rs']
 
 
 def digest(path):

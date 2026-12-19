@@ -27,6 +27,9 @@
 
 // Mechanically translated from upstream/dav1d/src/decode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::platform::{
+    pthread_cond_signal, pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock,
+};
 extern "C" {
     fn memcpy(
         __dst: *mut core::ffi::c_void,
@@ -47,20 +50,8 @@ extern "C" {
     fn dav1d_cdef_dsp_init_16bpc(c: *mut Dav1dCdefDSPContext);
     fn malloc(__size: size_t) -> *mut core::ffi::c_void;
     fn free(_: *mut core::ffi::c_void);
-    fn posix_memalign(
-        __memptr: *mut *mut core::ffi::c_void,
-        __alignment: size_t,
-        __size: size_t,
-    ) -> core::ffi::c_int;
     fn abs(_: core::ffi::c_int) -> core::ffi::c_int;
     fn llabs(_: core::ffi::c_longlong) -> core::ffi::c_longlong;
-    fn pthread_cond_signal(_: *mut pthread_cond_t) -> core::ffi::c_int;
-    fn pthread_cond_wait(
-        _: *mut pthread_cond_t,
-        _: *mut pthread_mutex_t,
-    ) -> core::ffi::c_int;
-    fn pthread_mutex_lock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
-    fn pthread_mutex_unlock(_: *mut pthread_mutex_t) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_ref_create_using_pool")]
     fn dav1d_ref_create_using_pool(
         pool: *mut Dav1dMemPool,
@@ -708,7 +699,7 @@ pub const DAV1D_TASK_TYPE_ENTROPY_PROGRESS: TaskType = 3;
 pub const DAV1D_TASK_TYPE_TILE_ENTROPY: TaskType = 2;
 pub const DAV1D_TASK_TYPE_INIT_CDF: TaskType = 1;
 pub const DAV1D_TASK_TYPE_INIT: TaskType = 0;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct TaskThreadData {
@@ -1200,7 +1191,7 @@ pub const DAV1D_COLOR_PRI_BT470BG: Dav1dColorPrimaries = 5;
 pub const DAV1D_COLOR_PRI_BT470M: Dav1dColorPrimaries = 4;
 pub const DAV1D_COLOR_PRI_UNKNOWN: Dav1dColorPrimaries = 2;
 pub const DAV1D_COLOR_PRI_BT709: Dav1dColorPrimaries = 1;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_18 {
@@ -1521,7 +1512,7 @@ pub struct thread_data {
     pub lock: pthread_mutex_t,
     pub inited: core::ffi::c_int,
 }
-pub type pthread_t = libc::pthread_t;
+pub type pthread_t = crate::platform::pthread_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_29 {
@@ -2786,15 +2777,11 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    let mut ptr: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-    if posix_memalign(&raw mut ptr, align, sz) != 0 {
-        return NULL;
-    }
-    return ptr;
+    return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
 unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
-    free(ptr);
+    crate::platform::free_aligned(ptr);
 }
 #[inline]
 unsafe extern "C" fn dav1d_freep_aligned(mut ptr: *mut core::ffi::c_void) {

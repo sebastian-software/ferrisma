@@ -132,8 +132,8 @@ pub struct avifRWStream {
     pub offset: size_t,
     pub numUsedBitsInPartialByte: size_t,
 }
-pub const UINTPTR_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
-pub const SIZE_MAX: core::ffi::c_ulong = UINTPTR_MAX;
+pub const UINTPTR_MAX: usize = usize::MAX;
+pub const SIZE_MAX: usize = UINTPTR_MAX;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
 #[cfg_attr(feature = "c-abi", no_mangle)]

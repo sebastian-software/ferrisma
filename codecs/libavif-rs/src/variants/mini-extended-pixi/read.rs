@@ -1416,8 +1416,8 @@ pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
 pub const UINT64_MAX: core::ffi::c_ulonglong = 18446744073709551615
     as core::ffi::c_ulonglong;
-pub const UINTPTR_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
-pub const SIZE_MAX: core::ffi::c_ulong = UINTPTR_MAX;
+pub const UINTPTR_MAX: usize = usize::MAX;
+pub const SIZE_MAX: usize = UINTPTR_MAX;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
 pub const AVIF_DEFAULT_IMAGE_SIZE_LIMIT: core::ffi::c_int = 16384 as core::ffi::c_int

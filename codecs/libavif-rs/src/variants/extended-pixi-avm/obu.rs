@@ -202,7 +202,7 @@ pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
 #[inline]
 unsafe extern "C" fn avifBitsReadPos(mut bits: *const avifBits) -> uint32_t {
-    return (((*bits).ptr).offset_from((*bits).start) as core::ffi::c_long as uint32_t)
+    return (((*bits).ptr).offset_from((*bits).start) as isize as uint32_t)
         .wrapping_mul(8 as uint32_t)
         .wrapping_sub((*bits).bitsLeft);
 }

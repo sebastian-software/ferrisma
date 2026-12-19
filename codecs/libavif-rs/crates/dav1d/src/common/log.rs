@@ -693,7 +693,7 @@ pub struct Dav1dMemPoolBuffer {
     pub next: *mut Dav1dMemPoolBuffer,
     pub size: size_t,
 }
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dLogger {
@@ -1518,7 +1518,7 @@ pub const DAV1D_TASK_TYPE_ENTROPY_PROGRESS: TaskType = 3;
 pub const DAV1D_TASK_TYPE_TILE_ENTROPY: TaskType = 2;
 pub const DAV1D_TASK_TYPE_INIT_CDF: TaskType = 1;
 pub const DAV1D_TASK_TYPE_INIT: TaskType = 0;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_20 {
@@ -1578,7 +1578,7 @@ pub struct thread_data {
     pub lock: pthread_mutex_t,
     pub inited: core::ffi::c_int,
 }
-pub type pthread_t = libc::pthread_t;
+pub type pthread_t = crate::platform::pthread_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_22 {

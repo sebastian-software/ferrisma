@@ -600,8 +600,8 @@ pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const INT32_MAX: core::ffi::c_int = 2147483647 as core::ffi::c_int;
 pub const INT32_MIN: core::ffi::c_int = -INT32_MAX - 1 as core::ffi::c_int;
 pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
-pub const INTMAX_MAX: core::ffi::c_long = 9223372036854775807 as core::ffi::c_long;
-pub const PTRDIFF_MAX: core::ffi::c_long = INTMAX_MAX;
+pub const INTMAX_MAX: i64 = i64::MAX;
+pub const PTRDIFF_MAX: isize = isize::MAX;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
 pub const AVIF_VERSION_STRING: [core::ffi::c_char; 6] = unsafe {
@@ -1350,8 +1350,8 @@ pub unsafe extern "C" fn avifImageAllocatePlanes(
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     let fullRowBytes: uint32_t = channelSize.wrapping_mul((*image).width);
-    if (*image).height as core::ffi::c_long
-        > PTRDIFF_MAX / fullRowBytes as core::ffi::c_long
+    if (*image).height as isize
+        > PTRDIFF_MAX / fullRowBytes as isize
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
@@ -1757,7 +1757,7 @@ pub unsafe extern "C" fn avifRGBImageAllocatePixels(
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     let rowBytes: uint32_t = ((*rgb).width).wrapping_mul(pixelSize);
-    if (*rgb).height as core::ffi::c_long > PTRDIFF_MAX / rowBytes as core::ffi::c_long {
+    if (*rgb).height as isize > PTRDIFF_MAX / rowBytes as isize {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     (*rgb).pixels = avifAlloc((rowBytes as size_t).wrapping_mul((*rgb).height as size_t))
@@ -2651,7 +2651,7 @@ unsafe extern "C" fn run_static_initializers() {
 }
 #[used]
 #[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XIB")]
+#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [run_static_initializers];
