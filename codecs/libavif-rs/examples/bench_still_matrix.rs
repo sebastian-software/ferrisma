@@ -665,12 +665,12 @@ fn main() {
     if args.include_48mp {
         let (w48, h48, rgb48) = mirror_tile_2x2(w, h, &rgb);
         if args.mode == "all" || args.mode == "tiling" {
-            run_tiling(w48, h48, &rgb48, "48MP", args.threads_multi, 1, None);
+            run_tiling(w48, h48, &rgb48, "48MP", args.threads_multi, args.reps, None);
         }
         if args.mode == "all" || args.mode == "matrix" {
             let speeds48: Vec<i32> = args.speeds.iter().copied().filter(|&s| s >= 6).collect();
             let speeds48 = if speeds48.is_empty() { vec![6, 8] } else { speeds48 };
-            run_matrix(w48, h48, &rgb48, "48MP", &speeds48, &[args.threads_multi], 1);
+            run_matrix(w48, h48, &rgb48, "48MP", &speeds48, &[args.threads_multi], args.reps);
         }
     }
 }

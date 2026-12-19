@@ -31,7 +31,7 @@ We also evaluated the three architectural questions raised in #625:
 
 - **Still-image tiling defaults:** `avifEncoderCreate` defaults `autoTiling` to `0` (`codecs/libavif-rs/src/write.rs`), whereas Ferrisma's AVIF writer (`crates/ferrisma-avif-write/src/lib.rs`) sets `autoTiling = i32::from(threads != 1)` and `bench_still_matrix` enables `autoTiling = 1` explicitly. At 12 MP, automatic tiling selects `4×2` for landscape (`4032×3024`) and `2×4` for portrait (`3024×4032`) per `avifSetTileConfiguration` (`write.rs`), and with `row-mt=1` sits at the throughput/size/SSIMULACRA2 Pareto knee (`3.54×–3.77×` scaling on 4 real cores, `-0.05%` to `+0.11%` file size vs `1×1 1T`, `±0.02` SSIMULACRA2). Keep unchanged.
 - **Encoder context / thread-pool reuse:** `aom_codec_enc_init_ver` is `0.04–0.48 ms`; cold-vs-warm Frame 1 minus Frame 2 all-intra delta at full-resolution 12 MP `s6` is `+0.43%` on macOS ARM64 and `+1.78%–+1.93%` on hosted Linux (`+2.52%` on ARM `1440×1080` and `+3.76%–+3.86%` on `960×720` 4T). Because `F1 − F2` includes cache/allocator warm-up alongside setup and keeping persistent `AV1_COMP` handles per `(w, h, depth, chroma, threads)` key adds stateful working-set retention and cross-call isolation complexity (process peak RSS during 12 MP encoding is `300–700 MiB`), Ferrisma keeps stateless per-encode lifetimes.
-- **Optional hardware AV1 encoder adapters:** Remain deferred under [ADR-0049](../adr/0049-hardware-codec-adapters-policy.md). Apple Silicon still lacks a hardware AV1 encoder, Linux VA-API lacks portable 4:4:4 still-image determinism and adds host C `libva` FFI, and the software encoder gains another `5%–19.5%` on the measured still-image corpora while preserving C `libaom 3.15.2` golden bit-identity.
+- **Optional hardware AV1 encoder adapters:** Remain deferred under [ADR-0049](../adr/0049-hardware-codec-adapters-policy.md). Apple Silicon still lacks a hardware AV1 encoder, Linux VA-API lacks portable 4:4:4 still-image determinism and adds host C `libva` FFI, and the software encoder gains `-5.23%` to `-6.20%` on the 68-case golden corpus and up to `-10.7%` on hosted Linux (`+0.0%` to `-10.7%` across all 60 cells) / `-19.5%` on local Apple M1 Ultra (`-10.8%` to `-19.5%`) while preserving C `libaom 3.15.2` golden bit-identity.
 
 ---
 
@@ -266,7 +266,7 @@ Optional hardware AV1 encoder adapters remain deferred under [ADR-0049](../adr/0
 # 1. Verify all 68/68 C-confirmed AOM goldens bit-identically
 python3 codecs/libavif-rs/tools/check_aom_golden.py --implementation rust
 
-# 2. Run element-by-element parity tests for fast_paths (10 sizes x 3 log_scales x 6 distributions x 8/highbd)
+# 2. Run element-by-element parity tests for fast_paths (11 sizes x 3 log_scales x 8 distributions x 4 parameter sets x 8/highbd, plus forced-scalar subprocess)
 cargo test --release --locked -p ferrisma-libaom --test fast_paths_parity
 
 # 3. Verify ADR 0059 safety ratchet and ADR-0044 zero-assembly gate
