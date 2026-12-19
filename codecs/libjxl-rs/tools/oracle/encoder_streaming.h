@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,12 @@ struct Source {
   size_t fail_at = 0;
   size_t requests = 0;
   std::vector<std::string> events;
+  std::mutex mu;
+
+  std::string ReportEvents() {
+    std::lock_guard<std::mutex> lock(mu);
+    return Compress(events);
+  }
 
   static size_t BytesPerPixel(const JxlPixelFormat& f) {
     size_t bytes = f.data_type == JXL_TYPE_UINT8 ? 1 : f.data_type == JXL_TYPE_FLOAT ? 4 : 2;
@@ -187,22 +194,28 @@ struct Source {
   }
   const void* Request(std::string e, const std::vector<uint8_t>* buffer, size_t stride,
                       size_t bpp, size_t x, size_t y, size_t xs, size_t ys, size_t* row_offset) {
-    ++requests;
-    if (fail_at != 0 && requests == fail_at) {
-      events.push_back(e + "~");
-      return nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      ++requests;
+      if (fail_at != 0 && requests == fail_at) {
+        events.push_back(e + "~");
+        return nullptr;
+      }
+      if (buffer == nullptr || !Inside(x, y, xs, ys)) {
+        events.push_back(e + "!");
+        return nullptr;
+      }
+      events.push_back(e);
     }
-    if (buffer == nullptr || !Inside(x, y, xs, ys)) {
-      events.push_back(e + "!");
-      return nullptr;
-    }
-    events.push_back(e);
     *row_offset = stride;
     return buffer->data() + y * stride + x * bpp;
   }
   static void ColorFormat(void* opaque, JxlPixelFormat* pixel_format) {
     auto& s = *static_cast<Source*>(opaque);
-    s.events.push_back("F");
+    {
+      std::lock_guard<std::mutex> lock(s.mu);
+      s.events.push_back("F");
+    }
     *pixel_format = s.color_format;
   }
   static const void* ColorAt(void* opaque, size_t x, size_t y, size_t xs, size_t ys,
@@ -215,7 +228,10 @@ struct Source {
   }
   static void ExtraFormat(void* opaque, size_t ec_index, JxlPixelFormat* pixel_format) {
     auto& s = *static_cast<Source*>(opaque);
-    s.events.push_back("E" + std::to_string(ec_index));
+    {
+      std::lock_guard<std::mutex> lock(s.mu);
+      s.events.push_back("E" + std::to_string(ec_index));
+    }
     *pixel_format = s.ec_format;
   }
   static const void* ExtraAt(void* opaque, size_t ec_index, size_t x, size_t y, size_t xs,
@@ -238,6 +254,7 @@ struct Source {
         e = "Re" + std::to_string(i) + ":" + std::to_string(p - s.ec[i].data());
       }
     }
+    std::lock_guard<std::mutex> lock(s.mu);
     s.events.push_back(e);
   }
   JxlChunkedFrameInputSource Callbacks() {

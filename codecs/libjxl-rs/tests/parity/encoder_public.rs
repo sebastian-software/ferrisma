@@ -148,6 +148,87 @@ fn with_runner(request: &str, runner: &str) -> String {
     format!("{command} {manager} {fail} {runner} {ops}")
 }
 
+/// Expand the lossless run-length encoding from `driver::compress` /
+/// `encoder_streaming::Compress` back into individual `Source` callback tokens.
+///
+/// Every `Source` event starts with an ASCII letter (`F`, `E*`, `c*`, `e*`,
+/// `R*`), whereas commas inside an event (`c<x>,<y>,<xs>,<ys>`) are always
+/// followed by an ASCII digit, so `[a,b]*k` units split unambiguously.
+fn expand_source_events(compressed: &str) -> Vec<&str> {
+    if compressed == "-" {
+        return Vec::new();
+    }
+    let mut events = Vec::new();
+    for part in compressed.split('.') {
+        if let Some(rest) = part.strip_prefix('[') {
+            let (inner, count) = rest
+                .rsplit_once("]*")
+                .expect("valid repeated source event group");
+            let k: usize = count.parse().expect("repeat count");
+            let mut unit = Vec::new();
+            let bytes = inner.as_bytes();
+            let mut start = 0;
+            for (idx, &b) in bytes.iter().enumerate() {
+                if b == b','
+                    && bytes
+                        .get(idx + 1)
+                        .is_some_and(|next| !next.is_ascii_digit())
+                {
+                    unit.push(&inner[start..idx]);
+                    start = idx + 1;
+                }
+            }
+            unit.push(&inner[start..]);
+            for _ in 0..k {
+                events.extend_from_slice(&unit);
+            }
+        } else if let Some((item, count)) = part.rsplit_once('*') {
+            let k: usize = count.parse().expect("repeat count");
+            for _ in 0..k {
+                events.push(item);
+            }
+        } else {
+            events.push(part);
+        }
+    }
+    events
+}
+
+/// Normalize a `c:<status>;<events>/<error>` observation token for parallel
+/// runner comparison: worker threads may invoke `JxlChunkedFrameInputSource`
+/// tile requests and releases in arbitrary order, while the status, error, and
+/// exact multiset of callbacks must match the serial run.
+fn normalize_chunked_source_token(token: &str) -> Option<String> {
+    let body = token.strip_prefix("c:")?;
+    let (status, rest) = body.split_once(';')?;
+    let (events, error) = rest.split_once('/')?;
+    let mut expanded = expand_source_events(events);
+    expanded.sort_unstable();
+    let canonical = if expanded.is_empty() {
+        "-".to_string()
+    } else {
+        expanded.join(".")
+    };
+    Some(format!("c:{status};{canonical}/{error}"))
+}
+
+/// Normalize all `c:` callback logs in a serial baseline history for multiset
+/// comparison against parallel runner histories.
+fn normalize_runner_baseline(history: &str) -> String {
+    let mut out = String::with_capacity(history.len());
+    for (idx, token) in history.split(' ').enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        if let Some(norm) = normalize_chunked_source_token(token) {
+            out.push_str(&norm);
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
 /// Compare the state checkpoint with the serial run after verifying that its
 /// runner bit tracks the successful setter and any subsequent reset.
 fn without_runner_state(history: &str, request: &str) -> String {
@@ -167,6 +248,10 @@ fn without_runner_state(history: &str, request: &str) -> String {
         normalized.push(' ');
         if token.starts_with("x:0/") {
             runner_set = false;
+        }
+        if let Some(norm) = normalize_chunked_source_token(token) {
+            normalized.push_str(&norm);
+            continue;
         }
         let Some(state) = token.strip_prefix("S:0;") else {
             normalized.push_str(token);
@@ -188,14 +273,58 @@ fn without_runner_state(history: &str, request: &str) -> String {
     normalized
 }
 
+#[test]
+fn chunked_source_event_normalization_matches_parallel_interleaving() {
+    let serial = "c:0;F.[c0,0,256,256,Rc0]*2.c256,0,1,256.Rc768.c0,256,256,3.Rc197376.c256,256,1,3.Rc198144/0";
+    let parallel = "c:0;F.c0,0,256,256.Rc0.c0,0,256,256.c256,0,1,256.Rc768.c0,256,256,3.Rc197376.c256,256,1,3.Rc198144.Rc0/0";
+    assert_eq!(
+        normalize_chunked_source_token(serial),
+        normalize_chunked_source_token(parallel)
+    );
+    assert_eq!(
+        normalize_chunked_source_token("c:0;-/0"),
+        Some("c:0;-/0".to_string())
+    );
+    let missing_release = "c:0;F.c0,0,256,256.Rc0.c0,0,256,256.c256,0,1,256.Rc768.c0,256,256,3.Rc197376.c256,256,1,3.Rc198144/0";
+    assert_ne!(
+        normalize_chunked_source_token(serial),
+        normalize_chunked_source_token(missing_release)
+    );
+
+    // Exercise the multi-group fast-lossless chunked-input path under parallel
+    // runners directly through the Rust driver to verify `Source`'s mutex
+    // prevents data races and that `without_runner_state` matches the serial
+    // baseline regardless of worker callback interleaving.
+    let base_req = "epub-run 0 0 Bw:257,h:259,orig:1 G0 s- y0,1 o0,0,1 o0,34,2 o0,40,0 o0,38,0 \
+                    w0,0,0,0 c0,1,3,2,0,0,3,257,259,0,0,2,0 r";
+    let run_rust = |req: &str| {
+        let mut args = req.split_whitespace();
+        assert_eq!(args.next(), Some("epub-run"));
+        driver::observe(&mut args).text
+    };
+    let base_norm = normalize_runner_baseline(&run_rust(base_req));
+    for runner in ["@t2", "@t4", "@t8", "@r4", "@r8"] {
+        let req = with_runner(base_req, runner);
+        for _ in 0..3 {
+            let observed = run_rust(&req);
+            assert_eq!(
+                without_runner_state(&observed, &req),
+                base_norm,
+                "parallel chunked fast-lossless diverged for {req}"
+            );
+        }
+    }
+}
+
 /// The gate of encoder step 13 for one family: every eligible history
 /// ([`runner_eligible`]) is repeated with each runner configuration, on the
 /// original (the pinned reference with its own thread and resizable runners)
 /// and on the port (with the translated runners), and both observations
 /// must equal the original's runner-free observation token for token, apart
-/// from the runner operation's own result and the checked runner bit in state
-/// observations. A history whose Rust run returns
-/// an admission result compares up to that call, as in the plain
+/// from the runner operation's own result, the checked runner bit in state
+/// observations, and parallel callback interleaving order in `c:` chunked
+/// source logs (whose multiset must still match). A history whose Rust run
+/// returns an admission result compares up to that call, as in the plain
 /// comparison, and is not counted as exact. Histories that are not eligible
 /// take the plain comparison. Returns the number of exact histories, as the
 /// plain comparison does.
@@ -228,6 +357,7 @@ pub(super) fn compare_with_runners(
     // Compare one history at a time so large lossless/VarDCT gates do not keep
     // all histories x all runners in memory at once on 16 GiB hosted runners.
     for (request, base) in &repeated {
+        let base_norm = normalize_runner_baseline(base);
         let runner_requests: Vec<String> = runners
             .iter()
             .map(|runner| with_runner(request, runner))
@@ -253,13 +383,13 @@ pub(super) fn compare_with_runners(
         );
         for ((runner_request, cpp), rust) in runner_requests.iter().zip(cpp).zip(rust) {
             assert_eq!(
-                &without_runner_state(&cpp, runner_request),
-                base,
+                without_runner_state(&cpp, runner_request),
+                base_norm,
                 "the runner changes the original's history: {runner_request}"
             );
             let text = without_runner_state(&rust.text, runner_request);
             assert_eq!(
-                &text, base,
+                text, base_norm,
                 "the Rust history with the runner differs from the original's \
                  runner-free history: {runner_request}"
             );

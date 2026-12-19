@@ -1360,7 +1360,7 @@ impl Driver {
                     api::jxl_encoder_add_chunked_frame(self.settings(f[0]), is_last, callbacks)
                 };
                 self.allocator.set_tag(None, 0);
-                let events = compress(&source.events);
+                let events = compress(&source.log.lock().unwrap().events);
                 self.sources.push(source);
                 format!("{};{}", status.0, events)
             }
@@ -1886,6 +1886,12 @@ impl Processor {
     }
 }
 
+#[derive(Default)]
+struct SourceLog {
+    requests: usize,
+    events: Vec<String>,
+}
+
 /// The recording input source of encoder_streaming.h.
 #[derive(Default)]
 pub struct Source {
@@ -1898,8 +1904,7 @@ pub struct Source {
     color: Vec<u8>,
     ec: Vec<Vec<u8>>,
     fail_at: usize,
-    requests: usize,
-    events: Vec<String>,
+    log: Mutex<SourceLog>,
 }
 
 fn source_bytes_per_pixel(f: &JxlPixelFormat) -> usize {
@@ -1925,7 +1930,7 @@ impl Source {
     }
     #[allow(clippy::too_many_arguments, reason = "The oracle's Request")]
     fn request(
-        &mut self,
+        &self,
         e: String,
         buffer: Option<*const u8>,
         stride: usize,
@@ -1933,16 +1938,18 @@ impl Source {
         (x, y, xs, ys): (usize, usize, usize, usize),
         row_offset: *mut usize,
     ) -> *const c_void {
-        self.requests += 1;
-        if self.fail_at != 0 && self.requests == self.fail_at {
-            self.events.push(format!("{e}~"));
+        let mut log = self.log.lock().unwrap();
+        log.requests += 1;
+        if self.fail_at != 0 && log.requests == self.fail_at {
+            log.events.push(format!("{e}~"));
             return std::ptr::null();
         }
         let Some(buffer) = buffer.filter(|_| self.inside(x, y, xs, ys)) else {
-            self.events.push(format!("{e}!"));
+            log.events.push(format!("{e}!"));
             return std::ptr::null();
         };
-        self.events.push(e);
+        log.events.push(e);
+        drop(log);
         // SAFETY: The encoder's valid local; the offset is inside the
         // buffer because the rectangle is inside the image.
         unsafe {
@@ -1963,10 +1970,10 @@ impl Source {
 }
 
 unsafe extern "C" fn source_color_format(opaque: *mut c_void, pixel_format: *mut JxlPixelFormat) {
-    // SAFETY: The opaque value is the driver's boxed source; the format is
-    // the encoder's valid local.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
-    s.events.push("F".into());
+    // SAFETY: The opaque value is the driver's boxed source, shared across
+    // worker threads per encode.h; mutable log state is guarded by `log`.
+    let s = unsafe { &*opaque.cast::<Source>() };
+    s.log.lock().unwrap().events.push("F".into());
     unsafe { *pixel_format = s.color_format.unwrap() };
 }
 
@@ -1979,7 +1986,7 @@ unsafe extern "C" fn source_color_at(
     row_offset: *mut usize,
 ) -> *const c_void {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let bpp = source_bytes_per_pixel(&s.color_format.unwrap());
     let buffer = Some(s.color.as_ptr());
     let stride = s.color_stride;
@@ -1999,8 +2006,8 @@ unsafe extern "C" fn source_extra_format(
     pixel_format: *mut JxlPixelFormat,
 ) {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
-    s.events.push(format!("E{ec_index}"));
+    let s = unsafe { &*opaque.cast::<Source>() };
+    s.log.lock().unwrap().events.push(format!("E{ec_index}"));
     unsafe { *pixel_format = s.ec_format.unwrap() };
 }
 
@@ -2014,7 +2021,7 @@ unsafe extern "C" fn source_extra_at(
     row_offset: *mut usize,
 ) -> *const c_void {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let bpp = source_bytes_per_pixel(&s.ec_format.unwrap());
     let buffer = s.ec.get(ec_index).map(|b| b.as_ptr());
     let stride = s.ec_stride;
@@ -2030,7 +2037,7 @@ unsafe extern "C" fn source_extra_at(
 
 unsafe extern "C" fn source_release(opaque: *mut c_void, buf: *const c_void) {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let p = buf as usize;
     let mut e = "R?".to_string();
     let base = s.color.as_ptr() as usize;
@@ -2043,7 +2050,7 @@ unsafe extern "C" fn source_release(opaque: *mut c_void, buf: *const c_void) {
             e = format!("Re{i}:{}", p - base);
         }
     }
-    s.events.push(e);
+    s.log.lock().unwrap().events.push(e);
 }
 
 /// Replays one epub-rect request on the translated buffer-backed adapter.
