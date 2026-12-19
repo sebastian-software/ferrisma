@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-18
+- **Last reviewed:** 2026-12-19
 - **Supersedes:** The separate-workspace requirement of [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), decision 2; codec-local development toolchain and profile placement where specified below
 - **Partially superseded by:** [0027](0027-tiered-validation-and-rust-test-orchestration.md) (decision 7 cadence)
 - **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0033](0033-shared-sharpyuv-conversion-core.md)
