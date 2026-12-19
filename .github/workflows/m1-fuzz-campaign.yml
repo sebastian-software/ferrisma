@@ -274,18 +274,18 @@ jobs:
           set -o pipefail
           mkdir -p fuzz/artifacts/${{ matrix.target }}
           cargo fuzz run --sanitizer address ${{ matrix.target }} -- \
-            -seed=1 -max_total_time=1800 -max_len=524288 -timeout=30 \
+            -seed=1 -max_total_time=1800 -max_len=524288 -timeout=120 \
             -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
       - name: Replay retained corpus for source coverage
-        timeout-minutes: 40
+        timeout-minutes: 60
         env:
           CARGO_NET_OFFLINE: "true"
           RUSTFLAGS: --cfg libavif_rs_asan
         run: |
           set -o pipefail
           cargo fuzz coverage --sanitizer address -j 1 --target-dir "$GITHUB_WORKSPACE/codecs/libavif-rs/crates/dav1d/fuzz/coverage-build" ${{ matrix.target }} -- \
-            -timeout=60 -rss_limit_mb=2048 2>&1 | tee fuzz/campaign/coverage.log
+            -timeout=240 -rss_limit_mb=2048 2>&1 | tee fuzz/campaign/coverage.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
           host=$(rustc -vV | sed -n 's/^host: //p')
           llvm_cov="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-cov"

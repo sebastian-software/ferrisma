@@ -122,6 +122,8 @@ def comparable_outcome(value, multithreaded=False, allow_call_variance=False):
 
 def is_known_upstream_row_mt_leak(mode, value, thread_failures=False):
     """Return True iff `value` matches libaom 3.15.2's documented av1_row_mt_mem_alloc OOM leak."""
+    detail = value.get('detail') or ''
+    base_detail = re.sub(r' at [^:\s]+:\d+$', '', detail)
     return (
         not thread_failures
         and mode in MT_ENCODER_MODES
@@ -129,7 +131,7 @@ def is_known_upstream_row_mt_leak(mode, value, thread_failures=False):
         and value.get('operation') == 2
         and value.get('destroy') == 0
         and not value.get('unknown_frees')
-        and value.get('detail') in UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS
+        and base_detail in UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS
     )
 
 

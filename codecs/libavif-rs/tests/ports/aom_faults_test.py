@@ -144,6 +144,37 @@ class AomFaultsToolTest(unittest.TestCase):
             'known_upstream_leak',
         )
 
+        # Debug builds append ` at <file>:<line>` to `aom_internal_error` details.
+        debug_upstream_leak = dict(
+            upstream_leak,
+            live_bytes=63,
+            detail='Failed to allocate row_mt_sync->cond_ at upstream/aom/av1/encoder/ethread.c:192',
+        )
+        self.assertEqual(
+            subject.validate_fault_record(
+                'mt-encoder',
+                222,
+                [debug_upstream_leak, dict(debug_upstream_leak)],
+                ['c', 'rust'],
+                multithreaded=True,
+            ),
+            'known_upstream_leak',
+        )
+
+        # Arbitrary trailing text that is not a file:line suffix must still fail hard.
+        bogus_suffix_leak = dict(
+            upstream_leak,
+            detail='Failed to allocate row_mt_sync->cond_ at unexpected',
+        )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                222,
+                [bogus_suffix_leak, dict(bogus_suffix_leak)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+
         # Mismatched leak bytes between C and Rust still fail hard.
         with self.assertRaises(SystemExit):
             subject.validate_fault_record(

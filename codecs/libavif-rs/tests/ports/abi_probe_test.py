@@ -657,6 +657,64 @@ static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
                         offenders.append(f"{path.relative_to(root)}: {kind} {name}")
         self.assertEqual(offenders, [], "Found Darwin-only libc records in owned AVIF crates:\n" + "\n".join(offenders))
 
+    def test_macro_expanded_nested_anonymous_union_and_struct(self):
+        # Mirrors libaom's `aom_codec_pkt_list_decl(256)` macro in av1_cx_iface.c,
+        # where an outer anonymous union and inner anonymous struct share the
+        # same macro expansion location.
+        c_src = """
+struct pkt_head { unsigned int cnt; unsigned int max; };
+struct pkt_item { int kind; long value; };
+#define PKT_LIST_DECL(n)           \\
+  union {                          \\
+    struct pkt_head head;          \\
+    struct {                       \\
+      struct pkt_head head;        \\
+      struct pkt_item pkts[n];     \\
+    } alloc;                       \\
+  }
+struct alg_priv {
+  int tag;
+  PKT_LIST_DECL(4) pkt_list;
+  int tail;
+};
+"""
+        rust_src = """
+#[repr(C)]
+pub struct pkt_head {
+    pub cnt: core::ffi::c_uint,
+    pub max: core::ffi::c_uint,
+}
+#[repr(C)]
+pub struct pkt_item {
+    pub kind: core::ffi::c_int,
+    pub value: core::ffi::c_long,
+}
+#[repr(C)]
+pub union C2RustUnnamed_11 {
+    pub head: pkt_head,
+    pub alloc: C2RustUnnamed_12,
+}
+#[repr(C)]
+pub struct C2RustUnnamed_12 {
+    pub head: pkt_head,
+    pub pkts: [pkt_item; 4],
+}
+#[repr(C)]
+pub struct alg_priv {
+    pub tag: core::ffi::c_int,
+    pub pkt_list: C2RustUnnamed_11,
+    pub tail: core::ffi::c_int,
+}
+"""
+        plan, _, expected, _, _ = self._run_unit(c_src, rust_src)
+        self.assertEqual(plan["skipped"], [])
+        self.assertEqual(plan["checked_records"], 5)
+        self.assertEqual(plan["anonymous_records"], 2)
+        self.assertIn("m::C2RustUnnamed_11.alloc", expected)
+        self.assertIn("m::C2RustUnnamed_12.pkts", expected)
+        self.assertEqual(expected["m::C2RustUnnamed_11.alloc"], 0)
+        self.assertGreater(expected["m::C2RustUnnamed_12.pkts"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
