@@ -63,6 +63,7 @@ class OwnedProductionProof(unittest.TestCase):
         compiled = {
             'src/lib.rs': 'root',
             'src/modules.rs': 'selector',
+            'src/platform.rs': 'platform',
             'src/read_sample_access.rs': 'owned',
             'src/safe.rs': 'safe',
         }

@@ -16,11 +16,15 @@ fn main() {
             8, 1, 1, &options)
     };
     assert_eq!(code, 1);
+    #[cfg(unix)]
+    let mutex_layout = [size_of::<libc::pthread_mutex_t>(), align_of::<libc::pthread_mutex_t>()];
+    #[cfg(not(unix))]
+    let mutex_layout = [0usize, 1usize];
     println!("{{\"matrix\":{:?},\"options\":{:?},\"space\":{:?},\"mutex\":{:?},\"callback\":{:?},\"pixel\":{:?}}}",
         [size_of::<SharpYuvConversionMatrix>(), align_of::<SharpYuvConversionMatrix>(), offset_of!(SharpYuvConversionMatrix, rgb_to_y), offset_of!(SharpYuvConversionMatrix, rgb_to_u), offset_of!(SharpYuvConversionMatrix, rgb_to_v)],
         [size_of::<SharpYuvOptions>(), align_of::<SharpYuvOptions>(), offset_of!(SharpYuvOptions, yuv_matrix), offset_of!(SharpYuvOptions, transfer_type)],
         [size_of::<SharpYuvColorSpace>(), align_of::<SharpYuvColorSpace>(), offset_of!(SharpYuvColorSpace, kr), offset_of!(SharpYuvColorSpace, kb), offset_of!(SharpYuvColorSpace, bit_depth), offset_of!(SharpYuvColorSpace, range)],
-        [size_of::<libc::pthread_mutex_t>(), align_of::<libc::pthread_mutex_t>()],
+        mutex_layout,
         [size_of::<Option<unsafe extern "C" fn()>>(), size_of::<*const ()>()],
         [code, y[0] as i32, u[0] as i32, v[0] as i32]);
 }

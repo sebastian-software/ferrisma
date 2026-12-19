@@ -82,6 +82,35 @@ compile_error!(concat!(
     "(on x86_64-unknown-linux-gnu only) be enabled together as [libgav1, rav1e, svt, libyuv] without avm (see build.rs)."
 ));
 
+#[cfg(all(
+    target_os = "windows",
+    any(
+        feature = "libgav1",
+        feature = "rav1e",
+        feature = "svt",
+        feature = "libyuv",
+        feature = "avm",
+    ),
+))]
+compile_error!(
+    "On Windows, optional external engine features (libgav1, rav1e, svt, libyuv, avm) are not supported; use the self-contained workspace codecs."
+);
+
+#[warn(
+    unreachable_code,
+    unused_labels,
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
+mod platform;
+
 // Retain source-corresponding workspace dependency symbols in all artifacts.
 extern crate sharpyuv as _;
 extern crate dav1d as _;

@@ -250,7 +250,6 @@ extern "C" {
         __len: size_t,
     ) -> *mut core::ffi::c_void;
     fn strlen(__s: *const core::ffi::c_char) -> size_t;
-    fn time(_: *mut time_t) -> time_t;
 }
 #[repr(C)]
 pub struct avifCodecInternal([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
@@ -6535,7 +6534,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         itemIndex_0 = itemIndex_0.wrapping_add(1);
     }
     let mut imageMetadata: *const avifImage = (*(*encoder).data).imageMetadata;
-    let mut now: uint64_t = time(0 as *mut time_t) as uint64_t;
+    let mut now: uint64_t = crate::platform::current_time();
     let mut modificationTime: uint64_t = if (*encoder).modificationTime != 0 as uint64_t
     {
         (*encoder).modificationTime

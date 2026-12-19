@@ -29,11 +29,6 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     fn free(_: *mut core::ffi::c_void);
-    fn posix_memalign(
-        __memptr: *mut *mut core::ffi::c_void,
-        __alignment: size_t,
-        __size: size_t,
-    ) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_push")]
     fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void);
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_pop")]
@@ -64,7 +59,7 @@ pub struct Dav1dRef {
     pub user_data: *mut core::ffi::c_void,
 }
 pub type atomic_int = core::ffi::c_int;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dMemPoolBuffer {
@@ -100,15 +95,11 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
     } else {};
-    let mut ptr: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-    if posix_memalign(&raw mut ptr, align, sz) != 0 {
-        return NULL;
-    }
-    return ptr;
+    return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
 unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
-    free(ptr);
+    crate::platform::free_aligned(ptr);
 }
 unsafe extern "C" fn default_free_callback(
     data: *const uint8_t,

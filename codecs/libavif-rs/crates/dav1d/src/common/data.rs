@@ -141,8 +141,8 @@ pub const memory_order_consume: memory_order = 1;
 pub const INT64_MAX: core::ffi::c_longlong = 9223372036854775807
     as core::ffi::c_longlong;
 pub const INT64_MIN: core::ffi::c_longlong = -INT64_MAX - 1 as core::ffi::c_longlong;
-pub const UINTPTR_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
-pub const SIZE_MAX: core::ffi::c_ulong = UINTPTR_MAX;
+pub const UINTPTR_MAX: usize = usize::MAX;
+pub const SIZE_MAX: usize = UINTPTR_MAX;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[inline]
 unsafe extern "C" fn dav1d_ref_init(

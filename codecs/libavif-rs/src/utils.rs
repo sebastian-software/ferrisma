@@ -61,8 +61,8 @@ pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const INT32_MAX: core::ffi::c_int = 2147483647 as core::ffi::c_int;
 pub const INT32_MIN: core::ffi::c_int = -INT32_MAX - 1 as core::ffi::c_int;
 pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
-pub const UINTPTR_MAX: core::ffi::c_ulong = 18446744073709551615 as core::ffi::c_ulong;
-pub const SIZE_MAX: core::ffi::c_ulong = UINTPTR_MAX;
+pub const UINTPTR_MAX: usize = usize::MAX;
+pub const SIZE_MAX: usize = UINTPTR_MAX;
 pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
 #[inline(always)]
@@ -207,8 +207,8 @@ pub unsafe extern "C" fn avifArrayCreate(
     (*arr).elementSize = if elementSize != 0 { elementSize } else { 1 as uint32_t };
     (*arr).count = 0 as uint32_t;
     (*arr).capacity = initialCapacity;
-    if (*arr).capacity as core::ffi::c_ulong
-        > SIZE_MAX.wrapping_div((*arr).elementSize as core::ffi::c_ulong)
+    if (*arr).capacity as usize
+        > SIZE_MAX.wrapping_div((*arr).elementSize as usize)
     {
         (*arr).ptr = 0 as *mut uint8_t;
         (*arr).capacity = 0 as uint32_t;

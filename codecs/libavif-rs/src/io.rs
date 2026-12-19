@@ -23,13 +23,7 @@ extern "C" {
         __size: size_t,
         __nitems: size_t,
         __stream: *mut FILE,
-    ) -> core::ffi::c_ulong;
-    fn fseeko(
-        __stream: *mut FILE,
-        __offset: off_t,
-        __whence: core::ffi::c_int,
-    ) -> core::ffi::c_int;
-    fn ftello(__stream: *mut FILE) -> off_t;
+    ) -> size_t;
 }
 #[repr(C)]
 pub struct __sFILEX([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
@@ -177,7 +171,7 @@ pub struct __sbuf {
     pub _base: *mut core::ffi::c_uchar,
     pub _size: core::ffi::c_int,
 }
-pub type avif_off_t = off_t;
+pub type avif_off_t = i64;
 pub type off_t = libc::off_t;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 pub const INT64_MAX: core::ffi::c_longlong = 9223372036854775807
@@ -192,10 +186,10 @@ unsafe extern "C" fn avif_fseeko(
     mut offset: avif_off_t,
     mut whence: core::ffi::c_int,
 ) -> core::ffi::c_int {
-    return fseeko(stream, offset as off_t, whence);
+    return crate::platform::fseeko(stream, offset, whence);
 }
 unsafe extern "C" fn avif_ftello(mut stream: *mut FILE) -> avif_off_t {
-    return ftello(stream) as avif_off_t;
+    return crate::platform::ftello(stream) as avif_off_t;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIODestroy")]

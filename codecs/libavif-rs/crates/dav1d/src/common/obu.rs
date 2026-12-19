@@ -384,7 +384,7 @@ pub const DAV1D_TASK_TYPE_ENTROPY_PROGRESS: TaskType = 3;
 pub const DAV1D_TASK_TYPE_TILE_ENTROPY: TaskType = 2;
 pub const DAV1D_TASK_TYPE_INIT_CDF: TaskType = 1;
 pub const DAV1D_TASK_TYPE_INIT: TaskType = 0;
-pub type pthread_mutex_t = libc::pthread_mutex_t;
+pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct TaskThreadData {
@@ -876,7 +876,7 @@ pub const DAV1D_COLOR_PRI_BT470BG: Dav1dColorPrimaries = 5;
 pub const DAV1D_COLOR_PRI_BT470M: Dav1dColorPrimaries = 4;
 pub const DAV1D_COLOR_PRI_UNKNOWN: Dav1dColorPrimaries = 2;
 pub const DAV1D_COLOR_PRI_BT709: Dav1dColorPrimaries = 1;
-pub type pthread_cond_t = libc::pthread_cond_t;
+pub type pthread_cond_t = crate::platform::pthread_cond_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_18 {
@@ -1197,7 +1197,7 @@ pub struct thread_data {
     pub lock: pthread_mutex_t,
     pub inited: core::ffi::c_int,
 }
-pub type pthread_t = libc::pthread_t;
+pub type pthread_t = crate::platform::pthread_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2RustUnnamed_29 {
@@ -2833,7 +2833,7 @@ pub unsafe extern "C" fn dav1d_parse_sequence_header(
         let mut obu_end: *const uint8_t = gb.ptr_end;
         if has_length_field != 0 {
             let len: size_t = dav1d_get_uleb128(&raw mut gb) as size_t;
-            if len > obu_end.offset_from(gb.ptr) as core::ffi::c_long as size_t {
+            if len > obu_end.offset_from(gb.ptr) as isize as size_t {
                 return -(22 as core::ffi::c_int);
             }
             obu_end = (gb.ptr).offset(len as isize);
@@ -4728,7 +4728,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(
         }
         if has_length_field != 0 {
             let len: size_t = dav1d_get_uleb128(&raw mut gb) as size_t;
-            if len > (gb.ptr_end).offset_from(gb.ptr) as core::ffi::c_long as size_t {
+            if len > (gb.ptr_end).offset_from(gb.ptr) as isize as size_t {
                 current_block = 22;
             } else {
                 gb.ptr_end = (gb.ptr).offset(len as isize);
@@ -5195,7 +5195,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                 b"Unknown OBU type %d of size %td\n\0" as *const u8
                                     as *const core::ffi::c_char,
                                 type_0 as core::ffi::c_uint,
-                                (gb.ptr_end).offset_from(gb.ptr) as core::ffi::c_long,
+                                (gb.ptr_end).offset_from(gb.ptr) as isize,
                             );
                             current_block = 24;
                         }
@@ -5369,7 +5369,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(
                                                             *fresh0 = gb.ptr;
                                                             (*((*c).tile).offset((*c).n_tile_data as isize)).data.sz = (gb
                                                                 .ptr_end)
-                                                                .offset_from(gb.ptr) as core::ffi::c_long as size_t;
+                                                                .offset_from(gb.ptr) as isize as size_t;
                                                             if (*((*c).tile).offset((*c).n_tile_data as isize)).start
                                                                 > (*((*c).tile).offset((*c).n_tile_data as isize)).end
                                                                 || (*((*c).tile).offset((*c).n_tile_data as isize)).start

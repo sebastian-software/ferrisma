@@ -157,6 +157,7 @@ pub(crate) mod edge_test {
 
     impl Guarded {
         fn new() -> Self {
+            #[cfg(unix)]
             // SAFETY: an anonymous private mapping of three pages; the outer two lose all access.
             unsafe {
                 let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
@@ -179,13 +180,89 @@ pub(crate) mod edge_test {
                     page,
                 }
             }
+            #[cfg(target_os = "windows")]
+            // SAFETY: reserve and commit three virtual pages; remove access from the outer two.
+            unsafe {
+                #[repr(C)]
+                struct SystemInfo {
+                    oem_id_or_arch: u32,
+                    page_size: u32,
+                    min_app_addr: *mut core::ffi::c_void,
+                    max_app_addr: *mut core::ffi::c_void,
+                    active_processor_mask: usize,
+                    number_of_processors: u32,
+                    processor_type: u32,
+                    allocation_granularity: u32,
+                    processor_level: u16,
+                    processor_revision: u16,
+                }
+                const MEM_COMMIT_RESERVE: u32 = 0x3000;
+                const PAGE_NOACCESS: u32 = 0x01;
+                const PAGE_READWRITE: u32 = 0x04;
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn GetSystemInfo(info: *mut SystemInfo);
+                    fn VirtualAlloc(
+                        addr: *mut core::ffi::c_void,
+                        size: usize,
+                        alloc_type: u32,
+                        protect: u32,
+                    ) -> *mut core::ffi::c_void;
+                    fn VirtualProtect(
+                        addr: *mut core::ffi::c_void,
+                        size: usize,
+                        new_protect: u32,
+                        old_protect: *mut u32,
+                    ) -> c_int;
+                }
+                let mut info = core::mem::MaybeUninit::<SystemInfo>::zeroed();
+                GetSystemInfo(info.as_mut_ptr());
+                let page = info.assume_init().page_size as usize;
+                let base = VirtualAlloc(
+                    core::ptr::null_mut(),
+                    3 * page,
+                    MEM_COMMIT_RESERVE,
+                    PAGE_READWRITE,
+                );
+                assert!(!base.is_null());
+                let mut old = 0u32;
+                assert_ne!(VirtualProtect(base, page, PAGE_NOACCESS, &mut old), 0);
+                assert_ne!(
+                    VirtualProtect(
+                        base.cast::<u8>().add(2 * page).cast(),
+                        page,
+                        PAGE_NOACCESS,
+                        &mut old
+                    ),
+                    0
+                );
+                Self {
+                    base: base.cast(),
+                    page,
+                }
+            }
         }
     }
 
     impl Drop for Guarded {
         fn drop(&mut self) {
+            #[cfg(unix)]
             // SAFETY: the mapping of `new`.
             unsafe { libc::munmap(self.base.cast(), 3 * self.page) };
+            #[cfg(target_os = "windows")]
+            // SAFETY: the allocation of `new`.
+            unsafe {
+                const MEM_RELEASE: u32 = 0x8000;
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn VirtualFree(
+                        addr: *mut core::ffi::c_void,
+                        size: usize,
+                        free_type: u32,
+                    ) -> c_int;
+                }
+                let _ = VirtualFree(self.base.cast(), 0, MEM_RELEASE);
+            }
         }
     }
 

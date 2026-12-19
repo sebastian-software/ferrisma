@@ -38,7 +38,7 @@ pub struct _opaque_pthread_once_t {
     pub __opaque: [core::ffi::c_char; 8],
 }
 pub type __darwin_pthread_once_t = _opaque_pthread_once_t;
-pub type pthread_once_t = libc::pthread_once_t;
+pub type pthread_once_t = crate::platform::pthread_once_t;
 #[inline]
 unsafe extern "C" fn imax(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi::c_int {
     return if a > b { a } else { b };

@@ -94,16 +94,21 @@ fn main() {
         }
     }
     let checksum: u64 = y.iter().chain(&u).chain(&v).map(|&sample| u64::from(sample)).sum();
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: A zero result initializes the complete structure.
-    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) }, 0);
-    // SAFETY: The successful call above initialized the structure.
-    let usage = unsafe { usage.assume_init() };
-    let peak_rss_bytes = if cfg!(target_os = "macos") {
-        usage.ru_maxrss as u64
-    } else {
-        (usage.ru_maxrss as u64) * 1024
+    #[cfg(unix)]
+    let peak_rss_bytes = {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: A zero result initializes the complete structure.
+        assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) }, 0);
+        // SAFETY: The successful call above initialized the structure.
+        let usage = unsafe { usage.assume_init() };
+        if cfg!(target_os = "macos") {
+            usage.ru_maxrss as u64
+        } else {
+            (usage.ru_maxrss as u64) * 1024
+        }
     };
+    #[cfg(not(unix))]
+    let peak_rss_bytes = 0_u64;
     println!("port={port} size={WIDTH}x{HEIGHT} RGB16/YUV420P10 reverse-rows reverse-pixels matrix=WebP transfer=sRGB warmup={WARMUP} measured={MEASURED} total_ms={:.3} mean_ms={:.3} peak_rss_bytes={peak_rss_bytes} checksum={checksum}",
         elapsed.as_secs_f64() * 1000.0,
         elapsed.as_secs_f64() * 1000.0 / MEASURED as f64);

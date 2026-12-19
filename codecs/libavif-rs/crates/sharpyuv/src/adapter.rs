@@ -9,7 +9,9 @@ extern "C" {
     fn malloc(size: usize) -> *mut core::ffi::c_void;
     #[cfg_attr(sharpyuv_test_allocator, link_name = "sharp_test_free")]
     fn free(pointer: *mut core::ffi::c_void);
+    #[cfg(unix)]
     fn pthread_mutex_lock(lock: *mut libc::pthread_mutex_t) -> core::ffi::c_int;
+    #[cfg(unix)]
     fn pthread_mutex_unlock(lock: *mut libc::pthread_mutex_t) -> core::ffi::c_int;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_SharpYuvInitDsp")]
     fn SharpYuvInitDsp();
@@ -71,6 +73,7 @@ pub const kSSE4_1: CPUFeature = 3;
 pub const kSlowSSSE3: CPUFeature = 2;
 pub const kSSE3: CPUFeature = 1;
 pub const kSSE2: CPUFeature = 0;
+#[cfg(unix)]
 pub type pthread_mutex_t = libc::pthread_mutex_t;
 pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
 #[derive(Copy, Clone)]
@@ -102,10 +105,18 @@ pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
             VP8CPUInfo,
         >(core::ptr::addr_of!(sharpyuv_last_cpuinfo_used) as *const VP8CPUInfo as *mut VP8CPUInfo)
     };
+    #[cfg(unix)]
     static mut sharpyuv_lock: pthread_mutex_t = libc::PTHREAD_MUTEX_INITIALIZER;
+    #[cfg(unix)]
     if pthread_mutex_lock(core::ptr::addr_of_mut!(sharpyuv_lock)) != 0 {
         return;
     }
+    #[cfg(target_os = "windows")]
+    static SHARPYUV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "windows")]
+    let Ok(_guard) = SHARPYUV_LOCK.lock() else {
+        return;
+    };
     if cpu_info_func
         != ::core::mem::transmute::<
             *mut VP8CPUInfo,
@@ -115,6 +126,7 @@ pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
         SharpYuvGetCPUInfo = cpu_info_func;
     }
     if sharpyuv_last_cpuinfo_used == SharpYuvGetCPUInfo {
+        #[cfg(unix)]
         pthread_mutex_unlock(core::ptr::addr_of_mut!(sharpyuv_lock));
         return;
     }
@@ -124,6 +136,7 @@ pub unsafe extern "C" fn SharpYuvInit(mut cpu_info_func: VP8CPUInfo) {
         core::ptr::addr_of_mut!(sharpyuv_last_cpuinfo_used) as *mut VP8CPUInfo,
         SharpYuvGetCPUInfo,
     );
+    #[cfg(unix)]
     pthread_mutex_unlock(core::ptr::addr_of_mut!(sharpyuv_lock));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

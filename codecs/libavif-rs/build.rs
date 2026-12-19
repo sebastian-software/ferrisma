@@ -5,6 +5,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         return native_linux();
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // Windows MSVC links only the self-contained workspace codecs; no
+        // external pkg-config engines are supported.
+        println!("cargo:rerun-if-changed=build.rs");
+        return;
+    }
     let mut packages = vec![];
     for (feature, package) in [("RAV1E", "rav1e"), ("SVT", "SvtAv1Enc")] {
         if std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
