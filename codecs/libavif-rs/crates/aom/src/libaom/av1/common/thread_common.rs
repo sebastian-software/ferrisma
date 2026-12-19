@@ -2132,9 +2132,9 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
                 .as_ptr(),
         );
     } else {};
-    (*lf_sync).lfdata = aom_malloc(
-        (num_workers as size_t)
-            .wrapping_mul(::core::mem::size_of::<LFWorkerData>() as size_t),
+    (*lf_sync).lfdata = aom_calloc(
+        num_workers as size_t,
+        ::core::mem::size_of::<LFWorkerData>() as size_t,
     ) as *mut LFWorkerData;
     if ((*lf_sync).lfdata).is_null() {
         if cfg!(debug_assertions) {

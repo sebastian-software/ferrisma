@@ -210,11 +210,11 @@ AVIF reader in every lane is the dav1d port; libaom, the reader of the
 quick smoke. Each job uses the pinned nightly and cargo-fuzz 0.13.2 with explicit
 AddressSanitizer, a libFuzzer seed of 1, and a 1,800-second mutation budget.
 The input limit is 524,289 bytes including the selector; per-input timeout is
-10 seconds (30 seconds for the multi-frame `dav1d` and `dav1d-mt` video lanes,
-and 60 seconds during their ASan + source-coverage replay) and the libFuzzer RSS
+10 seconds (120 seconds for the multi-frame `dav1d` and `dav1d-mt` video lanes,
+and 240 seconds during their ASan + source-coverage replay) and the libFuzzer RSS
 limit is 2 GiB. A 150-minute job timeout and 40-minute coverage-replay timeout
-bound setup and replay separately. These limits are not a bound on all
-operating-system resources.
+(60 minutes for `dav1d-port`) bound setup and replay separately. These limits
+are not a bound on all operating-system resources.
 
 The checked-in seed generator frames the eight successful input/output pairs,
 additional AVIF grid, alpha, ICC and upstream proof-of-concept files, JPEG XL

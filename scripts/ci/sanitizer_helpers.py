@@ -76,6 +76,7 @@ def build_rustflags(sanitizer: str) -> list[str]:
             "-Zsanitizer=memory",
             "-Zsanitizer-memory-track-origins=2",
             "-Cforce-frame-pointers=yes",
+            "-Cdebuginfo=1",
         ]
     if sanitizer == "undefined":
         return ["-Zub-checks=yes", "-Cforce-frame-pointers=yes"]

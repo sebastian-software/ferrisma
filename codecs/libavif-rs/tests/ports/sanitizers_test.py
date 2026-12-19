@@ -121,6 +121,7 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
                 "-Zsanitizer=memory",
                 "-Zsanitizer-memory-track-origins=2",
                 "-Cforce-frame-pointers=yes",
+                "-Cdebuginfo=1",
             ],
         )
         ub_flags = subject.build_rustflags("undefined", "macos")

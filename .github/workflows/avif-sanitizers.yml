@@ -190,7 +190,8 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y binutils clang
+          sudo apt-get -o Acquire::Retries=5 install -y binutils clang llvm
+          echo "MSAN_SYMBOLIZER_PATH=$(command -v llvm-symbolizer)" >> "$GITHUB_ENV"
           rustup component add rust-src
           rustup show active-toolchain
           rustc -vV

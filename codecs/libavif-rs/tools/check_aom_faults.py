@@ -39,12 +39,13 @@ MT_ENCODER_MODES = frozenset({'mt-encoder', 'mt-inter-encoder', 'tune-iq-mt-enco
 # iterates 0 times and leaves the already-allocated earlier tile sync objects live.
 # Both C and Rust preserve this identical upstream behavior (ADR 0041 / ADR 0059);
 # every other allocation site in all single- and multi-threaded modes must have live == 0.
-UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS = frozenset({
-    'Failed to allocate row_mt_sync->mutex_',
-    'Failed to allocate row_mt_sync->cond_',
-    'Failed to allocate row_mt_sync->num_finished_cols',
-    'Failed to allocate this_tile->row_ctx',
-})
+UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS = {
+    'Failed to allocate row_mt_sync->mutex_': 184,
+    'Failed to allocate row_mt_sync->cond_': 192,
+    'Failed to allocate row_mt_sync->num_finished_cols': 201,
+    'Failed to allocate this_tile->row_ctx': 265,
+}
+UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS = frozenset(UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS)
 
 
 def find_objcopy(darwin, root=ROOT, env=None):
@@ -120,8 +121,28 @@ def comparable_outcome(value, multithreaded=False, allow_call_variance=False):
     return result
 
 
+def _matches_upstream_row_mt_alloc_detail(detail):
+    """Match libaom 3.15.2's documented av1_row_mt_mem_alloc OOM detail strings.
+
+    Release builds emit the plain message; debug builds append
+    ` at <path>/ethread.c:<line>` for the exact known allocation lines.
+    """
+    if detail in UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS:
+        return True
+    match = re.fullmatch(r'(.+?) at (.+):(\d+)', detail)
+    if not match:
+        return False
+    base_detail, raw_path, line_str = match.groups()
+    expected_line = UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS.get(base_detail)
+    if expected_line is None or int(line_str) != expected_line:
+        return False
+    norm_path = raw_path.replace('\\', '/')
+    return norm_path == 'ethread.c' or norm_path.endswith('/ethread.c')
+
+
 def is_known_upstream_row_mt_leak(mode, value, thread_failures=False):
     """Return True iff `value` matches libaom 3.15.2's documented av1_row_mt_mem_alloc OOM leak."""
+    detail = value.get('detail') or ''
     return (
         not thread_failures
         and mode in MT_ENCODER_MODES
@@ -129,7 +150,7 @@ def is_known_upstream_row_mt_leak(mode, value, thread_failures=False):
         and value.get('operation') == 2
         and value.get('destroy') == 0
         and not value.get('unknown_frees')
-        and value.get('detail') in UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS
+        and _matches_upstream_row_mt_alloc_detail(detail)
     )
 
 

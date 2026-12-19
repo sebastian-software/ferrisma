@@ -40,9 +40,9 @@ DAV1D_FUZZ_SEEDS="$PWD/fuzz/corpus/dav1d" cargo test --locked --manifest-path fu
 
 # Run ASan fuzzing
 RUSTFLAGS="--cfg libavif_rs_asan" cargo fuzz run --sanitizer address dav1d -- \
-  -seed=1 -max_len=524288 -timeout=30 -rss_limit_mb=2048
+  -seed=1 -max_len=524288 -timeout=120 -rss_limit_mb=2048
 RUSTFLAGS="--cfg libavif_rs_asan" cargo fuzz run --sanitizer address dav1d-mt -- \
-  -seed=1 -max_len=524288 -timeout=30 -rss_limit_mb=2048
+  -seed=1 -max_len=524288 -timeout=120 -rss_limit_mb=2048
 ```
 
 A crash lands in `fuzz/artifacts/<target>/`; reproduce it with

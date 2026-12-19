@@ -356,6 +356,41 @@ def _qualtype_loc(qual_type):
     return None
 
 
+def _qualtype_tag(qual_type):
+    match = re.search(
+        r"\b(struct|union)\s+\((?:unnamed|anonymous)(?:\s+\1)?\s+at\s+",
+        qual_type or "",
+    )
+    if match:
+        return match.group(1)
+    return None
+
+
+def _lookup_anon_record(anon_by_loc, loc, tag=None, pending=None, loc_by_id=None):
+    """Resolve an inline anonymous RecordDecl for a VarDecl or FieldDecl.
+
+    Macro expansions with nested anonymous records (such as
+    `aom_codec_pkt_list_decl(256)` expanding a `union` containing an inner
+    `struct`) give both records the same expansion location. Prefer a direct
+    preceding sibling `pending` RecordDecl when its tag and location match,
+    and otherwise match by `(tag, loc)` preserving outer-first order.
+    """
+    if pending is not None and (tag is None or pending.get("tagUsed") == tag):
+        if loc is None:
+            return pending
+        if loc_by_id is not None and loc in loc_by_id.get(pending.get("id"), ()):
+            return pending
+    if loc is not None:
+        candidates = anon_by_loc.get(loc) or ()
+        if tag is not None:
+            for node in candidates:
+                if node.get("tagUsed") == tag:
+                    return node
+        if candidates:
+            return candidates[0]
+    return None
+
+
 def index_ast(ast):
     tags = {}
     aliases = {}
@@ -378,7 +413,7 @@ def index_ast(ast):
             else:
                 all_anon_records.append((node, locs))
                 for loc in locs:
-                    anon_by_loc[loc] = node
+                    anon_by_loc.setdefault(loc, []).append(node)
         elif kind == "TypedefDecl" and node.get("name"):
             aliases[node["name"]] = node
         for child in node.get("inner", []):
@@ -395,10 +430,23 @@ def index_ast(ast):
         elif kind == "VarDecl" and child.get("name"):
             qual = child.get("type", {}).get("qualType", "")
             loc = _qualtype_loc(qual)
-            inline_rec = anon_by_loc.get(loc) if loc is not None else None
-            if inline_rec is None and pending is not None and ("unnamed" in qual or "anonymous" in qual):
+            tag = _qualtype_tag(qual)
+            is_anon_qual = "unnamed" in qual or "anonymous" in qual
+            inline_rec = _lookup_anon_record(
+                anon_by_loc,
+                loc,
+                tag=tag,
+                pending=pending if is_anon_qual else None,
+                loc_by_id=loc_by_id,
+            )
+            if inline_rec is None and pending is not None and is_anon_qual and (
+                tag is None or pending.get("tagUsed") == tag
+            ) and (loc is None or not loc_by_id.get(pending.get("id"))):
                 inline_rec = pending
             top_level_vars[child["name"]] = (child, inline_rec)
+            if not is_anon_qual or inline_rec is not pending:
+                pending = None
+        else:
             pending = None
 
     return {
@@ -412,7 +460,7 @@ def index_ast(ast):
     }
 
 
-def record_fields_with_inline(record_node, anon_by_loc):
+def record_fields_with_inline(record_node, anon_by_loc, loc_by_id=None):
     """Return [(field_decl, inline_anon_record_or_None), ...] for direct FieldDecls."""
     fields = []
     pending = None
@@ -423,19 +471,29 @@ def record_fields_with_inline(record_node, anon_by_loc):
         elif kind == "FieldDecl":
             qual = child.get("type", {}).get("qualType", "")
             loc = _qualtype_loc(qual)
-            inline_rec = anon_by_loc.get(loc) if loc is not None else None
-            if inline_rec is None and pending is not None and (
-                child.get("isImplicit") or "unnamed" in qual or "anonymous" in qual
-            ):
+            tag = _qualtype_tag(qual)
+            is_anon_qual = bool(child.get("isImplicit") or "unnamed" in qual or "anonymous" in qual)
+            inline_rec = _lookup_anon_record(
+                anon_by_loc,
+                loc,
+                tag=tag,
+                pending=pending if is_anon_qual else None,
+                loc_by_id=loc_by_id,
+            )
+            if inline_rec is None and pending is not None and is_anon_qual and (
+                tag is None or pending.get("tagUsed") == tag
+            ) and (loc is None or not loc_by_id.get(pending.get("id"))):
                 inline_rec = pending
             fields.append((child, inline_rec))
-            if not child.get("isImplicit") and loc is None:
+            if not child.get("isImplicit") and (not is_anon_qual or inline_rec is not pending):
                 pending = None
+        elif kind != "IndirectFieldDecl":
+            pending = None
     return fields
 
 
-def c_non_bitfield_fields(record_node, anon_by_loc):
-    return [(f, rec) for f, rec in record_fields_with_inline(record_node, anon_by_loc)
+def c_non_bitfield_fields(record_node, anon_by_loc, loc_by_id=None):
+    return [(f, rec) for f, rec in record_fields_with_inline(record_node, anon_by_loc, loc_by_id)
             if not f.get("isBitfield")]
 
 
@@ -452,10 +510,10 @@ def _normalize_rust_field_name(name):
     return name
 
 
-def _matches_record_signature(c_node, rust_record, anon_by_loc):
+def _matches_record_signature(c_node, rust_record, anon_by_loc, loc_by_id=None):
     if c_node.get("tagUsed") and c_node["tagUsed"] != rust_record.kind:
         return False
-    c_reg = c_non_bitfield_fields(c_node, anon_by_loc)
+    c_reg = c_non_bitfield_fields(c_node, anon_by_loc, loc_by_id)
     r_reg = rust_record.regular_fields()
     if len(c_reg) != len(r_reg):
         return False
@@ -534,7 +592,7 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
         while changed:
             changed = False
             for parent in list(resolved.values()):
-                c_reg = c_non_bitfield_fields(parent.ast_node, anon_by_loc)
+                c_reg = c_non_bitfield_fields(parent.ast_node, anon_by_loc, loc_by_id)
                 r_reg = parent.rust.regular_fields()
                 if len(c_reg) != len(r_reg):
                     continue
@@ -606,7 +664,7 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
         candidates = [
             (node, loc)
             for node, loc in ast_index["all_anon_records"]
-            if _matches_record_signature(node, rec, anon_by_loc)
+            if _matches_record_signature(node, rec, anon_by_loc, loc_by_id)
         ]
         if len(candidates) >= 1:
             # Prefer a unique candidate; if multiple share identical signatures (e.g.,
@@ -715,11 +773,11 @@ def bitfield_test_values(width, is_signed):
     return values
 
 
-def _flatten_anon_members(resolved_rec, resolved_map, anon_by_loc, rust_path):
+def _flatten_anon_members(resolved_rec, resolved_map, anon_by_loc, rust_path, loc_by_id=None):
     """Collect (c_field, rust_path_or_bf) leaves reachable through C11 unnamed members."""
     reg_leaves = []
     bf_leaves = []
-    c_reg = c_non_bitfield_fields(resolved_rec.ast_node, anon_by_loc)
+    c_reg = c_non_bitfield_fields(resolved_rec.ast_node, anon_by_loc, loc_by_id)
     r_reg = resolved_rec.rust.regular_fields()
     if len(c_reg) == len(r_reg):
         for (c_field, _), r_field in zip(c_reg, r_reg):
@@ -731,7 +789,7 @@ def _flatten_anon_members(resolved_rec, resolved_map, anon_by_loc, rust_path):
                 target, ops = unwrap_rust_type(r_field.ty)
                 if not ops and target in resolved_map:
                     sub_reg, sub_bf = _flatten_anon_members(
-                        resolved_map[target], resolved_map, anon_by_loc, rust_path + [step]
+                        resolved_map[target], resolved_map, anon_by_loc, rust_path + [step], loc_by_id
                     )
                     reg_leaves.extend(sub_reg)
                     bf_leaves.extend(sub_bf)
@@ -852,6 +910,7 @@ def build_unit_probes(
       - skipped: list[str]
     """
     anon_by_loc = ast_index["anon_by_loc"]
+    loc_by_id = ast_index["loc_by_id"]
     c_values = []
     c_scalar_checks = []
     direct_checks = []
@@ -904,7 +963,7 @@ def build_unit_probes(
             skipped.append(f"{unit_label}::{rec.name}: unresolved anonymous record")
             continue
 
-        c_reg = c_non_bitfield_fields(res.ast_node, anon_by_loc)
+        c_reg = c_non_bitfield_fields(res.ast_node, anon_by_loc, loc_by_id)
         r_reg = rec.regular_fields()
         c_bfs = c_named_bitfield_fields(res.ast_node)
         r_bfs = rec.bitfield_entries()
@@ -941,7 +1000,7 @@ def build_unit_probes(
                         skipped.append(f"{unit_label}::{rec.name}.{r_field.name}: unresolved anonymous member")
                         continue
                     sub_reg, sub_bf = _flatten_anon_members(
-                        resolved_map[target], resolved_map, anon_by_loc, [(rec.name, r_field.name)]
+                        resolved_map[target], resolved_map, anon_by_loc, [(rec.name, r_field.name)], loc_by_id
                     )
                     for leaf_c_name, rust_path in sub_reg:
                         c_values.append(f"__builtin_offsetof({c_type}, {leaf_c_name})")

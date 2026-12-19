@@ -144,6 +144,58 @@ class AomFaultsToolTest(unittest.TestCase):
             'known_upstream_leak',
         )
 
+        # Debug builds append ` at <file>:<line>` to `aom_internal_error` details
+        # (including Windows paths and paths with spaces) for the known ethread.c sites.
+        for debug_detail in (
+            'Failed to allocate row_mt_sync->cond_ at upstream/aom/av1/encoder/ethread.c:192',
+            r'Failed to allocate row_mt_sync->cond_ at C:\src\ethread.c:192',
+            r'Failed to allocate row_mt_sync->cond_ at C:\build dir\av1\encoder\ethread.c:192',
+            'Failed to allocate row_mt_sync->cond_ at /src/build at home/ethread.c:192',
+            r'Failed to allocate row_mt_sync->cond_ at C:\build at home\ethread.c:192',
+        ):
+            debug_upstream_leak = dict(upstream_leak, live_bytes=63, detail=debug_detail)
+            self.assertEqual(
+                subject.validate_fault_record(
+                    'mt-encoder',
+                    222,
+                    [debug_upstream_leak, dict(debug_upstream_leak)],
+                    ['c', 'rust'],
+                    multithreaded=True,
+                ),
+                'known_upstream_leak',
+            )
+
+        # Unrelated files, malformed suffixes, or different line numbers must NOT
+        # be misclassified as the known upstream row-mt leak.
+        for bad_detail in (
+            'Failed to allocate row_mt_sync->cond_ at unrelated.c:192',
+            'Failed to allocate row_mt_sync->cond_ at unexpected:192',
+            'Failed to allocate row_mt_sync->cond_ at upstream/aom/av1/encoder/ethread.c:999',
+        ):
+            bad_leak = dict(upstream_leak, live_bytes=63, detail=bad_detail)
+            with self.assertRaises(SystemExit):
+                subject.validate_fault_record(
+                    'mt-encoder',
+                    222,
+                    [bad_leak, dict(bad_leak)],
+                    ['c', 'rust'],
+                    multithreaded=True,
+                )
+
+        # Arbitrary trailing text that is not a file:line suffix must still fail hard.
+        bogus_suffix_leak = dict(
+            upstream_leak,
+            detail='Failed to allocate row_mt_sync->cond_ at unexpected',
+        )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                222,
+                [bogus_suffix_leak, dict(bogus_suffix_leak)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+
         # Mismatched leak bytes between C and Rust still fail hard.
         with self.assertRaises(SystemExit):
             subject.validate_fault_record(
