@@ -129,7 +129,7 @@ def _matches_upstream_row_mt_alloc_detail(detail):
     """
     if detail in UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS:
         return True
-    match = re.fullmatch(r'(.+) at (.+):(\d+)', detail)
+    match = re.fullmatch(r'(.+?) at (.+):(\d+)', detail)
     if not match:
         return False
     base_detail, raw_path, line_str = match.groups()

@@ -150,6 +150,8 @@ class AomFaultsToolTest(unittest.TestCase):
             'Failed to allocate row_mt_sync->cond_ at upstream/aom/av1/encoder/ethread.c:192',
             r'Failed to allocate row_mt_sync->cond_ at C:\src\ethread.c:192',
             r'Failed to allocate row_mt_sync->cond_ at C:\build dir\av1\encoder\ethread.c:192',
+            'Failed to allocate row_mt_sync->cond_ at /src/build at home/ethread.c:192',
+            r'Failed to allocate row_mt_sync->cond_ at C:\build at home\ethread.c:192',
         ):
             debug_upstream_leak = dict(upstream_leak, live_bytes=63, detail=debug_detail)
             self.assertEqual(
