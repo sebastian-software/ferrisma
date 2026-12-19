@@ -937,9 +937,8 @@ mod tests {
 
             let mut pic: crate::Dav1dPicture = core::mem::zeroed();
             let mut res = crate::dav1d_get_picture(ctx, &raw mut pic);
-            while res == -libc::EAGAIN {
-                let mut empty: crate::Dav1dData = core::mem::zeroed();
-                let _ = crate::dav1d_send_data(ctx, &raw mut empty);
+            if res == -libc::EAGAIN {
+                // Drain the single delayed frame when `max_frame_delay > 1`.
                 res = crate::dav1d_get_picture(ctx, &raw mut pic);
             }
             assert_eq!(res, 0, "dav1d_get_picture failed with {res}");
@@ -947,7 +946,7 @@ mod tests {
             let w = pic.p.w;
             let h = pic.p.h;
             let bpc = pic.p.bpc;
-            assert!(w > 0 && h > 0 && bpc == 8);
+            assert_eq!((w, h, bpc), (24, 16, 8));
 
             let mut bytes = Vec::new();
             let y_ptr = pic.data[0].cast::<u8>();
