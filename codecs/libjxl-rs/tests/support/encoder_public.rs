@@ -1297,9 +1297,11 @@ impl Driver {
             // end encoder container
             // encoder streaming
             'w' => {
-                self.processor.schedule = f[1].parse().unwrap();
-                self.processor.stop_at = f[2].parse().unwrap();
-                self.processor.stop_kind = f[3].parse().unwrap();
+                self.processor.configure(
+                    f[1].parse().unwrap(),
+                    f[2].parse().unwrap(),
+                    f[3].parse().unwrap(),
+                );
                 let callbacks = self.processor.callbacks(f[0].parse().unwrap());
                 // SAFETY: The boxed processor outlives the encoder, which the
                 // driver destroys first; its callbacks follow encode.h.
@@ -1360,7 +1362,7 @@ impl Driver {
                     api::jxl_encoder_add_chunked_frame(self.settings(f[0]), is_last, callbacks)
                 };
                 self.allocator.set_tag(None, 0);
-                let events = compress(&source.events);
+                let events = compress(&source.log.lock().unwrap().events);
                 self.sources.push(source);
                 format!("{};{}", status.0, events)
             }
@@ -1614,7 +1616,7 @@ pub fn observe_wrapper(args: &mut std::str::SplitWhitespace<'_>) -> String {
     unsafe { memory_manager_init(&mut manager, std::ptr::null()) }.unwrap();
     // SAFETY: The local manager outlives the wrapper.
     let mut wrapper = unsafe { JxlEncoderOutputProcessorWrapper::new(&manager) };
-    let mut processor: Box<Processor> = Box::default(); // encoder streaming
+    let processor: Box<Processor> = Box::default(); // encoder streaming
     let mut caller: Vec<u8> = Vec::new();
     let mut next: Box<*mut u8> = Box::new(std::ptr::null_mut());
     let mut avail: Box<usize> = Box::new(0);
@@ -1701,9 +1703,7 @@ pub fn observe_wrapper(args: &mut std::str::SplitWhitespace<'_>) -> String {
             'E' => {
                 // The wrapper with an external output processor, as
                 // JxlEncoderSetOutputProcessor makes it.
-                processor.schedule = f[1] as u32;
-                processor.stop_at = f[2];
-                processor.stop_kind = f[3] as u32;
+                processor.configure(f[1] as u32, f[2], f[3] as u32);
                 let callbacks = processor.callbacks(f[0] as u32);
                 // SAFETY: The local manager and the boxed processor outlive
                 // the wrapper.
@@ -1779,10 +1779,8 @@ pub fn compress(events: &[String]) -> String {
     if out.is_empty() { "-".into() } else { out }
 }
 
-/// The recording output processor of encoder_streaming.h, schedule for
-/// schedule.
 #[derive(Default)]
-pub struct Processor {
+struct ProcessorState {
     file: Vec<u8>,
     position: usize,
     finalized: usize,
@@ -1795,10 +1793,19 @@ pub struct Processor {
     events: Vec<String>,
 }
 
+/// The recording output processor of encoder_streaming.h, schedule for
+/// schedule.
+#[derive(Default)]
+pub struct Processor {
+    state: Mutex<ProcessorState>,
+}
+
 unsafe extern "C" fn processor_get_buffer(opaque: *mut c_void, size: *mut usize) -> *mut c_void {
-    // SAFETY: The opaque value is the driver's boxed processor, and `size`
-    // is the encoder's valid local; no other reference is live.
-    let (p, size) = unsafe { (&mut *opaque.cast::<Processor>(), &mut *size) };
+    // SAFETY: The opaque value is the driver's boxed processor, accessed via
+    // shared reference + interior mutability so retained callback pointers stay
+    // valid across `report()` calls; `size` is the encoder's valid local.
+    let (processor, size) = unsafe { (&*opaque.cast::<Processor>(), &mut *size) };
+    let mut p = processor.state.lock().unwrap();
     p.calls += 1;
     let e = if p.calls > 1 && *size + p.last_given == p.last_suggested {
         "g=>".to_string()
@@ -1815,9 +1822,11 @@ unsafe extern "C" fn processor_get_buffer(opaque: *mut c_void, size: *mut usize)
         *size = 0;
         p.events.push(format!("{e}0"));
         if p.file.len() < p.position + 1 {
-            p.file.resize(p.position + 1, 0xDA);
+            let new_len = p.position + 1;
+            p.file.resize(new_len, 0xDA);
         }
-        return p.file[p.position..].as_mut_ptr().cast();
+        let pos = p.position;
+        return p.file[pos..].as_mut_ptr().cast();
     }
     if p.schedule == 1 {
         *size = 1;
@@ -1826,45 +1835,63 @@ unsafe extern "C" fn processor_get_buffer(opaque: *mut c_void, size: *mut usize)
         *size = (*size).min(CYCLE[p.calls % 3]);
     }
     if p.position + *size > p.file.len() {
-        p.file.resize(p.position + *size, 0xDA);
+        let new_len = p.position + *size;
+        p.file.resize(new_len, 0xDA);
     }
     if p.schedule == 0 {
         *size = p.file.len() - p.position;
     }
     p.last_given = *size;
     p.events.push(format!("{e}{size}"));
-    p.file[p.position..].as_mut_ptr().cast()
+    let pos = p.position;
+    p.file[pos..].as_mut_ptr().cast()
 }
 
 unsafe extern "C" fn processor_release_buffer(opaque: *mut c_void, written_bytes: usize) {
     // SAFETY: As for processor_get_buffer.
-    let p = unsafe { &mut *opaque.cast::<Processor>() };
+    let mut p = unsafe { &*opaque.cast::<Processor>() }
+        .state
+        .lock()
+        .unwrap();
     p.events.push(format!("r{written_bytes}"));
     p.position += written_bytes;
 }
 
 unsafe extern "C" fn processor_seek(opaque: *mut c_void, position: u64) {
     // SAFETY: As for processor_get_buffer.
-    let p = unsafe { &mut *opaque.cast::<Processor>() };
+    let mut p = unsafe { &*opaque.cast::<Processor>() }
+        .state
+        .lock()
+        .unwrap();
     p.events.push(format!("k{position}"));
     p.position = position as usize;
 }
 
 unsafe extern "C" fn processor_set_finalized_position(opaque: *mut c_void, finalized: u64) {
     // SAFETY: As for processor_get_buffer.
-    let p = unsafe { &mut *opaque.cast::<Processor>() };
-    p.events.push(if finalized as usize == p.position {
+    let mut p = unsafe { &*opaque.cast::<Processor>() }
+        .state
+        .lock()
+        .unwrap();
+    let event = if finalized as usize == p.position {
         "f=".to_string()
     } else {
         format!("f{finalized}")
-    });
+    };
+    p.events.push(event);
     p.finalized = finalized as usize;
 }
 
 impl Processor {
-    fn callbacks(&mut self, mask: u32) -> api::JxlEncoderOutputProcessor {
+    fn configure(&self, schedule: u32, stop_at: usize, stop_kind: u32) {
+        let mut p = self.state.lock().unwrap();
+        p.schedule = schedule;
+        p.stop_at = stop_at;
+        p.stop_kind = stop_kind;
+    }
+    fn callbacks(&self, mask: u32) -> api::JxlEncoderOutputProcessor {
         api::JxlEncoderOutputProcessor {
-            opaque: (self as *mut Processor).cast(),
+            opaque: (self as *const Processor).cast_mut().cast(),
             get_buffer: (mask & 1 == 0).then_some(processor_get_buffer as _),
             release_buffer: (mask & 2 == 0).then_some(processor_release_buffer as _),
             seek: (mask & 4 == 0).then_some(processor_seek as _),
@@ -1872,18 +1899,25 @@ impl Processor {
                 .then_some(processor_set_finalized_position as _),
         }
     }
-    fn report(&mut self) -> String {
+    fn report(&self) -> String {
+        let mut p = self.state.lock().unwrap();
         let out = format!(
             "{};{},{},{};{}",
-            compress(&self.events),
-            self.position,
-            self.finalized,
-            self.file.len(),
-            hex(&self.file)
+            compress(&p.events),
+            p.position,
+            p.finalized,
+            p.file.len(),
+            hex(&p.file)
         );
-        self.events.clear();
+        p.events.clear();
         out
     }
+}
+
+#[derive(Default)]
+struct SourceLog {
+    requests: usize,
+    events: Vec<String>,
 }
 
 /// The recording input source of encoder_streaming.h.
@@ -1898,8 +1932,7 @@ pub struct Source {
     color: Vec<u8>,
     ec: Vec<Vec<u8>>,
     fail_at: usize,
-    requests: usize,
-    events: Vec<String>,
+    log: Mutex<SourceLog>,
 }
 
 fn source_bytes_per_pixel(f: &JxlPixelFormat) -> usize {
@@ -1925,7 +1958,7 @@ impl Source {
     }
     #[allow(clippy::too_many_arguments, reason = "The oracle's Request")]
     fn request(
-        &mut self,
+        &self,
         e: String,
         buffer: Option<*const u8>,
         stride: usize,
@@ -1933,16 +1966,18 @@ impl Source {
         (x, y, xs, ys): (usize, usize, usize, usize),
         row_offset: *mut usize,
     ) -> *const c_void {
-        self.requests += 1;
-        if self.fail_at != 0 && self.requests == self.fail_at {
-            self.events.push(format!("{e}~"));
+        let mut log = self.log.lock().unwrap();
+        log.requests += 1;
+        if self.fail_at != 0 && log.requests == self.fail_at {
+            log.events.push(format!("{e}~"));
             return std::ptr::null();
         }
         let Some(buffer) = buffer.filter(|_| self.inside(x, y, xs, ys)) else {
-            self.events.push(format!("{e}!"));
+            log.events.push(format!("{e}!"));
             return std::ptr::null();
         };
-        self.events.push(e);
+        log.events.push(e);
+        drop(log);
         // SAFETY: The encoder's valid local; the offset is inside the
         // buffer because the rectangle is inside the image.
         unsafe {
@@ -1950,9 +1985,9 @@ impl Source {
             buffer.add(y * stride + x * bpp).cast()
         }
     }
-    fn callbacks(&mut self) -> api::JxlChunkedFrameInputSource {
+    fn callbacks(&self) -> api::JxlChunkedFrameInputSource {
         api::JxlChunkedFrameInputSource {
-            opaque: (self as *mut Source).cast(),
+            opaque: (self as *const Source).cast_mut().cast(),
             get_color_channels_pixel_format: Some(source_color_format),
             get_color_channel_data_at: Some(source_color_at),
             get_extra_channel_pixel_format: Some(source_extra_format),
@@ -1963,10 +1998,10 @@ impl Source {
 }
 
 unsafe extern "C" fn source_color_format(opaque: *mut c_void, pixel_format: *mut JxlPixelFormat) {
-    // SAFETY: The opaque value is the driver's boxed source; the format is
-    // the encoder's valid local.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
-    s.events.push("F".into());
+    // SAFETY: The opaque value is the driver's boxed source, shared across
+    // worker threads per encode.h; mutable log state is guarded by `log`.
+    let s = unsafe { &*opaque.cast::<Source>() };
+    s.log.lock().unwrap().events.push("F".into());
     unsafe { *pixel_format = s.color_format.unwrap() };
 }
 
@@ -1979,7 +2014,7 @@ unsafe extern "C" fn source_color_at(
     row_offset: *mut usize,
 ) -> *const c_void {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let bpp = source_bytes_per_pixel(&s.color_format.unwrap());
     let buffer = Some(s.color.as_ptr());
     let stride = s.color_stride;
@@ -1999,8 +2034,8 @@ unsafe extern "C" fn source_extra_format(
     pixel_format: *mut JxlPixelFormat,
 ) {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
-    s.events.push(format!("E{ec_index}"));
+    let s = unsafe { &*opaque.cast::<Source>() };
+    s.log.lock().unwrap().events.push(format!("E{ec_index}"));
     unsafe { *pixel_format = s.ec_format.unwrap() };
 }
 
@@ -2014,7 +2049,7 @@ unsafe extern "C" fn source_extra_at(
     row_offset: *mut usize,
 ) -> *const c_void {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let bpp = source_bytes_per_pixel(&s.ec_format.unwrap());
     let buffer = s.ec.get(ec_index).map(|b| b.as_ptr());
     let stride = s.ec_stride;
@@ -2030,7 +2065,7 @@ unsafe extern "C" fn source_extra_at(
 
 unsafe extern "C" fn source_release(opaque: *mut c_void, buf: *const c_void) {
     // SAFETY: As for source_color_format.
-    let s = unsafe { &mut *opaque.cast::<Source>() };
+    let s = unsafe { &*opaque.cast::<Source>() };
     let p = buf as usize;
     let mut e = "R?".to_string();
     let base = s.color.as_ptr() as usize;
@@ -2043,7 +2078,7 @@ unsafe extern "C" fn source_release(opaque: *mut c_void, buf: *const c_void) {
             e = format!("Re{i}:{}", p - base);
         }
     }
-    s.events.push(e);
+    s.log.lock().unwrap().events.push(e);
 }
 
 /// Replays one epub-rect request on the translated buffer-backed adapter.
