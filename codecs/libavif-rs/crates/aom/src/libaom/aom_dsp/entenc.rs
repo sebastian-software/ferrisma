@@ -54,15 +54,9 @@ pub const CDF_PROB_BITS: core::ffi::c_int = 15 as core::ffi::c_int;
 pub const CDF_PROB_TOP: core::ffi::c_int = (1 as core::ffi::c_int) << CDF_PROB_BITS;
 pub const EC_PROB_SHIFT: core::ffi::c_int = 6 as core::ffi::c_int;
 pub const EC_MIN_PROB: core::ffi::c_int = 4 as core::ffi::c_int;
-#[cfg(target_arch = "aarch64")]
 #[inline]
 unsafe extern "C-unwind" fn BSwap64(mut x: uint64_t) -> uint64_t {
     return x.swap_bytes();
-}
-#[cfg(target_arch = "x86_64")]
-#[inline]
-unsafe extern "C-unwind" fn BSwap64(mut x: uint64_t) -> uint64_t {
-    return (x as core::ffi::c_ulong).swap_bytes() as uint64_t;
 }
 #[inline]
 unsafe extern "C-unwind" fn propagate_carry_bwd(

@@ -201,11 +201,9 @@ pub unsafe extern "C-unwind" fn arg_parse_uint_helper(
     mut err_msg: *mut core::ffi::c_char,
 ) -> core::ffi::c_uint {
     let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    let rawval: core::ffi::c_ulong = strtoul(
-        (*arg).val,
-        &raw mut endptr,
-        10 as core::ffi::c_int,
-    ) as core::ffi::c_ulong;
+    *crate::platform::ferrisma_errno() = 0;
+    let rawval: core::ffi::c_ulonglong = strtoull((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
+    let range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
     if !err_msg.is_null() {
         *err_msg.offset(0 as core::ffi::c_int as isize) = '\0' as i32
             as core::ffi::c_char;
@@ -215,14 +213,14 @@ pub unsafe extern "C-unwind" fn arg_parse_uint_helper(
         && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             == '\0' as i32
     {
-        if rawval <= UINT_MAX as core::ffi::c_ulong {
+        if !range_err && rawval <= UINT_MAX as core::ffi::c_ulonglong {
             return rawval as core::ffi::c_uint;
         }
         if !err_msg.is_null() {
             snprintf(
                 err_msg,
                 ARG_ERR_MSG_MAX_LEN as size_t,
-                b"Option %s: Value %lu out of range for unsigned int\n\0" as *const u8
+                b"Option %s: Value %llu out of range for unsigned int\n\0" as *const u8
                     as *const core::ffi::c_char,
                 (*arg).name,
                 rawval,
@@ -249,11 +247,9 @@ pub unsafe extern "C-unwind" fn arg_parse_int_helper(
     mut err_msg: *mut core::ffi::c_char,
 ) -> core::ffi::c_int {
     let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    let rawval: core::ffi::c_long = strtol(
-        (*arg).val,
-        &raw mut endptr,
-        10 as core::ffi::c_int,
-    ) as core::ffi::c_long;
+    *crate::platform::ferrisma_errno() = 0;
+    let rawval: core::ffi::c_longlong = strtoll((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
+    let range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
     if !err_msg.is_null() {
         *err_msg.offset(0 as core::ffi::c_int as isize) = '\0' as i32
             as core::ffi::c_char;
@@ -263,8 +259,9 @@ pub unsafe extern "C-unwind" fn arg_parse_int_helper(
         && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             == '\0' as i32
     {
-        if rawval >= INT_MIN as core::ffi::c_long
-            && rawval <= INT_MAX as core::ffi::c_long
+        if !range_err
+            && rawval >= INT_MIN as core::ffi::c_longlong
+            && rawval <= INT_MAX as core::ffi::c_longlong
         {
             return rawval as core::ffi::c_int;
         }
@@ -272,7 +269,7 @@ pub unsafe extern "C-unwind" fn arg_parse_int_helper(
             snprintf(
                 err_msg,
                 ARG_ERR_MSG_MAX_LEN as size_t,
-                b"Option %s: Value %ld out of range for signed int\n\0" as *const u8
+                b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
                     as *const core::ffi::c_char,
                 (*arg).name,
                 rawval,
@@ -298,7 +295,7 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
     mut arg: *const arg,
     mut err_msg: *mut core::ffi::c_char,
 ) -> aom_rational {
-    let mut rawval: core::ffi::c_long = 0;
+    let mut rawval: core::ffi::c_longlong = 0;
     let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
     let mut rat: aom_rational = {
         let mut init = aom_rational {
@@ -311,14 +308,17 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
         *err_msg.offset(0 as core::ffi::c_int as isize) = '\0' as i32
             as core::ffi::c_char;
     }
-    rawval = strtol((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
+    *crate::platform::ferrisma_errno() = 0;
+    rawval = strtoll((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
+    let mut range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
     if *((*arg).val).offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
         != '\0' as i32
         && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             == '/' as i32
     {
-        if rawval >= INT_MIN as core::ffi::c_long
-            && rawval <= INT_MAX as core::ffi::c_long
+        if !range_err
+            && rawval >= INT_MIN as core::ffi::c_longlong
+            && rawval <= INT_MAX as core::ffi::c_longlong
         {
             rat.num = rawval as core::ffi::c_int;
         } else {
@@ -326,7 +326,7 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
                 snprintf(
                     err_msg,
                     ARG_ERR_MSG_MAX_LEN as size_t,
-                    b"Option %s: Value %ld out of range for signed int\n\0" as *const u8
+                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
                         as *const core::ffi::c_char,
                     (*arg).name,
                     rawval,
@@ -347,18 +347,17 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
         }
         return rat;
     }
-    rawval = strtol(
-        endptr.offset(1 as core::ffi::c_int as isize),
-        &raw mut endptr,
-        10 as core::ffi::c_int,
-    );
+    *crate::platform::ferrisma_errno() = 0;
+    rawval = strtoll(endptr.offset(1 as core::ffi::c_int as isize), &raw mut endptr, 10 as core::ffi::c_int);
+    range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
     if *((*arg).val).offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
         != '\0' as i32
         && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             == '\0' as i32
     {
-        if rawval >= INT_MIN as core::ffi::c_long
-            && rawval <= INT_MAX as core::ffi::c_long
+        if !range_err
+            && rawval >= INT_MIN as core::ffi::c_longlong
+            && rawval <= INT_MAX as core::ffi::c_longlong
         {
             rat.den = rawval as core::ffi::c_int;
         } else {
@@ -366,7 +365,7 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
                 snprintf(
                     err_msg,
                     ARG_ERR_MSG_MAX_LEN as size_t,
-                    b"Option %s: Value %ld out of range for signed int\n\0" as *const u8
+                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
                         as *const core::ffi::c_char,
                     (*arg).name,
                     rawval,
@@ -396,21 +395,23 @@ pub unsafe extern "C-unwind" fn arg_parse_enum_helper(
     mut err_msg: *mut core::ffi::c_char,
 ) -> core::ffi::c_int {
     let mut listptr: *const arg_enum_list = 0 as *const arg_enum_list;
-    let mut rawval: core::ffi::c_long = 0;
+    let mut rawval: core::ffi::c_longlong = 0;
     let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
     if !err_msg.is_null() {
         *err_msg.offset(0 as core::ffi::c_int as isize) = '\0' as i32
             as core::ffi::c_char;
     }
-    rawval = strtol((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
-    if *((*arg).val).offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-        != '\0' as i32
+    *crate::platform::ferrisma_errno() = 0;
+    rawval = strtoll((*arg).val, &raw mut endptr, 10 as core::ffi::c_int);
+    if *crate::platform::ferrisma_errno() != libc::ERANGE
+        && *((*arg).val).offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
+            != '\0' as i32
         && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             == '\0' as i32
     {
         listptr = (*(*arg).def).enums;
         while !((*listptr).name).is_null() {
-            if (*listptr).val as core::ffi::c_long == rawval {
+            if (*listptr).val as core::ffi::c_longlong == rawval {
                 return rawval as core::ffi::c_int;
             }
             listptr = listptr.offset(1);
@@ -463,18 +464,17 @@ pub unsafe extern "C-unwind" fn arg_parse_list_helper(
     }
     while *ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int != '\0' as i32
     {
-        let mut rawval: core::ffi::c_long = strtol(
-            ptr,
-            &raw mut endptr,
-            10 as core::ffi::c_int,
-        );
-        if rawval < INT_MIN as core::ffi::c_long || rawval > INT_MAX as core::ffi::c_long
+        *crate::platform::ferrisma_errno() = 0;
+        let rawval: core::ffi::c_longlong = strtoll(ptr, &raw mut endptr, 10 as core::ffi::c_int);
+        if *crate::platform::ferrisma_errno() == libc::ERANGE
+            || rawval < INT_MIN as core::ffi::c_longlong
+            || rawval > INT_MAX as core::ffi::c_longlong
         {
             if !err_msg.is_null() {
                 snprintf(
                     err_msg,
                     ARG_ERR_MSG_MAX_LEN as size_t,
-                    b"Option %s: Value %ld out of range for signed int\n\0" as *const u8
+                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
                         as *const core::ffi::c_char,
                     (*arg).name,
                     rawval,
@@ -524,16 +524,16 @@ extern "C" {
         format: *const core::ffi::c_char,
         ...
     ) -> core::ffi::c_int;
-    fn strtol(
+    fn strtoll(
         string: *const core::ffi::c_char,
         end: *mut *mut core::ffi::c_char,
         base: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    fn strtoul(
+    ) -> core::ffi::c_longlong;
+    fn strtoull(
         string: *const core::ffi::c_char,
         end: *mut *mut core::ffi::c_char,
         base: core::ffi::c_int,
-    ) -> core::ffi::c_ulong;
+    ) -> core::ffi::c_ulonglong;
     fn strlen(string: *const core::ffi::c_char) -> size_t;
     fn strcmp(
         left: *const core::ffi::c_char,

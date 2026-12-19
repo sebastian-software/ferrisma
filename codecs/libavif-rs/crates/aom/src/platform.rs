@@ -417,7 +417,7 @@ mod tests {
             for row in 0..64isize {
                 let y = (*img).planes[0].offset(row * (*img).stride[0] as isize);
                 for col in 0..64isize {
-                    *y.offset(col) = ((row * 3 + col * 2) & 0xff) as u8;
+                    *y.offset(col) = (16 + row * 2 + col) as u8;
                 }
             }
             for plane in 1..=2 {
@@ -451,6 +451,7 @@ mod tests {
 
             let mut dec_cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
             dec_cfg.threads = 4;
+            dec_cfg.allow_lowbitdepth = 1;
             let mut dec: aom_codec_ctx_t = core::mem::zeroed();
             assert_eq!(
                 aom_codec_dec_init_ver(&raw mut dec, aom_codec_av1_dx(), &raw const dec_cfg, 0, AOM_DECODER_ABI_VERSION),
@@ -463,8 +464,179 @@ mod tests {
             let mut dec_iter: aom_codec_iter_t = core::ptr::null();
             let decoded = aom_codec_get_frame(&raw mut dec, &raw mut dec_iter);
             assert!(!decoded.is_null());
+            assert_eq!((*decoded).fmt, AOM_IMG_FMT_I420);
             assert_eq!(((*decoded).d_w, (*decoded).d_h), (64, 64));
+            // Verify decoded luma pixels faithfully track the encoded gradient
+            // (a corrupted entropy stream fails immediately here).
+            let mut max_abs_diff = 0i32;
+            for row in 0..64isize {
+                let y = (*decoded).planes[0].offset(row * (*decoded).stride[0] as isize);
+                for col in 0..64isize {
+                    let expected = (16 + row * 2 + col) as i32;
+                    let actual = i32::from(*y.offset(col));
+                    max_abs_diff = max_abs_diff.max((actual - expected).abs());
+                }
+            }
+            assert!(
+                max_abs_diff <= 16,
+                "decoded luma diverged from input gradient (max_abs_diff={max_abs_diff})"
+            );
             assert_eq!(aom_codec_destroy(&raw mut dec), AOM_CODEC_OK);
         }
+    }
+
+    #[cfg(all(feature = "encode", feature = "decode"))]
+    #[test]
+    fn entenc_bswap64_and_bitstream_regression() {
+        use crate::aom_dsp__entdec::{od_ec_dec, od_ec_dec_init, od_ec_decode_bool_q15};
+        use crate::aom_dsp__entenc::{
+            od_ec_enc, od_ec_enc_clear, od_ec_enc_done, od_ec_enc_init, od_ec_encode_bool_q15,
+        };
+
+        // 256 deterministic non-trivial symbols exercising both upper and lower
+        // 32-bit halves of `od_ec_enc`'s 64-bit output register and `BSwap64`.
+        let symbols: Vec<(c_int, u32)> = (0..256u32)
+            .map(|i| {
+                let bit = (((i.wrapping_mul(1_103_515_245).wrapping_add(12345)) >> 16) & 1) as c_int;
+                let prob = 4096 + ((i.wrapping_mul(97)) % 24576);
+                (bit, prob)
+            })
+            .collect();
+
+        // SAFETY: exercises `od_ec_enc` and `od_ec_dec` with valid stack structs
+        // and owned encoder buffer freed via `od_ec_enc_clear`.
+        unsafe {
+            let mut enc: od_ec_enc = core::mem::zeroed();
+            od_ec_enc_init(&raw mut enc, 128);
+            for &(bit, prob) in &symbols {
+                od_ec_encode_bool_q15(&raw mut enc, bit, prob);
+            }
+            let mut nbytes: u32 = 0;
+            let buf = od_ec_enc_done(&raw mut enc, &raw mut nbytes);
+            assert!(!buf.is_null());
+            assert!(nbytes >= 16, "expected multi-word entropy stream, got {nbytes} bytes");
+            let encoded = core::slice::from_raw_parts(buf, nbytes as usize).to_vec();
+            assert!(encoded.iter().any(|&b| b != 0));
+            od_ec_enc_clear(&raw mut enc);
+
+            let mut dec: od_ec_dec = core::mem::zeroed();
+            od_ec_dec_init(&raw mut dec, encoded.as_ptr(), encoded.len() as u32);
+            for (idx, &(expected_bit, prob)) in symbols.iter().enumerate() {
+                let got = od_ec_decode_bool_q15(&raw mut dec, prob);
+                assert_eq!(got, expected_bit, "entropy mismatch at symbol {idx}");
+            }
+        }
+    }
+
+    #[test]
+    fn arg_parse_helpers_detect_llp64_overflows() {
+        use crate::common__args_helper::{
+            arg, arg_parse_int_helper, arg_parse_list_helper, arg_parse_rational_helper,
+            arg_parse_uint_helper,
+        };
+
+        let make_arg = |val: &[u8]| arg {
+            argv: core::ptr::null_mut(),
+            name: b"opt\0".as_ptr().cast(),
+            val: val.as_ptr().cast(),
+            argv_step: 1,
+            def: core::ptr::null(),
+        };
+
+        // SAFETY: passes valid NUL-terminated C strings and stack error buffers.
+        unsafe {
+            let mut err = [0 as c_char; 256];
+
+            // Unsigned boundaries and overflows (LLP64 32-bit c_ulong hazard).
+            let a = make_arg(b"4294967295\0");
+            assert_eq!(arg_parse_uint_helper(&raw const a, err.as_mut_ptr()), u32::MAX);
+            assert_eq!(err[0], 0);
+
+            for bad in [
+                b"4294967296\0".as_slice(),
+                b"-1\0".as_slice(),
+                b"18446744073709551616\0".as_slice(),
+            ] {
+                let a = make_arg(bad);
+                assert_eq!(arg_parse_uint_helper(&raw const a, err.as_mut_ptr()), 0);
+                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+            }
+
+            // Signed boundaries and overflows.
+            let a = make_arg(b"2147483647\0");
+            assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(err[0], 0);
+            let a = make_arg(b"-2147483648\0");
+            assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), i32::MIN);
+            assert_eq!(err[0], 0);
+
+            for bad in [
+                b"2147483648\0".as_slice(),
+                b"-2147483649\0".as_slice(),
+                b"9223372036854775808\0".as_slice(),
+            ] {
+                let a = make_arg(bad);
+                assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), 0);
+                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+            }
+
+            // Rational boundaries and overflows.
+            let a = make_arg(b"2147483647/2147483647\0");
+            let r = arg_parse_rational_helper(&raw const a, err.as_mut_ptr());
+            assert_eq!((r.num, r.den), (i32::MAX, i32::MAX));
+            assert_eq!(err[0], 0);
+
+            for bad in [b"2147483648/1\0".as_slice(), b"1/2147483648\0".as_slice()] {
+                let a = make_arg(bad);
+                let _ = arg_parse_rational_helper(&raw const a, err.as_mut_ptr());
+                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+            }
+
+            // List boundaries and overflows.
+            let mut list = [0 as c_int; 4];
+            let a = make_arg(b"-2147483648,2147483647\0");
+            assert_eq!(arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()), 2);
+            assert_eq!((list[0], list[1]), (i32::MIN, i32::MAX));
+            assert_eq!(err[0], 0);
+
+            let a = make_arg(b"1,2147483648\0");
+            assert_eq!(arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()), 0);
+            assert_ne!(err[0], 0);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn avx_worker_panic_wakes_sync_and_cleans_up() {
+        use crate::aom_util__aom_thread::{aom_get_worker_interface, AVxWorker};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        unsafe extern "C-unwind" fn panicking_hook(_: *mut c_void, _: *mut c_void) -> c_int {
+            panic!("deliberate worker panic");
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let driver = std::thread::spawn(move || {
+            // SAFETY: exercises worker panic recovery, wake-up of `sync`, cleanup in
+            // `end`, and panic propagation without deadlocking the owner.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                let iface = &*aom_get_worker_interface();
+                let mut worker: AVxWorker = core::mem::zeroed();
+                (iface.init.unwrap())(&raw mut worker);
+                assert_eq!((iface.reset.unwrap())(&raw mut worker), 1);
+                worker.hook = Some(panicking_hook);
+                (iface.launch.unwrap())(&raw mut worker);
+                assert_eq!((iface.sync.unwrap())(&raw mut worker), 0);
+                (iface.end.unwrap())(&raw mut worker);
+            }));
+            let _ = tx.send(outcome.is_err());
+        });
+
+        let panicked = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker panic deadlocked sync() or end()");
+        assert!(panicked, "expected end() to propagate the worker panic");
+        driver.join().expect("driver thread should exit cleanly");
     }
 }

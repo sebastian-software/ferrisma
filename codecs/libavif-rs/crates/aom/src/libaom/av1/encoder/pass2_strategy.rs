@@ -5896,8 +5896,8 @@ unsafe extern "C-unwind" fn input_stats_lap(
     memmove(
         (*p).frame_stats_arr[0 as core::ffi::c_int as usize] as *mut core::ffi::c_void,
         (*p).frame_stats_arr[1 as core::ffi::c_int as usize] as *const core::ffi::c_void,
-        ((((*(*p).stats_buf_ctx).stats_in_end).offset_from((*p_frame).stats_in)
-            as core::ffi::c_long - 1 as core::ffi::c_long) as size_t)
+        ((((*(*p).stats_buf_ctx).stats_in_end).offset_from((*p_frame).stats_in) as isize
+            - 1 as isize) as size_t)
             .wrapping_mul(::core::mem::size_of::<FIRSTPASS_STATS>() as size_t),
     );
     (*(*p).stats_buf_ctx).stats_in_end = ((*(*p).stats_buf_ctx).stats_in_end).offset(-1);
@@ -7126,7 +7126,7 @@ unsafe extern "C-unwind" fn detect_gf_cut(
         as core::ffi::c_double / 4.0f64;
     if flash_detected == 0 {
         let mut index: core::ffi::c_int = ((*cpi).twopass_frame.stats_in)
-            .offset_from((*(*twopass).stats_buf_ctx).stats_in_start) as core::ffi::c_long
+            .offset_from((*(*twopass).stats_buf_ctx).stats_in_start) as isize
             as core::ffi::c_int;
         if detect_transition_to_still(
             &raw mut (*twopass).firstpass_info,
@@ -11523,7 +11523,7 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
             };
             let mut available_frames: core::ffi::c_int = ((*(*twopass).stats_buf_ctx)
                 .stats_in_end)
-                .offset_from((*cpi).twopass_frame.stats_in) as core::ffi::c_long
+                .offset_from((*cpi).twopass_frame.stats_in) as isize
                 as core::ffi::c_int;
             if (*(*cpi).ppi).lap_enabled == 0 {
                 available_frames

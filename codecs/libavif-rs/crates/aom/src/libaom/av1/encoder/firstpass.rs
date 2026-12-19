@@ -8476,7 +8476,7 @@ unsafe extern "C-unwind" fn update_firstpass_stats(
                 >= (*(*twopass).stats_buf_ctx).stats_in_buf_end
         {
             let num_valid: core::ffi::c_int = ((*(*twopass).stats_buf_ctx).stats_in_end)
-                .offset_from((*cpi).twopass_frame.stats_in) as core::ffi::c_long
+                .offset_from((*cpi).twopass_frame.stats_in) as isize
                 as core::ffi::c_int;
             if num_valid > 0 as core::ffi::c_int {
                 memmove(
@@ -9739,7 +9739,7 @@ extern "C" {
         size: size_t,
         count: size_t,
         file: *mut FILE,
-    ) -> core::ffi::c_ulong;
+    ) -> size_t;
     fn fprintf(
         file: *mut FILE,
         format: *const core::ffi::c_char,

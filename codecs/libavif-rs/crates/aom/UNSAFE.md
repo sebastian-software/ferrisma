@@ -25,11 +25,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 0.38 % |
-| Function-body lines | 513,605 |
+| Function-body lines | 513,617 |
 | Safe function-body lines | 1,989 |
-| `unsafe` function-body lines | 511,616 |
-| `unsafe` regions | 10,841 |
-| Regions without a `SAFETY:` comment | 10,829 |
+| `unsafe` function-body lines | 511,628 |
+| `unsafe` regions | 10,840 |
+| Regions without a `SAFETY:` comment | 10,828 |
 | Modules | 303 |
 | Modules without an `unsafe` region | 7 |
 | Modules under `#![forbid(unsafe_code)]` | 1 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 7 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 7,845 | 7,845 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 7,844 | 7,844 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -94,7 +94,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 1 | 0 | 14 | translated C |
 | `libaom/aom_dsp/entcode.rs` | 1 | 1 | 0 | 19 | translated C |
 | `libaom/aom_dsp/entdec.rs` | 8 | 8 | 0 | 288 | translated C |
-| `libaom/aom_dsp/entenc.rs` | 15 | 15 | 0 | 433 | translated C |
+| `libaom/aom_dsp/entenc.rs` | 14 | 14 | 0 | 432 | translated C |
 | `libaom/aom_dsp/fft.rs` | 28 | 28 | 0 | 4,150 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 7 | 7 | 0 | 227 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_match.rs` | 6 | 6 | 0 | 347 | translated C |
@@ -121,7 +121,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 144 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 8 | 8 | 0 | 302 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 928 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 276 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 289 | translated C |
 | `libaom/av1/arg_defs.rs` | 1 | 1 | 0 | 0 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 236 | 236 | 24 | 7,022 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 82 | 82 | 18 | 2,241 | translated C |

@@ -120,6 +120,16 @@ unsafe extern "C-unwind" fn thread_loop(
             == AVX_WORKER_STATUS_WORKING as core::ffi::c_int as core::ffi::c_uint
         {
             sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
+            #[cfg(target_os = "windows")]
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { execute(worker) })) {
+                sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
+                (*worker).had_error = 1;
+                (*worker).status_ = AVX_WORKER_STATUS_NOT_OK;
+                sync_op(SyncOp::CondSignal(&raw mut (*(*worker).impl_).condition_));
+                sync_op(SyncOp::MutexUnlock(&raw mut (*(*worker).impl_).mutex_));
+                std::panic::resume_unwind(payload);
+            }
+            #[cfg(unix)]
             execute(worker);
             sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
             if cfg!(debug_assertions) as core::ffi::c_int != 0
@@ -178,15 +188,17 @@ unsafe extern "C-unwind" fn change_state(
         >= AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
     {
         while (*worker).status_ as core::ffi::c_uint
-            != AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
+            == AVX_WORKER_STATUS_WORKING as core::ffi::c_int as core::ffi::c_uint
         {
             sync_op(SyncOp::CondWait(
                 &raw mut (*(*worker).impl_).condition_,
                 &raw mut (*(*worker).impl_).mutex_,
             ));
         }
-        if new_status as core::ffi::c_uint
-            != AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
+        if (*worker).status_ as core::ffi::c_uint
+            == AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
+            && new_status as core::ffi::c_uint
+                != AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
         {
             (*worker).status_ = new_status;
             sync_op(SyncOp::CondSignal(&raw mut (*(*worker).impl_).condition_));
@@ -274,11 +286,10 @@ unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> core::ffi::c_int {
             }
             #[cfg(target_os = "windows")]
             {
-                let _ = (&mut attr, &mut stacksize);
-                kMinStackSize = (256 * 1024) as size_t;
+                let _ = (&mut attr, &mut stacksize, &mut kMinStackSize);
                 sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
                 let worker_addr = worker as usize;
-                ok = match std::thread::Builder::new().stack_size(kMinStackSize).spawn(move || unsafe { thread_loop(worker_addr as *mut core::ffi::c_void) as usize }) {
+                ok = match std::thread::Builder::new().spawn(move || unsafe { thread_loop(worker_addr as *mut core::ffi::c_void) as usize }) {
                     Ok(handle) => { (*(*worker).impl_).thread_ = Box::into_raw(Box::new(handle)).cast::<core::ffi::c_void>(); (*worker).status_ = AVX_WORKER_STATUS_OK; 1 }
                     Err(_) => 0,
                 };
@@ -338,15 +349,17 @@ unsafe extern "C-unwind" fn end(worker: *mut AVxWorker) {
         #[cfg(unix)]
         pthread_join((*(*worker).impl_).thread_, 0 as *mut *mut core::ffi::c_void);
         #[cfg(target_os = "windows")]
-        if !((*(*worker).impl_).thread_).is_null() {
+        let join_result = if !((*(*worker).impl_).thread_).is_null() {
             let handle = Box::from_raw((*(*worker).impl_).thread_.cast::<std::thread::JoinHandle<usize>>());
             (*(*worker).impl_).thread_ = core::ptr::null_mut();
-            if let Err(payload) = handle.join() { std::panic::resume_unwind(payload); }
-        }
+            handle.join()
+        } else { Ok(0) };
         sync_op(SyncOp::MutexDestroy(&raw mut (*(*worker).impl_).mutex_));
         sync_op(SyncOp::CondDestroy(&raw mut (*(*worker).impl_).condition_));
         aom_free((*worker).impl_ as *mut core::ffi::c_void);
         (*worker).impl_ = 0 as *mut AVxWorkerImpl;
+        #[cfg(target_os = "windows")]
+        if let Err(payload) = join_result { std::panic::resume_unwind(payload); }
     }
     if cfg!(debug_assertions) as core::ffi::c_int != 0
         && !((*worker).status_ as core::ffi::c_uint
