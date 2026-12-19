@@ -331,10 +331,10 @@ fn main() {
 
     println!();
     println!(
-        "## Part 2: End-to-end AVIF stage share on 12 MP (3024x4032) & 48 MP (6048x8064) photograph"
+        "## Part 2: Modeled AVIF stage breakdown on 12 MP (3024x4032) & 48 MP (6048x8064) photograph (warmup=1; reps=3 for dav1d/transform/RGB->YUV/libaom, reps=5 for YUV->RGB)"
     );
     println!(
-        "| Workload | Depth/Chroma | Speed | Threads | dav1d ms | YUV->RGB ms | Y2R %dec | Transform ms | RGB->YUV ms | libaom ms | Total ms | Conv %total |"
+        "| Workload | Depth/Chroma | Speed | Threads | dav1d ms | YUV->RGB ms | Y2R %dec | Transform ms | RGB->YUV ms | libaom ms | Stage sum ms | Conv %sum |"
     );
     println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 
@@ -613,6 +613,115 @@ fn main() {
         println!(
             "| {name} | {depth}b {} | {speed} | {threads} | {dav1d_ms:.1} | {y2r_ms:.1} | {y2r_pct_dec:.1}% | {transform_ms:.1} | {r2y_ms:.1} | {aom_ms:.1} | {total_ms:.1} | {conv_pct_total:.1}% |",
             chroma_label(chroma)
+        );
+    }
+
+    println!();
+    println!(
+        "## Part 3: Actual end-to-end AVIF->AVIF transcode() wall time & peak managed memory (warmup=1, reps=3)"
+    );
+    println!(
+        "| Workload | Depth/Chroma | Speed | Threads | Decode ms | Transform ms | Encode ms | Total ms | Peak managed MiB | Enc frame MiB |"
+    );
+    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+
+    let actual_cases = [
+        cases[1],  // 12MP->12MP 8b 4:2:0 s6 4T
+        cases[3],  // 12MP->12MP 10b 4:2:0 s6 4T
+        cases[7],  // 12MP->12MP 8b 4:2:0 s9 4T
+        cases[8],  // 12MP->3MP 8b 4:2:0 s6 4T
+        cases[10], // 48MP->12MP 8b 4:2:0 s6 4T
+    ];
+    for case in actual_cases {
+        let E2eCase {
+            name,
+            in_w,
+            in_h,
+            out_w,
+            out_h,
+            depth,
+            chroma,
+            speed,
+            threads,
+        } = case;
+        let src_rgba8 = if in_w == 3024 { &photo12 } else { &photo48 };
+        let src_rgba16 = (depth > 8).then(|| synth_rgba_u16(src_rgba8, depth));
+        let input_avif = {
+            let cfg = Config {
+                width: in_w,
+                height: in_h,
+                has_alpha: false,
+                quality: 75,
+                alpha_quality: 75,
+                speed: 8,
+                threads: 8,
+                chroma,
+                depth,
+                sample_depth: depth,
+            };
+            let mut frame = Frame::new(cfg).expect("input frame");
+            let row_elems = in_w as usize * 4;
+            if depth == 8 {
+                for y in 0..in_h {
+                    let s = y as usize * row_elems;
+                    frame.write_row(y, &src_rgba8[s..s + row_elems]).unwrap();
+                }
+            } else {
+                let b = src_rgba16.as_ref().unwrap();
+                for y in 0..in_h {
+                    let s = y as usize * row_elems;
+                    frame.write_row_u16(y, &b[s..s + row_elems]).unwrap();
+                }
+            }
+            frame.finish().unwrap()
+        };
+        let bit_depth = BitDepth::Exact(depth);
+        let subsampling = match chroma {
+            Chroma::Yuv444 => ChromaSubsampling::Yuv444,
+            Chroma::Yuv422 => ChromaSubsampling::Yuv422,
+            Chroma::Yuv420 => ChromaSubsampling::Yuv420,
+        };
+        let thread_opt = Threads::Count(NonZeroUsize::new(threads).unwrap());
+        let opts = TransformOptions::new(OutputGeometry::Exact {
+            width: out_w,
+            height: out_h,
+        })
+        .with_filter(ResizeFilter::Lanczos3)
+        .with_transform_threads(thread_opt)
+        .with_encoder_threads(thread_opt)
+        .with_output(OutputSettings::Avif(
+            AvifOptions::default()
+                .with_quality(75)
+                .with_speed(speed)
+                .with_depth(bit_depth)
+                .with_chroma(subsampling),
+        ));
+        let warmup_out = transcode(&input_avif, ImageFormat::Avif, &opts).unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let peak_mib = warmup_out.report.peak_managed_bytes as f64 / (1024.0 * 1024.0);
+        #[allow(clippy::cast_precision_loss)]
+        let enc_frame_mib = warmup_out.report.encoder_output_frame_bytes as f64 / (1024.0 * 1024.0);
+        let mut dec_s = Vec::with_capacity(3);
+        let mut xform_s = Vec::with_capacity(3);
+        let mut enc_s = Vec::with_capacity(3);
+        let mut tot_s = Vec::with_capacity(3);
+        for _ in 0..3 {
+            let out = transcode(&input_avif, ImageFormat::Avif, &opts).unwrap();
+            dec_s.push(out.report.timings.decode.as_secs_f64() * 1_000.0);
+            xform_s.push(out.report.timings.transform.as_secs_f64() * 1_000.0);
+            enc_s.push(out.report.timings.encode.as_secs_f64() * 1_000.0);
+            tot_s.push(out.report.timings.total.as_secs_f64() * 1_000.0);
+            std::hint::black_box(out.bytes.len());
+        }
+        println!(
+            "| {name} | {depth}b {} | {speed} | {threads} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2} | {:.2} |",
+            chroma_label(chroma),
+            median_ms(dec_s),
+            median_ms(xform_s),
+            median_ms(enc_s),
+            median_ms(tot_s),
+            peak_mib,
+            enc_frame_mib,
         );
     }
 }

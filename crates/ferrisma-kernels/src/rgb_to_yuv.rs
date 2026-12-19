@@ -8,6 +8,8 @@
 //! `Scalar`, `Neon`, and `Avx2` produce bit-identical Y, U, and V planes that
 //! match `avifImageRGBToYUV` pixel for pixel.
 
+use std::mem::MaybeUninit;
+
 use crate::lanes::LanesF32;
 use crate::{RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 
@@ -51,8 +53,8 @@ impl SrcSample for u16 {
 
 trait DstSample: Copy {
     fn from_floor_clamped(v: f32, max_f: f32) -> Self;
-    fn store<L: LanesF32>(dst: &mut [Self], v: L::V, max_f: L::V);
-    fn store_x2<L: LanesF32>(dst: &mut [Self], lo: L::V, hi: L::V, max_f: L::V);
+    fn store<L: LanesF32>(dst: &mut [MaybeUninit<Self>], v: L::V, max_f: L::V);
+    fn store_x2<L: LanesF32>(dst: &mut [MaybeUninit<Self>], lo: L::V, hi: L::V, max_f: L::V);
 }
 
 impl DstSample for u8 {
@@ -62,11 +64,11 @@ impl DstSample for u8 {
         v.floor().clamp(0.0, max_f) as u8
     }
     #[inline(always)]
-    fn store<L: LanesF32>(dst: &mut [u8], v: L::V, max_f: L::V) {
+    fn store<L: LanesF32>(dst: &mut [MaybeUninit<u8>], v: L::V, max_f: L::V) {
         L::store_floor_clamped_u8(dst, v, max_f);
     }
     #[inline(always)]
-    fn store_x2<L: LanesF32>(dst: &mut [u8], lo: L::V, hi: L::V, max_f: L::V) {
+    fn store_x2<L: LanesF32>(dst: &mut [MaybeUninit<u8>], lo: L::V, hi: L::V, max_f: L::V) {
         L::store_floor_clamped_u8_x2(dst, lo, hi, max_f);
     }
 }
@@ -78,11 +80,11 @@ impl DstSample for u16 {
         v.floor().clamp(0.0, max_f) as u16
     }
     #[inline(always)]
-    fn store<L: LanesF32>(dst: &mut [u16], v: L::V, max_f: L::V) {
+    fn store<L: LanesF32>(dst: &mut [MaybeUninit<u16>], v: L::V, max_f: L::V) {
         L::store_floor_clamped_u16(dst, v, max_f);
     }
     #[inline(always)]
-    fn store_x2<L: LanesF32>(dst: &mut [u16], lo: L::V, hi: L::V, max_f: L::V) {
+    fn store_x2<L: LanesF32>(dst: &mut [MaybeUninit<u16>], lo: L::V, hi: L::V, max_f: L::V) {
         L::store_floor_clamped_u16_x2(dst, lo, hi, max_f);
     }
 }
@@ -226,9 +228,9 @@ fn convert_row_444<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize>(
     sc: ScalarConsts,
     vc: &VecConsts<L>,
     src_row: &[S],
-    y_row: &mut [D],
-    u_row: &mut [D],
-    v_row: &mut [D],
+    y_row: &mut [MaybeUninit<D>],
+    u_row: &mut [MaybeUninit<D>],
+    v_row: &mut [MaybeUninit<D>],
     width: usize,
 ) {
     let step = 2 * L::WIDTH;
@@ -260,9 +262,9 @@ fn convert_row_444<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize>(
     }
     while x < width {
         let (y, u, v) = sc.pixel_yuv(&src_row[x * CH..]);
-        y_row[x] = sc.quant_y(y);
-        u_row[x] = sc.quant_uv(u);
-        v_row[x] = sc.quant_uv(v);
+        y_row[x].write(sc.quant_y(y));
+        u_row[x].write(sc.quant_uv(u));
+        v_row[x].write(sc.quant_uv(v));
         x += 1;
     }
 }
@@ -272,9 +274,9 @@ fn convert_row_422<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize>(
     sc: ScalarConsts,
     vc: &VecConsts<L>,
     src_row: &[S],
-    y_row: &mut [D],
-    u_row: &mut [D],
-    v_row: &mut [D],
+    y_row: &mut [MaybeUninit<D>],
+    u_row: &mut [MaybeUninit<D>],
+    v_row: &mut [MaybeUninit<D>],
     width: usize,
 ) {
     let step = 2 * L::WIDTH;
@@ -309,19 +311,19 @@ fn convert_row_422<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize>(
     }
     while x < width {
         let (y0, u0, v0) = sc.pixel_yuv(&src_row[x * CH..]);
-        y_row[x] = sc.quant_y(y0);
+        y_row[x].write(sc.quant_y(y0));
         let cx = x / 2;
         if x + 1 < width {
             let (y1, u1, v1) = sc.pixel_yuv(&src_row[(x + 1) * CH..]);
-            y_row[x + 1] = sc.quant_y(y1);
+            y_row[x + 1].write(sc.quant_y(y1));
             #[allow(clippy::manual_midpoint)]
             {
-                u_row[cx] = sc.quant_uv((u0 + u1) * 0.5_f32);
-                v_row[cx] = sc.quant_uv((v0 + v1) * 0.5_f32);
+                u_row[cx].write(sc.quant_uv((u0 + u1) * 0.5_f32));
+                v_row[cx].write(sc.quant_uv((v0 + v1) * 0.5_f32));
             }
         } else {
-            u_row[cx] = sc.quant_uv(u0);
-            v_row[cx] = sc.quant_uv(v0);
+            u_row[cx].write(sc.quant_uv(u0));
+            v_row[cx].write(sc.quant_uv(v0));
         }
         x += 2;
     }
@@ -334,10 +336,10 @@ fn convert_row_pair_420<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize
     vc: &VecConsts<L>,
     src_row0: &[S],
     src_row1: &[S],
-    y_row0: &mut [D],
-    y_row1: &mut [D],
-    u_row: &mut [D],
-    v_row: &mut [D],
+    y_row0: &mut [MaybeUninit<D>],
+    y_row1: &mut [MaybeUninit<D>],
+    u_row: &mut [MaybeUninit<D>],
+    v_row: &mut [MaybeUninit<D>],
     width: usize,
 ) {
     let step = 2 * L::WIDTH;
@@ -366,7 +368,7 @@ fn convert_row_pair_420<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize
         let (u1e, u1o) = L::unzip_even_odd(u10, u11);
         let (v0e, v0o) = L::unzip_even_odd(v00, v01);
         let (v1e, v1o) = L::unzip_even_odd(v10, v11);
-        // Exact row-major summation order matching `libavif`: `((u00 + u10) + u01) + u11`.
+        // Exact row-major summation order matching `libavif`: `((u0e + u0o) + u1e) + u1o`.
         let sum_u = L::add(L::add(L::add(u0e, u0o), u1e), u1o);
         let sum_v = L::add(L::add(L::add(v0e, v0o), v1e), v1o);
         let avg_u = L::mul(sum_u, vc.quarter);
@@ -387,23 +389,23 @@ fn convert_row_pair_420<L: LanesF32, S: SrcSample, D: DstSample, const CH: usize
     while x < width {
         let (y00, u00, v00) = sc.pixel_yuv(&src_row0[x * CH..]);
         let (y10, u10, v10) = sc.pixel_yuv(&src_row1[x * CH..]);
-        y_row0[x] = sc.quant_y(y00);
-        y_row1[x] = sc.quant_y(y10);
+        y_row0[x].write(sc.quant_y(y00));
+        y_row1[x].write(sc.quant_y(y10));
         let cx = x / 2;
         if x + 1 < width {
             let (y01, u01, v01) = sc.pixel_yuv(&src_row0[(x + 1) * CH..]);
             let (y11, u11, v11) = sc.pixel_yuv(&src_row1[(x + 1) * CH..]);
-            y_row0[x + 1] = sc.quant_y(y01);
-            y_row1[x + 1] = sc.quant_y(y11);
+            y_row0[x + 1].write(sc.quant_y(y01));
+            y_row1[x + 1].write(sc.quant_y(y11));
             let sum_u = ((u00 + u01) + u10) + u11;
             let sum_v = ((v00 + v01) + v10) + v11;
-            u_row[cx] = sc.quant_uv(sum_u * 0.25_f32);
-            v_row[cx] = sc.quant_uv(sum_v * 0.25_f32);
+            u_row[cx].write(sc.quant_uv(sum_u * 0.25_f32));
+            v_row[cx].write(sc.quant_uv(sum_v * 0.25_f32));
         } else {
             #[allow(clippy::manual_midpoint)]
             {
-                u_row[cx] = sc.quant_uv((u00 + u10) * 0.5_f32);
-                v_row[cx] = sc.quant_uv((v00 + v10) * 0.5_f32);
+                u_row[cx].write(sc.quant_uv((u00 + u10) * 0.5_f32));
+                v_row[cx].write(sc.quant_uv((v00 + v10) * 0.5_f32));
             }
         }
         x += 2;

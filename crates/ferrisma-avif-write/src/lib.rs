@@ -12,6 +12,7 @@
 use avif::{avif as image_api, rawdata, reformat, write};
 use ferrisma_kernels::{Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 use std::ffi::CStr;
+use std::mem::MaybeUninit;
 
 /// Output chroma layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1385,8 +1386,9 @@ fn convert_band(
     }
 }
 
-/// Extract a mutable `u8` plane slice spanning `rows` rows of at least `width`
-/// bytes from a pre-allocated libavif plane pointer and byte stride.
+/// Extract a mutable `MaybeUninit<u8>` plane slice spanning `rows` rows of at
+/// least `width` bytes from a pre-allocated (uninitialized `malloc`-backed)
+/// libavif plane pointer and byte stride.
 ///
 /// # Safety
 /// `ptr` must point to at least `(rows - 1) * row_bytes + width` writable
@@ -1396,7 +1398,7 @@ unsafe fn plane_slice_u8_mut<'a>(
     row_bytes: u32,
     width: usize,
     rows: usize,
-) -> Option<(&'a mut [u8], usize)> {
+) -> Option<(&'a mut [MaybeUninit<u8>], usize)> {
     let stride = usize::try_from(row_bytes).ok()?;
     if ptr.is_null() || rows == 0 || width == 0 || stride < width {
         return None;
@@ -1405,12 +1407,18 @@ unsafe fn plane_slice_u8_mut<'a>(
     if isize::try_from(len).is_err() {
         return None;
     }
-    // SAFETY: caller guarantees exclusive access to `len` writable bytes at `ptr`.
-    Some((unsafe { std::slice::from_raw_parts_mut(ptr, len) }, stride))
+    // SAFETY: caller guarantees exclusive access to `len` writable bytes at
+    // `ptr`; `MaybeUninit<u8>` imposes no initialization requirement on the
+    // freshly `malloc`-allocated libavif plane or its row-stride padding.
+    Some((
+        unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len) },
+        stride,
+    ))
 }
 
-/// Extract a mutable `u16` plane slice spanning `rows` rows of at least `width`
-/// samples from a pre-allocated libavif 16-bit plane pointer and byte stride.
+/// Extract a mutable `MaybeUninit<u16>` plane slice spanning `rows` rows of at
+/// least `width` samples from a pre-allocated (uninitialized `malloc`-backed)
+/// libavif 16-bit plane pointer and byte stride.
 ///
 /// # Safety
 /// `ptr` must point to at least `((rows - 1) * (row_bytes / 2) + width) * 2`
@@ -1420,7 +1428,7 @@ unsafe fn plane_slice_u16_mut<'a>(
     row_bytes: u32,
     width: usize,
     rows: usize,
-) -> Option<(&'a mut [u16], usize)> {
+) -> Option<(&'a mut [MaybeUninit<u16>], usize)> {
     let row_bytes = usize::try_from(row_bytes).ok()?;
     if ptr.is_null()
         || rows == 0
@@ -1438,10 +1446,12 @@ unsafe fn plane_slice_u16_mut<'a>(
     if isize::try_from(len.checked_mul(2)?).is_err() {
         return None;
     }
-    // SAFETY: `ptr` is non-null and 2-byte aligned, and caller guarantees
-    // exclusive access to `len * 2` writable bytes at `ptr`.
+    // SAFETY: `ptr` is non-null and 2-byte aligned, caller guarantees exclusive
+    // access to `len * 2` writable bytes at `ptr`, and `MaybeUninit<u16>`
+    // imposes no initialization requirement on the freshly `malloc`-allocated
+    // libavif plane or its row-stride padding.
     Some((
-        unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u16>(), len) },
+        unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u16>>(), len) },
         stride,
     ))
 }
@@ -1569,7 +1579,7 @@ fn convert_band_simd(
                     let s = &src[row * src_stride..row * src_stride + width * 4];
                     let d = &mut alpha[row * a_stride..row * a_stride + width];
                     for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
-                        *out = px[3];
+                        out.write(px[3]);
                     }
                 }
             }
@@ -1617,7 +1627,7 @@ fn convert_band_simd(
                     let s = &src[row * src_stride..row * src_stride + width * 4];
                     let d = &mut alpha[row * a_stride..row * a_stride + width];
                     for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
-                        *out = lut[usize::from(px[3])];
+                        out.write(lut[usize::from(px[3])]);
                     }
                 }
             }
@@ -1657,7 +1667,7 @@ fn convert_band_simd(
                     let s = &src[row * src_stride..row * src_stride + width * 4];
                     let d = &mut alpha[row * a_stride..row * a_stride + width];
                     for (out, px) in d.iter_mut().zip(s.as_chunks::<4>().0) {
-                        *out = px[3];
+                        out.write(px[3]);
                     }
                 }
             }
@@ -2907,7 +2917,7 @@ mod tests {
                 matrix_coefficients: 9, // BT.2020 NCL
             },
         ];
-        let dims = [(17_u32, 13_u32), (33, 19)];
+        let dims = [(17_u32, 13_u32), (32, 18), (33, 19)];
 
         let mut seed = 0x517C_C1B7_2722_0A95_u64;
         let mut next = || {

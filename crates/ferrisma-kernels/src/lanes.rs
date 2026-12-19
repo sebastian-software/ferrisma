@@ -10,6 +10,18 @@
 
 #![allow(unsafe_code)]
 
+use std::mem::MaybeUninit;
+
+#[inline(always)]
+fn write_uninit_array<T: Copy, const N: usize>(dst: &mut [MaybeUninit<T>], src: [T; N]) {
+    let out = dst
+        .first_chunk_mut::<N>()
+        .expect("caller provides enough output slots");
+    for (slot, val) in out.iter_mut().zip(src) {
+        slot.write(val);
+    }
+}
+
 pub(crate) trait Lanes {
     /// RGBA pixels per vector.
     const SLOTS: usize;
@@ -138,13 +150,23 @@ pub(crate) trait LanesF32 {
     fn mul(a: Self::V, b: Self::V) -> Self::V;
     fn div(a: Self::V, b: Self::V) -> Self::V;
     /// Floor each lane, clamp to `[0.0, max_f]`, and store `WIDTH` `u8` samples.
-    fn store_floor_clamped_u8(dst: &mut [u8], v: Self::V, max_f: Self::V);
+    fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: Self::V, max_f: Self::V);
     /// Floor and clamp two adjacent `WIDTH`-lane vectors and store `2 * WIDTH` `u8` samples.
-    fn store_floor_clamped_u8_x2(dst: &mut [u8], lo: Self::V, hi: Self::V, max_f: Self::V);
+    fn store_floor_clamped_u8_x2(
+        dst: &mut [MaybeUninit<u8>],
+        lo: Self::V,
+        hi: Self::V,
+        max_f: Self::V,
+    );
     /// Floor each lane, clamp to `[0.0, max_f]`, and store `WIDTH` `u16` samples.
-    fn store_floor_clamped_u16(dst: &mut [u16], v: Self::V, max_f: Self::V);
+    fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: Self::V, max_f: Self::V);
     /// Floor and clamp two adjacent `WIDTH`-lane vectors and store `2 * WIDTH` `u16` samples.
-    fn store_floor_clamped_u16_x2(dst: &mut [u16], lo: Self::V, hi: Self::V, max_f: Self::V);
+    fn store_floor_clamped_u16_x2(
+        dst: &mut [MaybeUninit<u16>],
+        lo: Self::V,
+        hi: Self::V,
+        max_f: Self::V,
+    );
     /// Load `2 * WIDTH` packed RGB8 pixels (`6 * WIDTH` bytes) as two `(r, g, b)` triples.
     fn load_rgb_u8_x2(src: &[u8]) -> ((Self::V, Self::V, Self::V), (Self::V, Self::V, Self::V));
     /// Load `2 * WIDTH` packed RGBA8 pixels (`8 * WIDTH` bytes) as two `(r, g, b)` triples.
@@ -329,26 +351,26 @@ impl LanesF32 for Scalar {
         a / b
     }
     #[inline(always)]
-    fn store_floor_clamped_u8(dst: &mut [u8], v: f32, max_f: f32) {
+    fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: f32, max_f: f32) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
-            dst[0] = v.floor().clamp(0.0, max_f) as u8;
+            dst[0].write(v.floor().clamp(0.0, max_f) as u8);
         }
     }
     #[inline(always)]
-    fn store_floor_clamped_u8_x2(dst: &mut [u8], lo: f32, hi: f32, max_f: f32) {
+    fn store_floor_clamped_u8_x2(dst: &mut [MaybeUninit<u8>], lo: f32, hi: f32, max_f: f32) {
         Self::store_floor_clamped_u8(&mut dst[..1], lo, max_f);
         Self::store_floor_clamped_u8(&mut dst[1..2], hi, max_f);
     }
     #[inline(always)]
-    fn store_floor_clamped_u16(dst: &mut [u16], v: f32, max_f: f32) {
+    fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: f32, max_f: f32) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
-            dst[0] = v.floor().clamp(0.0, max_f) as u16;
+            dst[0].write(v.floor().clamp(0.0, max_f) as u16);
         }
     }
     #[inline(always)]
-    fn store_floor_clamped_u16_x2(dst: &mut [u16], lo: f32, hi: f32, max_f: f32) {
+    fn store_floor_clamped_u16_x2(dst: &mut [MaybeUninit<u16>], lo: f32, hi: f32, max_f: f32) {
         Self::store_floor_clamped_u16(&mut dst[..1], lo, max_f);
         Self::store_floor_clamped_u16(&mut dst[1..2], hi, max_f);
     }
@@ -393,7 +415,7 @@ pub(crate) use neon::Neon;
 mod neon {
     use super::{
         F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, LOG2_SPLIT_OFF, Lanes,
-        LanesF32, LanesF64,
+        LanesF32, LanesF64, write_uninit_array,
     };
     use std::arch::aarch64::{
         float32x4_t, float64x2_t, uint8x8_t, uint16x4_t, uint16x8_t, vabsq_f64, vaddq_f32,
@@ -407,6 +429,7 @@ mod neon {
         vreinterpretq_u64_f64, vrndaq_f64, vrndmq_f32, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64,
         vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32,
     };
+    use std::mem::MaybeUninit;
 
     /// 128-bit Advanced SIMD, one pixel per vector. `horizontal_rgba`
     /// pipelines four independent output pixels using `vfmaq_laneq_f32` while
@@ -754,7 +777,7 @@ mod neon {
             unsafe { vdivq_f32(a, b) }
         }
         #[inline(always)]
-        fn store_floor_clamped_u8(dst: &mut [u8], v: float32x4_t, max_f: float32x4_t) {
+        fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: float32x4_t, max_f: float32x4_t) {
             let u16s = neon_floor_clamp_u16x4(v, max_f);
             // SAFETY: NEON is available (module invariant).
             let pair16 = unsafe { vcombine_u16(u16s, u16s) };
@@ -764,12 +787,11 @@ mod neon {
             let as_u32 = unsafe { vreinterpret_u32_u8(u8s) };
             // SAFETY: NEON is available (module invariant).
             let word = unsafe { vget_lane_u32::<0>(as_u32) };
-            *dst.first_chunk_mut::<4>()
-                .expect("caller provides four bytes") = word.to_ne_bytes();
+            write_uninit_array(dst, word.to_ne_bytes());
         }
         #[inline(always)]
         fn store_floor_clamped_u8_x2(
-            dst: &mut [u8],
+            dst: &mut [MaybeUninit<u8>],
             lo: float32x4_t,
             hi: float32x4_t,
             max_f: float32x4_t,
@@ -780,20 +802,28 @@ mod neon {
             let combined = unsafe { vcombine_u16(lo16, hi16) };
             // SAFETY: NEON is available (module invariant).
             let u8s = unsafe { vmovn_u16(combined) };
-            // SAFETY: NEON is available; `ferrisma_simd` enforces the 8-byte slice bound.
-            unsafe { ferrisma_simd::neon::vst1_u8(dst, u8s) };
+            let mut tmp = [0_u8; 8];
+            // SAFETY: NEON is available; `[u8; 8]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::neon::vst1_u8(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
-        fn store_floor_clamped_u16(dst: &mut [u16], v: float32x4_t, max_f: float32x4_t) {
+        fn store_floor_clamped_u16(
+            dst: &mut [MaybeUninit<u16>],
+            v: float32x4_t,
+            max_f: float32x4_t,
+        ) {
             let u16s = neon_floor_clamp_u16x4(v, max_f);
             // SAFETY: NEON is available (module invariant).
             let bytes = unsafe { vreinterpret_u8_u16(u16s) };
-            // SAFETY: NEON is available; `ferrisma_simd` enforces the 8-byte (4 `u16`) slice bound.
-            unsafe { ferrisma_simd::neon::vst1_u8_bytes(dst, bytes) };
+            let mut tmp = [0_u16; 4];
+            // SAFETY: NEON is available; `[u16; 4]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::neon::vst1_u8_bytes(&mut tmp, bytes) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
         fn store_floor_clamped_u16_x2(
-            dst: &mut [u16],
+            dst: &mut [MaybeUninit<u16>],
             lo: float32x4_t,
             hi: float32x4_t,
             max_f: float32x4_t,
@@ -802,8 +832,10 @@ mod neon {
             let hi16 = neon_floor_clamp_u16x4(hi, max_f);
             // SAFETY: NEON is available (module invariant).
             let combined = unsafe { vcombine_u16(lo16, hi16) };
-            // SAFETY: NEON is available; `ferrisma_simd` enforces the 8-element slice bound.
-            unsafe { ferrisma_simd::neon::vst1q_u16(dst, combined) };
+            let mut tmp = [0_u16; 8];
+            // SAFETY: NEON is available; `[u16; 8]` satisfies the 8-element slice bound.
+            unsafe { ferrisma_simd::neon::vst1q_u16(&mut tmp, combined) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
         fn load_rgb_u8_x2(
@@ -895,7 +927,7 @@ pub(crate) use avx2::Avx2;
 mod avx2 {
     use super::{
         F64_MAGIC_EXP_BIAS, F64_MAGIC_EXP_BITS, F64_MANT_MASK, F64_ONE_BITS, HALF_DOWN,
-        LOG2_SPLIT_OFF, Lanes, LanesF32, LanesF64,
+        LOG2_SPLIT_OFF, Lanes, LanesF32, LanesF64, write_uninit_array,
     };
     use std::arch::x86_64::{
         __m128i, __m256, __m256d, __m256i, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64,
@@ -913,6 +945,7 @@ mod avx2 {
         _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_sqrt_pd, _mm256_srli_epi32, _mm256_srli_epi64,
         _mm256_sub_epi64, _mm256_sub_pd, _mm256_sub_ps,
     };
+    use std::mem::MaybeUninit;
 
     /// 256-bit AVX2 with FMA, two pixels per vector: even taps accumulate in
     /// the low half and odd taps in the high half, then the two halves add.
@@ -1389,36 +1422,56 @@ mod avx2 {
             unsafe { _mm256_div_ps(a, b) }
         }
         #[inline(always)]
-        fn store_floor_clamped_u8(dst: &mut [u8], v: __m256, max_f: __m256) {
+        fn store_floor_clamped_u8(dst: &mut [MaybeUninit<u8>], v: __m256, max_f: __m256) {
             let u16s = avx2_floor_clamp_u16x8(v, max_f);
             // SAFETY: SSE2 is available (module invariant).
             let u8s = unsafe { _mm_packus_epi16(u16s, u16s) };
-            // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 8-byte slice bound.
-            unsafe { ferrisma_simd::x86::storel_epi64(dst, u8s) };
+            let mut tmp = [0_u8; 8];
+            // SAFETY: SSE2 is available; `[u8; 8]` satisfies the 8-byte slice bound.
+            unsafe { ferrisma_simd::x86::storel_epi64(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
-        fn store_floor_clamped_u8_x2(dst: &mut [u8], lo: __m256, hi: __m256, max_f: __m256) {
+        fn store_floor_clamped_u8_x2(
+            dst: &mut [MaybeUninit<u8>],
+            lo: __m256,
+            hi: __m256,
+            max_f: __m256,
+        ) {
             let lo16 = avx2_floor_clamp_u16x8(lo, max_f);
             let hi16 = avx2_floor_clamp_u16x8(hi, max_f);
             // SAFETY: SSE2 is available (module invariant).
             let u8s = unsafe { _mm_packus_epi16(lo16, hi16) };
-            // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte slice bound.
-            unsafe { ferrisma_simd::x86::storeu_si128(dst, u8s) };
+            let mut tmp = [0_u8; 16];
+            // SAFETY: SSE2 is available; `[u8; 16]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut tmp, u8s) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
-        fn store_floor_clamped_u16(dst: &mut [u16], v: __m256, max_f: __m256) {
+        fn store_floor_clamped_u16(dst: &mut [MaybeUninit<u16>], v: __m256, max_f: __m256) {
             let u16s = avx2_floor_clamp_u16x8(v, max_f);
-            // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte (8 `u16`) slice bound.
-            unsafe { ferrisma_simd::x86::storeu_si128(dst, u16s) };
+            let mut tmp = [0_u16; 8];
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut tmp, u16s) };
+            write_uninit_array(dst, tmp);
         }
         #[inline(always)]
-        fn store_floor_clamped_u16_x2(dst: &mut [u16], lo: __m256, hi: __m256, max_f: __m256) {
+        fn store_floor_clamped_u16_x2(
+            dst: &mut [MaybeUninit<u16>],
+            lo: __m256,
+            hi: __m256,
+            max_f: __m256,
+        ) {
             let lo16 = avx2_floor_clamp_u16x8(lo, max_f);
             let hi16 = avx2_floor_clamp_u16x8(hi, max_f);
-            // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte (8 `u16`) slice bound.
-            unsafe { ferrisma_simd::x86::storeu_si128(&mut dst[..8], lo16) };
-            // SAFETY: SSE2 is available; `ferrisma_simd` enforces the 16-byte (8 `u16`) slice bound.
-            unsafe { ferrisma_simd::x86::storeu_si128(&mut dst[8..16], hi16) };
+            let mut lo_tmp = [0_u16; 8];
+            let mut hi_tmp = [0_u16; 8];
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut lo_tmp, lo16) };
+            // SAFETY: SSE2 is available; `[u16; 8]` satisfies the 16-byte slice bound.
+            unsafe { ferrisma_simd::x86::storeu_si128(&mut hi_tmp, hi16) };
+            write_uninit_array(&mut dst[..8], lo_tmp);
+            write_uninit_array(&mut dst[8..16], hi_tmp);
         }
         #[inline(always)]
         fn load_rgb_u8_x2(src: &[u8]) -> ((__m256, __m256, __m256), (__m256, __m256, __m256)) {

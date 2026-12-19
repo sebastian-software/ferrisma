@@ -28,10 +28,13 @@ pub(crate) struct Table {
     pub rgb_u16_to_yuv_u16: fn(&RgbToYuvParams, RgbPlane<'_, u16>, YuvPlanesMut<'_, u16>),
 }
 
-/// The six x86-64 CPU features enabled on `avx512::*_entry`:
-/// `avx512f`, `avx512bw`, `avx512cd`, `avx512dq`, `avx512vl`, and `fma`.
+/// The seven x86-64 CPU features enabled on `avx512::*_entry`:
+/// `avx512f`, `avx512bw`, `avx512cd`, `avx512dq`, `avx512vl`, `avx2`, and `fma`.
+/// Requiring `avx2` explicitly guards `avx512::rgb_*_to_yuv_*_entry` (which
+/// delegates to `Avx2`) even on virtualized CPUs that advertise AVX-512 flags
+/// while masking AVX2.
 #[cfg(any(target_arch = "x86_64", test))]
-fn has_avx512_features(features: [bool; 6]) -> bool {
+fn has_avx512_features(features: [bool; 7]) -> bool {
     features.into_iter().all(|present| present)
 }
 
@@ -53,6 +56,7 @@ pub(crate) fn supports(level: IsaLevel) -> bool {
             cpu.avx512cd,
             cpu.avx512dq,
             cpu.avx512vl,
+            cpu.avx2,
             cpu.fma,
         ]),
         #[allow(unreachable_patterns, reason = "the other architecture's levels")]
@@ -615,7 +619,7 @@ mod avx512 {
         body::linear_to_hlg_u16::<Avx512>(linear, max, out);
     }
 
-    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
     fn rgb_u8_to_yuv_u8_entry(
         params: &RgbToYuvParams,
         src: RgbPlane<'_, u8>,
@@ -624,7 +628,7 @@ mod avx512 {
         rgb_to_yuv::rgb_u8_to_yuv_u8::<Avx2>(params, src, dst);
     }
 
-    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
     fn rgb_u8_to_yuv_u16_entry(
         params: &RgbToYuvParams,
         src: RgbPlane<'_, u8>,
@@ -633,7 +637,7 @@ mod avx512 {
         rgb_to_yuv::rgb_u8_to_yuv_u16::<Avx2>(params, src, dst);
     }
 
-    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,fma")]
     fn rgb_u16_to_yuv_u16_entry(
         params: &RgbToYuvParams,
         src: RgbPlane<'_, u16>,
@@ -741,10 +745,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn avx512_requires_all_five_extensions_and_fma() {
-        assert!(has_avx512_features([true; 6]));
-        for missing in 0..6 {
-            let mut flags = [true; 6];
+    fn avx512_requires_all_five_extensions_avx2_and_fma() {
+        assert!(has_avx512_features([true; 7]));
+        for missing in 0..7 {
+            let mut flags = [true; 7];
             flags[missing] = false;
             assert!(
                 !has_avx512_features(flags),
@@ -758,6 +762,7 @@ mod tests {
             assert!(std::arch::is_x86_feature_detected!("avx512cd"));
             assert!(std::arch::is_x86_feature_detected!("avx512dq"));
             assert!(std::arch::is_x86_feature_detected!("avx512vl"));
+            assert!(std::arch::is_x86_feature_detected!("avx2"));
             assert!(std::arch::is_x86_feature_detected!("fma"));
         }
     }

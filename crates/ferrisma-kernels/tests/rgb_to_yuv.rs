@@ -3,6 +3,7 @@
 //! level (`Scalar`, `Neon`, `Avx2`, `Avx512`).
 
 #![allow(
+    unsafe_code,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
@@ -10,6 +11,8 @@
     clippy::needless_range_loop,
     clippy::too_many_lines
 )]
+
+use std::mem::MaybeUninit;
 
 use ferrisma_kernels::{
     IsaLevel, KernelError, Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut,
@@ -208,9 +211,9 @@ fn rgb_u8_to_yuv_u8_matches_reference_at_every_level() {
                         let v_stride = cw + 7;
 
                         for kernels in &available {
-                            let mut y = vec![0x5A_u8; h * y_stride];
-                            let mut u = vec![0x5A_u8; ch_h * u_stride];
-                            let mut v = vec![0x5A_u8; ch_h * v_stride];
+                            let mut y = vec![MaybeUninit::new(0x5A_u8); h * y_stride];
+                            let mut u = vec![MaybeUninit::new(0x5A_u8); ch_h * u_stride];
+                            let mut v = vec![MaybeUninit::new(0x5A_u8); ch_h * v_stride];
                             kernels
                                 .rgb_u8_to_yuv_u8(
                                     &params,
@@ -232,27 +235,35 @@ fn rgb_u8_to_yuv_u8_matches_reference_at_every_level() {
                                 .unwrap();
                             for row in 0..h {
                                 for x in 0..w {
+                                    // SAFETY: every pixel in `0..w` was initialized by the kernel.
+                                    let got = unsafe { y[row * y_stride + x].assume_init() };
                                     assert_eq!(
-                                        u16::from(y[row * y_stride + x]),
+                                        u16::from(got),
                                         ref_y[row * w + x],
                                         "Y mismatch level={} {w}x{h} {chroma:?} ch={channels} full={full_range} at ({x},{row})",
                                         kernels.level()
                                     );
                                 }
                                 for pad in w..y_stride {
-                                    assert_eq!(y[row * y_stride + pad], 0x5A, "Y padding touched");
+                                    // SAFETY: padding slots were initialized with sentinel `0x5A`.
+                                    let got = unsafe { y[row * y_stride + pad].assume_init() };
+                                    assert_eq!(got, 0x5A, "Y padding touched");
                                 }
                             }
                             for row in 0..ch_h {
                                 for x in 0..cw {
+                                    // SAFETY: every chroma pixel in `0..cw` was initialized by the kernel.
+                                    let got_u = unsafe { u[row * u_stride + x].assume_init() };
+                                    // SAFETY: every chroma pixel in `0..cw` was initialized by the kernel.
+                                    let got_v = unsafe { v[row * v_stride + x].assume_init() };
                                     assert_eq!(
-                                        u16::from(u[row * u_stride + x]),
+                                        u16::from(got_u),
                                         ref_u[row * cw + x],
                                         "U mismatch level={} {w}x{h} {chroma:?} ch={channels} full={full_range} at ({x},{row})",
                                         kernels.level()
                                     );
                                     assert_eq!(
-                                        u16::from(v[row * v_stride + x]),
+                                        u16::from(got_v),
                                         ref_v[row * cw + x],
                                         "V mismatch level={} {w}x{h} {chroma:?} ch={channels} full={full_range} at ({x},{row})",
                                         kernels.level()
@@ -313,9 +324,9 @@ fn rgb_u8_and_u16_to_yuv_u16_match_reference_at_every_level() {
                             let uv_stride = cw + 3;
 
                             for kernels in &available {
-                                let mut y = vec![0xBEEF_u16; h * y_stride];
-                                let mut u = vec![0xBEEF_u16; ch_h * uv_stride];
-                                let mut v = vec![0xBEEF_u16; ch_h * uv_stride];
+                                let mut y = vec![MaybeUninit::new(0xBEEF_u16); h * y_stride];
+                                let mut u = vec![MaybeUninit::new(0xBEEF_u16); ch_h * uv_stride];
+                                let mut v = vec![MaybeUninit::new(0xBEEF_u16); ch_h * uv_stride];
                                 kernels
                                     .rgb_u8_to_yuv_u16(
                                         &p8,
@@ -336,31 +347,46 @@ fn rgb_u8_and_u16_to_yuv_u16_match_reference_at_every_level() {
                                     )
                                     .unwrap();
                                 for row in 0..h {
+                                    let got: Vec<u16> = y[row * y_stride..row * y_stride + w]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u8_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
                                     assert_eq!(
-                                        &y[row * y_stride..row * y_stride + w],
+                                        got,
                                         &ref8_y[row * w..(row + 1) * w],
                                         "u8->u{yuv_depth} Y level={} {w}x{h} {chroma:?}",
                                         kernels.level()
                                     );
                                 }
                                 for row in 0..ch_h {
+                                    let got_u: Vec<u16> = u[row * uv_stride..row * uv_stride + cw]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u8_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
+                                    let got_v: Vec<u16> = v[row * uv_stride..row * uv_stride + cw]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u8_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
                                     assert_eq!(
-                                        &u[row * uv_stride..row * uv_stride + cw],
+                                        got_u,
                                         &ref8_u[row * cw..(row + 1) * cw],
                                         "u8->u{yuv_depth} U level={} {w}x{h} {chroma:?}",
                                         kernels.level()
                                     );
                                     assert_eq!(
-                                        &v[row * uv_stride..row * uv_stride + cw],
+                                        got_v,
                                         &ref8_v[row * cw..(row + 1) * cw],
                                         "u8->u{yuv_depth} V level={} {w}x{h} {chroma:?}",
                                         kernels.level()
                                     );
                                 }
 
-                                y.fill(0xBEEF);
-                                u.fill(0xBEEF);
-                                v.fill(0xBEEF);
+                                y.fill(MaybeUninit::new(0xBEEF));
+                                u.fill(MaybeUninit::new(0xBEEF));
+                                v.fill(MaybeUninit::new(0xBEEF));
                                 kernels
                                     .rgb_u16_to_yuv_u16(
                                         &p16,
@@ -381,22 +407,37 @@ fn rgb_u8_and_u16_to_yuv_u16_match_reference_at_every_level() {
                                     )
                                     .unwrap();
                                 for row in 0..h {
+                                    let got: Vec<u16> = y[row * y_stride..row * y_stride + w]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u16_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
                                     assert_eq!(
-                                        &y[row * y_stride..row * y_stride + w],
+                                        got,
                                         &ref16_y[row * w..(row + 1) * w],
                                         "u{yuv_depth}->u{yuv_depth} Y level={} {w}x{h} {chroma:?}",
                                         kernels.level()
                                     );
                                 }
                                 for row in 0..ch_h {
+                                    let got_u: Vec<u16> = u[row * uv_stride..row * uv_stride + cw]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u16_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
+                                    let got_v: Vec<u16> = v[row * uv_stride..row * uv_stride + cw]
+                                        .iter()
+                                        // SAFETY: initialized by `rgb_u16_to_yuv_u16`.
+                                        .map(|s| unsafe { s.assume_init() })
+                                        .collect();
                                     assert_eq!(
-                                        &u[row * uv_stride..row * uv_stride + cw],
+                                        got_u,
                                         &ref16_u[row * cw..(row + 1) * cw],
                                         "u{yuv_depth}->u{yuv_depth} U level={} {w}x{h} {chroma:?}",
                                         kernels.level()
                                     );
                                     assert_eq!(
-                                        &v[row * uv_stride..row * uv_stride + cw],
+                                        got_v,
                                         &ref16_v[row * cw..(row + 1) * cw],
                                         "u{yuv_depth}->u{yuv_depth} V level={} {w}x{h} {chroma:?}",
                                         kernels.level()
@@ -416,9 +457,9 @@ fn rgb_to_yuv_rejects_invalid_params_and_shapes() {
     let k = Kernels::for_level(IsaLevel::Scalar).unwrap();
     let valid = params_for(0.299, 0.114, 8, 8, true, YuvChroma::Yuv420, 4);
     let src = vec![0_u8; 4 * 4 * 4];
-    let mut y = vec![0_u8; 16];
-    let mut u = vec![0_u8; 4];
-    let mut v = vec![0_u8; 4];
+    let mut y = vec![MaybeUninit::uninit(); 16];
+    let mut u = vec![MaybeUninit::uninit(); 4];
+    let mut v = vec![MaybeUninit::uninit(); 4];
 
     let mut bad_ch = valid;
     bad_ch.channels = 2;
@@ -512,7 +553,7 @@ fn rgb_to_yuv_rejects_invalid_params_and_shapes() {
         Err(KernelError::NonFiniteSample)
     );
 
-    let short_u = &mut [0_u8; 3];
+    let short_u = &mut [MaybeUninit::uninit(); 3];
     assert_eq!(
         k.rgb_u8_to_yuv_u8(
             &valid,

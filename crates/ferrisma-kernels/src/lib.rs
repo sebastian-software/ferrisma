@@ -83,6 +83,7 @@ mod lanes;
 mod rgb_to_yuv;
 
 use std::fmt;
+use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
 /// Instruction-set levels in ascending order. A level a machine supports
@@ -366,18 +367,24 @@ pub struct RgbPlane<'a, T> {
 }
 
 /// Mutable strided Y, U, and V output planes for RGB-to-YUV conversion.
+///
+/// Output planes use [`MaybeUninit`] so callers can write directly into freshly
+/// allocated codec buffers (such as `libavif`'s `malloc`-backed planes) without
+/// pre-initializing pixels or row-stride padding. Every pixel within
+/// `width × height` (for `y`) and `chroma_width × chroma_height` (for `u`/`v`)
+/// is initialized on return.
 #[derive(Debug)]
 pub struct YuvPlanesMut<'a, T> {
     /// Luma plane samples, row-major with stride `y_stride` samples.
-    pub y: &'a mut [T],
+    pub y: &'a mut [MaybeUninit<T>],
     /// Distance in samples between consecutive `y` rows (`>= width`).
     pub y_stride: usize,
     /// Cb (`U`) plane samples, row-major with stride `u_stride` samples.
-    pub u: &'a mut [T],
+    pub u: &'a mut [MaybeUninit<T>],
     /// Distance in samples between consecutive `u` rows (`>= chroma_width`).
     pub u_stride: usize,
     /// Cr (`V`) plane samples, row-major with stride `v_stride` samples.
-    pub v: &'a mut [T],
+    pub v: &'a mut [MaybeUninit<T>],
     /// Distance in samples between consecutive `v` rows (`>= chroma_width`).
     pub v_stride: usize,
 }
