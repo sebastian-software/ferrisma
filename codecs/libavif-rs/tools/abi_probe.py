@@ -357,7 +357,10 @@ def _qualtype_loc(qual_type):
 
 
 def _qualtype_tag(qual_type):
-    match = re.search(r"\b(struct|union)\s+\((?:unnamed|anonymous)\s+at\s+", qual_type or "")
+    match = re.search(
+        r"\b(struct|union)\s+\((?:unnamed|anonymous)(?:\s+\1)?\s+at\s+",
+        qual_type or "",
+    )
     if match:
         return match.group(1)
     return None
@@ -438,9 +441,12 @@ def index_ast(ast):
             )
             if inline_rec is None and pending is not None and is_anon_qual and (
                 tag is None or pending.get("tagUsed") == tag
-            ):
+            ) and (loc is None or not loc_by_id.get(pending.get("id"))):
                 inline_rec = pending
             top_level_vars[child["name"]] = (child, inline_rec)
+            if not is_anon_qual or inline_rec is not pending:
+                pending = None
+        else:
             pending = None
 
     return {
@@ -476,11 +482,13 @@ def record_fields_with_inline(record_node, anon_by_loc, loc_by_id=None):
             )
             if inline_rec is None and pending is not None and is_anon_qual and (
                 tag is None or pending.get("tagUsed") == tag
-            ):
+            ) and (loc is None or not loc_by_id.get(pending.get("id"))):
                 inline_rec = pending
             fields.append((child, inline_rec))
-            if not child.get("isImplicit") and loc is None:
+            if not child.get("isImplicit") and (not is_anon_qual or inline_rec is not pending):
                 pending = None
+        elif kind != "IndirectFieldDecl":
+            pending = None
     return fields
 
 
@@ -534,7 +542,6 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
     by_id = ast_index["by_id"]
     loc_by_id = ast_index["loc_by_id"]
     anon_by_loc = ast_index["anon_by_loc"]
-    loc_by_id = ast_index["loc_by_id"]
     top_level_vars = ast_index["top_level_vars"]
     rust_statics = rust_statics or {}
 

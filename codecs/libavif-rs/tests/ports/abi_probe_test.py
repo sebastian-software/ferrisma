@@ -715,6 +715,64 @@ pub struct alg_priv {
         self.assertEqual(expected["m::C2RustUnnamed_11.alloc"], 0)
         self.assertGreater(expected["m::C2RustUnnamed_12.pkts"], 0)
 
+    def test_macro_expanded_multiple_declarators_preserve_record_association(self):
+        c_src = """
+#define DECL_GROUP                                     \\
+  static struct { int a; } first;                      \\
+  static union { char b; int c; } second, third;
+DECL_GROUP
+"""
+        rust_src = """
+#[repr(C)]
+pub struct C2RustUnnamed {
+    pub a: core::ffi::c_int,
+}
+#[repr(C)]
+pub union C2RustUnnamed_0 {
+    pub b: core::ffi::c_char,
+    pub c: core::ffi::c_int,
+}
+static mut first: C2RustUnnamed = C2RustUnnamed { a: 0 };
+static mut second: C2RustUnnamed_0 = C2RustUnnamed_0 { c: 0 };
+static mut third: C2RustUnnamed_0 = C2RustUnnamed_0 { c: 0 };
+"""
+        plan, _, expected, _, _ = self._run_unit(c_src, rust_src)
+        self.assertEqual(plan["skipped"], [])
+        self.assertEqual(plan["checked_records"], 2)
+        self.assertEqual(plan["anonymous_records"], 2)
+        self.assertEqual(expected["m::C2RustUnnamed.a"], 0)
+        self.assertEqual(expected["m::C2RustUnnamed_0.b"], 0)
+        self.assertEqual(expected["m::C2RustUnnamed_0.c"], 0)
+
+        # Verify Clang's actual `union (unnamed union at ...)` spelling and
+        # comma-separated top-level VarDecls both resolve to the union record.
+        self.assertEqual(
+            abi_probe._qualtype_tag("union (unnamed union at test.c:3:1)"),
+            "union",
+        )
+        self.assertEqual(
+            abi_probe._qualtype_tag("struct (anonymous struct at test.c:2:1)"),
+            "struct",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp) / "m.c"
+            unit.write_text(c_src)
+            ast = json.loads(
+                subprocess.check_output(
+                    ["clang", "-std=gnu11", "-Xclang", "-ast-dump=json", "-fsyntax-only", str(unit)],
+                    cwd=tmp,
+                    stderr=subprocess.PIPE,
+                )
+            )
+            index = abi_probe.index_ast(ast)
+            self.assertEqual(index["top_level_vars"]["first"][1]["tagUsed"], "struct")
+            self.assertEqual(index["top_level_vars"]["second"][1]["tagUsed"], "union")
+            self.assertEqual(index["top_level_vars"]["third"][1]["tagUsed"], "union")
+            self.assertIs(
+                index["top_level_vars"]["second"][1],
+                index["top_level_vars"]["third"][1],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
