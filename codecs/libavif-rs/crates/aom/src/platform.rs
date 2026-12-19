@@ -9,6 +9,13 @@ use core::ffi::c_void;
 #[link(name = "legacy_stdio_definitions")]
 extern "C" {}
 
+/// Portable C99 `fabsf` replacement. MSVC x64 UCRT defines `fabsf` only as an
+/// inline `<math.h>` wrapper and does not export a `fabsf` symbol from `ucrtbase`.
+#[inline]
+pub(crate) fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float {
+    x.abs()
+}
+
 // Zero-length fields with these types retain C member alignment without
 // changing the member's value, indexing, or size.
 #[derive(Copy, Clone)]
@@ -531,8 +538,8 @@ mod tests {
     #[test]
     fn arg_parse_helpers_detect_llp64_overflows() {
         use crate::common__args_helper::{
-            arg, arg_parse_int_helper, arg_parse_list_helper, arg_parse_rational_helper,
-            arg_parse_uint_helper,
+            arg, arg_def, arg_enum_list, arg_parse_enum_helper, arg_parse_int_helper,
+            arg_parse_list_helper, arg_parse_rational_helper, arg_parse_uint_helper,
         };
 
         let make_arg = |val: &[u8]| arg {
@@ -602,6 +609,45 @@ mod tests {
             let a = make_arg(b"1,2147483648\0");
             assert_eq!(arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()), 0);
             assert_ne!(err[0], 0);
+
+            // Enum boundaries and overflows (both LLP64 and 64-bit ERANGE clamping).
+            let enums = [
+                arg_enum_list {
+                    name: b"max\0".as_ptr().cast(),
+                    val: i32::MAX,
+                },
+                arg_enum_list {
+                    name: core::ptr::null(),
+                    val: 0,
+                },
+            ];
+            let def = arg_def {
+                short_name: core::ptr::null(),
+                long_name: b"opt\0".as_ptr().cast(),
+                has_val: 1,
+                desc: core::ptr::null(),
+                enums: enums.as_ptr(),
+            };
+            let make_enum_arg = |val: &[u8]| arg {
+                def: &raw const def,
+                ..make_arg(val)
+            };
+            let a = make_enum_arg(b"2147483647\0");
+            assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(err[0], 0);
+            let a = make_enum_arg(b"max\0");
+            assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(err[0], 0);
+
+            for bad in [
+                b"2147483648\0".as_slice(),
+                b"9223372036854775808\0".as_slice(),
+                b"-9223372036854775809\0".as_slice(),
+            ] {
+                let a = make_enum_arg(bad);
+                assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), 0);
+                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+            }
         }
     }
 
@@ -618,9 +664,10 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let driver = std::thread::spawn(move || {
-            // SAFETY: exercises worker panic recovery, wake-up of `sync`, cleanup in
-            // `end`, and panic propagation without deadlocking the owner.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            // SAFETY: exercises worker panic recovery, wake-up of `sync`, rejection of
+            // `reset` prior to cleanup, cleanup in `end`, and panic propagation without
+            // deadlocking the owner.
+            unsafe {
                 let iface = &*aom_get_worker_interface();
                 let mut worker: AVxWorker = core::mem::zeroed();
                 (iface.init.unwrap())(&raw mut worker);
@@ -628,15 +675,31 @@ mod tests {
                 worker.hook = Some(panicking_hook);
                 (iface.launch.unwrap())(&raw mut worker);
                 assert_eq!((iface.sync.unwrap())(&raw mut worker), 0);
-                (iface.end.unwrap())(&raw mut worker);
-            }));
-            let _ = tx.send(outcome.is_err());
+                assert!(!worker.impl_.is_null());
+                // Must reject reset until `end()` frees and joins `impl_`.
+                assert_eq!((iface.reset.unwrap())(&raw mut worker), 0);
+                assert!(!worker.impl_.is_null());
+
+                let end_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (iface.end.unwrap())(&raw mut worker);
+                }));
+                let payload = end_outcome.expect_err("expected end() to propagate the worker panic");
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("");
+                assert!(
+                    msg.contains("deliberate worker panic"),
+                    "unexpected panic payload: {msg:?}"
+                );
+                assert!(worker.impl_.is_null(), "end() must clear impl_ before unwinding");
+                let _ = tx.send(());
+            }
         });
 
-        let panicked = rx
-            .recv_timeout(Duration::from_secs(5))
+        rx.recv_timeout(Duration::from_secs(5))
             .expect("worker panic deadlocked sync() or end()");
-        assert!(panicked, "expected end() to propagate the worker panic");
-        driver.join().expect("driver thread should exit cleanly");
+        driver.join().expect("driver thread assertions failed");
     }
 }

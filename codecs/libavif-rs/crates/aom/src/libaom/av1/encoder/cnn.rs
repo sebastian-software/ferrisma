@@ -3043,8 +3043,9 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
 pub const true_0: core::ffi::c_int = 1 as core::ffi::c_int;
 pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
 
+use crate::platform::fabsf;
+
 extern "C" {
-    fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn memcpy(
         destination: *mut core::ffi::c_void,
         source: *const core::ffi::c_void,

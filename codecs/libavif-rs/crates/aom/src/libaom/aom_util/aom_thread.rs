@@ -238,6 +238,12 @@ unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> core::ffi::c_int {
     let mut attr: pthread_attr_t = core::mem::zeroed();
     let mut current_block: u64;
     let mut ok: core::ffi::c_int = 1 as core::ffi::c_int;
+    if ((*worker).status_ as core::ffi::c_uint)
+        < AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint
+        && !((*worker).impl_).is_null()
+    {
+        return 0 as core::ffi::c_int;
+    }
     (*worker).had_error = 0 as core::ffi::c_int;
     if ((*worker).status_ as core::ffi::c_uint)
         < AVX_WORKER_STATUS_OK as core::ffi::c_int as core::ffi::c_uint

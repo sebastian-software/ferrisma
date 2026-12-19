@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 0.38 % |
-| Function-body lines | 513,617 |
-| Safe function-body lines | 1,989 |
-| `unsafe` function-body lines | 511,628 |
+| Function-body lines | 513,624 |
+| Safe function-body lines | 1,990 |
+| `unsafe` function-body lines | 511,634 |
 | `unsafe` regions | 10,840 |
 | Regions without a `SAFETY:` comment | 10,828 |
 | Modules | 303 |
@@ -121,7 +121,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 144 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 8 | 8 | 0 | 302 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 928 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 289 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 295 | translated C |
 | `libaom/av1/arg_defs.rs` | 1 | 1 | 0 | 0 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 236 | 236 | 24 | 7,022 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 82 | 82 | 18 | 2,241 | translated C |
@@ -238,7 +238,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 13,692 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 217 | translated C |
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 201 | translated C |
-| `platform.rs` | 7 | 0 | 0 | 78 | foreign call |
+| `platform.rs` | 7 | 0 | 1 | 78 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |

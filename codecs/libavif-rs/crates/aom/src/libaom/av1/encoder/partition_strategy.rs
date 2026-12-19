@@ -53471,6 +53471,8 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
 
+use crate::platform::fabsf;
+
 extern "C" {
     fn memcpy(
         destination: *mut core::ffi::c_void,
@@ -53482,7 +53484,6 @@ extern "C" {
         value: core::ffi::c_int,
         size: size_t,
     ) -> *mut core::ffi::c_void;
-    fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn log(x: core::ffi::c_double) -> core::ffi::c_double;
     fn log1pf(x: core::ffi::c_float) -> core::ffi::c_float;
     fn fopen(
