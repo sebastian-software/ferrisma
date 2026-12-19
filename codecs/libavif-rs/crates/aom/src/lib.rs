@@ -98,6 +98,18 @@ mod jump;
     unpredictable_function_pointer_comparisons,
     clashing_extern_declarations
 )]
+pub(crate) mod fast_paths;
+#[warn(
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
 pub mod simd;
 #[cfg(feature = "port-macro-tests")]
 mod test_macros;

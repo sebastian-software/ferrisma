@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run only 'decoders', 'jxl-crop', or 'avif-rgb-yuv'"
+        description: "Run only 'decoders', 'jxl-crop', 'avif-rgb-yuv', or 'avif-libaom'"
         required: false
         default: ""
 
@@ -37,7 +37,7 @@ env:
 
 jobs:
   corpus:
-    if: inputs.only != 'jxl-crop' && inputs.only != 'avif-rgb-yuv'
+    if: inputs.only != 'jxl-crop' && inputs.only != 'avif-rgb-yuv' && inputs.only != 'avif-libaom'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -119,6 +119,103 @@ jobs:
           path: |
             ${{ runner.temp }}/avif-rgb-yuv/*.txt
             ${{ runner.temp }}/avif-rgb-yuv/*.md
+          if-no-files-found: error
+          retention-days: 30
+
+  avif-libaom:
+    if: inputs.only == 'avif-libaom'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record host and toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/avif-libaom/head" "$RUNNER_TEMP/avif-libaom/base"
+          {
+            uname -a
+            lscpu || true
+            rustc --version
+            cargo --version
+          } | tee "$RUNNER_TEMP/avif-libaom/host-${{ matrix.runner }}.txt"
+      - name: Prepare 12 MP BMP fixture
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-pil
+          python3 -c '
+          from PIL import Image
+          im = Image.open("codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg").convert("RGB")
+          im.save("'"$RUNNER_TEMP"'/avif-libaom/dog12.bmp")
+          print("saved dog12.bmp:", im.size)
+          '
+      - name: Build head binaries and verify 68 AOM goldens
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p ferrisma-libavif --example encode_still --example bench_still_matrix
+          cp target/release/examples/encode_still "$RUNNER_TEMP/avif-libaom/head/encode_still"
+          cp target/release/examples/bench_still_matrix "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix"
+          python3 codecs/libavif-rs/tools/check_aom_golden.py --implementation rust \
+            | tee "$RUNNER_TEMP/avif-libaom/golden-check-${{ matrix.runner }}.txt"
+      - name: Build base (origin/main) binaries
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git worktree add --detach "$RUNNER_TEMP/base-wt" origin/main
+          cp codecs/libavif-rs/examples/bench_still_matrix.rs "$RUNNER_TEMP/base-wt/codecs/libavif-rs/examples/bench_still_matrix.rs"
+          (
+            cd "$RUNNER_TEMP/base-wt"
+            cargo build --locked --release -p ferrisma-libavif --example encode_still --example bench_still_matrix
+          )
+          cp "$RUNNER_TEMP/base-wt/target/release/examples/encode_still" "$RUNNER_TEMP/avif-libaom/base/encode_still"
+          cp "$RUNNER_TEMP/base-wt/target/release/examples/bench_still_matrix" "$RUNNER_TEMP/avif-libaom/base/bench_still_matrix"
+          git worktree remove --force "$RUNNER_TEMP/base-wt"
+      - name: Run paired 68-case AOM golden benchmark (ABBA)
+        run: |
+          set -euo pipefail
+          python3 codecs/libavif-rs/tools/bench_aom_pr.py \
+            --base-binary "$RUNNER_TEMP/avif-libaom/base/encode_still" \
+            --head-binary "$RUNNER_TEMP/avif-libaom/head/encode_still" \
+            --rounds 3 \
+            --output "$RUNNER_TEMP/avif-libaom/aom-golden-paired-${{ matrix.runner }}.json" \
+            --markdown "$RUNNER_TEMP/avif-libaom/aom-golden-paired-${{ matrix.runner }}.md"
+          cat "$RUNNER_TEMP/avif-libaom/aom-golden-paired-${{ matrix.runner }}.md"
+      - name: Run paired 12 MP & 48 MP still-image matrix (#625)
+        run: |
+          set -euo pipefail
+          BMP="$RUNNER_TEMP/avif-libaom/dog12.bmp"
+          echo "=== BASE (origin/main) ===" | tee "$RUNNER_TEMP/avif-libaom/still-matrix-base-${{ matrix.runner }}.md"
+          "$RUNNER_TEMP/avif-libaom/base/bench_still_matrix" "$BMP" \
+            --mode=matrix --reps=3 --threads=4 --only-multi --speeds=4,6,8 --include-48mp \
+            | tee -a "$RUNNER_TEMP/avif-libaom/still-matrix-base-${{ matrix.runner }}.md"
+          echo "=== HEAD ===" | tee "$RUNNER_TEMP/avif-libaom/still-matrix-head-${{ matrix.runner }}.md"
+          "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix" "$BMP" \
+            --mode=matrix --reps=3 --threads=4 --only-multi --speeds=4,6,8 --include-48mp \
+            | tee -a "$RUNNER_TEMP/avif-libaom/still-matrix-head-${{ matrix.runner }}.md"
+          "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix" "$BMP" \
+            --mode=reuse --reps=3 --threads=4 \
+            | tee "$RUNNER_TEMP/avif-libaom/still-reuse-head-${{ matrix.runner }}.md"
+          "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix" "$BMP" \
+            --mode=tiling --reps=3 --threads=4 \
+            | tee "$RUNNER_TEMP/avif-libaom/still-tiling-head-${{ matrix.runner }}.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: avif-libaom-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/avif-libaom/*.txt
+            ${{ runner.temp }}/avif-libaom/*.md
+            ${{ runner.temp }}/avif-libaom/*.json
           if-no-files-found: error
           retention-days: 30
 

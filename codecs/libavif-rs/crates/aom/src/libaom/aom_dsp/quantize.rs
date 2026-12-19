@@ -230,6 +230,69 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
     mut iqm_ptr: *const qm_val_t,
     log_scale: core::ffi::c_int,
 ) {
+    if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && n_coeffs > 0 {
+        let n = n_coeffs as usize;
+        let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+        let qm = core::slice::from_raw_parts(qm_ptr, n);
+        let iqm = core::slice::from_raw_parts(iqm_ptr, n);
+        let iscan_s = core::slice::from_raw_parts(iscan, n);
+        let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+        let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+        let zbin = [*zbin_ptr.offset(0), *zbin_ptr.offset(1)];
+        let round = [*round_ptr.offset(0), *round_ptr.offset(1)];
+        let quant = [*quant_ptr.offset(0), *quant_ptr.offset(1)];
+        let quant_shift = [*quant_shift_ptr.offset(0), *quant_shift_ptr.offset(1)];
+        let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
+        #[cfg(target_arch = "x86_64")]
+        let eob = if std::arch::is_x86_feature_detected!("avx2") {
+            crate::fast_paths::quantize_b_qmatrix_avx2(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        } else {
+            crate::fast_paths::quantize_b_qmatrix(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let eob = crate::fast_paths::quantize_b_qmatrix(
+            coeff,
+            qm,
+            iqm,
+            iscan_s,
+            qcoeff,
+            dqcoeff,
+            zbin,
+            round,
+            quant,
+            quant_shift,
+            dequant,
+            log_scale,
+        );
+        *eob_ptr = eob;
+        return;
+    }
     let zbins: [core::ffi::c_int; 2] = [
         *zbin_ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
             + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
@@ -532,6 +595,69 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
     mut iqm_ptr: *const qm_val_t,
     log_scale: core::ffi::c_int,
 ) {
+    if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && n_coeffs > 0 {
+        let n = n_coeffs as usize;
+        let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+        let qm = core::slice::from_raw_parts(qm_ptr, n);
+        let iqm = core::slice::from_raw_parts(iqm_ptr, n);
+        let iscan_s = core::slice::from_raw_parts(iscan, n);
+        let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+        let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+        let zbin = [*zbin_ptr.offset(0), *zbin_ptr.offset(1)];
+        let round = [*round_ptr.offset(0), *round_ptr.offset(1)];
+        let quant = [*quant_ptr.offset(0), *quant_ptr.offset(1)];
+        let quant_shift = [*quant_shift_ptr.offset(0), *quant_shift_ptr.offset(1)];
+        let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
+        #[cfg(target_arch = "x86_64")]
+        let eob = if std::arch::is_x86_feature_detected!("avx2") {
+            crate::fast_paths::highbd_quantize_b_qmatrix_avx2(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        } else {
+            crate::fast_paths::highbd_quantize_b_qmatrix(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let eob = crate::fast_paths::highbd_quantize_b_qmatrix(
+            coeff,
+            qm,
+            iqm,
+            iscan_s,
+            qcoeff,
+            dqcoeff,
+            zbin,
+            round,
+            quant,
+            quant_shift,
+            dequant,
+            log_scale,
+        );
+        *eob_ptr = eob;
+        return;
+    }
     let mut i: core::ffi::c_int = 0;
     let mut eob: core::ffi::c_int = -(1 as core::ffi::c_int);
     let zbins: [core::ffi::c_int; 2] = [
