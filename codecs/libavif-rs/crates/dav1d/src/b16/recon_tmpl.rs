@@ -141,42 +141,11 @@ extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_masks")]
     static mut dav1d_masks: Dav1dMasks;
 }
-#[repr(C)]
-pub struct __sFILEX([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type __builtin_va_list = *mut core::ffi::c_char;
 pub type __int64_t = i64;
 pub type __darwin_size_t = usize;
 pub type __darwin_va_list = __builtin_va_list;
 pub type __darwin_off_t = __int64_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __darwin_pthread_handler_rec {
-    pub __routine: Option<unsafe extern "C" fn(*mut core::ffi::c_void) -> ()>,
-    pub __arg: *mut core::ffi::c_void,
-    pub __next: *mut __darwin_pthread_handler_rec,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_cond_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 40],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_mutex_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 56],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_t {
-    pub __sig: core::ffi::c_long,
-    pub __cleanup_stack: *mut __darwin_pthread_handler_rec,
-    pub __opaque: [core::ffi::c_char; 8176],
-}
-pub type __darwin_pthread_cond_t = _opaque_pthread_cond_t;
-pub type __darwin_pthread_mutex_t = _opaque_pthread_mutex_t;
-pub type __darwin_pthread_t = *mut _opaque_pthread_t;
 pub type size_t = __darwin_size_t;
 pub type int8_t = i8;
 pub type int16_t = i16;
@@ -186,50 +155,6 @@ pub type intptr_t = isize;
 pub type uintptr_t = usize;
 pub type va_list<'a> = core::ffi::VaList<'a>;
 pub type fpos_t = __darwin_off_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sbuf {
-    pub _base: *mut core::ffi::c_uchar,
-    pub _size: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sFILE {
-    pub _p: *mut core::ffi::c_uchar,
-    pub _r: core::ffi::c_int,
-    pub _w: core::ffi::c_int,
-    pub _flags: core::ffi::c_short,
-    pub _file: core::ffi::c_short,
-    pub _bf: __sbuf,
-    pub _lbfsize: core::ffi::c_int,
-    pub _cookie: *mut core::ffi::c_void,
-    pub _close: Option<unsafe extern "C" fn(*mut core::ffi::c_void) -> core::ffi::c_int>,
-    pub _read: Option<
-        unsafe extern "C" fn(
-            *mut core::ffi::c_void,
-            *mut core::ffi::c_char,
-            core::ffi::c_int,
-        ) -> core::ffi::c_int,
-    >,
-    pub _seek: Option<
-        unsafe extern "C" fn(*mut core::ffi::c_void, fpos_t, core::ffi::c_int) -> fpos_t,
-    >,
-    pub _write: Option<
-        unsafe extern "C" fn(
-            *mut core::ffi::c_void,
-            *const core::ffi::c_char,
-            core::ffi::c_int,
-        ) -> core::ffi::c_int,
-    >,
-    pub _ub: __sbuf,
-    pub _extra: *mut __sFILEX,
-    pub _ur: core::ffi::c_int,
-    pub _ubuf: [core::ffi::c_uchar; 3],
-    pub _nbuf: [core::ffi::c_uchar; 1],
-    pub _lb: __sbuf,
-    pub _blksize: core::ffi::c_int,
-    pub _offset: fpos_t,
-}
 pub type FILE = libc::FILE;
 pub type ptrdiff_t = isize;
 pub type uint8_t = u8;

@@ -31,13 +31,6 @@ extern "C" {
 }
 pub type uint8_t = u8;
 pub type uint16_t = u16;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _opaque_pthread_once_t {
-    pub __sig: core::ffi::c_long,
-    pub __opaque: [core::ffi::c_char; 8],
-}
-pub type __darwin_pthread_once_t = _opaque_pthread_once_t;
 pub type pthread_once_t = crate::platform::pthread_once_t;
 #[inline]
 unsafe extern "C" fn imax(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi::c_int {

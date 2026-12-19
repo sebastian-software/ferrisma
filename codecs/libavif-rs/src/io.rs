@@ -25,8 +25,6 @@ extern "C" {
         __stream: *mut FILE,
     ) -> size_t;
 }
-#[repr(C)]
-pub struct __sFILEX([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
 pub type size_t = usize;
 pub type uint8_t = u8;
 pub type uint32_t = u32;
@@ -126,51 +124,7 @@ pub struct avifIOFileReader {
     pub f: *mut FILE,
 }
 pub type FILE = libc::FILE;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sFILE {
-    pub _p: *mut core::ffi::c_uchar,
-    pub _r: core::ffi::c_int,
-    pub _w: core::ffi::c_int,
-    pub _flags: core::ffi::c_short,
-    pub _file: core::ffi::c_short,
-    pub _bf: __sbuf,
-    pub _lbfsize: core::ffi::c_int,
-    pub _cookie: *mut core::ffi::c_void,
-    pub _close: Option<unsafe extern "C" fn(*mut core::ffi::c_void) -> core::ffi::c_int>,
-    pub _read: Option<
-        unsafe extern "C" fn(
-            *mut core::ffi::c_void,
-            *mut core::ffi::c_char,
-            core::ffi::c_int,
-        ) -> core::ffi::c_int,
-    >,
-    pub _seek: Option<
-        unsafe extern "C" fn(*mut core::ffi::c_void, fpos_t, core::ffi::c_int) -> fpos_t,
-    >,
-    pub _write: Option<
-        unsafe extern "C" fn(
-            *mut core::ffi::c_void,
-            *const core::ffi::c_char,
-            core::ffi::c_int,
-        ) -> core::ffi::c_int,
-    >,
-    pub _ub: __sbuf,
-    pub _extra: *mut __sFILEX,
-    pub _ur: core::ffi::c_int,
-    pub _ubuf: [core::ffi::c_uchar; 3],
-    pub _nbuf: [core::ffi::c_uchar; 1],
-    pub _lb: __sbuf,
-    pub _blksize: core::ffi::c_int,
-    pub _offset: fpos_t,
-}
 pub type fpos_t = __darwin_off_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct __sbuf {
-    pub _base: *mut core::ffi::c_uchar,
-    pub _size: core::ffi::c_int,
-}
 pub type avif_off_t = i64;
 pub type off_t = libc::off_t;
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
