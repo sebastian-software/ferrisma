@@ -202,6 +202,35 @@ jobs:
           "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix" "$BMP" \
             --mode=matrix --reps=3 --threads=4 --only-multi --speeds=4,6,8 --include-48mp \
             | tee -a "$RUNNER_TEMP/avif-libaom/still-matrix-head-${{ matrix.runner }}.md"
+          python3 - "$RUNNER_TEMP/avif-libaom/still-matrix-base-${{ matrix.runner }}.md" \
+            "$RUNNER_TEMP/avif-libaom/still-matrix-head-${{ matrix.runner }}.md" << 'PY'
+          import sys
+          def parse(path):
+              rows = {}
+              with open(path, encoding="utf-8") as fh:
+                  for line in fh:
+                      s = line.strip()
+                      if not s.startswith("|") or s.startswith("| Size") or s.startswith("| ---"):
+                          continue
+                      cols = [c.strip() for c in s.strip("|").split("|")]
+                      if len(cols) >= 9:
+                          key = tuple(cols[:5])
+                          assert key not in rows, f"duplicate key {key} in {path}"
+                          rows[key] = (cols[7], cols[8])  # (Bytes, Hash)
+              return rows
+          base = parse(sys.argv[1])
+          head = parse(sys.argv[2])
+          assert base, "no matrix rows parsed from base output"
+          assert set(base) == set(head), f"key set mismatch: base={len(base)} head={len(head)}"
+          mismatches = [
+              (k, base[k], head[k]) for k in sorted(base) if base[k] != head[k]
+          ]
+          if mismatches:
+              for k, b, h in mismatches:
+                  print(f"MISMATCH {k}: base={b} head={h}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(base)}/{len(base)} base-vs-head still-image matrix hashes and byte counts match.")
+          PY
           "$RUNNER_TEMP/avif-libaom/head/bench_still_matrix" "$BMP" \
             --mode=reuse --reps=3 --threads=4 \
             | tee "$RUNNER_TEMP/avif-libaom/still-reuse-head-${{ matrix.runner }}.md"

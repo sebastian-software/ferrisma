@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 use core::mem::MaybeUninit;
+use std::sync::OnceLock;
 
 const AOM_QM_BITS: u32 = 5;
 const AOM_QM_HALF: i32 = 1 << (AOM_QM_BITS - 1);
@@ -29,13 +30,116 @@ const AOM_QM_HALF: i32 = 1 << (AOM_QM_BITS - 1);
 /// (maximum real 12-bit AV1 64x64 transform coefficient is `< 1 << 20`).
 const FAST_I32_COEFF_LIMIT: u32 = 1 << 21;
 
+/// `HAS_NEON` bit in `aom_ports/arm.h` (`aom_arm_cpu_caps()`).
+#[cfg(any(target_arch = "aarch64", test))]
+const AOM_HAS_NEON: u64 = 1 << 0;
+/// `HAS_AVX2` bit in `aom_ports/x86.h` (`x86_simd_caps()`).
+#[cfg(any(target_arch = "x86_64", test))]
+const AOM_HAS_AVX2: u64 = 0x80;
+
+/// Parse an integer matching C `strtol(s, NULL, 0)` / `strtoul(s, NULL, 0)`
+/// semantics used by `libaom`'s `AOM_SIMD_CAPS` and `AOM_SIMD_CAPS_MASK`.
+fn parse_c_radix0(s: &str) -> u64 {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len()
+        && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+    {
+        i += 1;
+    }
+    let mut neg = false;
+    if i < bytes.len() {
+        match bytes[i] {
+            b'-' => {
+                neg = true;
+                i += 1;
+            }
+            b'+' => {
+                i += 1;
+            }
+            _ => {}
+        }
+    }
+    let radix: u32 = if i + 1 < bytes.len()
+        && bytes[i] == b'0'
+        && matches!(bytes[i + 1], b'x' | b'X')
+    {
+        i += 2;
+        16
+    } else if i < bytes.len() && bytes[i] == b'0' {
+        8
+    } else {
+        10
+    };
+    let mut acc: u64 = 0;
+    while i < bytes.len() {
+        let d = match bytes[i] {
+            b'0'..=b'9' => (bytes[i] - b'0') as u32,
+            b'a'..=b'f' => (bytes[i] - b'a' + 10) as u32,
+            b'A'..=b'F' => (bytes[i] - b'A' + 10) as u32,
+            _ => break,
+        };
+        if d >= radix {
+            break;
+        }
+        acc = acc.wrapping_mul(u64::from(radix)).wrapping_add(u64::from(d));
+        i += 1;
+    }
+    if neg {
+        acc.wrapping_neg()
+    } else {
+        acc
+    }
+}
+
+/// Evaluate whether `AOM_SIMD_CAPS` / `AOM_SIMD_CAPS_MASK` permit `cap_bit`.
+///
+/// Mirrors `aom_arm_cpu_caps()` and `x86_simd_caps()`: a non-empty
+/// `AOM_SIMD_CAPS` overrides detected caps directly; otherwise a non-empty
+/// `AOM_SIMD_CAPS_MASK` masks detected caps.
+fn env_allows_cap_from(caps_env: Option<&str>, mask_env: Option<&str>, cap_bit: u64) -> bool {
+    if let Some(v) = caps_env.filter(|s| !s.is_empty()) {
+        return (parse_c_radix0(v) & cap_bit) != 0;
+    }
+    if let Some(v) = mask_env.filter(|s| !s.is_empty()) {
+        return (parse_c_radix0(v) & cap_bit) != 0;
+    }
+    true
+}
+
+fn env_allows_cap(cap_bit: u64) -> bool {
+    let caps = std::env::var("AOM_SIMD_CAPS").ok();
+    let mask = std::env::var("AOM_SIMD_CAPS_MASK").ok();
+    env_allows_cap_from(caps.as_deref(), mask.as_deref(), cap_bit)
+}
+
+/// Returns true iff NEON fast paths are permitted by `libaom`'s effective RTCD
+/// capabilities (cached per process, matching `setup_rtcd_internal()`).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn neon_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| env_allows_cap(AOM_HAS_NEON))
+}
+
+/// Returns true iff AVX2 fast paths are both supported by hardware and
+/// permitted by `libaom`'s effective RTCD capabilities (cached per process,
+/// matching `setup_rtcd_internal()`).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn avx2_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2") && env_allows_cap(AOM_HAS_AVX2)
+    })
+}
+
 #[inline(always)]
 const fn log_scaled(val: i16, log_scale: i32) -> i32 {
     let ls = log_scale as u32;
     (val as i32 + ((1i32 << ls) >> 1)) >> ls
 }
 
-#[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
 fn horizontal_max_i32_8(lanes: [i32; 8]) -> i32 {
     let a = lanes[0].max(lanes[1]).max(lanes[2].max(lanes[3]));
@@ -1459,8 +1563,8 @@ mod avx2_qmatrix {
                     _mm256_cmpgt_epi32(v_abs, v_limit_m1),
                     _mm256_cmpgt_epi32(v_zero, v_abs),
                 );
-                let can_fast = nonneg_params
-                    && (!HIGHBD || _mm256_testz_si256(out_of_range, out_of_range) != 0);
+                let can_fast =
+                    nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
                 if can_fast {
                     let v_round0 = _mm256_setr_epi32(
                         rounding[0],
@@ -1599,8 +1703,8 @@ mod avx2_qmatrix {
                     _mm256_cmpgt_epi32(v_abs, v_limit_m1),
                     _mm256_cmpgt_epi32(v_zero, v_abs),
                 );
-                let can_fast = nonneg_params
-                    && (!HIGHBD || _mm256_testz_si256(out_of_range, out_of_range) != 0);
+                let can_fast =
+                    nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
 
                 if can_fast {
                     let mut v_tmp = _mm256_add_epi32(v_abs, v_round_ac);
@@ -1678,10 +1782,9 @@ mod avx2_qmatrix {
 }
 
 // ============================================================================
-// Portable scalar fallback (non-NEON / non-AVX2 targets)
+// Portable scalar fallback (used when SIMD is unavailable or masked via RTCD)
 // ============================================================================
 
-#[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn scalar_quantize_fp_all<const CLAMP_I16: bool>(
@@ -1841,7 +1944,6 @@ fn scalar_quantize_fp_all<const CLAMP_I16: bool>(
     eob
 }
 
-#[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn scalar_quantize_b_all<const HIGHBD: bool>(
@@ -2019,10 +2121,9 @@ fn scalar_quantize_b_all<const HIGHBD: bool>(
 // Crate-internal qmatrix quantization entry points
 // ============================================================================
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn quantize_fp_dispatch<const CLAMP_I16: bool>(
+fn quantize_fp_dispatch_scalar<const CLAMP_I16: bool>(
     coeff: &[i32],
     qm: &[u8],
     iqm: &[u8],
@@ -2060,8 +2161,7 @@ fn quantize_fp_dispatch<const CLAMP_I16: bool>(
     ];
     let thresh = [i64::from(thresh_i32[0]), i64::from(thresh_i32[1])];
 
-    #[cfg(target_arch = "aarch64")]
-    let eob = neon_qmatrix::quantize_fp_all::<CLAMP_I16>(
+    let eob = scalar_quantize_fp_all::<CLAMP_I16>(
         &coeff[..n],
         &qm[..n],
         &iqm[..n],
@@ -2076,8 +2176,53 @@ fn quantize_fp_dispatch<const CLAMP_I16: bool>(
         qshift,
         ls,
     );
-    #[cfg(not(target_arch = "aarch64"))]
-    let eob = scalar_quantize_fp_all::<CLAMP_I16>(
+
+    (eob + 1) as u16
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn quantize_fp_dispatch_neon<const CLAMP_I16: bool>(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    let n = coeff
+        .len()
+        .min(qm.len())
+        .min(iqm.len())
+        .min(iscan.len())
+        .min(qcoeff.len())
+        .min(dqcoeff.len());
+    if n == 0 {
+        return 0;
+    }
+
+    let ls = log_scale as u32;
+    let thresh_shift = (AOM_QM_BITS as i32 - (1 + log_scale)) as u32;
+    let qshift = (16 - log_scale + AOM_QM_BITS as i32) as u32;
+    let rounding = [
+        log_scaled(round[0], log_scale),
+        log_scaled(round[1], log_scale),
+    ];
+    let quant_i32 = [i32::from(quant[0]), i32::from(quant[1])];
+    let dequant_i32 = [i32::from(dequant[0]), i32::from(dequant[1])];
+    let thresh_i32 = [
+        dequant_i32[0] << thresh_shift,
+        dequant_i32[1] << thresh_shift,
+    ];
+    let thresh = [i64::from(thresh_i32[0]), i64::from(thresh_i32[1])];
+
+    let eob = neon_qmatrix::quantize_fp_all::<CLAMP_I16>(
         &coeff[..n],
         &qm[..n],
         &iqm[..n],
@@ -2176,7 +2321,26 @@ pub(crate) fn quantize_fp_qmatrix_avx2(
     )
 }
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quantize_fp_qmatrix_neon(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    quantize_fp_dispatch_neon::<true>(
+        coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quantize_fp_qmatrix(
     coeff: &[i32],
@@ -2190,7 +2354,7 @@ pub(crate) fn quantize_fp_qmatrix(
     dequant: [i16; 2],
     log_scale: i32,
 ) -> u16 {
-    quantize_fp_dispatch::<true>(
+    quantize_fp_dispatch_scalar::<true>(
         coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
     )
 }
@@ -2215,7 +2379,26 @@ pub(crate) fn highbd_quantize_fp_qmatrix_avx2(
     )
 }
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn highbd_quantize_fp_qmatrix_neon(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    quantize_fp_dispatch_neon::<false>(
+        coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn highbd_quantize_fp_qmatrix(
     coeff: &[i32],
@@ -2229,15 +2412,14 @@ pub(crate) fn highbd_quantize_fp_qmatrix(
     dequant: [i16; 2],
     log_scale: i32,
 ) -> u16 {
-    quantize_fp_dispatch::<false>(
+    quantize_fp_dispatch_scalar::<false>(
         coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
     )
 }
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn quantize_b_dispatch<const HIGHBD: bool>(
+fn quantize_b_dispatch_scalar<const HIGHBD: bool>(
     coeff: &[i32],
     qm: &[u8],
     iqm: &[u8],
@@ -2276,8 +2458,7 @@ fn quantize_b_dispatch<const HIGHBD: bool>(
     let qshift_val = [i32::from(quant_shift[0]), i32::from(quant_shift[1])];
     let dequant_i32 = [i32::from(dequant[0]), i32::from(dequant[1])];
 
-    #[cfg(target_arch = "aarch64")]
-    let eob = neon_qmatrix::quantize_b_all::<HIGHBD>(
+    let eob = scalar_quantize_b_all::<HIGHBD>(
         &coeff[..n],
         &qm[..n],
         &iqm[..n],
@@ -2292,8 +2473,54 @@ fn quantize_b_dispatch<const HIGHBD: bool>(
         qshift,
         ls,
     );
-    #[cfg(not(target_arch = "aarch64"))]
-    let eob = scalar_quantize_b_all::<HIGHBD>(
+
+    (eob + 1) as u16
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn quantize_b_dispatch_neon<const HIGHBD: bool>(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    zbin: [i16; 2],
+    round: [i16; 2],
+    quant: [i16; 2],
+    quant_shift: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    let n = coeff
+        .len()
+        .min(qm.len())
+        .min(iqm.len())
+        .min(iscan.len())
+        .min(qcoeff.len())
+        .min(dqcoeff.len());
+    if n == 0 {
+        return 0;
+    }
+
+    let ls = log_scale as u32;
+    let qshift = (16 - log_scale + AOM_QM_BITS as i32) as u32;
+    let zbin_i32 = [
+        log_scaled(zbin[0], log_scale) << AOM_QM_BITS,
+        log_scaled(zbin[1], log_scale) << AOM_QM_BITS,
+    ];
+    let rounding = [
+        log_scaled(round[0], log_scale),
+        log_scaled(round[1], log_scale),
+    ];
+    let quant_i32 = [i32::from(quant[0]), i32::from(quant[1])];
+    let qshift_val = [i32::from(quant_shift[0]), i32::from(quant_shift[1])];
+    let dequant_i32 = [i32::from(dequant[0]), i32::from(dequant[1])];
+
+    let eob = neon_qmatrix::quantize_b_all::<HIGHBD>(
         &coeff[..n],
         &qm[..n],
         &iqm[..n],
@@ -2406,7 +2633,39 @@ pub(crate) fn quantize_b_qmatrix_avx2(
     )
 }
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quantize_b_qmatrix_neon(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    zbin: [i16; 2],
+    round: [i16; 2],
+    quant: [i16; 2],
+    quant_shift: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    quantize_b_dispatch_neon::<false>(
+        coeff,
+        qm,
+        iqm,
+        iscan,
+        qcoeff,
+        dqcoeff,
+        zbin,
+        round,
+        quant,
+        quant_shift,
+        dequant,
+        log_scale,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quantize_b_qmatrix(
     coeff: &[i32],
@@ -2422,7 +2681,7 @@ pub(crate) fn quantize_b_qmatrix(
     dequant: [i16; 2],
     log_scale: i32,
 ) -> u16 {
-    quantize_b_dispatch::<false>(
+    quantize_b_dispatch_scalar::<false>(
         coeff,
         qm,
         iqm,
@@ -2471,7 +2730,39 @@ pub(crate) fn highbd_quantize_b_qmatrix_avx2(
     )
 }
 
-#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn highbd_quantize_b_qmatrix_neon(
+    coeff: &[i32],
+    qm: &[u8],
+    iqm: &[u8],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<i32>],
+    dqcoeff: &mut [MaybeUninit<i32>],
+    zbin: [i16; 2],
+    round: [i16; 2],
+    quant: [i16; 2],
+    quant_shift: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    quantize_b_dispatch_neon::<true>(
+        coeff,
+        qm,
+        iqm,
+        iscan,
+        qcoeff,
+        dqcoeff,
+        zbin,
+        round,
+        quant,
+        quant_shift,
+        dequant,
+        log_scale,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn highbd_quantize_b_qmatrix(
     coeff: &[i32],
@@ -2487,7 +2778,7 @@ pub(crate) fn highbd_quantize_b_qmatrix(
     dequant: [i16; 2],
     log_scale: i32,
 ) -> u16 {
-    quantize_b_dispatch::<true>(
+    quantize_b_dispatch_scalar::<true>(
         coeff,
         qm,
         iqm,
@@ -2767,12 +3058,67 @@ mod tests {
     }
 
     #[test]
+    fn rtcd_env_cap_parsing_matches_libaom_semantics() {
+        assert_eq!(parse_c_radix0("0"), 0);
+        assert_eq!(parse_c_radix0("  0x80 "), 0x80);
+        assert_eq!(parse_c_radix0("0X13f"), 0x13f);
+        assert_eq!(parse_c_radix0("077"), 0o77);
+        assert_eq!(parse_c_radix0("-1"), u64::MAX);
+        assert_eq!(parse_c_radix0("+128xyz"), 128);
+        assert_eq!(parse_c_radix0("invalid"), 0);
+
+        // Default (unset or empty) allows SIMD.
+        assert!(env_allows_cap_from(None, None, AOM_HAS_NEON));
+        assert!(env_allows_cap_from(Some(""), Some(""), AOM_HAS_AVX2));
+
+        // AOM_SIMD_CAPS_MASK=0 forces scalar on both architectures.
+        assert!(!env_allows_cap_from(None, Some("0"), AOM_HAS_NEON));
+        assert!(!env_allows_cap_from(None, Some("0x0"), AOM_HAS_AVX2));
+        assert!(!env_allows_cap_from(None, Some("0x7f"), AOM_HAS_AVX2));
+        assert!(env_allows_cap_from(None, Some("0xff"), AOM_HAS_AVX2));
+
+        // AOM_SIMD_CAPS overrides AOM_SIMD_CAPS_MASK (e.g. SSE4.1 = 0x13f excludes AVX2).
+        assert!(!env_allows_cap_from(Some("0x13f"), Some("0xff"), AOM_HAS_AVX2));
+        assert!(env_allows_cap_from(Some("0x80"), Some("0"), AOM_HAS_AVX2));
+        assert!(!env_allows_cap_from(Some("0"), Some("1"), AOM_HAS_NEON));
+        assert!(env_allows_cap_from(Some("1"), Some("0"), AOM_HAS_NEON));
+    }
+
+    #[test]
+    fn forced_scalar_env_disables_simd_in_subprocess() {
+        if std::env::var("FERRISMA_CHECK_FORCED_SCALAR").ok().as_deref() == Some("1") {
+            #[cfg(target_arch = "aarch64")]
+            assert!(
+                !neon_enabled(),
+                "AOM_SIMD_CAPS_MASK=0 must disable NEON fast path"
+            );
+            #[cfg(target_arch = "x86_64")]
+            assert!(
+                !avx2_enabled(),
+                "AOM_SIMD_CAPS_MASK=0 must disable AVX2 fast path"
+            );
+            return;
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let status = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("fast_paths::tests::forced_scalar_env_disables_simd_in_subprocess")
+            .env("FERRISMA_CHECK_FORCED_SCALAR", "1")
+            .env("AOM_SIMD_CAPS_MASK", "0")
+            .env_remove("AOM_SIMD_CAPS")
+            .status()
+            .expect("spawn forced-scalar test");
+        assert!(status.success(), "forced-scalar subprocess check failed");
+    }
+
+    #[test]
     fn hist_bin_idx_matches_division_exhaustively_for_8bit_and_hbd_edges() {
+        // Exhaustive over all 4,163,640 valid 8-bit Sobel (dx != 0, dy) pairs.
         for dx in -1020..=1020 {
             if dx == 0 {
                 continue;
             }
-            for dy in [-1020, -513, -100, -17, -1, 0, 1, 17, 100, 513, 1020] {
+            for dy in -1020..=1020 {
                 let expected = ref_hist_bin_idx(dx, dy);
                 assert_eq!(hist_bin_idx_u8(dx, dy), expected, "u8 dx={dx} dy={dy}");
                 assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");

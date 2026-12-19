@@ -14,24 +14,24 @@ Profiling `ferrisma-libaom` still-image encoding on 12 MP photographs under `lib
 1. **Quantization with quantization matrices (`qm_ptr != NULL && iqm_ptr != NULL`):** `AOM_TUNE_IQ` activates quantization matrices, where upstream `libaom 3.15.2` has no SIMD kernels and falls back to scalar indirect `scan[i]` loops (`quantize_fp_helper_c`, `highbd_quantize_fp_helper_c`, `aom_quantize_b_helper_c`, `aom_highbd_quantize_b_helper_c`), and `aom_highbd_quantize_b_helper_c` additionally zero-initializes a 16 KiB `idx_arr: [c_int; 4096]` stack buffer on every block.
 2. **Superblock Sobel + HOG gradient computation (`lowbd_compute_gradient_info_sb`, `highbd_compute_gradient_info_sb`):** computes a 32-bit integer division `(dy << 16) / dx` per pixel (`5.5%–6.8%` of encode time).
 
-Implementing both in [`codecs/libavif-rs/crates/aom/src/fast_paths.rs`](../../codecs/libavif-rs/crates/aom/src/fast_paths.rs) under `#![forbid(unsafe_code)]` (using safe value-based NEON and AVX2 `core::arch` intrinsics with `#[target_feature]` and `&mut [MaybeUninit<T>]` output slices) delivers **100% bit-identical output to C `libaom 3.15.2`** (68/68 C-confirmed goldens and 60/60 paired 12–48 MP hashes match) while **doubling** `ferrisma-libaom`'s safe-code share (`0.38% → 0.77%`, `4,011` safe function-body lines, `0` new `unsafe` regions):
+Implementing both in [`codecs/libavif-rs/crates/aom/src/fast_paths.rs`](../../codecs/libavif-rs/crates/aom/src/fast_paths.rs) under `#![forbid(unsafe_code)]` (using safe value-based NEON and AVX2 `core::arch` intrinsics under `#[target_feature]` gated on `libaom`'s effective `AOM_SIMD_CAPS` / `AOM_SIMD_CAPS_MASK` RTCD caps, with a portable scalar fallback and `&mut [MaybeUninit<T>]` output slices) preserves **68/68 C-confirmed `libaom 3.15.2` golden parity** and **60/60 `origin/main`-vs-`HEAD` Rust matrix parity** (the hosted matrix compares Rust `base` against Rust `head` rather than stock C) while **more than doubling** `ferrisma-libaom`'s safe-code share (`0.38% → 0.80%`, `0` new `unsafe` regions):
 
 - **Hosted Linux x86-64 AVX2 (AMD EPYC 9V74, run `50493174930`):**
   - 68-case AOM golden corpus (ABBA paired): **`-6.20%`** whole-corpus total (`30,529.6 → 28,576.1 ms`, `0.9380×`, 1σ noise `±0.07%`; per-case geomean **`-6.98%`**; top case **`-17.50%`**).
-  - 12 MP (`4032×3024`, 4T, 18 cells): **`-4.4%` to `-10.7%`** (`s6`: `-8.1%` to `-10.7%`).
-  - 48 MP (`8064×6048`, 4T, 12 cells): **`-4.6%` to `-10.1%`** (`s6`: `-8.3%` to `-10.1%`; peak RSS `2,003.0 → 1,980.0 MiB`).
+  - 12 MP (`4032×3024`, 4T, 18 cells): **`-4.4%` to `-10.7%`** (`s6`: `-8.1%` to `-10.7%`; max process peak RSS `693.5 → 689.3 MiB`).
+  - 48 MP (`8064×6048`, 4T, 12 cells): **`-4.6%` to `-10.1%`** (`s6`: `-8.3%` to `-10.1%`; max process peak RSS `2,003.0 → 1,980.2 MiB`).
 - **Hosted Linux ARM64 NEON (ARM Neoverse-N2, run `50493174930`):**
   - 68-case AOM golden corpus (ABBA paired): **`-5.23%`** whole-corpus total (`27,321.3 → 25,903.5 ms`, `0.9477×`, 1σ noise `±0.24%`; per-case geomean **`-6.34%`**; 64/68 faster > 2%, 0 slower).
-  - 12 MP (`4032×3024`, 4T, 18 cells): up to **`-8.9%`** (`s6`: `-6.9%` to `-8.9%`; peak RSS `743.6 → 687.0 MiB`).
-  - 48 MP (`8064×6048`, 4T, 12 cells): **`-5.5%` to `-10.7%`** (`s6`: `-6.8%` to `-10.7%`; peak RSS `2,073.3 → 1,982.4 MiB`).
+  - 12 MP (`4032×3024`, 4T, 18 cells): **`+0.0%` to `-8.9%`** (`s8 8b 4:4:4`: `411.6 → 411.7 ms`; `s6`: `-6.9%` to `-8.9%`; max process peak RSS `752.9 → 690.6 MiB`).
+  - 48 MP (`8064×6048`, 4T, 12 cells): **`-5.5%` to `-10.7%`** (`s6`: `-6.8%` to `-10.7%`; max process peak RSS `2,073.6 → 1,982.4 MiB`).
 - **Local macOS ARM64 NEON (Apple M1 Ultra, 4T, `3024×4032`):**
-  - 12 MP (18 cells): **`-10.8%` to `-19.5%`** across `s4`/`s6`/`s8` (`s6 8b 4:4:4`: `880 → 708 ms` `1.24×`; `s6 8b 4:2:0`: `807 → 669 ms` `1.21×`; `s6 10b 4:4:4`: `1,015 → 847 ms` `1.20×`).
+  - 12 MP (18 cells): **`-10.8%` to `-19.5%`** across `s4`/`s6`/`s8` (`s6`: `-12.6%` to `-19.5%`; e.g. `s6 8b 4:4:4`: `880 → 708 ms` `1.24×`; `s6 8b 4:2:0`: `807 → 669 ms` `1.21×`; `s6 10b 4:4:4`: `1,015 → 847 ms` `1.20×`).
 
 We also evaluated the three architectural questions raised in #625:
 
-- **Still-image tiling defaults:** `libavif`'s `autoTiling=1` (`4×2` tiles at 12 MP) with `row-mt=1` is already at the throughput/size/SSIMULACRA2 Pareto knee (`3.54×–3.77×` scaling on 4 real cores, `-0.09%` to `+0.11%` file size vs `1×1 1T`, `±0.02` SSIMULACRA2). Keep unchanged.
-- **Encoder context / thread-pool reuse:** `aom_codec_enc_init_ver` is `0.04–0.48 ms`; full cold-vs-warm Frame 1 vs Frame 2 all-intra setup delta is `< 1.1%` on macOS ARM64 and `1.4%–2.0%` at `12 MP s6` on Linux (`< 0.5–1.9%` on `480×360` thumbnails). Retaining `300–700 MiB` of `AV1_COMP` state per `(w, h, depth, chroma, threads)` key is not justified. Keep stateless per-encode lifetimes.
-- **Optional hardware AV1 encoder adapters:** Remain deferred under [ADR-0049](../adr/0049-hardware-codec-adapters-policy.md). Apple Silicon still lacks a hardware AV1 encoder, Linux VA-API lacks portable 4:4:4 still-image determinism and adds host C `libva` FFI, and the software encoder is now another `5%–20%` faster while preserving bit-identity with C `libaom`.
+- **Still-image tiling defaults:** `avifEncoderCreate` defaults `autoTiling` to `0` (`codecs/libavif-rs/src/write.rs`), whereas Ferrisma's AVIF writer (`crates/ferrisma-avif-write/src/lib.rs`) sets `autoTiling = i32::from(threads != 1)` and `bench_still_matrix` enables `autoTiling = 1` explicitly. At 12 MP, automatic tiling selects `4×2` for landscape (`4032×3024`) and `2×4` for portrait (`3024×4032`) per `avifSetTileConfiguration` (`write.rs`), and with `row-mt=1` sits at the throughput/size/SSIMULACRA2 Pareto knee (`3.54×–3.77×` scaling on 4 real cores, `-0.05%` to `+0.11%` file size vs `1×1 1T`, `±0.02` SSIMULACRA2). Keep unchanged.
+- **Encoder context / thread-pool reuse:** `aom_codec_enc_init_ver` is `0.04–0.48 ms`; cold-vs-warm Frame 1 minus Frame 2 all-intra delta at full-resolution 12 MP `s6` is `+0.43%` on macOS ARM64 and `+1.78%–+1.93%` on hosted Linux (`+2.52%` on ARM `1440×1080` and `+3.76%–+3.86%` on `960×720` 4T). Because `F1 − F2` includes cache/allocator warm-up alongside setup and keeping persistent `AV1_COMP` handles per `(w, h, depth, chroma, threads)` key adds stateful working-set retention and cross-call isolation complexity (process peak RSS during 12 MP encoding is `300–700 MiB`), Ferrisma keeps stateless per-encode lifetimes.
+- **Optional hardware AV1 encoder adapters:** Remain deferred under [ADR-0049](../adr/0049-hardware-codec-adapters-policy.md). Apple Silicon still lacks a hardware AV1 encoder, Linux VA-API lacks portable 4:4:4 still-image determinism and adds host C `libva` FFI, and the software encoder gains another `5%–19.5%` on the measured still-image corpora while preserving C `libaom 3.15.2` golden bit-identity.
 
 ---
 
@@ -81,7 +81,7 @@ Measured with [`codecs/libavif-rs/tools/bench_aom_pr.py`](../../codecs/libavif-r
 
 ## Part 3: Paired 12 MP & 48 MP still-image matrices (`q75`, `4T`, `autoTiling=1`)
 
-Every cell below produced **100% bit-identical output bytes and FNV-1a64 hash** between `origin/main` and `HEAD`.
+Every cell below produced **100% bit-identical output bytes and FNV-1a64 hash** between Rust `origin/main` and Rust `HEAD` (60/60 hosted rows; C `libaom` parity is checked separately by the 68-case golden suite in Part 2).
 
 ### 3a. Hosted Linux x86-64 AVX2 (AMD EPYC 9V74, `4032×3024` / `8064×6048`, run `50493174930`)
 
@@ -186,28 +186,30 @@ Every cell below produced **100% bit-identical output bytes and FNV-1a64 hash** 
 
 ## Part 4: Tiling, `row-mt`, and SSIMULACRA2 evaluation
 
-### 4a. Tiling & `row-mt` sweep with SSIMULACRA2 (Apple M1 Ultra, `3024×4032`, `q75 s6`, `reps=3`)
+### 4a. Tiling & `row-mt` sweep with SSIMULACRA2 (Apple M1 Ultra, portrait `3024×4032`, `q75 s6`, `reps=3`)
 
-SSIMULACRA2 was scored with `scripts/bench/quality-match` against the uncompressed `dog12.png` reference. Because `fast_paths.rs` is bit-identical, file size and SSIMULACRA2 are identical before and after the optimization.
+SSIMULACRA2 was scored with `scripts/bench/quality-match` against the uncompressed `dog12.png` reference. Because `fast_paths.rs` is bit-identical to `origin/main`, file size and SSIMULACRA2 are unchanged. Note that `avifEncoderCreate` defaults `autoTiling` to `0`, whereas Ferrisma's AVIF writer (`crates/ferrisma-avif-write`) enables `autoTiling = 1` when `threads != 1` (and `bench_still_matrix` sets `autoTiling = 1` explicitly); for portrait `3024×4032`, `avifSetTileConfiguration(8, 3024, 4032)` selects `2×4` tiles (`tileColsLog2=1, tileRowsLog2=2`).
 
 | Config | Depth/Chroma | Threads | Tiles | `row-mt` | Base wall (ms) | Speedup vs 1T | Bytes | Size vs `1×1` | SSIMULACRA2 |
 | --- | --- | ---: | --- | :---: | ---: | ---: | ---: | ---: | ---: |
 | `baseline-1T` | 8b 4:2:0 | 1T | `1×1` | 1 | 3,003.8 | 1.00× | 1,663,408 | +0.00% | 81.124 |
 | `1x1-rowmt1` | 8b 4:2:0 | 4T | `1×1` | 1 | 874.3 | 3.44× | 1,664,107 | +0.04% | 81.133 |
 | `2x2-rowmt1` | 8b 4:2:0 | 4T | `2×2` | 1 | 823.9 | 3.65× | 1,664,347 | +0.06% | 81.123 |
-| **`auto-4x2-rowmt1` (default)** | **8b 4:2:0** | **4T** | **`auto(4×2)`** | **1** | **796.6** | **3.77×** | **1,664,805** | **+0.08%** | **81.131** |
-| `auto-4x2-rowmt0` | 8b 4:2:0 | 4T | `auto(4×2)` | 0 | 831.4 | 3.61× | 1,665,127 | +0.10% | 81.144 |
+| **`auto-2x4-rowmt1` (Ferrisma MT)** | **8b 4:2:0** | **4T** | **`auto(2×4)`** | **1** | **796.6** | **3.77×** | **1,664,805** | **+0.08%** | **81.131** |
+| `auto-2x4-rowmt0` | 8b 4:2:0 | 4T | `auto(2×4)` | 0 | 831.4 | 3.61× | 1,665,127 | +0.10% | 81.144 |
 | `4x4-rowmt1` | 8b 4:2:0 | 4T | `4×4` | 1 | 798.5 | 3.76× | 1,665,947 | +0.15% | 81.103 |
 | `8x4-rowmt1` | 8b 4:2:0 | 4T | `8×4` | 1 | 797.6 | 3.77× | 1,667,423 | +0.24% | 81.104 |
 | `baseline-1T` | 10b 4:4:4 | 1T | `1×1` | 1 | 3,641.8 | 1.00× | 1,758,452 | +0.00% | 84.038 |
 | `1x1-rowmt1` | 10b 4:4:4 | 4T | `1×1` | 1 | 1,048.2 | 3.47× | 1,759,245 | +0.05% | 84.022 |
 | `2x2-rowmt1` | 10b 4:4:4 | 4T | `2×2` | 1 | 1,006.2 | 3.62× | 1,759,418 | +0.05% | 84.014 |
-| **`auto-4x2-rowmt1` (default)** | **10b 4:4:4** | **4T** | **`auto(4×2)`** | **1** | **1,011.4** | **3.60×** | **1,760,331** | **+0.11%** | **84.058** |
-| `auto-4x2-rowmt0` | 10b 4:4:4 | 4T | `auto(4×2)` | 0 | 1,050.9 | 3.47× | 1,759,865 | +0.08% | 84.036 |
+| **`auto-2x4-rowmt1` (Ferrisma MT)** | **10b 4:4:4** | **4T** | **`auto(2×4)`** | **1** | **1,011.4** | **3.60×** | **1,760,331** | **+0.11%** | **84.058** |
+| `auto-2x4-rowmt0` | 10b 4:4:4 | 4T | `auto(2×4)` | 0 | 1,050.9 | 3.47× | 1,759,865 | +0.08% | 84.036 |
 | `4x4-rowmt1` | 10b 4:4:4 | 4T | `4×4` | 1 | 989.9 | 3.68× | 1,760,829 | +0.14% | 84.020 |
 | `8x4-rowmt1` | 10b 4:4:4 | 4T | `8×4` | 1 | 990.2 | 3.68× | 1,762,217 | +0.21% | 84.065 |
 
-### 4b. Hosted Linux tiling confirmation (`HEAD`, `4032×3024`, `q75 s6`, `4T`, run `50493174930`)
+### 4b. Hosted Linux tiling confirmation (`HEAD`, landscape `4032×3024`, `q75 s6`, `4T`, run `50493174930`)
+
+For landscape `4032×3024`, `avifSetTileConfiguration(8, 4032, 3024)` selects `4×2` tiles (`tileColsLog2=2, tileRowsLog2=1`).
 
 | Config (`10b 4:4:4`) | EPYC 9V74 (`x86_64`) | Speedup vs 1T | Neoverse-N2 (`aarch64`) | Speedup vs 1T | Size vs `1×1` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -219,30 +221,32 @@ SSIMULACRA2 was scored with `scripts/bench/quality-match` against the uncompress
 | `4×4` `row-mt=1` 4T | 2,088.3 ms | 2.32× | 1,324.7 ms | 3.53× | +0.05% |
 | `8×4` `row-mt=1` 4T | 2,084.6 ms | 2.33× | 1,318.1 ms | 3.54× | +0.13% |
 
-**Decision:** `libavif`'s `autoTiling=1` (`4×2`) + `row-mt=1` already captures `99%+` of available tile parallelism on 4 threads (and scales to `10.4×` on 20 threads on M1 Ultra, `3,714 → 358 ms` on `10b 4:4:4`) with negligible file-size and SSIMULACRA2 impact (`±0.02`). Changing tile defaults would break `libavif` bitstream parity for `< 1.5%` wall-time gain, so defaults remain unchanged.
+**Decision:** Ferrisma's multithreaded `autoTiling=1` (`4×2` landscape / `2×4` portrait at 12 MP) + `row-mt=1` already captures `98%–99%+` of available tile parallelism on 4 threads (and scales to `10.4×` on 20 threads on M1 Ultra, `3,714 → 358 ms` on `10b 4:4:4`) with negligible file-size and SSIMULACRA2 impact (`±0.02`). Finer manual tile grids (`4×4` / `8×4`) save `<= 2.1%` on M1 Ultra (`1,011.4 → 989.9 ms` on `10b 4:4:4`, `0%` on `8b 4:2:0`) and `<= 0.6%` on hosted Linux while increasing file size and diverging from `libavif`'s `autoTiling` grid, so defaults remain unchanged.
 
 ---
 
 ## Part 5: Encoder initialization & same-context reuse overhead
 
-Measured with `bench_still_matrix --mode=reuse` (`AOM_USAGE_ALL_INTRA`, `cq=16`, `8b 4:2:0`, `4T`, `reps=3`), comparing cold Frame 1 (includes deferred `av1_create_compressor` + worker thread spawn) against warm Frame 2 on the exact same `aom_codec_ctx_t`:
+Measured with `bench_still_matrix --mode=reuse` (`AOM_USAGE_ALL_INTRA`, `cq=16`, `8b 4:2:0`, `4T`, `reps=3`), comparing cold Frame 1 (which includes deferred `av1_create_compressor`, worker thread spawn, and initial cache/allocator warm-up) against warm Frame 2 on the exact same `aom_codec_ctx_t`:
 
-| Geometry | Speed | Host | Init (ms) | Destroy active (ms) | Cold F1 (ms) | Warm F2 (ms) | F1−F2 setup Δ | Setup share |
+| Geometry | Speed | Host | Init (ms) | Destroy active (ms) | Cold F1 (ms) | Warm F2 (ms) | F1−F2 Δ | Δ share |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `480×360` | s6 | M1 Ultra | 0.04 | 0.08 | 32.91 | 32.55 | +0.37 ms | +1.12% |
 | `480×360` | s8 | M1 Ultra | 0.04 | 0.07 | 15.13 | 15.02 | +0.10 ms | +0.69% |
 | `1440×1080` | s6 | M1 Ultra | 0.04 | 0.10 | 142.28 | 141.95 | +0.33 ms | +0.23% |
 | `3024×4032` | s6 | M1 Ultra | 0.08 | 0.13 | 709.57 | 706.50 | +3.07 ms | +0.43% |
 | `480×360` | s6 | Neoverse-N2 | 0.05 | 0.23 | 45.96 | 45.46 | +0.51 ms | +1.10% |
+| `960×720` | s6 | Neoverse-N2 | 0.06 | 1.71 | 109.19 | 104.98 | +4.21 ms | +3.86% |
 | `1440×1080` | s6 | Neoverse-N2 | 0.08 | 0.31 | 200.88 | 195.81 | +5.07 ms | +2.52% |
 | `4032×3024` | s6 | Neoverse-N2 | 0.14 | 9.20 | 1,026.64 | 1,006.86 | +19.79 ms | +1.93% |
 | `480×360` | s6 | EPYC 9V74 | 0.23 | 0.20 | 61.36 | 60.18 | +1.18 ms | +1.92% |
+| `960×720` | s6 | EPYC 9V74 | 0.23 | 0.25 | 153.86 | 148.07 | +5.79 ms | +3.76% |
 | `1440×1080` | s6 | EPYC 9V74 | 0.23 | 0.27 | 291.74 | 289.34 | +2.40 ms | +0.82% |
 | `4032×3024` | s6 | EPYC 9V74 | 0.32 | 9.34 | 1,638.58 | 1,609.44 | +29.13 ms | +1.78% |
 
-*(Note: on Linux, `bench_still_matrix` in run `50493174930` printed the full-resolution row label as `3024x4032` while encoding the `4032×3024` PIL BMP; the label formatting has since been fixed to `format!("{w}x{h}")`.)*
+*(Note: on Linux, `bench_still_matrix` in run `50493174930` printed the full-resolution row label as `3024x4032` while encoding the `4032×3024` PIL BMP; the label formatting has since been fixed to `format!("{w}x{h}")`. Also note that `F1 − F2` captures both one-time encoder setup and CPU/allocator cache warm-up rather than setup in isolation.)*
 
-**Decision:** Caching `AV1_COMP` / worker threads across calls would save `< 0.5%` on macOS and `< 2.0%` at default `s6` on Linux (at the cost of retaining `300–700 MiB` per cached geometry/depth/chroma key and cross-call state isolation complexity). Ferrisma keeps stateless per-encode encoder lifetimes.
+**Decision:** For full-resolution 12 MP `s6` encodes, the `F1 − F2` delta is `< 0.5%` on macOS (`+0.43%`) and `< 2.0%` on hosted Linux (`+1.78%` x86-64, `+1.93%` ARM64), while smaller hosted geometries show up to `+2.52%` (`1440×1080` ARM) and `+3.76%–+3.86%` (`960×720` 4T). Caching persistent `AV1_COMP` contexts across calls would require keying by `(w, h, depth, chroma, threads)`, managing cross-call state isolation, and retaining allocated encoder working sets between jobs (process-wide `ru_maxrss` during 12 MP encoding reaches `300–700 MiB`, though idle retained memory per cached handle was not measured separately). Ferrisma keeps stateless per-encode encoder lifetimes.
 
 ---
 
@@ -252,7 +256,7 @@ Optional hardware AV1 encoder adapters remain deferred under [ADR-0049](../adr/0
 
 - **Apple VideoToolbox:** No Apple Silicon generation provides a hardware AV1 encoder.
 - **Linux VA-API:** Requires host C `libva` + vendor driver FFI, targets video-oriented 4:2:0 profiles on recent discrete/integrated GPUs (absent on standard cloud CPUs such as AWS Graviton and headless x86-64 VMs), and cannot satisfy ADR-0041 bit-identity or reproducible SSIMULACRA2 calibration.
-- **Software headroom:** With `#625`, `ferrisma-libaom` improves another `5%–20%` end-to-end on real still photographs (moving ahead of upstream C `libaom 3.15.2` on Apple Silicon while remaining bit-identical) with zero assembly and `#![forbid(unsafe_code)]` fast paths.
+- **Software headroom:** With `#625`, `ferrisma-libaom` improves by `-5.23%` to `-6.20%` on the 68-case golden corpus and up to `-10.7%` (hosted Linux) / `-19.5%` (local Apple M1 Ultra) on 12–48 MP still photographs—preserving 68/68 C `libaom 3.15.2` golden bit-identity with zero assembly and `#![forbid(unsafe_code)]` fast paths.
 
 ---
 

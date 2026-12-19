@@ -147,7 +147,7 @@ fn gen_inputs(n: usize, case_id: u64, highbd: bool) -> (Vec<i32>, Vec<u8>, Vec<u
     let mut iqm = Vec::with_capacity(n);
     for i in 0..n {
         let r = next();
-        let c = match case_id % 6 {
+        let c = match case_id % 8 {
             0 => 0,                                                   // all zero
             1 => if i == 0 { 1234 } else { 0 },                       // DC only
             2 => ((r >> 48) as i16 as i32) / 4,                       // dense low/mid
@@ -156,6 +156,27 @@ fn gen_inputs(n: usize, case_id: u64, highbd: bool) -> (Vec<i32>, Vec<u8>, Vec<u
                 // Boundary values near threshold and zero
                 let small = ((r >> 56) as i8) as i32;
                 small * 3
+            }
+            5 => {
+                // Exact FAST_I32_COEFF_LIMIT boundaries: (1<<21)-1, 1<<21, and negatives
+                match i % 6 {
+                    0 => (1 << 21) - 1,
+                    1 => 1 << 21,
+                    2 => -((1 << 21) - 1),
+                    3 => -(1 << 21),
+                    4 => i32::from(i16::MAX),
+                    _ => i32::from(i16::MIN),
+                }
+            }
+            6 => {
+                // Extreme signed boundaries including i32::MIN and i32::MAX
+                match i % 5 {
+                    0 => i32::MIN,
+                    1 => i32::MAX,
+                    2 => i32::MIN + 1,
+                    3 => 0,
+                    _ => -1,
+                }
             }
             _ => {
                 // Extreme out-of-range coefficients for highbd i64 fallback (> 1 << 21)
@@ -175,91 +196,98 @@ fn gen_inputs(n: usize, case_id: u64, highbd: bool) -> (Vec<i32>, Vec<u8>, Vec<u
 
 #[test]
 fn quantize_b_qmatrix_parity_all_sizes_and_scales() {
-    let sizes = [1usize, 4, 7, 8, 9, 15, 16, 64, 256, 1024];
-    let zbin = [120i16, 145];
-    let round = [88i16, 97];
-    let quant = [16384i16, 11231];
-    let quant_shift = [8192i16, 12288];
-    let dequant = [192i16, 240];
+    let sizes = [0usize, 1, 4, 7, 8, 9, 15, 16, 64, 256, 1024];
+    let param_sets: &[([i16; 2], [i16; 2], [i16; 2], [i16; 2], [i16; 2])] = &[
+        // Standard positive quantization parameters
+        ([120, 145], [88, 97], [16384, 11231], [8192, 12288], [192, 240]),
+        // Negative `quant` (as produced by libaom's `invert_quant`) + mixed signs
+        ([120, 145], [88, 97], [-16384, -11231], [8192, 12288], [192, 240]),
+        ([-64, 80], [-40, 48], [-32768, 12000], [-4096, 8192], [-192, 240]),
+        // Zero-boundary parameters
+        ([0, 0], [0, 0], [0, -1], [0, 1], [0, 1]),
+    ];
 
-    for &highbd in &[false, true] {
-        for &n in &sizes {
-            for &log_scale in &[0i32, 1, 2] {
-                for case_id in 0..6u64 {
-                    let (coeff, qm, iqm) = gen_inputs(n, case_id + (log_scale as u64) * 17, highbd);
-                    let (scan, iscan) = make_scan_and_iscan(n, case_id ^ (n as u64));
+    for &(zbin, round, quant, quant_shift, dequant) in param_sets {
+        for &highbd in &[false, true] {
+            for &n in &sizes {
+                for &log_scale in &[0i32, 1, 2] {
+                    for case_id in 0..8u64 {
+                        let (coeff, qm, iqm) =
+                            gen_inputs(n, case_id + (log_scale as u64) * 17, highbd);
+                        let (scan, iscan) = make_scan_and_iscan(n, case_id ^ (n as u64));
 
-                    let (ref_qc, ref_dqc, ref_eob) = ref_quantize_b(
-                        &coeff,
-                        zbin,
-                        round,
-                        quant,
-                        quant_shift,
-                        dequant,
-                        &scan,
-                        &qm,
-                        &iqm,
-                        log_scale,
-                        highbd,
-                    );
+                        let (ref_qc, ref_dqc, ref_eob) = ref_quantize_b(
+                            &coeff,
+                            zbin,
+                            round,
+                            quant,
+                            quant_shift,
+                            dequant,
+                            &scan,
+                            &qm,
+                            &iqm,
+                            log_scale,
+                            highbd,
+                        );
 
-                    // Poison output buffers to ensure every slot is written.
-                    let mut got_qc = vec![0x5A5A_5A5Ai32; n];
-                    let mut got_dqc = vec![-0x3C3C_3C3Ci32; n];
-                    let mut got_eob = 0xFFFFu16;
+                        // Poison output buffers to ensure every slot is written.
+                        let mut got_qc = vec![0x5A5A_5A5Ai32; n];
+                        let mut got_dqc = vec![-0x3C3C_3C3Ci32; n];
+                        let mut got_eob = 0xFFFFu16;
 
-                    unsafe {
-                        if highbd {
-                            aom_highbd_quantize_b_helper_c(
-                                coeff.as_ptr(),
-                                n as isize,
-                                zbin.as_ptr(),
-                                round.as_ptr(),
-                                quant.as_ptr(),
-                                quant_shift.as_ptr(),
-                                got_qc.as_mut_ptr(),
-                                got_dqc.as_mut_ptr(),
-                                dequant.as_ptr(),
-                                &raw mut got_eob,
-                                scan.as_ptr(),
-                                iscan.as_ptr(),
-                                qm.as_ptr(),
-                                iqm.as_ptr(),
-                                log_scale,
-                            );
-                        } else {
-                            aom_quantize_b_helper_c(
-                                coeff.as_ptr(),
-                                n as isize,
-                                zbin.as_ptr(),
-                                round.as_ptr(),
-                                quant.as_ptr(),
-                                quant_shift.as_ptr(),
-                                got_qc.as_mut_ptr(),
-                                got_dqc.as_mut_ptr(),
-                                dequant.as_ptr(),
-                                &raw mut got_eob,
-                                scan.as_ptr(),
-                                iscan.as_ptr(),
-                                qm.as_ptr(),
-                                iqm.as_ptr(),
-                                log_scale,
-                            );
+                        unsafe {
+                            if highbd {
+                                aom_highbd_quantize_b_helper_c(
+                                    coeff.as_ptr(),
+                                    n as isize,
+                                    zbin.as_ptr(),
+                                    round.as_ptr(),
+                                    quant.as_ptr(),
+                                    quant_shift.as_ptr(),
+                                    got_qc.as_mut_ptr(),
+                                    got_dqc.as_mut_ptr(),
+                                    dequant.as_ptr(),
+                                    &raw mut got_eob,
+                                    scan.as_ptr(),
+                                    iscan.as_ptr(),
+                                    qm.as_ptr(),
+                                    iqm.as_ptr(),
+                                    log_scale,
+                                );
+                            } else {
+                                aom_quantize_b_helper_c(
+                                    coeff.as_ptr(),
+                                    n as isize,
+                                    zbin.as_ptr(),
+                                    round.as_ptr(),
+                                    quant.as_ptr(),
+                                    quant_shift.as_ptr(),
+                                    got_qc.as_mut_ptr(),
+                                    got_dqc.as_mut_ptr(),
+                                    dequant.as_ptr(),
+                                    &raw mut got_eob,
+                                    scan.as_ptr(),
+                                    iscan.as_ptr(),
+                                    qm.as_ptr(),
+                                    iqm.as_ptr(),
+                                    log_scale,
+                                );
+                            }
                         }
-                    }
 
-                    assert_eq!(
-                        got_eob, ref_eob,
-                        "eob mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
-                    assert_eq!(
-                        got_qc, ref_qc,
-                        "qcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
-                    assert_eq!(
-                        got_dqc, ref_dqc,
-                        "dqcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
+                        assert_eq!(
+                            got_eob, ref_eob,
+                            "eob mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                        assert_eq!(
+                            got_qc, ref_qc,
+                            "qcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                        assert_eq!(
+                            got_dqc, ref_dqc,
+                            "dqcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                    }
                 }
             }
         }
@@ -273,85 +301,115 @@ fn quantize_fp_qmatrix_parity_all_sizes_and_scales() {
         av1_quantize_fp_facade,
     };
 
-    let sizes = [1usize, 4, 7, 8, 9, 15, 16, 64, 256, 1024];
+    let sizes = [0usize, 1, 4, 7, 8, 9, 15, 16, 64, 256, 1024];
     let zbin = [120i16, 145];
-    let round = [110i16, 130];
-    let quant = [14000i16, 9876];
     let quant_shift = [8192i16, 12288];
-    let dequant = [176i16, 224];
+    let param_sets: &[([i16; 2], [i16; 2], [i16; 2])] = &[
+        ([110, 130], [14000, 9876], [176, 224]),
+        ([110, 130], [-14000, -9876], [176, 224]),
+        ([-64, 64], [-32768, 16384], [-176, 224]),
+        ([0, 0], [0, -1], [0, 1]),
+    ];
 
-    for &highbd in &[false, true] {
-        for &n in &sizes {
-            for &log_scale in &[0i32, 1, 2] {
-                for case_id in 0..6u64 {
-                    let (coeff, qm, iqm) =
-                        gen_inputs(n, case_id + 100 + (log_scale as u64) * 31, highbd);
-                    let (scan, iscan) = make_scan_and_iscan(n, case_id ^ (n as u64) ^ 0x55AA);
+    for &(round, quant, dequant) in param_sets {
+        for &highbd in &[false, true] {
+            for &n in &sizes {
+                for &log_scale in &[0i32, 1, 2] {
+                    for case_id in 0..8u64 {
+                        let (coeff, qm, iqm) =
+                            gen_inputs(n, case_id + 100 + (log_scale as u64) * 31, highbd);
+                        let (scan, iscan) = make_scan_and_iscan(n, case_id ^ (n as u64) ^ 0x55AA);
 
-                    let (ref_qc, ref_dqc, ref_eob) = ref_quantize_fp(
-                        &coeff, round, quant, dequant, &scan, &qm, &iqm, log_scale, highbd,
-                    );
+                        let (ref_qc, ref_dqc, ref_eob) = ref_quantize_fp(
+                            &coeff, round, quant, dequant, &scan, &qm, &iqm, log_scale, highbd,
+                        );
 
-                    let mut got_qc = vec![0x5A5A_5A5Ai32; n];
-                    let mut got_dqc = vec![-0x3C3C_3C3Ci32; n];
-                    let mut got_eob = 0xFFFFu16;
+                        let mut got_qc = vec![0x5A5A_5A5Ai32; n];
+                        let mut got_dqc = vec![-0x3C3C_3C3Ci32; n];
+                        let mut got_eob = 0xFFFFu16;
 
-                    unsafe {
-                        let mut plane: MACROBLOCK_PLANE = core::mem::zeroed();
-                        plane.zbin_QTX = zbin.as_ptr();
-                        plane.round_fp_QTX = round.as_ptr();
-                        plane.quant_fp_QTX = quant.as_ptr();
-                        plane.quant_shift_QTX = quant_shift.as_ptr();
-                        plane.dequant_QTX = dequant.as_ptr();
+                        unsafe {
+                            let mut plane: MACROBLOCK_PLANE = core::mem::zeroed();
+                            plane.zbin_QTX = zbin.as_ptr();
+                            plane.round_fp_QTX = round.as_ptr();
+                            plane.quant_fp_QTX = quant.as_ptr();
+                            plane.quant_shift_QTX = quant_shift.as_ptr();
+                            plane.dequant_QTX = dequant.as_ptr();
 
-                        let mut sc: SCAN_ORDER = core::mem::zeroed();
-                        sc.scan = scan.as_ptr();
-                        sc.iscan = iscan.as_ptr();
+                            let mut sc: SCAN_ORDER = core::mem::zeroed();
+                            sc.scan = scan.as_ptr();
+                            sc.iscan = iscan.as_ptr();
 
-                        let mut qp: QUANT_PARAM = core::mem::zeroed();
-                        qp.log_scale = log_scale;
-                        qp.qmatrix = qm.as_ptr();
-                        qp.iqmatrix = iqm.as_ptr();
+                            let mut qp: QUANT_PARAM = core::mem::zeroed();
+                            qp.log_scale = log_scale;
+                            qp.qmatrix = qm.as_ptr();
+                            qp.iqmatrix = iqm.as_ptr();
 
-                        if highbd {
-                            av1_highbd_quantize_fp_facade(
-                                coeff.as_ptr(),
-                                n as isize,
-                                &raw const plane,
-                                got_qc.as_mut_ptr(),
-                                got_dqc.as_mut_ptr(),
-                                &raw mut got_eob,
-                                &raw const sc,
-                                &raw const qp,
-                            );
-                        } else {
-                            av1_quantize_fp_facade(
-                                coeff.as_ptr(),
-                                n as isize,
-                                &raw const plane,
-                                got_qc.as_mut_ptr(),
-                                got_dqc.as_mut_ptr(),
-                                &raw mut got_eob,
-                                &raw const sc,
-                                &raw const qp,
-                            );
+                            if highbd {
+                                av1_highbd_quantize_fp_facade(
+                                    coeff.as_ptr(),
+                                    n as isize,
+                                    &raw const plane,
+                                    got_qc.as_mut_ptr(),
+                                    got_dqc.as_mut_ptr(),
+                                    &raw mut got_eob,
+                                    &raw const sc,
+                                    &raw const qp,
+                                );
+                            } else {
+                                av1_quantize_fp_facade(
+                                    coeff.as_ptr(),
+                                    n as isize,
+                                    &raw const plane,
+                                    got_qc.as_mut_ptr(),
+                                    got_dqc.as_mut_ptr(),
+                                    &raw mut got_eob,
+                                    &raw const sc,
+                                    &raw const qp,
+                                );
+                            }
                         }
-                    }
 
-                    assert_eq!(
-                        got_eob, ref_eob,
-                        "fp eob mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
-                    assert_eq!(
-                        got_qc, ref_qc,
-                        "fp qcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
-                    assert_eq!(
-                        got_dqc, ref_dqc,
-                        "fp dqcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id}"
-                    );
+                        assert_eq!(
+                            got_eob, ref_eob,
+                            "fp eob mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                        assert_eq!(
+                            got_qc, ref_qc,
+                            "fp qcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                        assert_eq!(
+                            got_dqc, ref_dqc,
+                            "fp dqcoeff mismatch highbd={highbd} n={n} ls={log_scale} case={case_id} quant={quant:?}"
+                        );
+                    }
                 }
             }
         }
+    }
+}
+
+#[test]
+fn forced_scalar_mask_zero_runs_full_quantize_parity_in_subprocess() {
+    if std::env::var("FERRISMA_FAST_PATHS_FORCED_SCALAR").ok().as_deref() == Some("1") {
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    for test_name in [
+        "quantize_b_qmatrix_parity_all_sizes_and_scales",
+        "quantize_fp_qmatrix_parity_all_sizes_and_scales",
+    ] {
+        let status = std::process::Command::new(&exe)
+            .arg("--exact")
+            .arg(test_name)
+            .env("FERRISMA_FAST_PATHS_FORCED_SCALAR", "1")
+            .env("AOM_SIMD_CAPS_MASK", "0")
+            .env_remove("AOM_SIMD_CAPS")
+            .status()
+            .expect("spawn forced-scalar parity subprocess");
+        assert!(
+            status.success(),
+            "forced-scalar parity test {test_name} failed under AOM_SIMD_CAPS_MASK=0"
+        );
     }
 }

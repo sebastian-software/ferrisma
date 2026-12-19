@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 0.77 % |
-| Function-body lines | 515,859 |
-| Safe function-body lines | 4,011 |
-| `unsafe` function-body lines | 511,848 |
+| Safe share of function-body lines | 0.80 % |
+| Function-body lines | 516,086 |
+| Safe function-body lines | 4,154 |
+| `unsafe` function-body lines | 511,932 |
 | `unsafe` regions | 10,840 |
 | Regions without a `SAFETY:` comment | 10,828 |
 | Modules | 304 |
@@ -109,7 +109,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_util.rs` | 9 | 9 | 0 | 435 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 1,002 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 9 | 9 | 0 | 456 | translated C |
-| `libaom/aom_dsp/quantize.rs` | 17 | 17 | 0 | 854 | translated C |
+| `libaom/aom_dsp/quantize.rs` | 17 | 17 | 0 | 918 | translated C |
 | `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 2,373 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 92 | 92 | 0 | 1,660 | translated C |
 | `libaom/aom_dsp/sse.rs` | 2 | 2 | 0 | 40 | translated C |
@@ -173,7 +173,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 17 | 17 | 0 | 5,469 | translated C |
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 32 | 32 | 0 | 945 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 5 | 5 | 24 | 379 | translated C |
-| `libaom/av1/encoder/av1_quantize.rs` | 42 | 42 | 24 | 1,985 | translated C |
+| `libaom/av1/encoder/av1_quantize.rs` | 42 | 42 | 24 | 2,005 | translated C |
 | `libaom/av1/encoder/bitstream.rs` | 258 | 258 | 24 | 10,395 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 35 | 35 | 0 | 2,552 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 70 | 70 | 24 | 4,200 | translated C |
@@ -376,7 +376,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | Module | Safe lines | `#![forbid(unsafe_code)]` |
 | --- | ---: | --- |
 | `api.rs` | 0 | no |
-| `fast_paths.rs` | 2,021 | yes |
+| `fast_paths.rs` | 2,164 | yes |
 | `jump.rs` | 12 | yes |
 | `lib.rs` | 0 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |

@@ -8219,7 +8219,7 @@ unsafe extern "C-unwind" fn lowbd_compute_gradient_info_sb(
         let src_slice = core::slice::from_raw_parts(src, (sh - 1) * st + sw);
         let grad_slice = core::slice::from_raw_parts_mut(grad_info_sb.cast(), sh * sw);
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if crate::fast_paths::avx2_enabled() {
             crate::fast_paths::compute_gradient_info_sb_u8_avx2(src_slice, st, sw, sh, grad_slice);
         } else {
             crate::fast_paths::compute_gradient_info_sb_u8(src_slice, st, sw, sh, grad_slice);
@@ -8303,7 +8303,7 @@ unsafe extern "C-unwind" fn highbd_compute_gradient_info_sb(
         let src_slice = core::slice::from_raw_parts(src, (sh - 1) * st + sw);
         let grad_slice = core::slice::from_raw_parts_mut(grad_info_sb.cast(), sh * sw);
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if crate::fast_paths::avx2_enabled() {
             crate::fast_paths::compute_gradient_info_sb_u16_avx2(src_slice, st, sw, sh, grad_slice);
         } else {
             crate::fast_paths::compute_gradient_info_sb_u16(src_slice, st, sw, sh, grad_slice);

@@ -244,7 +244,7 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
         let quant_shift = [*quant_shift_ptr.offset(0), *quant_shift_ptr.offset(1)];
         let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
         #[cfg(target_arch = "x86_64")]
-        let eob = if std::arch::is_x86_feature_detected!("avx2") {
+        let eob = if crate::fast_paths::avx2_enabled() {
             crate::fast_paths::quantize_b_qmatrix_avx2(
                 coeff,
                 qm,
@@ -275,7 +275,39 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
                 log_scale,
             )
         };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        let eob = if crate::fast_paths::neon_enabled() {
+            crate::fast_paths::quantize_b_qmatrix_neon(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        } else {
+            crate::fast_paths::quantize_b_qmatrix(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let eob = crate::fast_paths::quantize_b_qmatrix(
             coeff,
             qm,
@@ -609,7 +641,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
         let quant_shift = [*quant_shift_ptr.offset(0), *quant_shift_ptr.offset(1)];
         let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
         #[cfg(target_arch = "x86_64")]
-        let eob = if std::arch::is_x86_feature_detected!("avx2") {
+        let eob = if crate::fast_paths::avx2_enabled() {
             crate::fast_paths::highbd_quantize_b_qmatrix_avx2(
                 coeff,
                 qm,
@@ -640,7 +672,39 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
                 log_scale,
             )
         };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        let eob = if crate::fast_paths::neon_enabled() {
+            crate::fast_paths::highbd_quantize_b_qmatrix_neon(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        } else {
+            crate::fast_paths::highbd_quantize_b_qmatrix(
+                coeff,
+                qm,
+                iqm,
+                iscan_s,
+                qcoeff,
+                dqcoeff,
+                zbin,
+                round,
+                quant,
+                quant_shift,
+                dequant,
+                log_scale,
+            )
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let eob = crate::fast_paths::highbd_quantize_b_qmatrix(
             coeff,
             qm,

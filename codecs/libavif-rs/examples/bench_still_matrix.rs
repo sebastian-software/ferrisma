@@ -313,8 +313,21 @@ fn bench_encode(
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(res, AVIF_RESULT_OK, "avifEncoderWrite failed: {res}");
             let slice = std::slice::from_raw_parts(output.data, output.size);
-            out_bytes = slice.len();
-            out_hash = fnv1a64(slice);
+            let rep_bytes = slice.len();
+            let rep_hash = fnv1a64(slice);
+            if r == 0 {
+                out_bytes = rep_bytes;
+                out_hash = rep_hash;
+            } else {
+                assert_eq!(
+                    rep_bytes, out_bytes,
+                    "nondeterministic byte length on rep {r} (speed={speed}, threads={threads})"
+                );
+                assert_eq!(
+                    rep_hash, out_hash,
+                    "nondeterministic output hash on rep {r} (speed={speed}, threads={threads})"
+                );
+            }
             if keep_bytes && r + 1 == reps {
                 last_bytes = slice.to_vec();
             }
@@ -449,12 +462,23 @@ fn run_tiling(
             peak_rss_mib()
         );
 
+        // Query libavif's actual auto-tiling grid (write.rs passes threads=8 when autoTiling=1).
+        let (auto_cols, auto_rows) = unsafe {
+            let mut rows_log2 = 0;
+            let mut cols_log2 = 0;
+            write::avifSetTileConfiguration(8, w, h, &raw mut rows_log2, &raw mut cols_log2);
+            (1 << cols_log2, 1 << rows_log2)
+        };
+        let auto_grid = format!("{auto_cols}x{auto_rows}");
+        let auto_rowmt1_name = format!("auto-{auto_grid}-rowmt1");
+        let auto_rowmt0_name = format!("auto-{auto_grid}-rowmt0");
+
         let configs: &[(&str, TileMode, bool)] = &[
             ("1x1-rowmt1", TileMode::Explicit { cols_log2: 0, rows_log2: 0 }, true),
             ("2x1-rowmt1", TileMode::Explicit { cols_log2: 1, rows_log2: 0 }, true),
             ("2x2-rowmt1", TileMode::Explicit { cols_log2: 1, rows_log2: 1 }, true),
-            ("auto-4x2-rowmt1", TileMode::Auto, true),
-            ("auto-4x2-rowmt0", TileMode::Auto, false),
+            (auto_rowmt1_name.as_str(), TileMode::Auto, true),
+            (auto_rowmt0_name.as_str(), TileMode::Auto, false),
             ("4x4-rowmt1", TileMode::Explicit { cols_log2: 2, rows_log2: 2 }, true),
             ("8x4-rowmt1", TileMode::Explicit { cols_log2: 3, rows_log2: 2 }, true),
         ];
@@ -468,7 +492,7 @@ fn run_tiling(
                 .expect("write avif");
             }
             let tile_desc = match mode {
-                TileMode::Auto => "auto(4x2)".to_owned(),
+                TileMode::Auto => format!("auto({auto_grid})"),
                 TileMode::Explicit {
                     cols_log2,
                     rows_log2,
