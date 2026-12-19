@@ -12,7 +12,7 @@ experiments.
 | --- | --- |
 | Understand what is included and what works today | [Current status](status.md): components, actual engine backends, and remaining gates; [supported matrix](supported-matrix.md): accepted and rejected inputs, outputs, backends, features, and toolchains |
 | Try the CLI or contribute a change | [Getting started](getting-started.md), [contributor guide](../CONTRIBUTING.md), then [codec development](codecs.md) for workspace setup and scoped checks |
-| Understand the pipeline and its constraints | [Architecture](architecture.md) and [color contract](design/color-management-contract.md) |
+| Understand the pipeline and its constraints | [Architecture](architecture.md), [codec architecture and backend selection](codec-architecture.md), and [color contract](design/color-management-contract.md) |
 | See what must happen before a release | [Release gates](release-gates.md) links the 1.0 decision, validation guide, license checks, and publication procedure. |
 | Follow priorities and performance work | [API review](https://github.com/sebastian-software/ferrisma/issues/271), [publication](https://github.com/sebastian-software/ferrisma/issues/137), [performance architecture](https://github.com/sebastian-software/ferrisma/issues/51), and the [open issue queue](https://github.com/sebastian-software/ferrisma/issues) |
 | Understand why a decision was made | [Engine ADR index](adr/README.md); Proposed and Experimental decisions do not imply completed features |

@@ -65,7 +65,7 @@ Verified on 2026-11-06 in the `google/jpegli` source (BSD-3-Clause; the pinned l
    | **AVM / AV2** (`#163`, `#166`) | Declined (`wontfix`) | AV2 / AVM is a pre-deployment research codec with no production still-image AVIF ecosystem; upstream AVM v1.0.0 also pulls TensorFlow Lite (Apache-2.0) and Eigen (**MPL-2.0**) in ML experiment configs ([NATIVE-LICENSES](../../codecs/libavif-rs/docs/NATIVE-LICENSES.md)). | Re-evaluate once AV2 and an AV2-in-AVIF container profile are finalized with broad browser/decoder adoption and a clean permissively licensed reference. |
    | **libvmaf** (`#170`) | Declined (`wontfix`) | `CONFIG_TUNE_VMAF=0` is already fixed by point 5(b) and [libavif-rs ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md); VMAF is a video quality metric outside Ferrisma's still-image scope (Ferrisma calibrates still-image recipes on SSIMULACRA2, [ADR-0045](0045-recipe-api.md)). | Re-evaluate only if Ferrisma expands to video transcoding. |
 
-   Documenting these codec architecture and backend rationales on the public homepage is tracked in `#628`.
+   These codec architecture and backend rationales are summarized for evaluators in [Codec architecture and backend selection](../codec-architecture.md) (`#628`).
 
 ## Consequences
 
