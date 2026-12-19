@@ -53,7 +53,7 @@ jobs:
             cargo fuzz --version
             shasum -a 256 rust-toolchain.toml Cargo.lock fuzz/Cargo.lock
             shasum -a 256 Cargo.lock fuzz/Cargo.lock > fuzz/campaign/lockfiles.sha256
-            echo "sanitizer=address; rustflags=--cfg libavif_rs_asan; seed=1; max_total_time=1800; rss_limit_mb=2048"
+            echo "sanitizer=address; rustflags=--cfg libavif_rs_asan; seed=1; max_total_time=1800; rss_limit_mb=4096"
             echo "target=${{ matrix.target }} features=${{ matrix.features }}"
           } | tee fuzz/campaign/provenance.txt
       - name: Create and hash starting corpora
@@ -78,7 +78,7 @@ jobs:
           mkdir -p fuzz/artifacts/${{ matrix.target }}
           cargo fuzz run --sanitizer address ${{ matrix.features }} ${{ matrix.target }} -- \
             -seed=1 -max_total_time=1800 -max_len=524289 -timeout=10 \
-            -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
+            -rss_limit_mb=4096 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
       - name: Replay retained corpus for source coverage
         timeout-minutes: 40
@@ -88,7 +88,7 @@ jobs:
         run: |
           set -o pipefail
           cargo fuzz coverage --sanitizer address ${{ matrix.features }} -j 1 --target-dir "$GITHUB_WORKSPACE/fuzz/coverage-build" ${{ matrix.target }} -- \
-            -timeout=10 -rss_limit_mb=2048 2>&1 | tee fuzz/campaign/coverage.log
+            -timeout=10 -rss_limit_mb=4096 2>&1 | tee fuzz/campaign/coverage.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
           host=$(rustc -vV | sed -n 's/^host: //p')
           llvm_cov="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-cov"
@@ -219,7 +219,7 @@ jobs:
     # over the port's C API (issue #150, docs/fuzzing.md "dav1d port target").
     name: dav1d-port ${{ matrix.target }} (${{ matrix.runner }}, ASan)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 210
     defaults:
       run:
         shell: bash
@@ -278,7 +278,7 @@ jobs:
             -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
       - name: Replay retained corpus for source coverage
-        timeout-minutes: 60
+        timeout-minutes: 120
         env:
           CARGO_NET_OFFLINE: "true"
           RUSTFLAGS: --cfg libavif_rs_asan

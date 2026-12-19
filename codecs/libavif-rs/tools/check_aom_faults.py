@@ -47,6 +47,12 @@ UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS = {
 }
 UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS = frozenset(UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS)
 
+# In upstream libaom (`av1/encoder/bitstream.c`, `write_modes` / `pack_bs_mt`),
+# OOM during bitstream packing surfaces `AOM_CODEC_ERROR` (1) with detail
+# `Error writing modes`, while adjacent `mt-inter-encoder` allocations surface
+# `AOM_CODEC_MEM_ERROR` (2).
+BITSTREAM_PACK_ERROR_DETAILS = frozenset({'Error writing modes'})
+
 
 def find_objcopy(darwin, root=ROOT, env=None):
     """Locate llvm-objcopy (macOS) or objcopy (Linux)."""
@@ -228,6 +234,15 @@ def validate_fault_record(mode, index, values, labels, thread_failures=False,
                 for key in ('detail', 'calls', 'main_alloc_calls'):
                     c_no_detail.pop(key, None)
                     r_no_detail.pop(key, None)
+                c_op = c_no_detail.get('operation')
+                r_op = r_no_detail.get('operation')
+                if {c_op, r_op} == {1, 2}:
+                    op1_detail = (
+                        values[0].get('detail') if c_op == 1 else values[1].get('detail')
+                    ) or ''
+                    if op1_detail in BITSTREAM_PACK_ERROR_DETAILS:
+                        c_no_detail.pop('operation', None)
+                        r_no_detail.pop('operation', None)
                 matches = (c_no_detail == r_no_detail)
             else:
                 matches = False

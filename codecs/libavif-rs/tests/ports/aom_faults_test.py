@@ -274,12 +274,38 @@ class AomFaultsToolTest(unittest.TestCase):
                 ['c', 'rust'],
                 multithreaded=True,
             )
-        # Rejected when status codes differ even if worker participation shifted.
+        # Rejected when status codes differ for non-bitstream-packing sites even if worker participation shifted.
         with self.assertRaises(SystemExit):
             subject.validate_fault_record(
                 'mt-inter-encoder',
                 900,
                 [c_val, dict(r_val, operation=1)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        # Allowed when worker split shifts across bitstream packing (`Error writing modes`
+        # returns AOM_CODEC_ERROR=1 while adjacent allocations return AOM_CODEC_MEM_ERROR=2)
+        # and both implementations remain leak-free.
+        pack_c = make_result(
+            operation=2, failures=1, calls=1536, main_alloc_calls=1536,
+            thread_alloc_calls=3406, detail='Failed to allocate PICK_MODE_CONTEXT'
+        )
+        pack_r = make_result(
+            operation=1, failures=1, calls=1536, main_alloc_calls=1536,
+            thread_alloc_calls=3410, detail='Error writing modes'
+        )
+        self.assertEqual(
+            subject.validate_fault_record(
+                'mt-inter-encoder', 1536, [pack_c, pack_r], ['c', 'rust'], multithreaded=True
+            ),
+            'ok',
+        )
+        # Still rejected if worker participation did not shift.
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-inter-encoder',
+                1536,
+                [pack_c, dict(pack_r, thread_alloc_calls=3406)],
                 ['c', 'rust'],
                 multithreaded=True,
             )
