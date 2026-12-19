@@ -73,8 +73,10 @@ closed as `wontfix` per [ADR-0025](../adr/0025-codec-selection-reference-conform
      isolated `RGB->YUV` is **2.48× to 4.50× faster** (12 MP 8-bit 4:2:0 1T:
      `154.4 → 36.2 ms`, **4.26×**; 4T: `50.4 → 15.0 ms`, **3.36×**; 12 MP 8-bit
      4:4:4 1T: `196.0 → 43.5 ms`, **4.50×**; 48 MP 10-bit 4:4:4 4T:
-     `379.3 → 151.6 ms`, **2.50×**), with zero overhead from `MaybeUninit`
-     (matching or beating the pre-`MaybeUninit` run `50479371554`). Modeled
+     `379.3 → 151.6 ms`, **2.50×**), with no systematic regression from
+     `MaybeUninit` (most cells matched or slightly improved on the
+     pre-`MaybeUninit` run `50479371554`, with normal run-to-run variance such
+     as `74.53 → 81.33 ms` on 48 MP 8-bit 4:4:4 4T). Modeled
      stage sum at `speed=6` puts combined RGB↔YUV at **2.3%–3.0%** (same-size)
      and **5.2%–5.5%** (4× downscale); actual end-to-end `transcode()` runs in
      `312.5 ms` (`speed=9` 4T) / `1,225.7 ms` (`speed=6` 4T).
@@ -311,11 +313,13 @@ Measured directly through `ferrisma::pipeline::transcode` (`a8a6dfbe`, post-`May
   bit-identity** with `libavif`, zero assembly, sound `MaybeUninit` output
   handling, and unchanged peak frame memory.
 - **`YUV->RGB`** (`avifImageYUVToRGB`) remains well-optimized in `libavif`'s
-  existing LUT fast paths (420–1,160 MP/s on 4T; 1–5% of default AVIF transcode
-  wall time), so duplicating its upsampling/matrix/alpha matrix in
-  `ferrisma-kernels` is not justified.
-- **`libaom` encoding** remains **68%–91%** of AVIF transcode wall time at
-  default `speed=6`; further AVIF throughput gains belong to
+  existing LUT fast paths (420–1,160 MP/s on 4T; 1–5% of the Part 2 modeled
+  stage sum at default `speed=6`), so duplicating its upsampling/matrix/alpha
+  matrix in `ferrisma-kernels` is not justified.
+- **`libaom` encoding** remains **68%–91%** of the Part 2 modeled stage sum at
+  default `speed=6` (and the aggregate `Encode` stage accounts for **74%–93%**
+  of actual Part 3 `transcode()` wall time at `speed=6`); further AVIF
+  throughput gains belong to
   [#625](https://github.com/sebastian-software/ferrisma/issues/625).
 
 ## Reproduce
