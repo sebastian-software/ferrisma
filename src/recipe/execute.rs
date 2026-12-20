@@ -1646,13 +1646,27 @@ fn execute_cached_targets(
                                         }
                                         let count = group.target_indices.len();
                                         let mut frame_opt = Some(frame);
-                                        // Push in reverse onto front so consumer 0
-                                        // pops first while all consumers run ahead
-                                        // of pending `MaterializeGroup` tasks.
-                                        for (pos, &target_idx) in
-                                            group.target_indices.iter().enumerate().rev()
+                                        // Order consumers lightest-first when pushing onto the
+                                        // front so the heaviest format (AVIF > JXL > WebP) pops
+                                        // first while all consumers run ahead of pending resizes.
+                                        let mut ordered: Vec<(usize, usize)> = group
+                                            .target_indices
+                                            .iter()
+                                            .copied()
+                                            .enumerate()
+                                            .collect();
+                                        ordered.sort_by_key(|&(pos, target_idx)| {
+                                            let weight: u8 = match planned[target_idx].format {
+                                                OutputFormat::WebP => 1,
+                                                OutputFormat::JpegXl => 2,
+                                                OutputFormat::Avif => 3,
+                                            };
+                                            (weight, std::cmp::Reverse(pos))
+                                        });
+                                        for (i, (pos, target_idx)) in
+                                            ordered.into_iter().enumerate()
                                         {
-                                            let consumer_frame = if pos == 0 {
+                                            let consumer_frame = if i + 1 == count {
                                                 frame_opt.take().expect("shared frame present")
                                             } else {
                                                 Arc::clone(

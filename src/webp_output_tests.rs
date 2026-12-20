@@ -831,3 +831,81 @@ fn bench_webp_chunk_writer_growth_and_peak() {
         );
     }
 }
+
+#[test]
+fn webp_sink_direct_yuva_and_iccp_framing_match_argb_and_mux_bit_for_bit() {
+    use crate::pipeline::WebpLossy;
+    use std::borrow::Cow;
+    use webp::api::encode::{Config, Encoder, Picture, Preset};
+    use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk, webp_mux_set_image};
+    use webp::webp::mux::webp_mux_new;
+    use webp::webp::mux_types::WebPData;
+
+    const SRGB_ICC: &[u8] = include_bytes!("../assets/icc/sRGB2014.icc");
+
+    for (width, height) in [(37_u32, 29_u32), (64, 48)] {
+        for (alpha, lossy) in [(false, true), (true, true), (false, false), (true, false)] {
+            let rgba = patterned_rgba(width, height, alpha);
+            let mut argb: Vec<u32> = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]]))
+                .collect();
+            let config = if lossy {
+                Config::preset(Preset::Default, 80.0)
+                    .unwrap()
+                    .method(4)
+                    .exact(true)
+            } else {
+                Config::new().lossless_level(6).unwrap().exact(true)
+            };
+            let mut pic = Picture::from_argb(&mut argb, width, height, width as usize).unwrap();
+            let raw_webp = Encoder::new(&config).encode(&mut pic).unwrap();
+            let mut mux = webp_mux_new().unwrap();
+            let img_data = WebPData {
+                bytes: Cow::Borrowed(&raw_webp),
+            };
+            let icc_data = WebPData {
+                bytes: Cow::Borrowed(SRGB_ICC),
+            };
+            webp_mux_set_image(&mut mux, &img_data, 0).unwrap();
+            webp_mux_set_chunk(&mut mux, b"ICCP", &icc_data, 0).unwrap();
+            let reference = webp_mux_assemble(&mut mux).unwrap().bytes.into_owned();
+
+            let opts = if lossy {
+                TransformOptions::new(OutputGeometry::Exact { width, height }).with_output(
+                    OutputSettings::WebP(WebpOptions::Lossy(
+                        WebpLossy::default().with_quality(80.0).with_method(4),
+                    )),
+                )
+            } else {
+                TransformOptions::new(OutputGeometry::Exact { width, height }).with_output(
+                    OutputSettings::WebP(WebpOptions::Lossless(WebpLossless::new(6))),
+                )
+            };
+
+            let row_bytes = width as usize * 4;
+            for may_have_alpha in [alpha, true] {
+                let budget = MemoryBudget::new(64 << 20);
+                let mut sink = WebpSink::new_for_alpha(
+                    Size::new(width, height).unwrap(),
+                    &opts,
+                    1,
+                    may_have_alpha,
+                    &budget,
+                )
+                .unwrap();
+                for y in 0..height {
+                    let start = y as usize * row_bytes;
+                    sink.write_row(y, &rgba[start..start + row_bytes]).unwrap();
+                }
+                let got = sink.finish().unwrap();
+                assert_eq!(
+                    got.bytes, reference,
+                    "mismatch for {width}x{height} alpha={alpha} lossy={lossy} may_have_alpha={may_have_alpha}"
+                );
+            }
+        }
+    }
+}
