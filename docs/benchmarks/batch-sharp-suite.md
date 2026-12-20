@@ -48,35 +48,37 @@ Every timed cell records:
 - **Output volume & geometry parity:** total encoded bytes, failure count (must be `0`), and automated verification that Ferrisma and Sharp emit **identical pixel dimensions** for every single image and fan-out target.
 - **Provenance:** host CPU/OS, Rust and Node versions, Sharp/libvips/libaom/libwebp versions, concurrency parameters, and exact CLI settings saved to `results.json`.
 
-## 5. Starter Corpus, External High-MP Corpus & Storage Strategy
+## 5. Benchmark Assets Repository (`ferrisma-assets`), Starter Corpus & High-MP Originals
 
-Large benchmark photographs do **not** belong in the Git repository. The suite separates zero-download starter inputs from pinned external high-MP photos:
+Large benchmark photographs do **not** belong in the main engine repository. The suite supports three reproducible corpus profiles:
 
-1. **Starter corpus (zero downloads):** `prepare` builds deterministic `mixed` (default 24 images) and `photos` (full-res) corpora from the committed repository originals (`dog` 12.2 MP EXIF-6 sRGB-ICC and `flower` 3.4 MP untagged) plus deterministic portrait/landscape crops.
-2. **External high-MP corpus (`scripts/bench/corpus-batch-external.json`):** Pins verified 24.0 MP (`mountain`, `deer`), 42.2 MP (`elcito`), and 60.2 MP (`beach`, sRGB ICC) real photographs by **SHA-256** and license metadata. `fetch-corpus` downloads them into an external cache directory (default `~/.cache/ferrisma-bench-corpus`, or `actions/cache` on GitHub CI) and rejects any hash mismatch.
-3. **Recommended hosting for larger/custom photo sets (including curated Unsplash/Pexels/camera originals):**
-   - Avoid hotlinking `images.unsplash.com` directly in SHA-256-pinned manifests: Unsplash's Imgix CDN can re-encode bytes over time, breaking hash reproducibility.
-   - Instead, package verified originals into a versioned **GitHub Release asset** (e.g. tag `bench-corpus-v1`) or an object-storage bucket (Cloudflare R2 / S3) and pass `--mirror-base-url` to `fetch-corpus`. That keeps Git lightweight, guarantees immutable bytes, and avoids upstream rate limits on CI runners.
-4. **Custom local folders:** Pass `--input-dir /path/to/photos` to `run` to benchmark any local directory directly.
+1. **Dedicated assets repository (`sebastian-software/ferrisma-assets`, default in CI, pinned to `v1`):**
+   - `batch/mixed/`: 80 curated CC0-1.0 Pareto benchmark scenes (`22.3 MiB`, `82.5 MP`) spanning baseline/progressive JPEG, embedded sRGB & Display P3 ICC profiles, EXIF orientations (1, 6, 8), WebP, and AVIF.
+   - `batch/high-mp/`: 4 verified real high-megapixel camera originals (`53.8 MiB`, `150.4 MP`: 24.0 MP `mountain` & `deer`, 42.2 MP `elcito`, 60.2 MP `beach` with embedded sRGB ICC) with full SPDX license texts and SHA-256 provenance in `manifest.json` and `CREDITS.md`.
+   - In CI, `thumb-webp`, `thumb-avif`, and `resize-webp` run against `batch/mixed/` while `responsive-fanout` runs against `batch/high-mp/` (`--fanout-input-dir`), avoiding Wikimedia rate limits while keeping full high-resolution downscale pressure on fan-out recipes.
+2. **Starter corpus (zero downloads):** `prepare` builds deterministic `mixed` (default 24 images) and `photos` (full-res) corpora from the committed repository originals (`dog` 12.2 MP EXIF-6 sRGB-ICC and `flower` 3.4 MP untagged) plus deterministic portrait/landscape crops.
+3. **External high-MP cache (`scripts/bench/corpus-batch-external.json`):** Pins the same 4 verified 24–60 MP originals by **SHA-256** for `fetch-corpus` (default `~/.cache/ferrisma-bench-corpus`) with optional `--mirror-base-url` fallback.
+4. **Custom local folders:** Pass `--input-dir /path/to/photos` (and optionally `--fanout-input-dir /path/to/high-mp`) to `run` to benchmark any local directory directly.
 
 ## 6. Quick Start & Interleaved GitHub CI Execution
 
 ### Local run
 
 ```sh
-# Optional: fetch & verify the external 24/42/60 MP photos once into ~/.cache/ferrisma-bench-corpus
-python3 -I scripts/bench/bench-batch-vs-sharp.py fetch-corpus
+# 1. Shallow-clone the pinned assets corpus once
+git clone --depth 1 --branch v1 https://github.com/sebastian-software/ferrisma-assets.git ~/.cache/ferrisma-assets
 
 # Optional: build the Node.js N-API binding to include Node-to-Node comparisons
 node bindings/node/scripts/build.cjs
 
-# 1. Build the release Ferrisma harness and prepare the batch corpora
+# 2. Build the release Ferrisma harness (skipping starter corpus generation)
 export BENCH_SHARP_NODE_MODULES="$HOME/.cache/ferrisma-bench-sharp/node_modules"
-python3 -I scripts/bench/bench-batch-vs-sharp.py prepare target/bench/batch-vs-sharp \
-  --external-corpus-dir ~/.cache/ferrisma-bench-corpus
+python3 -I scripts/bench/bench-batch-vs-sharp.py prepare target/bench/batch-vs-sharp --skip-corpus
 
-# 2. Run interleaved (alternates Ferrisma Rust, Ferrisma Node, and Sharp per round)
+# 3. Run interleaved (alternates Ferrisma Rust, Ferrisma Node, and Sharp per round)
 python3 -I scripts/bench/bench-batch-vs-sharp.py run target/bench/batch-vs-sharp \
+  --input-dir ~/.cache/ferrisma-assets/batch/mixed \
+  --fanout-input-dir ~/.cache/ferrisma-assets/batch/high-mp \
   --scenarios thumb-webp,thumb-avif,resize-webp,responsive-fanout \
   --sharp-modes parity,defaults \
   --io memory \
@@ -89,7 +91,7 @@ python3 -I scripts/bench/bench-batch-vs-sharp.py run target/bench/batch-vs-sharp
 
 Shared GitHub runners vary from run to run, so cross-day absolute wall times are noisy, while **within-run interleaved comparisons** (`--interleaved`, alternating forward/reverse candidate order on every round) keep Ferrisma Rust, Ferrisma Node, and Sharp under the same machine conditions.
 
-Trigger the **Batch Benchmark (Ferrisma Rust vs. Node vs. Sharp)** workflow manually via `workflow_dispatch` (or push to a `bench/batch-sharp*` branch). It runs with the full `cli` feature set (including AVIF) on `ubuntu-24.04` (x86-64), `ubuntu-24.04-arm` (ARM64), and `macos-26` (ARM64), supports `external-highmp`, `starter`, and `assets-repo` (e.g., `sebastian-software/ferrisma-assets`), prints the comparison tables directly into the GitHub Step Summary, and uploads `results.json` and `summary.md` as artifacts. Prebuilt N-API platform packages across all six Ferrisma 0.3.0+ native targets (`@ferrisma/darwin-arm64`, `@ferrisma/linux-x64-gnu`, `@ferrisma/linux-arm64-gnu`, `@ferrisma/linux-x64-musl`, `@ferrisma/linux-arm64-musl`, `@ferrisma/win32-x64-msvc`) are built and smoke-tested by `.github/workflows/node-prebuilds.yml`.
+Trigger the **Batch Benchmark (Ferrisma Rust vs. Node vs. Sharp)** workflow manually via `workflow_dispatch` (or push to a `bench/batch-sharp*` branch). It defaults to `corpus_profile: assets-repo` (`sebastian-software/ferrisma-assets` pinned to `v1`), runs with the full `cli` feature set (including AVIF) on `ubuntu-24.04` (x86-64), `ubuntu-24.04-arm` (ARM64), and `macos-26` (ARM64), prints the comparison tables directly into the GitHub Step Summary, and uploads `results.json` and `summary.md` as artifacts. Prebuilt N-API platform packages across all six Ferrisma 0.3.0+ native targets (`@ferrisma/darwin-arm64`, `@ferrisma/linux-x64-gnu`, `@ferrisma/linux-arm64-gnu`, `@ferrisma/linux-x64-musl`, `@ferrisma/linux-arm64-musl`, `@ferrisma/win32-x64-msvc`) are built and smoke-tested by `.github/workflows/node-prebuilds.yml`.
 
 ## 7. In-Memory Transition & Fusion Opportunities
 

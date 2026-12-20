@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "description": "Pinned high-resolution real photographs for batch benchmarks (never committed to Git). Fetched into an external cache directory and verified by SHA-256.",
-  "mirror_hint": "To eliminate upstream rate limits in CI, pack these exact verified files into a GitHub Release asset tarball (e.g. bench-corpus-v1) or object-storage bucket and pass --mirror-base-url.",
+  "mirror_hint": "These exact verified files are also mirrored in https://github.com/sebastian-software/ferrisma-assets (batch/high-mp/, tagged v1) to eliminate Wikimedia rate limits in CI, or pass --mirror-base-url.",
   "images": [
     {
       "id": "mountain-24mp",
@@ -34,7 +34,7 @@
       "source_page": "https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg",
       "license": "CC BY-SA 4.0, U9POI57; https://creativecommons.org/licenses/by-sa/4.0/",
       "sha256": "1c40fab3ee7f5f98e8d64bf3daf8dd96c625fb6b6695b86cbd559f71cce1a49d",
-      "max_bytes": 25000000,
+      "max_bytes": 30000000,
       "width": 7952,
       "height": 5304,
       "megapixels": 42.18

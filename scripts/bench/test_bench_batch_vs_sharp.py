@@ -203,6 +203,43 @@ class BatchBenchTests(unittest.TestCase):
         self.assertIn("2.00x wall", md)
         self.assertIn("OK", md)
 
+    def test_resolve_scenario_input_dir(self) -> None:
+        out_dir = Path("/tmp/bench-out")
+        self.assertEqual(
+            MOD.resolve_scenario_input_dir("thumb-webp", out_dir),
+            out_dir / "corpus" / "mixed",
+        )
+        self.assertEqual(
+            MOD.resolve_scenario_input_dir("responsive-fanout", out_dir),
+            out_dir / "corpus" / "photos",
+        )
+        self.assertEqual(
+            MOD.resolve_scenario_input_dir(
+                "thumb-webp",
+                out_dir,
+                input_dir="/tmp/assets/batch/mixed",
+                fanout_input_dir="/tmp/assets/batch/high-mp",
+            ),
+            Path("/tmp/assets/batch/mixed").resolve(),
+        )
+        self.assertEqual(
+            MOD.resolve_scenario_input_dir(
+                "responsive-fanout",
+                out_dir,
+                input_dir="/tmp/assets/batch/mixed",
+                fanout_input_dir="/tmp/assets/batch/high-mp",
+            ),
+            Path("/tmp/assets/batch/high-mp").resolve(),
+        )
+        self.assertEqual(
+            MOD.resolve_scenario_input_dir(
+                "responsive-fanout",
+                out_dir,
+                input_dir="/tmp/assets/batch/mixed",
+            ),
+            Path("/tmp/assets/batch/mixed").resolve(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

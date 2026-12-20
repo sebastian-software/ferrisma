@@ -509,6 +509,10 @@ def cmd_prepare(args: argparse.Namespace) -> None:
         )
         print(f"Built: {ferrisma_binary()}")
 
+    if args.skip_corpus:
+        print("Skipping starter corpus generation (--skip-corpus).")
+        return
+
     external_photos: list[tuple[str, Path]] = []
     if args.external_corpus_dir:
         ext_dir = Path(args.external_corpus_dir).expanduser().resolve()
@@ -822,6 +826,21 @@ def count_supported_images(input_dir: Path) -> int:
     )
 
 
+def resolve_scenario_input_dir(
+    scenario: str,
+    out_dir: Path,
+    input_dir: str = "",
+    fanout_input_dir: str = "",
+) -> Path:
+    """Resolve input directory for one scenario with optional fan-out override."""
+    if scenario == "responsive-fanout" and fanout_input_dir:
+        return Path(fanout_input_dir).resolve()
+    if input_dir:
+        return Path(input_dir).resolve()
+    sub = "photos" if scenario == "responsive-fanout" else "mixed"
+    return out_dir / "corpus" / sub
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -871,15 +890,16 @@ def cmd_run(args: argparse.Namespace) -> None:
     }
 
     for scenario in scenarios:
-        if args.input_dir:
-            input_dir = Path(args.input_dir).resolve()
-        else:
-            sub = "photos" if scenario == "responsive-fanout" else "mixed"
-            input_dir = out_dir / "corpus" / sub
-            if not input_dir.exists():
-                raise RuntimeError(
-                    f"Starter corpus {input_dir} not found. Run 'prepare' first or pass --input-dir."
-                )
+        input_dir = resolve_scenario_input_dir(
+            scenario,
+            out_dir,
+            input_dir=args.input_dir,
+            fanout_input_dir=args.fanout_input_dir,
+        )
+        if not input_dir.exists():
+            raise RuntimeError(
+                f"Input corpus {input_dir} not found. Run 'prepare' first or pass --input-dir / --fanout-input-dir."
+            )
 
         img_count = count_supported_images(input_dir)
         if img_count == 0:
@@ -1069,6 +1089,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip cargo build (when binary was built in an earlier CI step)",
     )
+    p_prep.add_argument(
+        "--skip-corpus",
+        action="store_true",
+        help="Skip starter corpus generation (when using an external --input-dir / assets repo)",
+    )
 
     p_run = sub.add_parser(
         "run", help="Run batch benchmarks and write JSON + Markdown summary."
@@ -1077,7 +1102,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--input-dir",
         default="",
-        help="Optional custom directory of images to benchmark across all selected scenarios",
+        help="Optional custom directory of images to benchmark across selected scenarios",
+    )
+    p_run.add_argument(
+        "--fanout-input-dir",
+        default="",
+        help="Optional separate directory of full-res photos for responsive-fanout (e.g. ferrisma-assets/batch/high-mp)",
     )
     p_run.add_argument(
         "--scenarios",
