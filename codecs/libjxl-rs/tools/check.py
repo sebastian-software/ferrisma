@@ -901,8 +901,10 @@ def prepare_photographs():
 # --plan): (runner, oracle, tier of tests/check.py, partitions).
 # ADR-0027 (amendment 2026-12-08, owner lean-macOS decision & issues #360-#365):
 # - Linux x86-64 (ubuntu-latest) carries the complete scalar + sanitized +
-#   audit matrices across nightly and deep; deep uses 4 ordinary and 8
-#   sanitized shards after the 77 runner-gate tests joined DEEP_TESTS.
+#   audit matrices across nightly and deep; deep uses 4 ordinary and 16
+#   sanitized shards (raised from 8 after run 50539659614 saw shards 3/8, 4/8,
+#   7/8 take 320–325 min and shard 6/8 hit the 330-minute job timeout with the
+#   runner-gate tests).
 # - Linux ARM64 (ubuntu-24.04-arm) carries the hosted NEON SIMD parity suite
 #   (simd-nightly daily, simd-deep weekly) without macOS runner cost.
 # - macOS (macos-latest) runs the lean OS/ABI/NEON diff by default (simd-nightly
@@ -918,7 +920,7 @@ CI_PARITY = {
     ],
     "deep": [
         ("ubuntu-latest", "ordinary", "deep", 4),
-        ("ubuntu-latest", "sanitized", "deep", 8),
+        ("ubuntu-latest", "sanitized", "deep", 16),
         ("ubuntu-24.04-arm", "ordinary", "simd-deep", 1),
         ("macos-latest", "ordinary", "simd-deep", 1),
     ],
