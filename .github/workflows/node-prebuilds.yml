@@ -105,6 +105,11 @@ jobs:
       - name: Run Node.js smoke tests (Alpine musl container)
         if: matrix.musl
         run: |
+          readelf -d "bindings/node/ferrisma.${{ matrix.target }}.node"
+          if readelf -d "bindings/node/ferrisma.${{ matrix.target }}.node" | grep -q "ld-linux"; then
+            echo "ERROR: musl addon unexpectedly links glibc ld-linux" >&2
+            exit 1
+          fi
           docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work node:24-alpine \
             node --test bindings/node/test/smoke.test.cjs
 
