@@ -9,17 +9,21 @@ on:
   workflow_dispatch:
     inputs:
       corpus_profile:
-        description: "Corpus profile: 'external-highmp', 'starter', or 'assets-repo' (uses assets_repo input)"
+        description: "Corpus profile: 'assets-repo' (default, uses assets_repo@assets_ref), 'external-highmp', or 'starter'"
         type: choice
         options:
+          - assets-repo
           - external-highmp
           - starter
-          - assets-repo
-        default: external-highmp
+        default: assets-repo
       assets_repo:
-        description: "Optional public assets repo (owner/repo) when corpus_profile is 'assets-repo'"
+        description: "Public assets repo (owner/repo) when corpus_profile is 'assets-repo'"
         type: string
         default: "sebastian-software/ferrisma-assets"
+      assets_ref:
+        description: "Pinned git ref/tag for assets_repo (default: v1)"
+        type: string
+        default: "v1"
       io:
         description: "I/O mode"
         type: choice
@@ -74,10 +78,11 @@ jobs:
           persist-credentials: false
 
       - name: Checkout external ferrisma-assets corpus
-        if: ${{ inputs.corpus_profile == 'assets-repo' }}
+        if: ${{ (inputs.corpus_profile || 'assets-repo') == 'assets-repo' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ inputs.assets_repo }}
+          repository: ${{ inputs.assets_repo || 'sebastian-software/ferrisma-assets' }}
+          ref: ${{ inputs.assets_ref || 'v1' }}
           path: target/ci-ferrisma-assets
           fetch-depth: 1
           persist-credentials: false
@@ -106,14 +111,14 @@ jobs:
             batch-bench-cargo-v2-${{ matrix.runner }}-
 
       - name: Cache external high-MP benchmark corpus
-        if: ${{ inputs.corpus_profile != 'starter' && inputs.corpus_profile != 'assets-repo' }}
+        if: ${{ (inputs.corpus_profile || 'assets-repo') == 'external-highmp' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ferrisma-bench-corpus
           key: batch-bench-corpus-${{ hashFiles('scripts/bench/corpus-batch-external.json') }}
 
       - name: Fetch and SHA-256-verify external high-MP photos
-        if: ${{ inputs.corpus_profile != 'starter' && inputs.corpus_profile != 'assets-repo' }}
+        if: ${{ (inputs.corpus_profile || 'assets-repo') == 'external-highmp' }}
         run: |
           python3 -I scripts/bench/bench-batch-vs-sharp.py fetch-corpus \
             --cache-dir "${{ runner.temp }}/ferrisma-bench-corpus" \
@@ -140,25 +145,32 @@ jobs:
         env:
           BENCH_SHARP_NODE_MODULES: ${{ runner.temp }}/bench-sharp/node_modules
         run: |
-          EXT_FLAG=()
-          if [[ "${{ inputs.corpus_profile }}" != "starter" && "${{ inputs.corpus_profile }}" != "assets-repo" ]]; then
-            EXT_FLAG=(--external-corpus-dir "${{ runner.temp }}/ferrisma-bench-corpus")
+          PROFILE="${{ inputs.corpus_profile || 'assets-repo' }}"
+          PREP_FLAGS=()
+          if [[ "$PROFILE" == "assets-repo" ]]; then
+            PREP_FLAGS=(--skip-corpus)
+          elif [[ "$PROFILE" == "external-highmp" ]]; then
+            PREP_FLAGS=(--external-corpus-dir "${{ runner.temp }}/ferrisma-bench-corpus")
           fi
           python3 -I scripts/bench/bench-batch-vs-sharp.py prepare "${{ runner.temp }}/batch-out" \
             --batch-count "${{ inputs.batch_count || '24' }}" \
             --fanout-count 4 \
-            "${EXT_FLAG[@]}"
+            "${PREP_FLAGS[@]}"
 
       - name: Run interleaved Ferrisma vs. Sharp batch suite
         env:
           BENCH_SHARP_NODE_MODULES: ${{ runner.temp }}/bench-sharp/node_modules
         run: |
+          PROFILE="${{ inputs.corpus_profile || 'assets-repo' }}"
           EXTRA_FLAGS=()
           if [[ "${{ inputs.include_node }}" != "false" ]]; then
             EXTRA_FLAGS+=(--include-node)
           fi
-          if [[ "${{ inputs.corpus_profile }}" == "assets-repo" ]]; then
-            EXTRA_FLAGS+=(--input-dir "$GITHUB_WORKSPACE/target/ci-ferrisma-assets/batch/mixed")
+          if [[ "$PROFILE" == "assets-repo" ]]; then
+            EXTRA_FLAGS+=(
+              --input-dir "$GITHUB_WORKSPACE/target/ci-ferrisma-assets/batch/mixed"
+              --fanout-input-dir "$GITHUB_WORKSPACE/target/ci-ferrisma-assets/batch/high-mp"
+            )
           fi
           python3 -I scripts/bench/bench-batch-vs-sharp.py run "${{ runner.temp }}/batch-out" \
             --scenarios thumb-webp,thumb-avif,resize-webp,responsive-fanout \
