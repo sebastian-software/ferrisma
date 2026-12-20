@@ -270,7 +270,7 @@ impl<T> ManagedBuffer<T> {
     /// Append `slice` into capacity already charged to [`MemoryBudget`].
     /// Refuses growth past the reserved element count so the underlying
     /// vector can never reallocate beyond its budget reservation.
-    #[cfg(any(test, feature = "jpeg-xl-write"))]
+    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
     pub(crate) fn extend_from_slice(&mut self, slice: &[T]) -> Result<(), Error>
     where
         T: Copy,

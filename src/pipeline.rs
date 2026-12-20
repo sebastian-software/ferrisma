@@ -2427,10 +2427,11 @@ pub(crate) fn open_output_sink<'b>(
             OutputFormat::WebP => {
                 #[cfg(feature = "webp-write")]
                 {
-                    Ok(Sink::WebP(Box::new(WebpSink::new(
+                    Ok(Sink::WebP(Box::new(WebpSink::new_for_alpha(
                         request.target_size,
                         request.options,
                         request.encoder_threads,
+                        request.transparent,
                         request.budget,
                     )?)))
                 }
@@ -3885,6 +3886,33 @@ fn batch_icc_cache(
     crate::cms::IccTableCache::with_max_bytes(limit)
 }
 
+/// Longest-Processing-Time-first (LPT) work order for multi-worker batches.
+/// Single-worker batches keep exact input order.
+fn batch_work_order(items: &[BatchItem<'_>], workers: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    if workers > 1 && items.len() > workers {
+        order.sort_by_key(|&idx| {
+            let item = &items[idx];
+            let out_weight: u8 = match item.options.output().format() {
+                OutputFormat::Avif => 3,
+                OutputFormat::JpegXl => 2,
+                OutputFormat::WebP => 1,
+            };
+            let in_weight: u8 = match item.format {
+                ImageFormat::Avif | ImageFormat::JpegXl => 2,
+                ImageFormat::Jpeg | ImageFormat::WebP => 1,
+            };
+            (
+                std::cmp::Reverse(out_weight),
+                std::cmp::Reverse(in_weight),
+                std::cmp::Reverse(item.encoded.len()),
+                idx,
+            )
+        });
+    }
+    order
+}
+
 /// Schedule whole images over `threads` scoped workers.
 fn batch(
     threads: usize,
@@ -3906,6 +3934,8 @@ fn batch(
     let results: Vec<Mutex<Option<Result<Output, ProcessingError>>>> =
         items.iter().map(|_| Mutex::new(None)).collect();
     let workers = threads.min(items.len()).max(1);
+    let work_order = batch_work_order(items, workers);
+    let work_order = &work_order;
     // No image starts until every worker is created. Closing this gate
     // after a partial spawn failure releases and joins all started workers.
     let (start, receiver) = std::sync::mpsc::channel::<()>();
@@ -3920,8 +3950,11 @@ fn batch(
                     return;
                 }
                 loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else { break };
+                    let slot_idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&index) = work_order.get(slot_idx) else {
+                        break;
+                    };
+                    let item = &items[index];
                     // Counts that `transcode` refuses are refused here
                     // before they are replaced by 1.
                     // Each item has its own panic boundary: a panicking

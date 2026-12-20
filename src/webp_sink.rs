@@ -1,11 +1,10 @@
 //! Still WebP output through the workspace port's safe encoder API.
 
-use std::borrow::Cow;
-
-use webp::api::encode::{Config, EncodeError as WebpError, Encoder, Picture, Preset};
-use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk, webp_mux_set_image};
-use webp::webp::mux::{WebPMuxError, webp_mux_new};
-use webp::webp::mux_types::WebPData;
+use webp::api::encode::{
+    Config, EncodeError as WebpError, Encoder, Picture, PixelLayout, PixelRows, Preset, SampleForm,
+};
+#[cfg(test)]
+use webp::webp::mux::WebPMuxError;
 
 use crate::codecs::CodecFailure;
 use crate::encoder_backend::{EncodedImage, FrameIntake};
@@ -19,6 +18,9 @@ use crate::pipeline::{OutputFormat, OutputSettings, TransformOptions, WebpOption
 // does not depend on the libavif upstream snapshot.
 const SRGB_ICC: &[u8] = include_bytes!("../assets/icc/sRGB2014.icc");
 const ICC_CHUNK_BYTES: usize = 8 + SRGB_ICC.len().next_multiple_of(2);
+const VP8X_CHUNK_BYTES: usize = 18;
+const VP8X_FLAG_ICCP: u8 = 0x20;
+const VP8X_FLAG_ALPHA: u8 = 0x10;
 
 /// Parse the total padded RIFF byte length (`8 + padded_payload`) from the
 /// first WebP chunk when it carries a RIFF/WEBP header.
@@ -35,6 +37,83 @@ fn riff_total_bytes(first_chunk: &[u8]) -> Option<usize> {
     .ok()?;
     let padded = payload.checked_add(payload & 1)?;
     8_usize.checked_add(padded)
+}
+
+/// Frame a still WebP bitstream (`VP8 `, `VP8L`, or `VP8X` + chunks) with an
+/// `ICCP` chunk carrying `SRGB_ICC`, matching `libwebp`'s `WebPMuxAssemble`
+/// byte-for-byte without re-parsing the RIFF stream into mux chunks.
+fn frame_webp_with_srgb_icc(
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    if bytes.len() < 20 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(CodecFailure::EncodeFailed.into());
+    }
+    let has_vp8x = &bytes[12..16] == b"VP8X";
+    let (vp8x_flags, payload_tail) = if has_vp8x {
+        if bytes.len() < 12 + VP8X_CHUNK_BYTES {
+            return Err(CodecFailure::EncodeFailed.into());
+        }
+        (bytes[20] | VP8X_FLAG_ICCP, &bytes[12 + VP8X_CHUNK_BYTES..])
+    } else {
+        // For lossless VP8L bitstreams, bit 28 of the 32-bit bitstream header
+        // (byte 4 of the 5-byte VP8L header, at chunk offset 12) records
+        // whether alpha is used; libwebp's muxer mirrors it in VP8X.
+        let vp8l_alpha = &bytes[12..16] == b"VP8L"
+            && bytes.len() >= 25
+            && bytes[20] == 0x2f
+            && (bytes[24] & 0x10) != 0;
+        let flags = VP8X_FLAG_ICCP | if vp8l_alpha { VP8X_FLAG_ALPHA } else { 0 };
+        (flags, &bytes[12..])
+    };
+
+    let tail_pad = payload_tail.len() & 1;
+    let total_len = 12_usize
+        .checked_add(VP8X_CHUNK_BYTES)
+        .and_then(|n| n.checked_add(ICC_CHUNK_BYTES))
+        .and_then(|n| n.checked_add(payload_tail.len()))
+        .and_then(|n| n.checked_add(tail_pad))
+        .ok_or(Error::GeometryOverflow)?;
+    if total_len > max_output_bytes {
+        return Err(CodecFailure::OutputLimit {
+            needed: total_len,
+            limit: max_output_bytes,
+        }
+        .into());
+    }
+
+    let riff_size = u32::try_from(total_len - 8).map_err(|_| Error::GeometryOverflow)?;
+    let w_minus_1 = u32::try_from(width.checked_sub(1).ok_or(Error::GeometryOverflow)?)
+        .map_err(|_| Error::GeometryOverflow)?;
+    let h_minus_1 = u32::try_from(height.checked_sub(1).ok_or(Error::GeometryOverflow)?)
+        .map_err(|_| Error::GeometryOverflow)?;
+    let icc_len = u32::try_from(SRGB_ICC.len()).map_err(|_| Error::GeometryOverflow)?;
+
+    let mut out = Vec::new();
+    if out.try_reserve_exact(total_len).is_err() {
+        return Err(CodecFailure::Allocation.into());
+    }
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8X");
+    out.extend_from_slice(&10_u32.to_le_bytes());
+    out.extend_from_slice(&[vp8x_flags, 0, 0, 0]);
+    out.extend_from_slice(&w_minus_1.to_le_bytes()[..3]);
+    out.extend_from_slice(&h_minus_1.to_le_bytes()[..3]);
+    out.extend_from_slice(b"ICCP");
+    out.extend_from_slice(&icc_len.to_le_bytes());
+    out.extend_from_slice(SRGB_ICC);
+    if SRGB_ICC.len() & 1 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(payload_tail);
+    if tail_pad == 1 {
+        out.push(0);
+    }
+    Ok(out)
 }
 
 pub(crate) struct WebpChunkWriter {
@@ -136,6 +215,7 @@ pub(crate) fn map_encode_error(error: WebpError) -> CodecFailure {
     }
 }
 
+#[cfg(test)]
 #[allow(
     clippy::match_same_arms,
     reason = "enumerate every known WebPMuxError code before the fallback arm"
@@ -186,12 +266,24 @@ pub(crate) fn encode_webp_chunks_for_test(
     encode_webp_chunks_observed(config, picture, max_output_bytes, on_chunk)
 }
 
+enum WebpFrame {
+    /// Lossless WebP: `Picture::from_argb` borrows packed `0xAARRGGBB` pixels.
+    Argb(ManagedBuffer<u32>),
+    /// Lossy opaque WebP: packed `RGB24` (`3 B/px`), enabling `libwebp`'s
+    /// SIMD `webp_convert_rgb24_to_y` path via `Picture::import(..., Yuva)`
+    /// without `argb_bytes()` reallocation, and dropped before VP8 encoding.
+    Rgb(ManagedBuffer<[u8; 3]>),
+    /// Lossy WebP with potential alpha: raw `RGBA` (`4 B/px`), imported
+    /// directly via `Picture::import(..., Yuva)` without `argb_bytes()`
+    /// reallocation, and dropped before VP8 encoding.
+    Rgba(ManagedBuffer<u8>),
+}
+
 pub(crate) struct WebpSink {
     intake: FrameIntake,
-    frame: ManagedBuffer<u32>,
+    frame: WebpFrame,
     budget: MemoryBudget,
     config: Config,
-    lossy: bool,
     max_output_bytes: usize,
 }
 
@@ -207,10 +299,23 @@ impl WebpSink {
 
     /// `threads` is the resolved `encoder_threads` (at least 1); any count
     /// above one turns libwebp's thread level on.
+    #[cfg(all(test, feature = "webp-read"))]
     pub(crate) fn new(
         size: Size,
         options: &TransformOptions,
         threads: usize,
+        budget: &MemoryBudget,
+    ) -> Result<Self, Error> {
+        Self::new_for_alpha(size, options, threads, true, budget)
+    }
+
+    /// Like [`WebpSink::new`], using a compact `RGB24` intake buffer for lossy
+    /// outputs when `may_have_alpha` is `false`.
+    pub(crate) fn new_for_alpha(
+        size: Size,
+        options: &TransformOptions,
+        threads: usize,
+        may_have_alpha: bool,
         budget: &MemoryBudget,
     ) -> Result<Self, Error> {
         let OutputSettings::WebP(webp) = options.output() else {
@@ -242,12 +347,23 @@ impl WebpSink {
         .map_err(map_encode_error)?
         .exact(true)
         .multithreaded(threads > 1);
+        let lossy = matches!(webp, WebpOptions::Lossy(_));
+        let frame = if !lossy {
+            WebpFrame::Argb(budget.allocate_with_capacity::<u32>(intake.pixels())?)
+        } else if !may_have_alpha {
+            WebpFrame::Rgb(budget.allocate_with_capacity::<[u8; 3]>(intake.pixels())?)
+        } else {
+            let rgba_bytes = intake
+                .pixels()
+                .checked_mul(4)
+                .ok_or(Error::GeometryOverflow)?;
+            WebpFrame::Rgba(budget.allocate_with_capacity::<u8>(rgba_bytes)?)
+        };
         Ok(Self {
-            frame: budget.allocate_with_capacity::<u32>(intake.pixels())?,
+            frame,
             intake,
             budget: budget.clone(),
             config,
-            lossy: matches!(webp, WebpOptions::Lossy(_)),
             max_output_bytes: options.max_output_bytes(),
         })
     }
@@ -255,11 +371,31 @@ impl WebpSink {
     pub(crate) fn write_row(&mut self, y: u32, bytes: &[u8]) -> Result<(), Error> {
         self.intake.check_next_row(y, bytes.len())?;
         let mut row_has_alpha = false;
-        self.frame
-            .extend_exact(bytes.as_chunks::<4>().0.iter().map(|rgba| {
-                row_has_alpha |= rgba[3] != 255;
-                u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]])
-            }))?;
+        match &mut self.frame {
+            WebpFrame::Argb(buf) => {
+                buf.extend_exact(bytes.as_chunks::<4>().0.iter().map(|rgba| {
+                    row_has_alpha |= rgba[3] != 255;
+                    u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]])
+                }))?;
+            }
+            WebpFrame::Rgb(buf) => {
+                debug_assert!(
+                    bytes.as_chunks::<4>().0.iter().all(|rgba| rgba[3] == 255),
+                    "opaque WebP sink received non-opaque pixel"
+                );
+                buf.extend_exact(
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|rgba| [rgba[0], rgba[1], rgba[2]]),
+                )?;
+            }
+            WebpFrame::Rgba(buf) => {
+                row_has_alpha = bytes.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != 255);
+                buf.extend_from_slice(bytes)?;
+            }
+        }
         self.intake.advance_row(row_has_alpha);
         Ok(())
     }
@@ -269,86 +405,122 @@ impl WebpSink {
         self.finish_with_alpha().map(|(image, _)| image)
     }
 
-    #[allow(clippy::too_many_lines)] // Reservations, encode, and mux stay in one lifetime scope.
-    pub(crate) fn finish_with_alpha(mut self) -> Result<(EncodedImage, bool), Error> {
-        self.intake.ensure_complete()?;
-        let width = self.intake.width();
-        let height = self.intake.height();
-        let pixels = self.intake.pixels();
-        let has_alpha = self.intake.has_alpha();
-        let input_bytes = pixels.checked_mul(4).ok_or(Error::GeometryOverflow)?;
-        // libwebp converts ARGB to YUV420(A) for lossy output. Reserve those
-        // predictable owned planes before asking the codec to allocate them.
-        let converted_bytes = if self.lossy {
-            pixels
-                .checked_add(
-                    width
-                        .div_ceil(2)
-                        .checked_mul(height.div_ceil(2))
-                        .and_then(|chroma| chroma.checked_mul(2))
-                        .ok_or(Error::GeometryOverflow)?,
-                )
-                .and_then(|samples| samples.checked_add(if has_alpha { pixels } else { 0 }))
-                .ok_or(Error::GeometryOverflow)?
-        } else {
-            0
-        };
-        let _converted: ExternalReservation = self.budget.reserve_external(converted_bytes)?;
-        let mut picture = Picture::from_argb(
-            self.frame.as_mut_slice(),
-            u32::try_from(width).map_err(|_| Error::GeometryOverflow)?,
-            u32::try_from(height).map_err(|_| Error::GeometryOverflow)?,
-            width,
-        )
-        .map_err(map_encode_error)?;
-        let bytes = encode_webp_chunks_observed(
-            &self.config,
-            &mut picture,
-            self.max_output_bytes,
-            |_, _| {},
-        )?;
-        let actual_converted = picture.owned_sample_bytes();
-        let vp8x_bytes = if bytes.get(12..16) == Some(b"VP8X".as_slice()) {
-            0
-        } else {
-            18
-        };
-        let needed = bytes
-            .len()
-            .checked_add(ICC_CHUNK_BYTES + vp8x_bytes)
-            .ok_or(Error::GeometryOverflow)?;
-        if needed > self.max_output_bytes {
-            return Err(CodecFailure::OutputLimit {
-                needed,
-                limit: self.max_output_bytes,
+    #[allow(clippy::too_many_lines)] // Reservations, encode, and framing stay in one lifetime scope.
+    pub(crate) fn finish_with_alpha(self) -> Result<(EncodedImage, bool), Error> {
+        let Self {
+            intake,
+            frame,
+            budget,
+            config,
+            max_output_bytes,
+        } = self;
+        intake.ensure_complete()?;
+        let width = intake.width();
+        let height = intake.height();
+        let pixels = intake.pixels();
+        let has_alpha = intake.has_alpha();
+        let width_u32 = u32::try_from(width).map_err(|_| Error::GeometryOverflow)?;
+        let height_u32 = u32::try_from(height).map_err(|_| Error::GeometryOverflow)?;
+
+        let (bytes, input_bytes, actual_converted) = match frame {
+            WebpFrame::Argb(mut argb) => {
+                let input_bytes = pixels.checked_mul(4).ok_or(Error::GeometryOverflow)?;
+                let mut picture =
+                    Picture::from_argb(argb.as_mut_slice(), width_u32, height_u32, width)
+                        .map_err(map_encode_error)?;
+                let bytes = encode_webp_chunks_observed(
+                    &config,
+                    &mut picture,
+                    max_output_bytes,
+                    |_, _| {},
+                )?;
+                let actual_converted = picture.owned_sample_bytes();
+                (bytes, input_bytes, actual_converted)
             }
-            .into());
-        }
-        let image = WebPData {
-            bytes: Cow::Borrowed(&bytes),
-        };
-        let profile = WebPData {
-            bytes: Cow::Borrowed(SRGB_ICC),
-        };
-        let mut mux = webp_mux_new().ok_or(CodecFailure::Allocation)?;
-        webp_mux_set_image(&mut mux, &image, 0).map_err(map_mux_error)?;
-        webp_mux_set_chunk(&mut mux, b"ICCP", &profile, 0).map_err(map_mux_error)?;
-        let encoded = webp_mux_assemble(&mut mux).map_err(map_mux_error)?;
-        if encoded.bytes.len() > self.max_output_bytes {
-            return Err(CodecFailure::OutputLimit {
-                needed: encoded.bytes.len(),
-                limit: self.max_output_bytes,
+            WebpFrame::Rgb(rgb) => {
+                let input_bytes = pixels.checked_mul(3).ok_or(Error::GeometryOverflow)?;
+                let converted_bytes = lossy_yuva_bytes(width, height, pixels, false)?;
+                let _converted: ExternalReservation = budget.reserve_external(converted_bytes)?;
+                let stride = width.checked_mul(3).ok_or(Error::GeometryOverflow)?;
+                let rows = PixelRows {
+                    layout: PixelLayout::Rgb,
+                    data: rgb.as_slice().as_flattened(),
+                    width: width_u32,
+                    height: height_u32,
+                    stride,
+                };
+                let mut picture =
+                    Picture::import(rows, SampleForm::Yuva).map_err(map_encode_error)?;
+                // Drop the RGB24 intake frame before VP8 encoding to lower peak RSS.
+                drop(rgb);
+                let bytes = encode_webp_chunks_observed(
+                    &config,
+                    &mut picture,
+                    max_output_bytes,
+                    |_, _| {},
+                )?;
+                let actual_converted = picture.owned_sample_bytes();
+                (bytes, input_bytes, actual_converted)
             }
-            .into());
-        }
+            WebpFrame::Rgba(rgba) => {
+                let input_bytes = pixels.checked_mul(4).ok_or(Error::GeometryOverflow)?;
+                let converted_bytes = lossy_yuva_bytes(width, height, pixels, has_alpha)?;
+                let _converted: ExternalReservation = budget.reserve_external(converted_bytes)?;
+                let stride = width.checked_mul(4).ok_or(Error::GeometryOverflow)?;
+                let layout = if has_alpha {
+                    PixelLayout::Rgba
+                } else {
+                    PixelLayout::Rgbx
+                };
+                let rows = PixelRows {
+                    layout,
+                    data: rgba.as_slice(),
+                    width: width_u32,
+                    height: height_u32,
+                    stride,
+                };
+                let mut picture =
+                    Picture::import(rows, SampleForm::Yuva).map_err(map_encode_error)?;
+                // Drop the RGBA intake frame before VP8 encoding to lower peak RSS.
+                drop(rgba);
+                let bytes = encode_webp_chunks_observed(
+                    &config,
+                    &mut picture,
+                    max_output_bytes,
+                    |_, _| {},
+                )?;
+                let actual_converted = picture.owned_sample_bytes();
+                (bytes, input_bytes, actual_converted)
+            }
+        };
+
+        let encoded = frame_webp_with_srgb_icc(&bytes, width, height, max_output_bytes)?;
         Ok((
             EncodedImage::new(
                 OutputFormat::WebP,
-                encoded.bytes.into_owned(),
+                encoded,
                 input_bytes + actual_converted,
                 true,
             ),
             has_alpha,
         ))
     }
+}
+
+fn lossy_yuva_bytes(
+    width: usize,
+    height: usize,
+    pixels: usize,
+    has_alpha: bool,
+) -> Result<usize, Error> {
+    pixels
+        .checked_add(
+            width
+                .div_ceil(2)
+                .checked_mul(height.div_ceil(2))
+                .and_then(|chroma| chroma.checked_mul(2))
+                .ok_or(Error::GeometryOverflow)?,
+        )
+        .and_then(|samples| samples.checked_add(if has_alpha { pixels } else { 0 }))
+        .ok_or(Error::GeometryOverflow)
 }
