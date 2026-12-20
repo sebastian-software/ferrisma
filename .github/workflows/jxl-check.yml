@@ -225,9 +225,10 @@ jobs:
     strategy:
       fail-fast: false
       # The shards per runner and oracle are in tools/check.py (CI_PARITY):
-      # sized so that each nightly job stays within 60 minutes, with enough
-      # of them at once to keep the tier's wall time within three hours.
-      max-parallel: 12
+      # sized so that each nightly job stays within 60 minutes and each deep
+      # sanitized shard stays comfortably below the 330-minute timeout, with
+      # enough concurrency to keep wall time bounded.
+      max-parallel: 16
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.parity) }}
     runs-on: ${{ matrix.os }}
