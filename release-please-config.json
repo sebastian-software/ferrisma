@@ -187,6 +187,86 @@
           "type": "toml",
           "path": "scripts/bench/quality-match/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-kernels' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-avif-read' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-avif-write' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-jxl-decoder' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-jxl-encoder' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libjpeg-turbo' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libwebp' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libjxl' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libavif' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libaom' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-dav1d-kernels' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-dav1d' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libavif-sharpyuv' && !@.source)].version"
         }
       ]
     }

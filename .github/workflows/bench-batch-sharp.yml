@@ -1,0 +1,193 @@
+name: Batch Benchmark (Ferrisma Rust vs. Node vs. Sharp)
+
+# Interleaved within-run comparison of Ferrisma (Rust + Node.js napi-rs) vs.
+# Sharp across classic batch workloads (docs/benchmarks/batch-sharp-suite.md).
+# Individual GitHub runner runs are not strictly comparable across days, so
+# every repetition interleaves Ferrisma Rust, Ferrisma Node, and Sharp in
+# alternating order inside the same job.
+on:
+  workflow_dispatch:
+    inputs:
+      corpus_profile:
+        description: "Corpus profile: 'external-highmp', 'starter', or 'assets-repo' (uses assets_repo input)"
+        type: choice
+        options:
+          - external-highmp
+          - starter
+          - assets-repo
+        default: external-highmp
+      assets_repo:
+        description: "Optional public assets repo (owner/repo) when corpus_profile is 'assets-repo'"
+        type: string
+        default: "sebastian-software/ferrisma-assets"
+      io:
+        description: "I/O mode"
+        type: choice
+        options:
+          - memory
+          - disk
+        default: memory
+      batch_count:
+        description: "Number of images in the mixed batch corpus (starter/external-highmp)"
+        type: string
+        default: "24"
+      reps:
+        description: "Interleaved rounds per scenario"
+        type: string
+        default: "3"
+      include_node:
+        description: "Also benchmark the Ferrisma Node.js (napi-rs) binding"
+        type: boolean
+        default: true
+      mirror_base_url:
+        description: "Optional mirror base URL (e.g. GitHub Release asset URL) for external corpus downloads"
+        type: string
+        default: ""
+  push:
+    branches: ["bench/batch-sharp*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  SHARP_VERSION: "0.35.6"
+
+jobs:
+  batch-benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout external ferrisma-assets corpus
+        if: ${{ inputs.corpus_profile == 'assets-repo' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.assets_repo }}
+          path: target/ci-ferrisma-assets
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install GNU time on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends time
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Cache Cargo registry and release builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/release
+            bindings/node/target/release
+          key: batch-bench-cargo-v2-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'bindings/node/Cargo.lock') }}
+          restore-keys: |
+            batch-bench-cargo-v2-${{ matrix.runner }}-
+
+      - name: Cache external high-MP benchmark corpus
+        if: ${{ inputs.corpus_profile != 'starter' && inputs.corpus_profile != 'assets-repo' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ferrisma-bench-corpus
+          key: batch-bench-corpus-${{ hashFiles('scripts/bench/corpus-batch-external.json') }}
+
+      - name: Fetch and SHA-256-verify external high-MP photos
+        if: ${{ inputs.corpus_profile != 'starter' && inputs.corpus_profile != 'assets-repo' }}
+        run: |
+          python3 -I scripts/bench/bench-batch-vs-sharp.py fetch-corpus \
+            --cache-dir "${{ runner.temp }}/ferrisma-bench-corpus" \
+            --mirror-base-url "${{ inputs.mirror_base_url }}"
+
+      - name: Install pinned Sharp
+        run: |
+          npm install --prefix "${{ runner.temp }}/bench-sharp" --no-audit --no-fund --save-exact "sharp@${SHARP_VERSION}"
+
+      - name: Run batch harness unit tests
+        run: |
+          python3 -I scripts/bench/test_bench_batch_vs_sharp.py
+          node --check scripts/bench/sharp-batch-suite.cjs
+          node --check scripts/bench/ferrisma-node-batch-suite.cjs
+          node bindings/node/scripts/sync-npm-packages.cjs --check
+
+      - name: Build and smoke-test Ferrisma Node.js binding
+        if: ${{ inputs.include_node != false }}
+        run: |
+          node bindings/node/scripts/build.cjs --features full
+          node --test bindings/node/test/smoke.test.cjs
+
+      - name: Prepare Ferrisma release harness and batch corpora
+        env:
+          BENCH_SHARP_NODE_MODULES: ${{ runner.temp }}/bench-sharp/node_modules
+        run: |
+          EXT_FLAG=()
+          if [[ "${{ inputs.corpus_profile }}" != "starter" && "${{ inputs.corpus_profile }}" != "assets-repo" ]]; then
+            EXT_FLAG=(--external-corpus-dir "${{ runner.temp }}/ferrisma-bench-corpus")
+          fi
+          python3 -I scripts/bench/bench-batch-vs-sharp.py prepare "${{ runner.temp }}/batch-out" \
+            --batch-count "${{ inputs.batch_count || '24' }}" \
+            --fanout-count 4 \
+            "${EXT_FLAG[@]}"
+
+      - name: Run interleaved Ferrisma vs. Sharp batch suite
+        env:
+          BENCH_SHARP_NODE_MODULES: ${{ runner.temp }}/bench-sharp/node_modules
+        run: |
+          EXTRA_FLAGS=()
+          if [[ "${{ inputs.include_node }}" != "false" ]]; then
+            EXTRA_FLAGS+=(--include-node)
+          fi
+          if [[ "${{ inputs.corpus_profile }}" == "assets-repo" ]]; then
+            EXTRA_FLAGS+=(--input-dir "$GITHUB_WORKSPACE/target/ci-ferrisma-assets/batch/mixed")
+          fi
+          python3 -I scripts/bench/bench-batch-vs-sharp.py run "${{ runner.temp }}/batch-out" \
+            --scenarios thumb-webp,thumb-avif,resize-webp,responsive-fanout \
+            --sharp-modes parity,defaults \
+            --io "${{ inputs.io || 'memory' }}" \
+            --interleaved \
+            --reps "${{ inputs.reps || '3' }}" \
+            --warmup 1 \
+            "${EXTRA_FLAGS[@]}"
+
+      - name: Publish summary to GitHub Step Summary
+        if: always()
+        run: |
+          if [[ -f "${{ runner.temp }}/batch-out/summary.md" ]]; then
+            {
+              echo "## Runner: \`${{ matrix.runner }}\`"
+              echo ""
+              cat "${{ runner.temp }}/batch-out/summary.md"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark results artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: batch-bench-${{ matrix.runner }}-${{ inputs.io || 'memory' }}
+          path: |
+            ${{ runner.temp }}/batch-out/results.json
+            ${{ runner.temp }}/batch-out/summary.md
+            ${{ runner.temp }}/batch-out/corpus/manifest.json
+          if-no-files-found: ignore
+          retention-days: 30

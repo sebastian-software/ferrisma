@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "description": "Pinned high-resolution real photographs for batch benchmarks (never committed to Git). Fetched into an external cache directory and verified by SHA-256.",
+  "mirror_hint": "To eliminate upstream rate limits in CI, pack these exact verified files into a GitHub Release asset tarball (e.g. bench-corpus-v1) or object-storage bucket and pass --mirror-base-url.",
+  "images": [
+    {
+      "id": "mountain-24mp",
+      "filename": "ferrisma-mountain.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d2/Grandiose_Landscape_of_Mountain_He-Huan%28WDPA_9287%29_by_WEI-FU-KUO_04.jpg",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Grandiose_Landscape_of_Mountain_He-Huan(WDPA_9287)_by_WEI-FU-KUO_04.jpg",
+      "license": "CC BY-SA 4.0, Weifukuo; https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "e1c73ee88188b350464d0b63599301c84585fc2ca0345416d84293f0fa5ba13b",
+      "max_bytes": 10000000,
+      "width": 6000,
+      "height": 4000,
+      "megapixels": 24.0
+    },
+    {
+      "id": "deer-24mp",
+      "filename": "ferrisma-deer.jpg",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Deer_with_their_friend_myna_bird_at_Koneswaram_temple,_Trincomalee.jpg",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Deer_with_their_friend_myna_bird_at_Koneswaram_temple,_Trincomalee.jpg",
+      "license": "CC BY-SA 4.0, J.Hamsalojan; https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "64b54177c256b9bbb00d41f3678fd4a467aa3e8f8daa98722efb2cdf7d5d5e43",
+      "max_bytes": 16000000,
+      "width": 6000,
+      "height": 4000,
+      "megapixels": 24.0
+    },
+    {
+      "id": "elcito-42mp",
+      "filename": "ferrisma-elcito.jpg",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Veduta_Elcito.jpg",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Veduta_Elcito.jpg",
+      "license": "CC BY-SA 4.0, U9POI57; https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "1c40fab3ee7f5f98e8d64bf3daf8dd96c625fb6b6695b86cbd559f71cce1a49d",
+      "max_bytes": 25000000,
+      "width": 7952,
+      "height": 5304,
+      "megapixels": 42.18
+    },
+    {
+      "id": "beach-60mp",
+      "filename": "ferrisma-beach-volleyball-53458847235.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e9/Beach_volleyball_sunset_%2853458847235%29.jpg",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Beach_volleyball_sunset_(53458847235).jpg",
+      "license": "CC BY-SA 2.0, Joseph Gage; https://creativecommons.org/licenses/by-sa/2.0/",
+      "sha256": "f3194042c19e9f76cdd6c5e3f32abaeb97822fd2f4eb368edc66a28e9ec732fe",
+      "max_bytes": 15000000,
+      "width": 9504,
+      "height": 6336,
+      "megapixels": 60.22
+    }
+  ]
+}

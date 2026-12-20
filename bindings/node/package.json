@@ -1,0 +1,44 @@
+{
+  "name": "ferrisma",
+  "version": "0.3.0-preview.0",
+  "description": "Experimental Node.js N-API binding for Ferrisma",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.js"
+    }
+  },
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastian-software/ferrisma.git",
+    "directory": "bindings/node"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "index.js",
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "build:no-avif": "node scripts/build.cjs --features no-avif",
+    "sync-packages": "node scripts/sync-npm-packages.cjs",
+    "check-packages": "node scripts/sync-npm-packages.cjs --check",
+    "test": "node --test test/smoke.test.cjs"
+  },
+  "optionalDependencies": {
+    "@ferrisma/darwin-arm64": "0.3.0-preview.0",
+    "@ferrisma/linux-arm64-gnu": "0.3.0-preview.0",
+    "@ferrisma/linux-arm64-musl": "0.3.0-preview.0",
+    "@ferrisma/linux-x64-gnu": "0.3.0-preview.0",
+    "@ferrisma/linux-x64-musl": "0.3.0-preview.0",
+    "@ferrisma/win32-x64-msvc": "0.3.0-preview.0"
+  }
+}

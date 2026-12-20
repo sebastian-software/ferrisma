@@ -32,6 +32,7 @@ export const PUBLISHED_CRATES = [
 
 /** Secondary lockfiles that reference workspace crates by path. */
 export const SECONDARY_LOCKFILES = [
+  "bindings/node/Cargo.lock",
   "fuzz/Cargo.lock",
   "codecs/libjpeg-turbo-rs/fuzz/Cargo.lock",
   "codecs/libjxl-rs/fuzz/Cargo.lock",

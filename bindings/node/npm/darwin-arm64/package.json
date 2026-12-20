@@ -1,0 +1,24 @@
+{
+  "name": "@ferrisma/darwin-arm64",
+  "version": "0.3.0-preview.0",
+  "description": "Prebuilt macOS ARM64 native binding for ferrisma",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "ferrisma.darwin-arm64.node",
+  "files": [
+    "ferrisma.darwin-arm64.node"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastian-software/ferrisma.git",
+    "directory": "bindings/node"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,53 @@
+[package]
+name = "ferrisma-node"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Node.js native N-API binding for Ferrisma (experimental)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace so napi-rs dependencies stay outside the root Rust
+# Cargo.lock and crates.io dependency graph (ADR-0028 / ADR-0045).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+# Required by Ferrisma's AVIF features (libaom maps C longjmp to unwinding).
+[profile.dev]
+panic = "unwind"
+[profile.release]
+panic = "unwind"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package.ferrisma-libavif]
+overflow-checks = false
+[profile.dev.package.ferrisma-libaom]
+overflow-checks = false
+[profile.dev.package.ferrisma-dav1d]
+overflow-checks = false
+[profile.dev.package.ferrisma-libavif-sharpyuv]
+overflow-checks = false
+
+[features]
+default = ["full"]
+full = ["ferrisma/cli"]
+no-avif = [
+    "ferrisma/jpeg-read",
+    "ferrisma/webp-read",
+    "ferrisma/webp-write",
+    "ferrisma/jpeg-xl-read",
+    "ferrisma/jpeg-xl-write",
+    "ferrisma/icc",
+]
+
+[dependencies]
+ferrisma = { path = "../..", default-features = false }
+napi = { version = "3.17.0", default-features = false, features = ["napi8", "async"] }
+napi-derive = "3.8.0"
+
+[build-dependencies]
+napi-build = "2.7.0"
