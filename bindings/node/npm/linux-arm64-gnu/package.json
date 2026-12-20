@@ -1,0 +1,27 @@
+{
+  "name": "@ferrisma/linux-arm64-gnu",
+  "version": "0.3.0-preview.0",
+  "description": "Prebuilt Linux ARM64 (glibc) native binding for ferrisma",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "main": "ferrisma.linux-arm64-gnu.node",
+  "files": [
+    "ferrisma.linux-arm64-gnu.node"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastian-software/ferrisma.git",
+    "directory": "bindings/node"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

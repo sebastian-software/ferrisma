@@ -1,0 +1,124 @@
+name: Node.js Prebuilds (ferrisma-node)
+
+# Builds and smoke-tests the experimental napi-rs v3 Node.js addon across all
+# six Ferrisma 0.3.0+ native targets (macOS ARM64, Linux x86-64/ARM64 glibc &
+# musl, and Windows x86-64 MSVC), staging per-platform npm packages.
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - "bindings/node/**"
+      - ".github/workflows/node-prebuilds.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build-node-prebuild:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64-gnu
+            rust_target: x86_64-unknown-linux-gnu
+            musl: false
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-gnu
+            rust_target: aarch64-unknown-linux-gnu
+            musl: false
+          - runner: ubuntu-24.04
+            target: linux-x64-musl
+            rust_target: x86_64-unknown-linux-musl
+            musl: true
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-musl
+            rust_target: aarch64-unknown-linux-musl
+            musl: true
+          - runner: macos-26
+            target: darwin-arm64
+            rust_target: aarch64-apple-darwin
+            musl: false
+          - runner: windows-2025
+            target: win32-x64-msvc
+            rust_target: x86_64-pc-windows-msvc
+            musl: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Preserve LF line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install musl target and tools
+        if: matrix.musl
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add "${{ matrix.rust_target }}"
+
+      - name: Cache Cargo registry and bindings/node target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            bindings/node/target
+          key: node-prebuild-v2-${{ matrix.target }}-${{ hashFiles('bindings/node/Cargo.lock', 'Cargo.lock') }}
+          restore-keys: |
+            node-prebuild-v2-${{ matrix.target }}-
+
+      - name: Check platform npm package manifests
+        run: node bindings/node/scripts/sync-npm-packages.cjs --check
+
+      - name: Build and stage native addon (${{ matrix.target }}, full)
+        run: |
+          node bindings/node/scripts/build.cjs \
+            --target "${{ matrix.target }}" \
+            --features full \
+            --stage-npm
+
+      - name: Run Node.js smoke tests (native host)
+        if: ${{ !matrix.musl }}
+        run: node --test bindings/node/test/smoke.test.cjs
+
+      - name: Run Node.js smoke tests (Alpine musl container)
+        if: matrix.musl
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work node:24-alpine \
+            node --test bindings/node/test/smoke.test.cjs
+
+      - name: Verify npm pack dry-run for root and platform packages
+        run: |
+          npm pack --dry-run ./bindings/node
+          npm pack --dry-run "./bindings/node/npm/${{ matrix.target }}"
+
+      - name: Upload staged platform package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ferrisma-node-${{ matrix.target }}
+          path: |
+            bindings/node/npm/${{ matrix.target }}/package.json
+            bindings/node/npm/${{ matrix.target }}/ferrisma.${{ matrix.target }}.node
+          if-no-files-found: error
+          retention-days: 14

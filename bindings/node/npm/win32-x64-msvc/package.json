@@ -1,0 +1,24 @@
+{
+  "name": "@ferrisma/win32-x64-msvc",
+  "version": "0.3.0-preview.0",
+  "description": "Prebuilt Windows x86-64 (MSVC) native binding for ferrisma",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "ferrisma.win32-x64-msvc.node",
+  "files": [
+    "ferrisma.win32-x64-msvc.node"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastian-software/ferrisma.git",
+    "directory": "bindings/node"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

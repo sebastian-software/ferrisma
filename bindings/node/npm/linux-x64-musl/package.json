@@ -1,0 +1,27 @@
+{
+  "name": "@ferrisma/linux-x64-musl",
+  "version": "0.3.0-preview.0",
+  "description": "Prebuilt Linux x86-64 (musl) native binding for ferrisma",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "musl"
+  ],
+  "main": "ferrisma.linux-x64-musl.node",
+  "files": [
+    "ferrisma.linux-x64-musl.node"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastian-software/ferrisma.git",
+    "directory": "bindings/node"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
