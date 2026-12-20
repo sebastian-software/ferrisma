@@ -31,14 +31,16 @@
 //!   butteraugli REF FILE...
 //!   score-both REF FILE...
 //!   score-limits
-//!   bisect REF TARGET LO HI STEP DIR -- CMD...
+//!   bisect REF TARGET LO HI STEP DIR [--ext avif|webp] -- CMD...
 //!
 //! SOURCE is `.png` (8 or 16 bit), `.jpg` (decoded with zune-jpeg, ICC and
-//! EXIF ignored, so pass the EXIF orientation as `#6` and so on) or an 8-bit
-//! 4:2:0 full-range `.y4m`, or a `.ref` file (as written by `ref` or by the
-//! JPEG decoder harnesses in `scripts/bench/jpeg-decoders`). In `bisect`, CMD is run once per setting with
-//! `{q}` replaced by the setting and `{out}` by the output path; STEP is the
-//! knob's granularity (1 for integer knobs, 0 for continuous ones).
+//! EXIF ignored, so pass the EXIF orientation as `#6` and so on), `.webp`
+//! (decoded with `ferrisma-libwebp`, bit-exact libwebp 1.6.0), `.avif`, an
+//! 8-bit 4:2:0 full-range `.y4m`, or a `.ref` file (as written by `ref` or by
+//! the JPEG decoder harnesses in `scripts/bench/jpeg-decoders`). In `bisect`,
+//! CMD is run once per setting with `{q}` replaced by the setting and `{out}`
+//! by the output path; STEP is the knob's granularity (1 for integer knobs, 0
+//! for continuous ones).
 
 use std::fmt::Write as _;
 use std::io::{BufReader, BufWriter, Read as _, Write as _};
@@ -222,6 +224,41 @@ fn write_png(frame: &Frame, path: &str) {
     writer.write_image_data(&bytes).expect("png data");
 }
 
+fn decode_webp(path: &str) -> Frame {
+    use webp::api::decode::{ColorMode, Config, Features, decode};
+
+    let bytes = std::fs::read(path).expect("read webp");
+    let features = Features::parse(&bytes).expect("webp header");
+    assert!(
+        !features.has_animation,
+        "{path}: animated webp is not supported"
+    );
+    let width = usize::try_from(features.width).expect("webp width");
+    let height = usize::try_from(features.height).expect("webp height");
+    if features.has_alpha {
+        let image = decode(&bytes, &Config::new(ColorMode::Rgba)).expect("decode webp rgba");
+        let rows = image.rows().expect("rgba rows");
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for y in 0..features.height {
+            let row = rows.row(y).expect("webp row");
+            for px in row.as_chunks::<4>().0.iter().take(width) {
+                assert_eq!(px[3], 255, "{path}: alpha is not supported");
+                rgb.extend_from_slice(&px[..3]);
+            }
+        }
+        from_u8(width, height, &rgb)
+    } else {
+        let image = decode(&bytes, &Config::new(ColorMode::Rgb)).expect("decode webp rgb");
+        let rows = image.rows().expect("rgb rows");
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for y in 0..features.height {
+            let row = rows.row(y).expect("webp row");
+            rgb.extend_from_slice(&row[..width * 3]);
+        }
+        from_u8(width, height, &rgb)
+    }
+}
+
 fn load_source(spec: &str) -> Frame {
     let (path, orientation) = match spec.rsplit_once('#') {
         Some((path, o)) => (path, o.parse::<u8>().expect("orientation")),
@@ -231,6 +268,8 @@ fn load_source(spec: &str) -> Frame {
         load_png(path)
     } else if path.ends_with(".avif") {
         decode_avif(path)
+    } else if path.ends_with(".webp") {
+        decode_webp(path)
     } else if path.ends_with(".ref") {
         read_ref(path)
     } else if path.ends_with(".y4m") {
@@ -400,6 +439,8 @@ fn decode_avif(path: &str) -> Frame {
 fn load_candidate(path: &str) -> Frame {
     if path.ends_with(".avif") {
         decode_avif(path)
+    } else if path.ends_with(".webp") {
+        decode_webp(path)
     } else if path.ends_with(".ref") {
         read_ref(path)
     } else {
@@ -571,8 +612,9 @@ fn score_limits_json() -> &'static str {
         "    }\n",
         "  },\n",
         "  \"avif_decoder\": \"avif-decode 3.0.0 (rav1d); rounds 8-bit YUV to 8-bit RGB and 10/12-bit to 16-bit RGB\",\n",
+        "  \"webp_decoder\": \"ferrisma-libwebp (codecs/libwebp-rs, bit-exact libwebp 1.6.0 port); opaque RGB only\",\n",
         "  \"jpeg_decoder\": \"zune-jpeg 0.5.15 (EXIF and ICC ignored; pass #ORIENT explicitly)\",\n",
-        "  \"opacity_and_alpha\": \"opaque RGB only; PNG fails if any pixel has alpha <= 0.999; AVIF fails on alpha or grayscale layouts\",\n",
+        "  \"opacity_and_alpha\": \"opaque RGB only; PNG and WebP fail if any pixel has alpha < 1.0; AVIF fails on alpha or grayscale layouts\",\n",
         "  \"icc_and_color_space\": \"assumes sRGB primaries (BT.709) and sRGB transfer; embedded ICC profiles are not applied by the scorer — non-sRGB ICC inputs must be color-converted to sRGB by an explicit CMM before reference construction or scoring\"\n",
         "}\n"
     )
@@ -593,9 +635,16 @@ fn format_quality(quality: f64, step: f64) -> String {
     }
 }
 
-fn run_setting(reference: &Frame, quality: f64, step: f64, dir: &str, command: &[String]) -> Point {
+fn run_setting(
+    reference: &Frame,
+    quality: f64,
+    step: f64,
+    dir: &str,
+    ext: &str,
+    command: &[String],
+) -> Point {
     let q = format_quality(quality, step);
-    let out = format!("{dir}/q{q}.avif");
+    let out = format!("{dir}/q{q}.{ext}");
     let args: Vec<String> = command
         .iter()
         .map(|a| a.replace("{q}", &q).replace("{out}", &out))
@@ -609,7 +658,7 @@ fn run_setting(reference: &Frame, quality: f64, step: f64, dir: &str, command: &
     let bytes = std::fs::metadata(&out).expect("output").len();
     let point = Point {
         quality,
-        score: score(reference, &decode_avif(&out)),
+        score: score(reference, &load_candidate(&out)),
         bytes,
     };
     eprintln!("  q={q} score={:.3} bytes={bytes}", point.score);
@@ -619,6 +668,7 @@ fn run_setting(reference: &Frame, quality: f64, step: f64, dir: &str, command: &
 /// Bisect the knob in [lo, hi] for the lowest setting whose score reaches
 /// `target`, assuming the score grows with the knob; bytes are interpolated
 /// linearly in score between the closest points below and above the target.
+#[allow(clippy::too_many_arguments)]
 fn bisect(
     reference: &Frame,
     target: f64,
@@ -626,13 +676,14 @@ fn bisect(
     mut hi: f64,
     step: f64,
     dir: &str,
+    ext: &str,
     command: &[String],
 ) -> String {
     let mut points = Vec::new();
-    let top = run_setting(reference, hi, step, dir, command);
+    let top = run_setting(reference, hi, step, dir, ext, command);
     points.push(top);
     if top.score >= target {
-        let bottom = run_setting(reference, lo, step, dir, command);
+        let bottom = run_setting(reference, lo, step, dir, ext, command);
         points.push(bottom);
         if bottom.score < target {
             for _ in 0..14 {
@@ -647,7 +698,7 @@ fn bisect(
                     }
                     (lo + hi) / 2.0
                 };
-                let p = run_setting(reference, mid, step, dir, command);
+                let p = run_setting(reference, mid, step, dir, ext, command);
                 points.push(p);
                 if p.score >= target {
                     hi = mid;
@@ -705,7 +756,7 @@ fn bisect(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: quality-match (ref SOURCE W H OUT.ref | ref-crop SOURCE X Y CW CH W H OUT.ref | extract SOURCE X Y CW CH OUT.png | topng SOURCE OUT.png | score REF FILE... | butteraugli REF FILE... | score-both REF FILE... | score-limits | bisect REF TARGET LO HI STEP DIR -- CMD...)";
+    let usage = "usage: quality-match (ref SOURCE W H OUT.ref | ref-crop SOURCE X Y CW CH W H OUT.ref | extract SOURCE X Y CW CH OUT.png | topng SOURCE OUT.png | score REF FILE... | butteraugli REF FILE... | score-both REF FILE... | score-limits | bisect REF TARGET LO HI STEP DIR [--ext avif|webp] -- CMD...)";
     match args.first().map(String::as_str) {
         Some("ref") if args.len() == 5 => {
             let source = load_source(&args[1]);
@@ -800,7 +851,19 @@ fn main() {
         Some("score-limits") if args.len() == 1 => {
             print!("{}", score_limits_json());
         }
-        Some("bisect") if args.len() >= 9 && args[7] == "--" => {
+        Some("bisect") if args.len() >= 9 => {
+            let (ext, cmd_start) = if args.get(7).map(String::as_str) == Some("--") {
+                ("avif", 8)
+            } else if args.len() >= 11
+                && args[7] == "--ext"
+                && args[9] == "--"
+                && matches!(args[8].as_str(), "avif" | "webp" | "png")
+            {
+                (args[8].as_str(), 10)
+            } else {
+                eprintln!("{usage}");
+                std::process::exit(2);
+            };
             let reference = read_ref(&args[1]);
             let num = |i: usize| args[i].parse::<f64>().expect("number");
             std::fs::create_dir_all(&args[6]).expect("create dir");
@@ -813,7 +876,8 @@ fn main() {
                     num(4),
                     num(5),
                     &args[6],
-                    &args[8..]
+                    ext,
+                    &args[cmd_start..]
                 )
             );
         }
@@ -926,5 +990,102 @@ mod tests {
         }
         let _guard = Cleanup(dir);
         let _ = load_png(&path_str);
+    }
+
+    #[test]
+    fn decode_webp_scores_lossless_and_lossy_roundtrip() {
+        use webp::api::encode::{PixelLayout, PixelRows, encode_lossless, encode_lossy};
+
+        let (width, height) = (64, 64);
+        let mut data = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            for x in 0..width {
+                let r = (x * 4).min(255) as f32 / 255.0;
+                let g = (y * 4).min(255) as f32 / 255.0;
+                let b = (((x + y) * 2) % 256) as f32 / 255.0;
+                data.extend_from_slice(&[r, g, b]);
+            }
+        }
+        let frame = Frame {
+            width,
+            height,
+            data,
+        };
+        let rgb: Vec<u8> = frame
+            .data
+            .iter()
+            .map(|&v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+            .collect();
+        let rows = PixelRows {
+            layout: PixelLayout::Rgb,
+            data: &rgb,
+            width: width as u32,
+            height: height as u32,
+            stride: width * 3,
+        };
+        let lossless = encode_lossless(rows).expect("encode lossless webp");
+        let lossy_lo = encode_lossy(rows, 40.0).expect("encode lossy q40 webp");
+        let lossy_hi = encode_lossy(rows, 92.0).expect("encode lossy q92 webp");
+
+        let dir = std::env::temp_dir().join(format!("qm-webp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ll_path = dir.join("lossless.webp");
+        let lo_path = dir.join("lossy_lo.webp");
+        let hi_path = dir.join("lossy_hi.webp");
+        std::fs::write(&ll_path, &lossless).unwrap();
+        std::fs::write(&lo_path, &lossy_lo).unwrap();
+        std::fs::write(&hi_path, &lossy_hi).unwrap();
+
+        let dec_ll = load_candidate(ll_path.to_str().unwrap());
+        let dec_lo = load_candidate(lo_path.to_str().unwrap());
+        let dec_hi = load_candidate(hi_path.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!((score(&frame, &dec_ll) - 100.0).abs() < 1e-6);
+        let ba = ButteraugliRef::new(&frame);
+        assert_eq!(ba.score(&dec_ll), (0.0, 0.0));
+        let s2_lo = score(&frame, &dec_lo);
+        let s2_hi = score(&frame, &dec_hi);
+        let (ba_lo, _) = ba.score(&dec_lo);
+        let (ba_hi, _) = ba.score(&dec_hi);
+        assert!(
+            s2_hi > s2_lo && s2_hi < 100.0,
+            "expected monotonic WebP s2: lo={s2_lo}, hi={s2_hi}"
+        );
+        assert!(
+            ba_lo > ba_hi && ba_hi > 0.0,
+            "expected monotonic WebP butteraugli: lo={ba_lo}, hi={ba_hi}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "alpha is not supported")]
+    fn decode_webp_rejects_translucent_alpha() {
+        use webp::api::encode::{PixelLayout, PixelRows, encode_lossless};
+
+        let mut rgba = vec![200u8; 8 * 8 * 4];
+        rgba[3] = 128;
+        let rows = PixelRows {
+            layout: PixelLayout::Rgba,
+            data: &rgba,
+            width: 8,
+            height: 8,
+            stride: 8 * 4,
+        };
+        let bytes = encode_lossless(rows).expect("encode alpha webp");
+        let dir = std::env::temp_dir().join(format!("qm-webp-alpha-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("alpha.webp");
+        std::fs::write(&path, &bytes).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Cleanup(dir);
+        let _ = decode_webp(path.to_str().unwrap());
     }
 }

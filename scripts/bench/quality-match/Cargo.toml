@@ -16,6 +16,7 @@ description = "M2 work package 0: common-reference SSIMULACRA2 and Butteraugli s
 [dependencies]
 avif-decode = { version = "=3.0.0", default-features = false }
 ferrisma-libjxl = { path = "../../../codecs/libjxl-rs" }
+ferrisma-libwebp = { path = "../../../codecs/libwebp-rs" }
 png = "=0.18.1"
 ssimulacra2 = "=0.5.1"
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }

@@ -16,7 +16,7 @@ use ferrisma::pipeline::{
     InspectionLimits, OutputFormat, OutputGeometry, OutputSettings, ResizeFilter, ResizeFit,
     ResizeOptions, Threads, TransformOptions, WebpLossy, WebpOptions, inspect,
 };
-use ferrisma::recipe::{Crop, Focus, Quality, Recipe, Sink, Source};
+use ferrisma::recipe::{Crop, Focus, Quality, Recipe, RecipeBatchItem, Sink, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
@@ -160,9 +160,6 @@ impl Config {
         }
         if reps == 0 {
             return Err("--reps must be at least 1".into());
-        }
-        if fanout_parallel == 0 {
-            return Err("--fanout-parallel must be at least 1".into());
         }
         if avif_depth != 8 && avif_depth != 10 {
             return Err("--avif-depth must be 8 or 10".into());
@@ -502,7 +499,42 @@ fn run_fanout_pass(
     let started = Instant::now();
     let per_input_results: Vec<
         Result<ferrisma::recipe::RecipeOutput, ferrisma::pipeline::ProcessingError>,
-    > = if workers == 1 {
+    > = if config.fanout_parallel == 0 {
+        let threads = NonZeroUsize::new(total_threads).map_or(Threads::ONE, Threads::Count);
+        let engine = Engine::new(threads)?;
+        let recipes: Vec<Recipe> = inputs
+            .iter()
+            .map(|entry| build_fanout_recipe(config, entry.profile_policy))
+            .collect();
+        let batch_items: Vec<RecipeBatchItem<'_>> = inputs
+            .iter()
+            .zip(&recipes)
+            .map(|(entry, recipe)| {
+                let source = match config.io {
+                    IoMode::Memory => Source::bytes(&entry.bytes, entry.format),
+                    IoMode::Disk => Source::path_with_format(&entry.path, entry.format),
+                };
+                RecipeBatchItem::new(source, recipe)
+            })
+            .collect();
+        let mut results = engine.run_batch(&batch_items);
+        if write_outputs && let Some(dir) = &config.output_dir {
+            for (entry, res) in inputs.iter().zip(&mut results) {
+                if let Ok(out) = res {
+                    for target in &out.targets {
+                        let fname = fanout_target_filename(
+                            &entry.stem,
+                            target.variant_index,
+                            target.width,
+                            target.format,
+                        );
+                        fs::write(dir.join(&fname), &target.bytes)?;
+                    }
+                }
+            }
+        }
+        results
+    } else if workers == 1 {
         let engine = Engine::new(worker_threads)?;
         inputs
             .iter()

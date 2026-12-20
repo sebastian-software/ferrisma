@@ -27,8 +27,8 @@ use crate::jxl_sink::JxlSink;
 use crate::memory::{ManagedBuffer, MemoryBudget};
 use crate::output_depth::{EIGHT, OutputBuffer, OutputRow};
 use crate::pipeline::{
-    AvifDecoder, ColorSignal, DecodeScaling, DiscardedSet, EncoderBackend, FinishSinkParams,
-    HdrToneMappingReport, ImageFormat, KernelLevel, KernelLevelReason,
+    AvifDecoder, ColorSignal, DecodeScaling, DecoderWork, DiscardedSet, EncoderBackend,
+    FinishSinkParams, HdrToneMappingReport, ImageFormat, KernelLevel, KernelLevelReason,
     LinearProcessingReportParams, OutputFormat, OutputGeometry, OutputSettings, OutputSinkRequest,
     PreparedSource, ProcessingError, ProcessingErrorKind, ResizeOptions, SourceStackOptions,
     StageTimings, Threads, TransformOptions, WorkingPrecision, admitted_output_depths,
@@ -39,8 +39,8 @@ use crate::pipeline::{
 use crate::quality_execute::execute_quality_with_transfer;
 
 use super::{
-    CropKind, Focus, Recipe, RecipeOutput, RecipeReport, ResolvedFocus, Sink, Source, TargetOutput,
-    infer_input_format, resolve_variant_crop, xmp_focus,
+    CropKind, Focus, Recipe, RecipeBatchItem, RecipeHash, RecipeOutput, RecipeReport,
+    ResolvedFocus, Sink, Source, TargetOutput, infer_input_format, resolve_variant_crop, xmp_focus,
 };
 
 /// Execute `recipe` against `source`, returning all target outputs in memory.
@@ -50,7 +50,820 @@ pub(crate) fn run_recipe(
     recipe: &Recipe,
     sinks: Option<&mut [Sink<'_>]>,
 ) -> Result<RecipeOutput, ProcessingError> {
-    contain_panic(|| run_recipe_inner(engine_threads, source, recipe, sinks))
+    contain_panic(|| {
+        run_recipe_inner(
+            engine_threads,
+            source,
+            recipe,
+            sinks,
+            #[cfg(feature = "icc")]
+            None,
+        )
+    })
+}
+
+#[cfg(feature = "icc")]
+fn recipe_batch_icc_cache(
+    icc_cache_bytes: Option<usize>,
+    items: &[RecipeBatchItem<'_>],
+) -> crate::cms::IccTableCache {
+    let limit = if items.len() < 2 {
+        0
+    } else if let Some(explicit) = icc_cache_bytes {
+        explicit
+    } else {
+        let min_budget = items
+            .iter()
+            .map(|item| item.recipe().limits.max_managed_bytes())
+            .min()
+            .unwrap_or(0);
+        (min_budget / 16).min(crate::cms::MAX_CACHE_BYTES)
+    };
+    crate::cms::IccTableCache::with_max_bytes(limit)
+}
+
+fn recipe_item_size_hint(source: &Source<'_>) -> u64 {
+    match source {
+        Source::Bytes { data, .. } => data.len() as u64,
+        Source::Path { path, .. } => std::fs::metadata(path).map_or(0, |m| m.len()),
+    }
+}
+
+fn recipe_batch_work_order(items: &[RecipeBatchItem<'_>]) -> VecDeque<usize> {
+    let mut order: Vec<(u64, usize, usize)> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            (
+                recipe_item_size_hint(item.source()),
+                item.recipe().target_count(),
+                idx,
+            )
+        })
+        .collect();
+    order.sort_by_key(|&(bytes, targets, idx)| {
+        (std::cmp::Reverse(bytes), std::cmp::Reverse(targets), idx)
+    });
+    order.into_iter().map(|(_, _, idx)| idx).collect()
+}
+
+fn format_priority_weight(format: OutputFormat) -> u8 {
+    match format {
+        OutputFormat::WebP => 1,
+        OutputFormat::JpegXl => 2,
+        OutputFormat::Avif => 3,
+    }
+}
+
+struct ActiveRecipe<'a> {
+    recipe: &'a Recipe,
+    started: Instant,
+    recipe_hash: RecipeHash,
+    size: Size,
+    transparent: bool,
+    input_depth: u8,
+    union_rect: Rect,
+    budget: MemoryBudget,
+    color_signal: ColorSignal,
+    hdr_tone_mapping: Option<HdrToneMappingReport>,
+    dec_backend: &'static str,
+    decoder_internal_memory: CodecMemoryEstimate,
+    base_discarded: DiscardedSet,
+    hidden_color: Arc<AtomicBool>,
+    target_hidden_color: Vec<bool>,
+    open_duration: Duration,
+    decode_duration: Duration,
+    source_buffer_bytes: usize,
+    decoder_work: DecoderWork,
+    planned: Vec<PlannedTarget>,
+    groups: Vec<GeometryGroup>,
+    tracker: Arc<SharedIntermediateTracker>,
+    slots: Vec<Mutex<Option<TargetOutput>>>,
+}
+
+impl ActiveRecipe<'_> {
+    fn into_output(self) -> Result<RecipeOutput, ProcessingError> {
+        let mut outputs = Vec::with_capacity(self.planned.len());
+        for slot in self.slots {
+            let item = slot.into_inner().ok().flatten().ok_or_else(|| {
+                ProcessingError::new(
+                    ProcessingErrorKind::Internal,
+                    "a recipe batch worker stopped before finishing its target",
+                )
+            })?;
+            outputs.push(item);
+        }
+        let stats = DagStats {
+            source_buffer_bytes: self.source_buffer_bytes,
+            resize_executions: self.tracker.resize_executions.load(Ordering::Acquire),
+            shared_intermediates_materialized: self.tracker.materialized.load(Ordering::Acquire),
+            shared_intermediate_reuses: self.tracker.reuses.load(Ordering::Acquire),
+            shared_intermediate_peak_bytes: self.tracker.peak_bytes.load(Ordering::Acquire),
+        };
+        debug_assert_eq!(self.tracker.live_bytes.load(Ordering::Acquire), 0);
+        debug_assert_eq!(
+            usize::try_from(stats.resize_executions + stats.shared_intermediate_reuses).ok(),
+            Some(outputs.len())
+        );
+        debug_assert_eq!(self.budget.snapshot().live, 0);
+        let peak_managed_bytes = self.budget.snapshot().peak;
+        let report = RecipeReport {
+            decoder_requests: 1,
+            decoder_work: self.decoder_work,
+            union_crop: public_rect(self.union_rect),
+            peak_managed_bytes,
+            source_buffer_bytes: stats.source_buffer_bytes,
+            resize_executions: stats.resize_executions,
+            shared_intermediates_materialized: stats.shared_intermediates_materialized,
+            shared_intermediate_reuses: stats.shared_intermediate_reuses,
+            shared_intermediate_peak_bytes: stats.shared_intermediate_peak_bytes,
+            decoder_internal_memory: self.decoder_internal_memory,
+            recipe_hash: self.recipe_hash,
+            total_duration: self.started.elapsed(),
+        };
+        Ok(RecipeOutput {
+            targets: outputs,
+            report,
+        })
+    }
+}
+
+enum DecodeBatchItemOutcome<'a> {
+    Completed(Box<RecipeOutput>),
+    MultiTarget {
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
+}
+
+enum BatchWork<'a> {
+    DecodeItem(usize),
+    MaterializeGroup {
+        item_idx: usize,
+        group_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
+    EncodeFromShared {
+        item_idx: usize,
+        target_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        frame: Arc<SharedResizedFrame>,
+        is_reused: bool,
+        priority: (u8, u64),
+    },
+    DirectTarget {
+        item_idx: usize,
+        target_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
+}
+
+struct BatchItemTrack<'a> {
+    active: Option<Arc<ActiveRecipe<'a>>>,
+    remaining_tasks: usize,
+    remaining_cached_users: usize,
+    decode_slot_released: bool,
+    aborted: bool,
+    first_error: Option<ProcessingError>,
+}
+
+impl Default for BatchItemTrack<'_> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            remaining_tasks: 0,
+            remaining_cached_users: 0,
+            decode_slot_released: true,
+            aborted: false,
+            first_error: None,
+        }
+    }
+}
+
+struct BatchPoolState<'a> {
+    pending_items: VecDeque<usize>,
+    resize_queue: VecDeque<BatchWork<'a>>,
+    encode_queue: Vec<BatchWork<'a>>,
+    active_decodes: usize,
+    max_active_decodes: usize,
+    unfinished_items: usize,
+    item_tracks: Vec<BatchItemTrack<'a>>,
+    results: Vec<Option<Result<RecipeOutput, ProcessingError>>>,
+}
+
+impl<'a> BatchPoolState<'a> {
+    fn release_decode_slot(&mut self, item_idx: usize) {
+        let track = &mut self.item_tracks[item_idx];
+        if !track.decode_slot_released {
+            track.decode_slot_released = true;
+            self.active_decodes -= 1;
+        }
+    }
+
+    fn complete_item_result(
+        &mut self,
+        item_idx: usize,
+        result: Result<RecipeOutput, ProcessingError>,
+    ) {
+        self.release_decode_slot(item_idx);
+        self.item_tracks[item_idx].active = None;
+        self.results[item_idx] = Some(result);
+        self.unfinished_items -= 1;
+    }
+
+    fn record_item_error(&mut self, item_idx: usize, err: ProcessingError) {
+        let track = &mut self.item_tracks[item_idx];
+        if track.first_error.is_none() {
+            track.first_error = Some(err);
+        }
+        track.aborted = true;
+        self.release_decode_slot(item_idx);
+    }
+
+    fn finish_task_for_item(&mut self, item_idx: usize) -> Option<Arc<ActiveRecipe<'a>>> {
+        let track = &mut self.item_tracks[item_idx];
+        track.remaining_tasks -= 1;
+        if track.remaining_tasks > 0 {
+            return None;
+        }
+        let aborted = track.aborted;
+        let err = track.first_error.take();
+        let active = track.active.take();
+        self.release_decode_slot(item_idx);
+        if aborted {
+            self.results[item_idx] = Some(Err(err.unwrap_or_else(|| {
+                ProcessingError::new(ProcessingErrorKind::Internal, "recipe batch item aborted")
+            })));
+            self.unfinished_items -= 1;
+            None
+        } else {
+            active
+        }
+    }
+
+    fn pop_next_work(&mut self) -> Option<BatchWork<'a>> {
+        if !self.encode_queue.is_empty() {
+            let best_pos = self
+                .encode_queue
+                .iter()
+                .enumerate()
+                .max_by_key(|&(pos, work)| match work {
+                    BatchWork::EncodeFromShared {
+                        priority,
+                        item_idx,
+                        target_idx,
+                        ..
+                    } => (
+                        *priority,
+                        std::cmp::Reverse(*item_idx),
+                        std::cmp::Reverse(*target_idx),
+                        std::cmp::Reverse(pos),
+                    ),
+                    _ => (
+                        (0, 0),
+                        std::cmp::Reverse(0),
+                        std::cmp::Reverse(0),
+                        std::cmp::Reverse(pos),
+                    ),
+                })
+                .map(|(pos, _)| pos);
+            if let Some(pos) = best_pos {
+                return Some(self.encode_queue.swap_remove(pos));
+            }
+        }
+        if let Some(work) = self.resize_queue.pop_front() {
+            return Some(work);
+        }
+        if self.active_decodes < self.max_active_decodes
+            && let Some(item_idx) = self.pending_items.pop_front()
+        {
+            self.active_decodes += 1;
+            self.item_tracks[item_idx].decode_slot_released = false;
+            return Some(BatchWork::DecodeItem(item_idx));
+        }
+        None
+    }
+}
+
+/// Execute a batch of `(source, recipe)` items across a shared worker pool.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn run_recipe_batch(
+    engine_threads: usize,
+    icc_cache_bytes: Option<usize>,
+    items: &[RecipeBatchItem<'_>],
+) -> Vec<Result<RecipeOutput, ProcessingError>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+
+    #[cfg(feature = "icc")]
+    let icc_cache = recipe_batch_icc_cache(icc_cache_bytes, items);
+    #[cfg(not(feature = "icc"))]
+    let _ = icc_cache_bytes;
+
+    let workers = engine_threads.max(1);
+    if items.len() == 1 || workers <= 1 {
+        return items
+            .iter()
+            .map(|item| {
+                contain_panic(|| {
+                    run_recipe_inner(
+                        workers,
+                        item.source().clone(),
+                        item.recipe(),
+                        None,
+                        #[cfg(feature = "icc")]
+                        Some(&icc_cache),
+                    )
+                })
+            })
+            .collect();
+    }
+
+    let max_active_decodes = if workers >= 4 { 2 } else { 1 }.min(items.len());
+    let pending_items = recipe_batch_work_order(items);
+    let item_count = items.len();
+
+    let pool = (
+        Mutex::new(BatchPoolState {
+            pending_items,
+            resize_queue: VecDeque::new(),
+            encode_queue: Vec::new(),
+            active_decodes: 0,
+            max_active_decodes,
+            unfinished_items: item_count,
+            item_tracks: (0..item_count).map(|_| BatchItemTrack::default()).collect(),
+            results: (0..item_count).map(|_| None).collect(),
+        }),
+        Condvar::new(),
+    );
+
+    let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
+    let start_rx = Mutex::new(start_rx);
+
+    let spawned_ok = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let start_rx = &start_rx;
+            let pool = &pool;
+            #[cfg(feature = "icc")]
+            let icc_cache_ref = &icc_cache;
+            if crate::thread_spawn::spawn(scope, move || {
+                if start_rx.lock().ok().and_then(|rx| rx.recv().ok()).is_none() {
+                    return;
+                }
+                let (lock, cv) = pool;
+                loop {
+                    let work = {
+                        let Ok(mut state) = lock.lock() else {
+                            return;
+                        };
+                        loop {
+                            if let Some(work) = state.pop_next_work() {
+                                break Some(work);
+                            }
+                            if state.unfinished_items == 0 {
+                                break None;
+                            }
+                            let Ok(guard) = cv.wait(state) else {
+                                return;
+                            };
+                            state = guard;
+                        }
+                    };
+                    let Some(work) = work else {
+                        break;
+                    };
+
+                    match work {
+                        BatchWork::DecodeItem(item_idx) => {
+                            let item = &items[item_idx];
+                            let result = contain_panic(|| {
+                                decode_recipe_batch_item(
+                                    item.source().clone(),
+                                    item.recipe(),
+                                    #[cfg(feature = "icc")]
+                                    Some(icc_cache_ref),
+                                )
+                            });
+                            match result {
+                                Ok(DecodeBatchItemOutcome::Completed(output)) => {
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.complete_item_result(item_idx, Ok(*output));
+                                        cv.notify_all();
+                                    }
+                                }
+                                Ok(DecodeBatchItemOutcome::MultiTarget { active, cached }) => {
+                                    let mut order: Vec<usize> = (0..active.groups.len()).collect();
+                                    order.sort_by_key(|&idx| {
+                                        (std::cmp::Reverse(active.groups[idx].output_pixels()), idx)
+                                    });
+                                    let group_count = order.len();
+                                    if let Ok(mut state) = lock.lock() {
+                                        let track = &mut state.item_tracks[item_idx];
+                                        track.active = Some(Arc::clone(&active));
+                                        track.remaining_tasks = group_count;
+                                        track.remaining_cached_users = group_count;
+                                        for group_idx in order {
+                                            let group = &active.groups[group_idx];
+                                            match group.mode {
+                                                GroupMode::Direct => {
+                                                    state.resize_queue.push_back(
+                                                        BatchWork::DirectTarget {
+                                                            item_idx,
+                                                            target_idx: group.target_indices[0],
+                                                            active: Arc::clone(&active),
+                                                            cached: Arc::clone(&cached),
+                                                        },
+                                                    );
+                                                }
+                                                GroupMode::SharedQuantized { .. }
+                                                | GroupMode::SharedLinearF32 => {
+                                                    state.resize_queue.push_back(
+                                                        BatchWork::MaterializeGroup {
+                                                            item_idx,
+                                                            group_idx,
+                                                            active: Arc::clone(&active),
+                                                            cached: Arc::clone(&cached),
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        drop(cached);
+                                        drop(active);
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.complete_item_result(item_idx, Err(err));
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::MaterializeGroup {
+                            item_idx,
+                            group_idx,
+                            active,
+                            cached,
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(cached);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let group = &active.groups[group_idx];
+                            let result = contain_panic(|| {
+                                materialize_shared_frame(
+                                    group,
+                                    &active.planned,
+                                    &cached,
+                                    0,
+                                    active.size,
+                                    active.transparent,
+                                    active.recipe,
+                                    &active.budget,
+                                    &control,
+                                    &active.tracker,
+                                    1,
+                                )
+                            });
+                            match result {
+                                Ok(MaterializeOutcome::Materialized(frame)) => {
+                                    drop(cached);
+                                    let count = group.target_indices.len();
+                                    if let Ok(mut state) = lock.lock() {
+                                        let track = &mut state.item_tracks[item_idx];
+                                        if track.remaining_cached_users > 0 {
+                                            track.remaining_cached_users -= 1;
+                                        }
+                                        let release_decode = track.remaining_cached_users == 0;
+                                        if release_decode {
+                                            state.release_decode_slot(item_idx);
+                                        }
+                                        if state.item_tracks[item_idx].aborted {
+                                            drop(frame);
+                                            drop(active);
+                                            state.finish_task_for_item(item_idx);
+                                        } else {
+                                            let mut frame_opt = Some(frame);
+                                            for (pos, &target_idx) in
+                                                group.target_indices.iter().enumerate()
+                                            {
+                                                let consumer_frame = if pos + 1 == count {
+                                                    frame_opt.take().expect("shared frame present")
+                                                } else {
+                                                    Arc::clone(
+                                                        frame_opt
+                                                            .as_ref()
+                                                            .expect("shared frame present"),
+                                                    )
+                                                };
+                                                let target = &active.planned[target_idx];
+                                                let priority = (
+                                                    format_priority_weight(target.format),
+                                                    u64::from(target.target_size.width)
+                                                        * u64::from(target.target_size.height),
+                                                );
+                                                state.encode_queue.push(
+                                                    BatchWork::EncodeFromShared {
+                                                        item_idx,
+                                                        target_idx,
+                                                        active: Arc::clone(&active),
+                                                        frame: consumer_frame,
+                                                        is_reused: pos > 0,
+                                                        priority,
+                                                    },
+                                                );
+                                            }
+                                            state.item_tracks[item_idx].remaining_tasks =
+                                                state.item_tracks[item_idx].remaining_tasks - 1
+                                                    + count;
+                                            drop(active);
+                                        }
+                                        cv.notify_all();
+                                    }
+                                }
+                                Ok(MaterializeOutcome::FallbackDirect) => {
+                                    let count = group.target_indices.len();
+                                    if let Ok(mut state) = lock.lock() {
+                                        if state.item_tracks[item_idx].aborted {
+                                            drop(cached);
+                                            drop(active);
+                                            state.finish_task_for_item(item_idx);
+                                        } else {
+                                            let track = &mut state.item_tracks[item_idx];
+                                            track.remaining_cached_users =
+                                                track.remaining_cached_users - 1 + count;
+                                            track.remaining_tasks =
+                                                track.remaining_tasks - 1 + count;
+                                            for &target_idx in group.target_indices.iter().rev() {
+                                                state.resize_queue.push_front(
+                                                    BatchWork::DirectTarget {
+                                                        item_idx,
+                                                        target_idx,
+                                                        active: Arc::clone(&active),
+                                                        cached: Arc::clone(&cached),
+                                                    },
+                                                );
+                                            }
+                                            drop(cached);
+                                            drop(active);
+                                        }
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(cached);
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::EncodeFromShared {
+                            item_idx,
+                            target_idx,
+                            active,
+                            frame,
+                            is_reused,
+                            ..
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(frame);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let target = &active.planned[target_idx];
+                            let result = contain_panic(|| {
+                                encode_from_shared(
+                                    target,
+                                    frame,
+                                    active.transparent,
+                                    active.input_depth,
+                                    active.recipe,
+                                    &active.budget,
+                                    &control,
+                                    active.color_signal,
+                                    active.hdr_tone_mapping,
+                                    active.dec_backend,
+                                    active.decoder_internal_memory,
+                                    active.base_discarded,
+                                    active.target_hidden_color[target_idx],
+                                    active.open_duration,
+                                    active.decode_duration,
+                                )
+                            });
+                            match result {
+                                Ok(output) => {
+                                    if is_reused {
+                                        active.tracker.reuses.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    if let Ok(mut slot) = active.slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                    drop(active);
+                                    let ready = lock
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut state| state.finish_task_for_item(item_idx));
+                                    if let Some(finished_arc) = ready {
+                                        let built = match Arc::try_unwrap(finished_arc) {
+                                            Ok(owned) => owned.into_output(),
+                                            Err(_) => Err(ProcessingError::new(
+                                                ProcessingErrorKind::Internal,
+                                                "recipe batch state remained referenced after final target",
+                                            )),
+                                        };
+                                        if let Ok(mut state) = lock.lock() {
+                                            state.complete_item_result(item_idx, built);
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::DirectTarget {
+                            item_idx,
+                            target_idx,
+                            active,
+                            cached,
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(cached);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let target = &active.planned[target_idx];
+                            let result = contain_panic(|| {
+                                let mut view = CachedRegionView::new(&cached);
+                                execute_single_target(
+                                    target,
+                                    &mut view,
+                                    active.size,
+                                    active.transparent,
+                                    active.input_depth,
+                                    active.recipe,
+                                    &active.budget,
+                                    &control,
+                                    active.color_signal,
+                                    active.hdr_tone_mapping,
+                                    active.dec_backend,
+                                    active.decoder_internal_memory,
+                                    active.base_discarded,
+                                    &active.hidden_color,
+                                    Some(active.target_hidden_color[target_idx]),
+                                    active.open_duration,
+                                    1,
+                                    Some(active.decode_duration),
+                                )
+                            });
+                            drop(cached);
+                            match result {
+                                Ok(output) => {
+                                    active
+                                        .tracker
+                                        .resize_executions
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(mut slot) = active.slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                    drop(active);
+                                    let ready = lock.lock().ok().and_then(|mut state| {
+                                        let track = &mut state.item_tracks[item_idx];
+                                        if track.remaining_cached_users > 0 {
+                                            track.remaining_cached_users -= 1;
+                                        }
+                                        if track.remaining_cached_users == 0 {
+                                            state.release_decode_slot(item_idx);
+                                        }
+                                        state.finish_task_for_item(item_idx)
+                                    });
+                                    if let Some(finished_arc) = ready {
+                                        let built = match Arc::try_unwrap(finished_arc) {
+                                            Ok(owned) => owned.into_output(),
+                                            Err(_) => Err(ProcessingError::new(
+                                                ProcessingErrorKind::Internal,
+                                                "recipe batch state remained referenced after final target",
+                                            )),
+                                        };
+                                        if let Ok(mut state) = lock.lock() {
+                                            state.complete_item_result(item_idx, built);
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .is_err()
+            {
+                drop(start_tx);
+                return false;
+            }
+        }
+        for _ in 0..workers {
+            if start_tx.send(()).is_err() {
+                return false;
+            }
+        }
+        true
+    });
+
+    if !spawned_ok {
+        return (0..item_count)
+            .map(|_| {
+                Err(ProcessingError::new(
+                    ProcessingErrorKind::ResourceExhausted,
+                    "could not start a recipe batch worker",
+                ))
+            })
+            .collect();
+    }
+
+    let Ok(state) = pool.0.into_inner() else {
+        return (0..item_count)
+            .map(|_| {
+                Err(ProcessingError::new(
+                    ProcessingErrorKind::Internal,
+                    "recipe batch state lock was poisoned",
+                ))
+            })
+            .collect();
+    };
+    state
+        .results
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| {
+                Err(ProcessingError::new(
+                    ProcessingErrorKind::Internal,
+                    "a recipe batch worker stopped before finishing its item",
+                ))
+            })
+        })
+        .collect()
 }
 
 enum InputData<'a> {
@@ -137,11 +950,348 @@ struct PlannedTarget {
 }
 
 #[allow(clippy::too_many_lines)]
+fn decode_recipe_batch_item<'a>(
+    source: Source<'_>,
+    recipe: &'a Recipe,
+    #[cfg(feature = "icc")] icc_cache: Option<&crate::cms::IccTableCache>,
+) -> Result<DecodeBatchItemOutcome<'a>, ProcessingError> {
+    let started = Instant::now();
+    recipe.validate()?;
+    let control = ProcessingControl {
+        token: recipe.cancellation_token(),
+        deadline: recipe.deadline(),
+    };
+    control.check()?;
+
+    let recipe_hash = recipe.hash();
+    let (input_data, input_format) = load_source(source, recipe.limits.max_input_bytes())?;
+    let encoded = input_data.as_slice();
+
+    if input_format != ImageFormat::Avif && recipe.avif_decoder != AvifDecoder::default() {
+        return Err(ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "avif_decoder applies to AVIF input only",
+        ));
+    }
+    control.check()?;
+
+    let raw_source = open_source(
+        encoded,
+        input_format,
+        recipe.limits.max_input_pixels(),
+        recipe.avif_decoder,
+        recipe.hdr_policy.allows_hdr_input(),
+    )?;
+    control.check()?;
+    let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
+    let stored_size = raw_source.info().size;
+    let orientation = raw_source.orientation();
+    let needs_metadata_focus = recipe.variants.iter().any(|v| {
+        matches!(
+            v.crop.kind,
+            CropKind::Aspect {
+                focus: Focus::Metadata,
+                ..
+            }
+        )
+    });
+    let metadata_focus = if needs_metadata_focus {
+        raw_source
+            .xmp_packet(&budget)?
+            .and_then(|xmp| xmp_focus::extract_focus_from_xmp(&xmp, stored_size, orientation))
+    } else {
+        None
+    };
+    let decode_threads = 1_usize;
+    let decoder_internal_memory = estimate_decoder_internal_memory(DecoderMemoryContext {
+        format: input_format,
+        avif_decoder: recipe.avif_decoder,
+        stored_size,
+        layout: raw_source.info().layout,
+        depth: raw_source.info().depth,
+        access: raw_source.info().access,
+        decode_threads,
+        jpeg_progressive: raw_source.is_progressive_jpeg(),
+    });
+
+    let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
+    let PreparedSource {
+        source: mut actual,
+        color_signal,
+        base_discarded,
+        hidden_color,
+        hidden_color_crops,
+        hdr_tone_mapping,
+        hdr,
+    } = prepare_source_stack(
+        raw_source,
+        SourceStackOptions {
+            decode_threads,
+            max_input_pixels: recipe.limits.max_input_pixels(),
+            pixel_count_override: None,
+            profile_policy: recipe.profile_policy,
+            hdr_policy: recipe.hdr_policy,
+            control,
+            #[cfg(feature = "icc")]
+            icc_cache,
+        },
+    )?;
+    let size = actual.info().size;
+    let input_depth = actual.info().depth;
+    let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
+
+    let mut planned: Vec<PlannedTarget> = Vec::with_capacity(recipe.target_count());
+    let mut total_output_pixels = 0_u64;
+    let mut union_rect: Option<Rect> = None;
+
+    for (variant_index, variant) in recipe.variants.iter().enumerate() {
+        let (crop, focus_used) = resolve_variant_crop(variant.crop, size, metadata_focus)?;
+        union_rect = Some(match union_rect {
+            None => crop,
+            Some(existing) => rect_union(existing, crop)?,
+        });
+
+        let widths = variant.layout.expand()?;
+        for (width, density) in widths {
+            let resize_opts = ResizeOptions::default()
+                .with_width(width)
+                .with_without_enlargement(variant.without_enlargement);
+            let (resolved_crop, target_size) = crate::resize_geometry::resolve(crop, &resize_opts)?;
+            let target_pixels = u64::from(target_size.width) * u64::from(target_size.height);
+            let effective_quality = variant.quality_for(width);
+
+            for &format in &variant.formats {
+                total_output_pixels = total_output_pixels.saturating_add(target_pixels);
+                if total_output_pixels > recipe.limits.max_output_pixels() {
+                    return Err(ProcessingError::new(
+                        ProcessingErrorKind::ResourceExhausted,
+                        format!(
+                            "recipe total output pixels ({total_output_pixels}) exceed configured max_output_pixels ({})",
+                            recipe.limits.max_output_pixels()
+                        ),
+                    ));
+                }
+                let output_settings =
+                    effective_quality.resolve_settings(format, density, &recipe.encoder_overrides);
+                let output_depth = validate_target_encoder(
+                    format,
+                    &output_settings,
+                    target_size,
+                    input_depth,
+                    recipe.limits.max_output_bytes(),
+                    hdr.is_preserving(),
+                )?;
+                let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(format);
+                planned.push(PlannedTarget {
+                    variant_index,
+                    crop: resolved_crop,
+                    focus_used,
+                    target_size,
+                    density,
+                    format,
+                    output_settings,
+                    output_depth,
+                    hdr_output,
+                    discard_hdr_metadata,
+                });
+            }
+        }
+    }
+
+    let union_rect = union_rect.ok_or_else(|| {
+        ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "recipe produced no targets",
+        )
+    })?;
+    control.check()?;
+
+    let union_pixels = u64::from(union_rect.width).saturating_mul(u64::from(union_rect.height));
+    actual.prepare_conversion(union_pixels, &budget)?;
+    control.check()?;
+
+    let open_duration = started.elapsed();
+
+    if planned.len() == 1 {
+        let target = &planned[0];
+        let output = execute_single_target(
+            target,
+            &mut *actual,
+            size,
+            transparent,
+            input_depth,
+            recipe,
+            &budget,
+            &control,
+            color_signal,
+            hdr_tone_mapping,
+            dec_backend,
+            decoder_internal_memory,
+            base_discarded,
+            &hidden_color,
+            None,
+            open_duration,
+            1,
+            None,
+        )?;
+        let decoder_work = output.report.decoder_work.clone();
+        drop(actual);
+        debug_assert_eq!(budget.snapshot().live, 0);
+        let peak_managed_bytes = budget.snapshot().peak;
+        return Ok(DecodeBatchItemOutcome::Completed(Box::new(RecipeOutput {
+            targets: vec![output],
+            report: RecipeReport {
+                decoder_requests: 1,
+                decoder_work,
+                union_crop: public_rect(union_rect),
+                peak_managed_bytes,
+                source_buffer_bytes: 0,
+                resize_executions: 1,
+                shared_intermediates_materialized: 0,
+                shared_intermediate_reuses: 0,
+                shared_intermediate_peak_bytes: 0,
+                decoder_internal_memory,
+                recipe_hash,
+                total_duration: started.elapsed(),
+            },
+        })));
+    }
+
+    let mut unique_crops: Vec<Rect> = Vec::new();
+    let mut target_crop_probe_index: Vec<usize> = Vec::with_capacity(planned.len());
+    for target in &planned {
+        let idx = if let Some(pos) = unique_crops.iter().position(|&c| c == target.crop) {
+            pos
+        } else {
+            unique_crops.push(target.crop);
+            unique_crops.len() - 1
+        };
+        target_crop_probe_index.push(idx);
+    }
+    let stored_probes = unique_crops
+        .iter()
+        .map(|&crop| {
+            let stored_crop = orientation.stored_rect(crop, stored_size)?;
+            Ok((stored_crop, AtomicBool::new(false)))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let _ = hidden_color_crops.set(stored_probes);
+
+    let decode_started = Instant::now();
+    let cached = CachedRegion::decode_once(&mut *actual, union_rect, recipe.precision, &budget)?;
+    let decode_duration = decode_started.elapsed();
+    drop(actual);
+    control.check()?;
+
+    let target_hidden_color: Vec<bool> = hidden_color_crops.get().map_or_else(
+        || vec![false; planned.len()],
+        |probes| {
+            target_crop_probe_index
+                .iter()
+                .map(|&idx| probes[idx].1.load(Ordering::Relaxed))
+                .collect()
+        },
+    );
+
+    let source_buffer_bytes = cached.buffer_bytes();
+    let decoder_work = build_decoder_work(
+        union_rect,
+        &cached.decode_report,
+        DecodeScaling::FullResolution,
+        DecodeScaling::FullResolution,
+    );
+
+    if recipe.precision == WorkingPrecision::F64Reference {
+        let (target_outputs, tracker) = execute_cached_targets(
+            &planned,
+            cached,
+            size,
+            transparent,
+            input_depth,
+            recipe,
+            &budget,
+            &control,
+            color_signal,
+            hdr_tone_mapping,
+            dec_backend,
+            decoder_internal_memory,
+            base_discarded,
+            &hidden_color,
+            &target_hidden_color,
+            open_duration,
+            decode_duration,
+            1,
+            1,
+        )?;
+        let stats = DagStats {
+            source_buffer_bytes,
+            resize_executions: tracker.resize_executions.load(Ordering::Acquire),
+            shared_intermediates_materialized: tracker.materialized.load(Ordering::Acquire),
+            shared_intermediate_reuses: tracker.reuses.load(Ordering::Acquire),
+            shared_intermediate_peak_bytes: tracker.peak_bytes.load(Ordering::Acquire),
+        };
+        debug_assert_eq!(tracker.live_bytes.load(Ordering::Acquire), 0);
+        debug_assert_eq!(budget.snapshot().live, 0);
+        let peak_managed_bytes = budget.snapshot().peak;
+        return Ok(DecodeBatchItemOutcome::Completed(Box::new(RecipeOutput {
+            targets: target_outputs,
+            report: RecipeReport {
+                decoder_requests: 1,
+                decoder_work,
+                union_crop: public_rect(union_rect),
+                peak_managed_bytes,
+                source_buffer_bytes: stats.source_buffer_bytes,
+                resize_executions: stats.resize_executions,
+                shared_intermediates_materialized: stats.shared_intermediates_materialized,
+                shared_intermediate_reuses: stats.shared_intermediate_reuses,
+                shared_intermediate_peak_bytes: stats.shared_intermediate_peak_bytes,
+                decoder_internal_memory,
+                recipe_hash,
+                total_duration: started.elapsed(),
+            },
+        })));
+    }
+
+    let groups = build_geometry_groups(&planned, &cached, recipe.precision);
+    let slots = planned.iter().map(|_| Mutex::new(None)).collect();
+    let active = Arc::new(ActiveRecipe {
+        recipe,
+        started,
+        recipe_hash,
+        size,
+        transparent,
+        input_depth,
+        union_rect,
+        budget,
+        color_signal,
+        hdr_tone_mapping,
+        dec_backend,
+        decoder_internal_memory,
+        base_discarded,
+        hidden_color,
+        target_hidden_color,
+        open_duration,
+        decode_duration,
+        source_buffer_bytes,
+        decoder_work,
+        planned,
+        groups,
+        tracker: Arc::new(SharedIntermediateTracker::new()),
+        slots,
+    });
+    Ok(DecodeBatchItemOutcome::MultiTarget {
+        active,
+        cached: Arc::new(cached),
+    })
+}
+
+#[allow(clippy::too_many_lines)]
 fn run_recipe_inner(
     engine_threads: usize,
     source: Source<'_>,
     recipe: &Recipe,
     sinks: Option<&mut [Sink<'_>]>,
+    #[cfg(feature = "icc")] icc_cache: Option<&crate::cms::IccTableCache>,
 ) -> Result<RecipeOutput, ProcessingError> {
     let started = Instant::now();
     // 1. Validate recipe parameters and limits before touching any input bytes.
@@ -244,7 +1394,7 @@ fn run_recipe_inner(
             hdr_policy: recipe.hdr_policy,
             control,
             #[cfg(feature = "icc")]
-            icc_cache: None,
+            icc_cache,
         },
     )?;
     let size = actual.info().size;

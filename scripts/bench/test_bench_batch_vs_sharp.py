@@ -240,6 +240,36 @@ class BatchBenchTests(unittest.TestCase):
             Path("/tmp/assets/batch/mixed").resolve(),
         )
 
+    def test_centered_cover_crop_and_quality_markdown(self) -> None:
+        self.assertEqual(MOD.centered_cover_crop(1248, 832, 400, 400), (208, 0, 832, 832))
+        self.assertEqual(MOD.centered_cover_crop(832, 1248, 400, 400), (0, 208, 832, 832))
+        self.assertEqual(MOD.centered_cover_crop(1024, 1024, 400, 400), (0, 0, 1024, 1024))
+        md = MOD.format_quality_markdown(
+            {
+                "timestamp_utc": "2026-12-20T22:00:00Z",
+                "scored_images": 10,
+                "skipped_images": 2,
+                "scenarios": {
+                    "thumb-webp": {
+                        "images": 10,
+                        "candidates": [
+                            {
+                                "label": "ferrisma (parity)",
+                                "total_bytes": 256 * 1024,
+                                "median_ssimulacra2": 79.45,
+                                "mean_ssimulacra2": 78.12,
+                                "median_butteraugli_max": 2.345,
+                                "median_butteraugli_3norm": 1.123,
+                            }
+                        ],
+                    }
+                },
+            }
+        )
+        self.assertIn("SSIMULACRA2", md)
+        self.assertIn("79.45", md)
+        self.assertIn("2.345", md)
+
 
 if __name__ == "__main__":
     unittest.main()

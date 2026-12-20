@@ -3864,6 +3864,26 @@ impl Engine {
     ) -> Result<crate::recipe::RecipeOutput, ProcessingError> {
         crate::recipe::execute::run_recipe(self.threads, source, recipe, Some(sinks))
     }
+
+    /// Execute a batch of `(source, recipe)` items across this engine's shared
+    /// worker pool; results come back in exact input order.
+    ///
+    /// Unlike running separate per-image engines, `run_batch` schedules
+    /// decodes, shared-intermediate resizes, and target encodes on one shared
+    /// pool with a bounded active-decode window: slow high-resolution encodes
+    /// (such as AVIF) overlap with the next image's decode and resize while
+    /// keeping live decoded source buffers bounded. Each item keeps its own
+    /// [`RecipeLimits`](crate::recipe::RecipeLimits) memory budget,
+    /// cancellation/deadline, error isolation, and panic containment, and
+    /// every target output is bit-identical to calling [`Engine::run`] on that
+    /// item individually.
+    #[must_use]
+    pub fn run_batch(
+        &self,
+        items: &[crate::recipe::RecipeBatchItem<'_>],
+    ) -> Vec<Result<crate::recipe::RecipeOutput, ProcessingError>> {
+        crate::recipe::execute::run_recipe_batch(self.threads, self.icc_cache_bytes, items)
+    }
 }
 
 #[cfg(feature = "icc")]

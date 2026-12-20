@@ -10,7 +10,7 @@ use ferrisma::pipeline::{
     ResizeFilter, ResizeFit, ResizeOptions, Threads, TransformOptions, WebpLossy, WebpOptions,
     inspect as ferrisma_inspect, transcode as ferrisma_transcode,
 };
-use ferrisma::recipe::{Crop, Focus, Quality, Recipe, Source};
+use ferrisma::recipe::{Crop, Focus, Quality, Recipe, RecipeBatchItem, Source};
 use napi::bindgen_prelude::{AsyncTask, Buffer, Error, Result, Status, Task};
 use napi_derive::napi;
 
@@ -587,17 +587,7 @@ pub struct RecipeRawResult {
     duration_ms: f64,
 }
 
-fn execute_recipe_sync(
-    engine: &Engine,
-    bytes: &[u8],
-    opts: &JsRecipeOptions,
-) -> Result<RecipeRawResult> {
-    let fmt = detect_format(bytes, opts.input_format.as_deref())?;
-    let policy = resolve_profile_policy(bytes, fmt, opts.profile_policy.as_deref())?;
-    let recipe = build_recipe(opts, policy)?;
-    let out = engine
-        .run(Source::bytes(bytes, fmt), &recipe)
-        .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+fn recipe_output_to_raw(out: ferrisma::recipe::RecipeOutput) -> RecipeRawResult {
     let targets = out
         .targets
         .into_iter()
@@ -609,14 +599,28 @@ fn execute_recipe_sync(
             bytes: t.bytes,
         })
         .collect();
-    Ok(RecipeRawResult {
+    RecipeRawResult {
         targets,
         decoder_requests: out.report.decoder_requests,
         resize_executions: out.report.resize_executions,
         shared_intermediate_reuses: out.report.shared_intermediate_reuses,
         peak_managed_bytes: out.report.peak_managed_bytes,
         duration_ms: out.report.total_duration.as_secs_f64() * 1e3,
-    })
+    }
+}
+
+fn execute_recipe_sync(
+    engine: &Engine,
+    bytes: &[u8],
+    opts: &JsRecipeOptions,
+) -> Result<RecipeRawResult> {
+    let fmt = detect_format(bytes, opts.input_format.as_deref())?;
+    let policy = resolve_profile_policy(bytes, fmt, opts.profile_policy.as_deref())?;
+    let recipe = build_recipe(opts, policy)?;
+    let out = engine
+        .run(Source::bytes(bytes, fmt), &recipe)
+        .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+    Ok(recipe_output_to_raw(out))
 }
 
 pub struct RunRecipeTask {
@@ -700,60 +704,88 @@ impl Task for RunRecipeBatchTask {
         let total_engine = Engine::new(resolve_threads(self.threads)?)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
         let total_threads = total_engine.threads();
-        let workers = (self.parallel.unwrap_or(1) as usize)
-            .min(self.inputs.len())
-            .max(1);
-        let threads_per_worker = (total_threads / workers).max(1);
-        let worker_threads =
-            NonZeroUsize::new(threads_per_worker).map_or(Threads::ONE, Threads::Count);
+        let requested_parallel = self.parallel.unwrap_or(0);
 
         let started = Instant::now();
-        let raw_items: Vec<RecipeRawResult> = if workers == 1 {
-            let engine = Engine::new(worker_threads)
-                .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-            self.inputs
+        let (raw_items, reported_parallel): (Vec<RecipeRawResult>, u32) = if requested_parallel == 0
+        {
+            let mut prepared = Vec::with_capacity(self.inputs.len());
+            for bytes in &self.inputs {
+                let fmt = detect_format(bytes, self.recipe.input_format.as_deref())?;
+                let policy =
+                    resolve_profile_policy(bytes, fmt, self.recipe.profile_policy.as_deref())?;
+                let recipe = build_recipe(&self.recipe, policy)?;
+                prepared.push((fmt, recipe));
+            }
+            let batch_items: Vec<RecipeBatchItem<'_>> = self
+                .inputs
                 .iter()
-                .map(|bytes| execute_recipe_sync(&engine, bytes, &self.recipe))
-                .collect::<Result<Vec<_>>>()?
+                .zip(&prepared)
+                .map(|(bytes, (fmt, recipe))| {
+                    RecipeBatchItem::new(Source::bytes(bytes, *fmt), recipe)
+                })
+                .collect();
+            let results = total_engine.run_batch(&batch_items);
+            let mut items = Vec::with_capacity(results.len());
+            for res in results {
+                let out = res.map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+                items.push(recipe_output_to_raw(out));
+            }
+            (items, 0)
         } else {
-            let next_idx = AtomicUsize::new(0);
-            let slots: Vec<std::sync::Mutex<Option<Result<RecipeRawResult>>>> =
-                (0..self.inputs.len())
-                    .map(|_| std::sync::Mutex::new(None))
-                    .collect();
-            let inputs_ref = &self.inputs;
-            let recipe_ref = &self.recipe;
+            let workers = (requested_parallel as usize).min(self.inputs.len()).max(1);
+            let threads_per_worker = (total_threads / workers).max(1);
+            let worker_threads =
+                NonZeroUsize::new(threads_per_worker).map_or(Threads::ONE, Threads::Count);
+            let items = if workers == 1 {
+                let engine = Engine::new(worker_threads)
+                    .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+                self.inputs
+                    .iter()
+                    .map(|bytes| execute_recipe_sync(&engine, bytes, &self.recipe))
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                let next_idx = AtomicUsize::new(0);
+                let slots: Vec<std::sync::Mutex<Option<Result<RecipeRawResult>>>> =
+                    (0..self.inputs.len())
+                        .map(|_| std::sync::Mutex::new(None))
+                        .collect();
+                let inputs_ref = &self.inputs;
+                let recipe_ref = &self.recipe;
 
-            std::thread::scope(|scope| -> Result<()> {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    let engine = Engine::new(worker_threads)
-                        .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
-                    let next_ref = &next_idx;
-                    let slots_ref = &slots;
-                    handles.push(scope.spawn(move || {
-                        loop {
-                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                            if idx >= inputs_ref.len() {
-                                break;
+                std::thread::scope(|scope| -> Result<()> {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let engine = Engine::new(worker_threads)
+                            .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+                        let next_ref = &next_idx;
+                        let slots_ref = &slots;
+                        handles.push(scope.spawn(move || {
+                            loop {
+                                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                if idx >= inputs_ref.len() {
+                                    break;
+                                }
+                                let res =
+                                    execute_recipe_sync(&engine, &inputs_ref[idx], recipe_ref);
+                                *slots_ref[idx].lock().expect("slot lock") = Some(res);
                             }
-                            let res = execute_recipe_sync(&engine, &inputs_ref[idx], recipe_ref);
-                            *slots_ref[idx].lock().expect("slot lock") = Some(res);
-                        }
-                    }));
-                }
-                for h in handles {
-                    h.join().map_err(|_| {
-                        Error::new(Status::GenericFailure, "recipe batch worker panicked")
-                    })?;
-                }
-                Ok(())
-            })?;
+                        }));
+                    }
+                    for h in handles {
+                        h.join().map_err(|_| {
+                            Error::new(Status::GenericFailure, "recipe batch worker panicked")
+                        })?;
+                    }
+                    Ok(())
+                })?;
 
-            slots
-                .into_iter()
-                .map(|slot| slot.into_inner().expect("slot lock").expect("slot filled"))
-                .collect::<Result<Vec<_>>>()?
+                slots
+                    .into_iter()
+                    .map(|slot| slot.into_inner().expect("slot lock").expect("slot filled"))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            (items, workers as u32)
         };
 
         let wall_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -761,7 +793,7 @@ impl Task for RunRecipeBatchTask {
             items: raw_items,
             wall_ms,
             total_threads: total_threads as u32,
-            parallel: workers as u32,
+            parallel: reported_parallel,
         })
     }
 

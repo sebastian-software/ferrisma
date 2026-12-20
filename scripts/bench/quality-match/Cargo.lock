@@ -242,15 +242,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrisma-libwebp"
+version = "0.3.0"
+dependencies = [
+ "ferrisma-sharpyuv",
+ "ferrisma-simd",
+]
+
+[[package]]
 name = "ferrisma-quality-match"
 version = "0.0.0"
 dependencies = [
  "avif-decode",
  "ferrisma-libjxl",
+ "ferrisma-libwebp",
  "png",
  "ssimulacra2",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "ferrisma-sharpyuv"
+version = "0.3.0"
 
 [[package]]
 name = "ferrisma-simd"

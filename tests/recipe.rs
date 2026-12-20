@@ -1524,3 +1524,80 @@ fn focus_metadata_reads_avif_xmp_item_via_decoder() {
     assert_eq!(out.targets[0].crop.x(), 0);
     assert!(out.targets[0].report.discarded.contains(Discarded::Xmp));
 }
+
+#[cfg(all(feature = "jpeg-read", feature = "webp-write", feature = "avif-write"))]
+#[test]
+fn run_batch_matches_individual_run_bit_for_bit_and_isolates_errors() {
+    use std::num::NonZeroUsize;
+
+    use ferrisma::recipe::RecipeBatchItem;
+
+    let sample_jpeg: &[u8] = include_bytes!("fixtures/sample.jpg");
+    let bad_jpeg: &[u8] = b"\xff\xd8\xff\xe0\x00\x04truncated";
+
+    let recipe_multi = Recipe::new()
+        .variant(Crop::aspect(16, 9))
+        .widths([64, 128])
+        .formats([OutputFormat::WebP, OutputFormat::Avif])
+        .quality(Quality::Medium)
+        .variant(Crop::aspect(4, 3))
+        .widths([48])
+        .formats([OutputFormat::WebP, OutputFormat::Avif])
+        .quality(Quality::Medium)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let recipe_single = Recipe::new()
+        .variant(Crop::full())
+        .widths([64])
+        .formats([OutputFormat::WebP])
+        .quality(Quality::Medium)
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let engine = Engine::new(Threads::Count(NonZeroUsize::new(4).unwrap())).unwrap();
+
+    // Empty batch returns empty vec.
+    assert!(engine.run_batch(&[]).is_empty());
+
+    let items = [
+        RecipeBatchItem::new(Source::bytes(sample_jpeg, ImageFormat::Jpeg), &recipe_multi),
+        RecipeBatchItem::new(
+            Source::bytes(sample_jpeg, ImageFormat::Jpeg),
+            &recipe_single,
+        ),
+        RecipeBatchItem::new(Source::bytes(bad_jpeg, ImageFormat::Jpeg), &recipe_multi),
+        RecipeBatchItem::new(Source::bytes(sample_jpeg, ImageFormat::Jpeg), &recipe_multi),
+    ];
+
+    let batch_results = engine.run_batch(&items);
+    assert_eq!(batch_results.len(), items.len());
+
+    // Error isolation: malformed item fails in its own slot without aborting siblings.
+    let bad_err = batch_results[2]
+        .as_ref()
+        .expect_err("malformed input must fail in its own slot");
+    assert_eq!(bad_err.kind(), ProcessingErrorKind::MalformedInput);
+
+    // Every valid slot matches individual `Engine::run` byte-for-byte.
+    for idx in [0_usize, 1, 3] {
+        let batch_out = batch_results[idx]
+            .as_ref()
+            .unwrap_or_else(|e| panic!("batch item {idx} unexpectedly failed: {e}"));
+        let single_out = engine
+            .run(items[idx].source().clone(), items[idx].recipe())
+            .unwrap();
+        assert_eq!(batch_out.report.decoder_requests, 1);
+        assert_eq!(
+            batch_out.report.shared_intermediate_reuses,
+            single_out.report.shared_intermediate_reuses
+        );
+        assert_eq!(batch_out.targets.len(), single_out.targets.len());
+        for (b, s) in batch_out.targets.iter().zip(&single_out.targets) {
+            assert_eq!((b.format, b.width, b.height), (s.format, s.width, s.height));
+            assert_eq!(
+                b.bytes, s.bytes,
+                "batch item {idx} target {:?} {}x{} must be bit-identical to Engine::run",
+                b.format, b.width, b.height
+            );
+        }
+    }
+}
