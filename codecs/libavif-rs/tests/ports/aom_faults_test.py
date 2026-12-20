@@ -248,6 +248,41 @@ class AomFaultsToolTest(unittest.TestCase):
             ),
             'unreached_tail',
         )
+        # Mixed work-queue tail: early side succeeded cleanly, tail side injected 1 fault and errored.
+        early_clean = make_result(calls=856, failures=0)
+        tail_err = make_result(calls=857, failures=1, operation=2, detail='Failed to allocate buffer')
+        self.assertEqual(
+            subject.validate_fault_record(
+                'mt-encoder', 857, [early_clean, tail_err], ['c', 'rust'], multithreaded=True
+            ),
+            'unreached_tail',
+        )
+        # Mixed tail rejects a silent success (operation=0) or missing fault on the tail side,
+        # and rejects an unexpected error on the early side.
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [early_clean, make_result(calls=857, failures=1, operation=0)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [early_clean, make_result(calls=857, failures=0, operation=2)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-encoder',
+                857,
+                [make_result(calls=856, failures=0, operation=2), tail_err],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
 
     def test_validate_fault_record_handles_mt_inter_worker_split_shift_strictly(self):
         c_val = make_result(
@@ -274,12 +309,38 @@ class AomFaultsToolTest(unittest.TestCase):
                 ['c', 'rust'],
                 multithreaded=True,
             )
-        # Rejected when status codes differ even if worker participation shifted.
+        # Rejected when status codes differ for non-bitstream-packing sites even if worker participation shifted.
         with self.assertRaises(SystemExit):
             subject.validate_fault_record(
                 'mt-inter-encoder',
                 900,
                 [c_val, dict(r_val, operation=1)],
+                ['c', 'rust'],
+                multithreaded=True,
+            )
+        # Allowed when worker split shifts across bitstream packing (`Error writing modes`
+        # returns AOM_CODEC_ERROR=1 while adjacent allocations return AOM_CODEC_MEM_ERROR=2)
+        # and both implementations remain leak-free.
+        pack_c = make_result(
+            operation=2, failures=1, calls=1536, main_alloc_calls=1536,
+            thread_alloc_calls=3406, detail='Failed to allocate PICK_MODE_CONTEXT'
+        )
+        pack_r = make_result(
+            operation=1, failures=1, calls=1536, main_alloc_calls=1536,
+            thread_alloc_calls=3410, detail='Error writing modes'
+        )
+        self.assertEqual(
+            subject.validate_fault_record(
+                'mt-inter-encoder', 1536, [pack_c, pack_r], ['c', 'rust'], multithreaded=True
+            ),
+            'ok',
+        )
+        # Still rejected if worker participation did not shift.
+        with self.assertRaises(SystemExit):
+            subject.validate_fault_record(
+                'mt-inter-encoder',
+                1536,
+                [pack_c, dict(pack_r, thread_alloc_calls=3406)],
                 ['c', 'rust'],
                 multithreaded=True,
             )

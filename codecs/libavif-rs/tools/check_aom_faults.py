@@ -47,6 +47,12 @@ UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS = {
 }
 UPSTREAM_ROW_MT_ALLOC_LEAK_DETAILS = frozenset(UPSTREAM_ROW_MT_ALLOC_LEAK_LOCATIONS)
 
+# In upstream libaom (`av1/encoder/bitstream.c`, `write_modes` / `pack_bs_mt`),
+# OOM during bitstream packing surfaces `AOM_CODEC_ERROR` (1) with detail
+# `Error writing modes`, while adjacent `mt-inter-encoder` allocations surface
+# `AOM_CODEC_MEM_ERROR` (2).
+BITSTREAM_PACK_ERROR_DETAILS = frozenset({'Error writing modes'})
+
 
 def find_objcopy(darwin, root=ROOT, env=None):
     """Locate llvm-objcopy (macOS) or objcopy (Linux)."""
@@ -193,13 +199,22 @@ def validate_fault_record(mode, index, values, labels, thread_failures=False,
 
     if is_mt_enc_alloc and len(values) > 1 and any(v['failures'] == 0 and v['calls'] < index for v in values):
         # One implementation finished cleanly in fewer main-thread calls while the
-        # other hit `index` at the work-queue tail; verify both stayed leak-free
-        # and did not fail unexpectedly.
+        # other hit `index` at the work-queue tail; verify the early side succeeded
+        # cleanly, the tail side injected 1 fault and surfaced a clean codec error,
+        # and both stayed leak-free.
         for v in values:
             if v.get('unknown_frees'):
                 raise SystemExit(f'Unobserved allocation ownership: {mode}/{index}: {v}')
             if v['live'] and not is_known_upstream_row_mt_leak(mode, v, thread_failures=thread_failures):
                 raise SystemExit(f'Fault scenario retains codec allocations: {mode}/{index}: {v}')
+            if v['failures'] == 0 and v['calls'] < index:
+                if v['init'] or v.get('control', 0) or v['operation'] or v['destroy']:
+                    raise SystemExit(f'Unreached tail failed unexpectedly: {mode}/{index}: {v}')
+            else:
+                if v['failures'] != 1:
+                    raise SystemExit(f'Expected exactly 1 injected fault: {mode}/{index}: {v}')
+                if v['destroy'] != 0 or (v['init'] == 0 and v.get('control', 0) == 0 and v['operation'] == 0):
+                    raise SystemExit(f'Tail fault did not surface a clean codec error: {mode}/{index}: {v}')
         return 'unreached_tail'
 
     first = values[0]
@@ -212,9 +227,11 @@ def validate_fault_record(mode, index, values, labels, thread_failures=False,
             # allocations differently between main and worker threads, shifting
             # frame 1's main-thread counter by 1-3 adjacent allocation sites.
             # When worker allocation counts actually diverged, still require
-            # identical status codes and zero-leak outcomes (`init`, `control`,
-            # `operation`, `destroy`, `failures`, `live`, `live_bytes`,
-            # `unknown_frees`).
+            # identical status codes (except when shifting across upstream
+            # bitstream packing, where `Error writing modes` returns
+            # `AOM_CODEC_ERROR` (1) vs `AOM_CODEC_MEM_ERROR` (2)) and zero-leak
+            # outcomes (`init`, `control`, `destroy`, `failures`, `live`,
+            # `live_bytes`, `unknown_frees`).
             worker_split_shifted = (
                 not thread_failures
                 and mode == 'mt-inter-encoder'
@@ -228,6 +245,15 @@ def validate_fault_record(mode, index, values, labels, thread_failures=False,
                 for key in ('detail', 'calls', 'main_alloc_calls'):
                     c_no_detail.pop(key, None)
                     r_no_detail.pop(key, None)
+                c_op = c_no_detail.get('operation')
+                r_op = r_no_detail.get('operation')
+                if {c_op, r_op} == {1, 2}:
+                    op1_detail = (
+                        values[0].get('detail') if c_op == 1 else values[1].get('detail')
+                    ) or ''
+                    if op1_detail in BITSTREAM_PACK_ERROR_DETAILS:
+                        c_no_detail.pop('operation', None)
+                        r_no_detail.pop('operation', None)
                 matches = (c_no_detail == r_no_detail)
             else:
                 matches = False

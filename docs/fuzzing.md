@@ -212,8 +212,11 @@ AddressSanitizer, a libFuzzer seed of 1, and a 1,800-second mutation budget.
 The input limit is 524,289 bytes including the selector; per-input timeout is
 10 seconds (120 seconds for the multi-frame `dav1d` and `dav1d-mt` video lanes,
 and 240 seconds during their ASan + source-coverage replay) and the libFuzzer RSS
-limit is 2 GiB. A 150-minute job timeout and 40-minute coverage-replay timeout
-(60 minutes for `dav1d-port`) bound setup and replay separately. These limits
+limit is 4 GiB for the engine `transcode` / `transcode_jxl_out` lanes (whose
+per-run engine memory stays capped at 32 MiB while macOS ASan + 30-minute
+in-memory corpora exceed 2 GiB) and 2 GiB for the port lanes. A 150-minute job
+timeout (210 minutes for `dav1d-port`) and 40-minute coverage-replay timeout
+(120 minutes for `dav1d-port`) bound setup and replay separately. These limits
 are not a bound on all operating-system resources.
 
 The checked-in seed generator frames the eight successful input/output pairs,
