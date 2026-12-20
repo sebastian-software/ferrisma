@@ -69,13 +69,6 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install musl target and tools
-        if: matrix.musl
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add "${{ matrix.rust_target }}"
-
       - name: Cache Cargo registry and bindings/node target
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -84,14 +77,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             bindings/node/target
-          key: node-prebuild-v2-${{ matrix.target }}-${{ hashFiles('bindings/node/Cargo.lock', 'Cargo.lock') }}
+          key: node-prebuild-v3-${{ matrix.target }}-${{ hashFiles('bindings/node/Cargo.lock', 'Cargo.lock') }}
           restore-keys: |
-            node-prebuild-v2-${{ matrix.target }}-
+            node-prebuild-v3-${{ matrix.target }}-
 
       - name: Check platform npm package manifests
         run: node bindings/node/scripts/sync-npm-packages.cjs --check
 
       - name: Build and stage native addon (${{ matrix.target }}, full)
+        if: ${{ !matrix.musl }}
         run: |
           node bindings/node/scripts/build.cjs \
             --target "${{ matrix.target }}" \
@@ -102,16 +96,35 @@ jobs:
         if: ${{ !matrix.musl }}
         run: node --test bindings/node/test/smoke.test.cjs
 
-      - name: Run Node.js smoke tests (Alpine musl container)
+      - name: Build, inspect, and smoke-test native Alpine musl addon (${{ matrix.target }})
         if: matrix.musl
         run: |
-          readelf -d "bindings/node/ferrisma.${{ matrix.target }}.node"
-          if readelf -d "bindings/node/ferrisma.${{ matrix.target }}.node" | grep -q "ld-linux"; then
-            echo "ERROR: musl addon unexpectedly links glibc ld-linux" >&2
-            exit 1
-          fi
-          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work node:24-alpine \
-            node --test bindings/node/test/smoke.test.cjs
+          mkdir -p "$HOME/.cargo"
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -v "$HOME/.cargo:/cargo-cache" \
+            -e CARGO_HOME=/cargo-cache \
+            -e HOST_UID="$HOST_UID" \
+            -e HOST_GID="$HOST_GID" \
+            -e TARGET_TAG="${{ matrix.target }}" \
+            -e CARGO_TERM_COLOR=never \
+            -w /work \
+            rust:alpine \
+            sh -euc '
+              apk add --no-cache nodejs npm musl-dev gcc binutils
+              rustc --version
+              node --version
+              node bindings/node/scripts/build.cjs --target "$TARGET_TAG" --features full --stage-npm
+              readelf -d "bindings/node/ferrisma.${TARGET_TAG}.node"
+              if readelf -d "bindings/node/ferrisma.${TARGET_TAG}.node" | grep -q "ld-linux"; then
+                echo "ERROR: musl addon unexpectedly links glibc ld-linux" >&2
+                exit 1
+              fi
+              node --test bindings/node/test/smoke.test.cjs
+              chown -R "$HOST_UID:$HOST_GID" bindings/node/target "bindings/node/ferrisma.${TARGET_TAG}.node" "bindings/node/npm/${TARGET_TAG}" /cargo-cache
+            '
 
       - name: Verify npm pack dry-run for root and platform packages
         run: |

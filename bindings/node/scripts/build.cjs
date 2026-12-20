@@ -127,15 +127,10 @@ function main() {
 
   const env = { ...process.env };
   if (spec.muslCdylib) {
-    // musl targets default to crt-static; Node.js N-API cdylibs require dynamic CRT linking
-    // and the musl linker so host glibc `ld-linux-*.so` is never pulled into NEEDED.
+    // musl targets default to crt-static; Node.js N-API cdylibs require dynamic CRT linking.
     const existing = env.RUSTFLAGS ? `${env.RUSTFLAGS} ` : "";
     if (!existing.includes("crt-static")) {
       env.RUSTFLAGS = `${existing}-C target-feature=-crt-static`;
-    }
-    const linkerVar = `CARGO_TARGET_${spec.rustTriple.toUpperCase().replace(/-/g, "_")}_LINKER`;
-    if (!env[linkerVar]) {
-      env[linkerVar] = "musl-gcc";
     }
   }
 
