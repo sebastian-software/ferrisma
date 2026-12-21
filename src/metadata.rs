@@ -1062,12 +1062,45 @@ fn split_qname(qname: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn is_xml_name_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || matches!(b, b'_' | b':') || b >= 0x80
+/// W3C XML 1.0 (Fifth Edition) §2.3 `NameStartChar` excluding `':'`
+/// (`Namespaces in XML 1.0` `NCNameStartChar`).
+fn is_xml_ncname_start_char(c: char) -> bool {
+    matches!(
+        c,
+        'A'..='Z'
+            | '_'
+            | 'a'..='z'
+            | '\u{00C0}'..='\u{00D6}'
+            | '\u{00D8}'..='\u{00F6}'
+            | '\u{00F8}'..='\u{02FF}'
+            | '\u{0370}'..='\u{037D}'
+            | '\u{037F}'..='\u{1FFF}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{2070}'..='\u{218F}'
+            | '\u{2C00}'..='\u{2FEF}'
+            | '\u{3001}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FDCF}'
+            | '\u{FDF0}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{EFFFF}'
+    )
 }
 
-fn is_xml_name_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':') || b >= 0x80
+/// W3C XML 1.0 (Fifth Edition) §2.3 `NameChar` excluding `':'`
+/// (`Namespaces in XML 1.0` `NCNameChar`).
+fn is_xml_ncname_char(c: char) -> bool {
+    is_xml_ncname_start_char(c)
+        || matches!(
+            c,
+            '-' | '.' | '0'..='9' | '\u{00B7}' | '\u{0300}'..='\u{036F}' | '\u{203F}'..='\u{2040}'
+        )
+}
+
+fn is_xml_name_start_char(c: char) -> bool {
+    c == ':' || is_xml_ncname_start_char(c)
+}
+
+fn is_xml_name_char(c: char) -> bool {
+    c == ':' || is_xml_ncname_char(c)
 }
 
 fn unescape_xml(raw: &str) -> Result<String, Error> {
@@ -1174,25 +1207,26 @@ impl<'a> XmlParser<'a> {
 
     fn parse_name(&mut self) -> Result<&'a str, Error> {
         let start = self.pos;
-        let Some(&first) = self.bytes.get(start) else {
+        let rest = self.src.get(start..).ok_or(Error::MalformedMetadata(
+            "invalid UTF-8 boundary in XMP name",
+        ))?;
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else {
             return Err(Error::MalformedMetadata("unexpected EOF in XMP name"));
         };
-        if !is_xml_name_start(first) {
+        if !is_xml_name_start_char(first) {
             return Err(Error::MalformedMetadata("invalid XML name in XMP"));
         }
-        self.pos += 1;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if is_xml_name_char(b) {
-                self.pos += 1;
+        let mut len = first.len_utf8();
+        for ch in chars {
+            if is_xml_name_char(ch) {
+                len += ch.len_utf8();
             } else {
                 break;
             }
         }
-        self.src
-            .get(start..self.pos)
-            .ok_or(Error::MalformedMetadata(
-                "invalid UTF-8 boundary in XMP name",
-            ))
+        self.pos = start + len;
+        Ok(&rest[..len])
     }
 
     fn skip_misc(&mut self) -> Result<(), Error> {
@@ -1394,16 +1428,11 @@ impl<'a> XmlParser<'a> {
 type NsMap = BTreeMap<String, String>;
 
 fn is_valid_ncname(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    let Some(&first) = bytes.first() else {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
         return false;
     };
-    if !(first.is_ascii_alphabetic() || first == b'_' || first >= 0x80) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') || b >= 0x80)
+    is_xml_ncname_start_char(first) && chars.all(is_xml_ncname_char)
 }
 
 const NS_XMLNS: &str = "http://www.w3.org/2000/xmlns/";
@@ -2975,5 +3004,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xmp_enforces_unicode_xml_ncname_rules() {
+        let bad_packets: &[(&str, &str)] = &[
+            (
+                "middle dot as local-name start",
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:·example="bad"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "middle dot as prefix start",
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:·p="http://purl.org/dc/elements/1.1/" ·p:rights="bad"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "multiplication sign (U+00D7) in name",
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:×bad="bad"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "combining mark (U+0301) as local-name start",
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:\u{0301}bad=\"bad\"/></rdf:RDF></x:xmpmeta>",
+            ),
+            (
+                "ideographic space (U+3000) in element name",
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:\u{3000}bad>x</dc:\u{3000}bad></rdf:Description></rdf:RDF></x:xmpmeta>",
+            ),
+        ];
+        for &(label, packet) in bad_packets {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet.as_bytes(), &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed as MalformedMetadata"
+                );
+            }
+        }
+
+        // Valid Unicode NCNames (U+00E9 start/continuation, U+00B7 middle dot as non-initial)
+        // must still be accepted under KeepSafe.
+        let valid = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:café="http://purl.org/dc/elements/1.1/" café:rights="ok" xmlns:p·1="urn:example:custom"><p·1:tag·name>v</p·1:tag·name></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let kept = sanitize_xmp(
+            valid.as_bytes(),
+            &IptcAttribution::default(),
+            MetadataPolicy::KeepSafe,
+        )
+        .expect("valid Unicode NCNames must pass validation");
+        assert!(kept.bytes.is_some());
     }
 }

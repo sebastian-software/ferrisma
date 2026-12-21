@@ -26,13 +26,25 @@ fn classify(kind: &[u8], discarded: &mut DiscardedSet) {
 pub(crate) enum JxlXmp<'a> {
     Raw(&'a [u8]),
     Brotli(&'a [u8]),
+    /// A metadata box whose declared length exceeded the remaining container bytes.
+    Truncated,
 }
 
 /// Metadata extracted in one pass over a JPEG XL ISOBMFF container (#546, ADR-0052).
 pub(crate) struct JxlContainerMetadata<'a> {
     pub(crate) discarded: DiscardedSet,
-    pub(crate) exif: Option<JxlXmp<'a>>,
+    /// First complete, non-empty XMP payload, used by `Focus::Metadata` so
+    /// `DropAll` focus selection skips empty or truncated boxes identically to
+    /// pre-#666 behavior.
     pub(crate) xmp: Option<JxlXmp<'a>>,
+    /// First EXIF box for opt-in metadata preservation (`KeepSafe` /
+    /// `RightsOnly`), including complete zero-length or truncated boxes so
+    /// opt-in preservation fails closed with `MalformedMetadata`.
+    pub(crate) metadata_exif: Option<JxlXmp<'a>>,
+    /// First XMP box for opt-in metadata preservation (`KeepSafe` /
+    /// `RightsOnly`), including complete zero-length or truncated boxes so
+    /// opt-in preservation fails closed with `MalformedMetadata`.
+    pub(crate) metadata_xmp: Option<JxlXmp<'a>>,
     pub(crate) has_extra_exif: bool,
     pub(crate) has_extra_xmp: bool,
 }
@@ -44,15 +56,17 @@ pub(crate) struct JxlContainerMetadata<'a> {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
     let mut discarded = DiscardedSet::default();
-    let mut exif = None;
     let mut xmp = None;
+    let mut metadata_exif = None;
+    let mut metadata_xmp = None;
     let mut has_extra_exif = false;
     let mut has_extra_xmp = false;
     if !bytes.starts_with(SIGNATURE) {
         return JxlContainerMetadata {
             discarded,
-            exif,
             xmp,
+            metadata_exif,
+            metadata_xmp,
             has_extra_exif,
             has_extra_xmp,
         };
@@ -87,17 +101,28 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             if let Some(inner) = bounded_body.get(..4) {
                 classify(inner, &mut discarded);
                 if inner == b"Exif" {
-                    if exif.is_none() {
-                        let compressed = box_payload.and_then(|p| p.get(4..)).unwrap_or(&[]);
-                        exif = Some(JxlXmp::Brotli(compressed));
+                    let meta_box = match box_payload.and_then(|p| p.get(4..)) {
+                        Some(compressed) => JxlXmp::Brotli(compressed),
+                        None => JxlXmp::Truncated,
+                    };
+                    if metadata_exif.is_none() {
+                        metadata_exif = Some(meta_box);
                     } else {
                         has_extra_exif = true;
                     }
                 }
                 if inner == b"xml " {
-                    if xmp.is_none() {
-                        let compressed = box_payload.and_then(|p| p.get(4..)).unwrap_or(&[]);
-                        xmp = Some(JxlXmp::Brotli(compressed));
+                    let meta_box = match box_payload.and_then(|p| p.get(4..)) {
+                        Some(compressed) => {
+                            if !compressed.is_empty() && xmp.is_none() {
+                                xmp = Some(JxlXmp::Brotli(compressed));
+                            }
+                            JxlXmp::Brotli(compressed)
+                        }
+                        None => JxlXmp::Truncated,
+                    };
+                    if metadata_xmp.is_none() {
+                        metadata_xmp = Some(meta_box);
                     } else {
                         has_extra_xmp = true;
                     }
@@ -106,15 +131,28 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
         } else {
             classify(kind, &mut discarded);
             if kind == b"Exif" {
-                if exif.is_none() {
-                    exif = Some(JxlXmp::Raw(box_payload.unwrap_or(&[])));
+                let meta_box = match box_payload {
+                    Some(payload) => JxlXmp::Raw(payload),
+                    None => JxlXmp::Truncated,
+                };
+                if metadata_exif.is_none() {
+                    metadata_exif = Some(meta_box);
                 } else {
                     has_extra_exif = true;
                 }
             }
             if kind == b"xml " {
-                if xmp.is_none() {
-                    xmp = Some(JxlXmp::Raw(box_payload.unwrap_or(&[])));
+                let meta_box = match box_payload {
+                    Some(payload) => {
+                        if !payload.is_empty() && xmp.is_none() {
+                            xmp = Some(JxlXmp::Raw(payload));
+                        }
+                        JxlXmp::Raw(payload)
+                    }
+                    None => JxlXmp::Truncated,
+                };
+                if metadata_xmp.is_none() {
+                    metadata_xmp = Some(meta_box);
                 } else {
                     has_extra_xmp = true;
                 }
@@ -130,8 +168,9 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
     }
     JxlContainerMetadata {
         discarded,
-        exif,
         xmp,
+        metadata_exif,
+        metadata_xmp,
         has_extra_exif,
         has_extra_xmp,
     }
@@ -291,7 +330,8 @@ mod tests {
         assert_eq!(meta.xmp, Some(JxlXmp::Brotli(&[0x1b, 0x05, 0x00])));
 
         // Truncated `xml ` box still reports the discard class without exposing
-        // a truncated slice.
+        // a truncated slice for focus selection, while opt-in metadata
+        // preservation records `Truncated` so it fails closed.
         let mut truncated = SIGNATURE.to_vec();
         truncated.extend_from_slice(&100_u32.to_be_bytes());
         truncated.extend_from_slice(b"xml ");
@@ -299,6 +339,31 @@ mod tests {
         let meta = scan_container(&truncated);
         assert!(meta.discarded.contains(Discarded::Xmp));
         assert_eq!(meta.xmp, None);
+        assert_eq!(meta.metadata_xmp, Some(JxlXmp::Truncated));
+
+        // Empty `xml ` followed by a populated `xml ` box preserves focus
+        // selection on the populated box while opt-in preservation sees the
+        // leading empty box and tracks the extra packet.
+        let mut empty_then_populated = SIGNATURE.to_vec();
+        empty_then_populated.extend(iso_box(*b"xml ", b""));
+        empty_then_populated.extend(iso_box(*b"xml ", b"<x:xmpmeta>ok</x:xmpmeta>"));
+        let meta = scan_container(&empty_then_populated);
+        assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, Some(JxlXmp::Raw(b"<x:xmpmeta>ok</x:xmpmeta>")));
+        assert_eq!(meta.metadata_xmp, Some(JxlXmp::Raw(b"")));
+        assert!(meta.has_extra_xmp);
+
+        // Complete zero-length `brob`/`Exif` and `brob`/`xml ` boxes are
+        // distinguished from truncated boxes.
+        let mut empty_brobs = SIGNATURE.to_vec();
+        empty_brobs.extend(iso_box(*b"brob", b"Exif"));
+        empty_brobs.extend(iso_box(*b"brob", b"xml "));
+        let meta = scan_container(&empty_brobs);
+        assert!(meta.discarded.contains(Discarded::Exif));
+        assert!(meta.discarded.contains(Discarded::Xmp));
+        assert_eq!(meta.xmp, None);
+        assert_eq!(meta.metadata_exif, Some(JxlXmp::Brotli(b"")));
+        assert_eq!(meta.metadata_xmp, Some(JxlXmp::Brotli(b"")));
 
         // A short `brob` box (< 4 bytes of payload) must not borrow its inner
         // box type from the bytes of the following box.

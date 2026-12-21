@@ -2171,3 +2171,146 @@ fn empty_png_xmp_preserves_drop_all_report_and_tracks_opt_in_preservation() {
         );
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn jxl_empty_xmp_before_populated_preserves_drop_all_focus_and_fails_closed_on_keep_safe() {
+    use ferrisma::recipe::Focus;
+
+    fn jxl_iso_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(body.len() + 8).unwrap();
+        let mut out = size.to_be_bytes().to_vec();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    // Build a 32x16 JXL whose left and right halves have visibly distinct colors
+    // so an off-center `Focus::Metadata` crop differs from center focus.
+    let mut base_pixels = Vec::with_capacity(32 * 16 * 3);
+    for _y in 0..16 {
+        for x in 0..32 {
+            if x < 16 {
+                base_pixels.extend_from_slice(&[220_u8, 40, 40]);
+            } else {
+                base_pixels.extend_from_slice(&[40_u8, 40, 220]);
+            }
+        }
+    }
+    let seed_png = {
+        let mut raw = Vec::new();
+        // Encode via ferrisma from a synthetic PNG fixture.
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&32_u32.to_be_bytes());
+        ihdr.extend_from_slice(&16_u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        png.extend_from_slice(&png_chunk(*b"IHDR", &ihdr));
+        for y in 0..16 {
+            raw.push(0); // filter None
+            raw.extend_from_slice(&base_pixels[y * 32 * 3..(y + 1) * 32 * 3]);
+        }
+        // Uncompressed stored zlib blocks (RFC 1950 + RFC 1951).
+        let mut z = vec![0x78, 0x01];
+        let len = u16::try_from(raw.len()).unwrap();
+        z.push(0x01); // BFINAL=1, BTYPE=00
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(&raw);
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in &raw {
+            s1 = (s1 + u32::from(b)) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        let adler = (s2 << 16) | s1;
+        z.extend_from_slice(&adler.to_be_bytes());
+        png.extend_from_slice(&png_chunk(*b"IDAT", &z));
+        png.extend_from_slice(&png_chunk(*b"IEND", &[]));
+        png
+    };
+
+    let codestream = transcode(
+        &seed_png,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 32,
+            height: 16,
+        })
+        .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+            JpegXlLossless::default(),
+        )))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::ONE),
+    )
+    .expect("encode lossless JXL codestream")
+    .bytes;
+
+    let region_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""
+                xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+                xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+                <mwg-rs:RegionList>
+                    <rdf:Bag>
+                        <rdf:li stArea:x="0.125" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2"/>
+                    </rdf:Bag>
+                </mwg-rs:RegionList>
+            </rdf:Description>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+
+    let mut header = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+    header.extend_from_slice(&jxl_iso_box(*b"ftyp", b"jxl \0\0\0\0jxl "));
+
+    let mut populated_only = header.clone();
+    populated_only.extend_from_slice(&jxl_iso_box(*b"xml ", region_xmp));
+    populated_only.extend_from_slice(&jxl_iso_box(*b"jxlc", &codestream));
+
+    let mut empty_then_populated = header.clone();
+    empty_then_populated.extend_from_slice(&jxl_iso_box(*b"xml ", b""));
+    empty_then_populated.extend_from_slice(&jxl_iso_box(*b"xml ", region_xmp));
+    empty_then_populated.extend_from_slice(&jxl_iso_box(*b"jxlc", &codestream));
+
+    let mut no_xmp = header;
+    no_xmp.extend_from_slice(&jxl_iso_box(*b"jxlc", &codestream));
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::aspect(1, 1).focus(Focus::Metadata))
+        .widths([8])
+        .formats([OutputFormat::Png])
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+
+    let out_populated = engine
+        .run(Source::bytes(&populated_only, ImageFormat::JpegXl), &recipe)
+        .expect("DropAll recipe with populated XMP");
+    let out_empty_then_populated = engine
+        .run(
+            Source::bytes(&empty_then_populated, ImageFormat::JpegXl),
+            &recipe,
+        )
+        .expect("DropAll recipe with empty-then-populated XMP");
+    let out_center = engine
+        .run(Source::bytes(&no_xmp, ImageFormat::JpegXl), &recipe)
+        .expect("DropAll recipe without XMP (center fallback)");
+
+    assert_ne!(
+        out_populated.targets[0].bytes, out_center.targets[0].bytes,
+        "sanity: metadata focus must crop a different region from center fallback"
+    );
+    assert_eq!(
+        out_empty_then_populated.targets[0].bytes, out_populated.targets[0].bytes,
+        "DropAll Focus::Metadata must skip a leading empty xml box and match populated XMP"
+    );
+
+    // Under KeepSafe, the leading empty `xml ` box fails closed as MalformedInput.
+    let safe_recipe = recipe.with_metadata_policy(MetadataPolicy::KeepSafe);
+    let safe_err = engine
+        .run(
+            Source::bytes(&empty_then_populated, ImageFormat::JpegXl),
+            &safe_recipe,
+        )
+        .unwrap_err();
+    assert_eq!(safe_err.kind(), ProcessingErrorKind::MalformedInput);
+}

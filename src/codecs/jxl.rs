@@ -24,8 +24,9 @@ pub(crate) struct JxlSource<'a> {
     info: DecoderInfo,
     max_pixels: u64,
     discarded: DiscardedSet,
-    exif: Option<super::jxl_container::JxlXmp<'a>>,
     xmp: Option<super::jxl_container::JxlXmp<'a>>,
+    metadata_exif: Option<super::jxl_container::JxlXmp<'a>>,
+    metadata_xmp: Option<super::jxl_container::JxlXmp<'a>>,
     has_extra_exif: bool,
     has_extra_xmp: bool,
     decode_threads: usize,
@@ -110,8 +111,9 @@ impl<'a> JxlSource<'a> {
             info,
             max_pixels,
             discarded,
-            exif: container.exif,
             xmp: container.xmp,
+            metadata_exif: container.metadata_exif,
+            metadata_xmp: container.metadata_xmp,
             has_extra_exif: container.has_extra_exif,
             has_extra_xmp: container.has_extra_xmp,
             decode_threads: 1,
@@ -211,6 +213,7 @@ impl DecodeSource for JxlSource<'_> {
             super::jxl_container::JxlXmp::Raw(raw) => {
                 Ok(Some(crate::decoder::XmpPacket::Borrowed(raw)))
             }
+            super::jxl_container::JxlXmp::Truncated => Ok(None),
             super::jxl_container::JxlXmp::Brotli(compressed) => {
                 let mut managed = budget.allocate_empty::<u8>();
                 match ferrisma_jxl_decoder::decompress_brob_streaming(
@@ -254,10 +257,13 @@ impl DecodeSource for JxlSource<'_> {
             }
             Ok(start)
         }
-        let Some(exif) = self.exif else {
+        let Some(exif) = self.metadata_exif else {
             return Ok(None);
         };
         match exif {
+            super::jxl_container::JxlXmp::Truncated => {
+                Err(Error::MalformedMetadata("JPEG XL Exif box is truncated"))
+            }
             super::jxl_container::JxlXmp::Raw(raw) => {
                 if raw.len() > crate::metadata::MAX_INPUT_EXIF_BYTES + 4 {
                     return Err(Error::MetadataInputLimitExceeded {
@@ -305,10 +311,13 @@ impl DecodeSource for JxlSource<'_> {
         &self,
         budget: &MemoryBudget,
     ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
-        let Some(xmp) = self.xmp else {
+        let Some(xmp) = self.metadata_xmp else {
             return Ok(None);
         };
         match xmp {
+            super::jxl_container::JxlXmp::Truncated => {
+                Err(Error::MalformedMetadata("JPEG XL XMP box is truncated"))
+            }
             super::jxl_container::JxlXmp::Raw(raw) => {
                 Ok(Some(crate::decoder::MetadataPacket::Borrowed(raw)))
             }

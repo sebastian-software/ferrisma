@@ -163,9 +163,9 @@ pub struct PngMetadata<'a> {
     /// `DropAll` reporting `Discarded::OtherMetadata` while preserving opt-in
     /// error / extra-packet tracking).
     pub has_empty_xmp: bool,
-    /// True when more than one `eXIf` chunk (or an empty `eXIf` chunk) appeared.
+    /// True when more than one `eXIf` chunk appeared.
     pub has_extra_exif: bool,
-    /// True when more than one XMP `iTXt` chunk (or an empty XMP `iTXt` chunk) appeared.
+    /// True when more than one `XML:com.adobe.xmp` `iTXt` chunk (populated or empty) appeared.
     pub has_extra_xmp: bool,
     /// True for non-XMP `tEXt`/`iTXt`/`zTXt`, `pHYs`, `bKGD`, `tIME`, `sBIT`, `hIST`, `sPLT`.
     pub has_other_metadata: bool,
@@ -601,11 +601,10 @@ pub fn parse_metadata(
                     // Preserve pre-#666 DropAll reporting (`Discarded::OtherMetadata`)
                     // while tracking the empty XMP chunk for opt-in preservation.
                     has_other_metadata = true;
-                    if xmp.is_some() {
+                    if xmp.is_some() || has_empty_xmp {
                         has_extra_xmp = true;
-                    } else {
-                        has_empty_xmp = true;
                     }
+                    has_empty_xmp = true;
                 }
                 ItxtClassification::Other => {
                     has_other_metadata = true;
@@ -714,4 +713,63 @@ fn read_next_chunk_checked<'a>(
     }
     *pos = chunk_end;
     Ok(Some((kind, &bytes[payload_start..payload_end])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PngXmp, chunk_crc, parse_metadata};
+
+    fn make_chunk(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(payload);
+        let crc = chunk_crc(&out[4..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    }
+
+    fn minimal_png_with_extra_chunks(extra: &[Vec<u8>]) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        // 1x1 8-bit grayscale IHDR.
+        let ihdr = [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0];
+        png.extend_from_slice(&make_chunk(*b"IHDR", &ihdr));
+        for chunk in extra {
+            png.extend_from_slice(chunk);
+        }
+        // Minimal valid zlib stream for 1 scanline [0x00, 0x00].
+        let idat = [0x78, 0x01, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01];
+        png.extend_from_slice(&make_chunk(*b"IDAT", &idat));
+        png.extend_from_slice(&make_chunk(*b"IEND", &[]));
+        png
+    }
+
+    #[test]
+    fn empty_and_populated_xmp_flags_are_independent_of_chunk_order() {
+        let empty = make_chunk(*b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0");
+        let populated = make_chunk(*b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0<x/>");
+
+        let empty_first = minimal_png_with_extra_chunks(&[empty.clone(), populated.clone()]);
+        let populated_first = minimal_png_with_extra_chunks(&[populated, empty.clone()]);
+
+        let m1 = parse_metadata(&empty_first, 1024, 1024).unwrap();
+        let m2 = parse_metadata(&populated_first, 1024, 1024).unwrap();
+
+        for (label, m) in [("empty-first", m1), ("populated-first", m2)] {
+            assert_eq!(m.xmp, Some(PngXmp::Uncompressed(b"<x/>")), "{label}");
+            assert!(m.has_xmp, "{label}: has_xmp");
+            assert!(m.has_empty_xmp, "{label}: has_empty_xmp");
+            assert!(m.has_extra_xmp, "{label}: has_extra_xmp");
+            assert!(m.has_other_metadata, "{label}: has_other_metadata");
+        }
+
+        // Two empty XMP chunks also set `has_empty_xmp` and `has_extra_xmp`.
+        let two_empty = minimal_png_with_extra_chunks(&[empty.clone(), empty]);
+        let m3 = parse_metadata(&two_empty, 1024, 1024).unwrap();
+        assert_eq!(m3.xmp, None);
+        assert!(!m3.has_xmp);
+        assert!(m3.has_empty_xmp);
+        assert!(m3.has_extra_xmp);
+        assert!(m3.has_other_metadata);
+    }
 }
