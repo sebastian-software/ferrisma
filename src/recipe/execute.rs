@@ -1081,7 +1081,7 @@ pub(crate) fn run_recipe_batch(
                                             };
                                             match outcome {
                                                 MaterializeOutcome::Materialized(frame) => {
-                                                    let emitted_alpha = frame.emitted_has_alpha;
+                                                    let emitted_alpha = frame.emitted_alpha;
                                                     if is_last_group {
                                                         release_cached(&mut cached_opt);
                                                     }
@@ -2446,10 +2446,44 @@ struct ResizeMeta {
     transform_time: Duration,
 }
 
+#[derive(Clone, Copy)]
+enum EmittedAlpha {
+    /// Emitted frame is opaque at every target bit depth.
+    Opaque,
+    /// Emitted frame has non-opaque alpha (quantized frame or non-finite linear alpha).
+    NonOpaque,
+    /// Linear `f32` shared frame with its minimum finite alpha in `0..=1`,
+    /// evaluated per target bit depth using the exact quantization rule.
+    LinearMin(f32),
+}
+
+impl EmittedAlpha {
+    fn for_depth(self, depth: u8) -> bool {
+        match self {
+            Self::Opaque => false,
+            Self::NonOpaque => true,
+            Self::LinearMin(min_alpha) => {
+                let max = crate::output_depth::max_code(depth);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped alpha in 0..=1 scaled by u16 max_code fits in u16"
+                )]
+                let quantized = (min_alpha.clamp(0.0, 1.0) * f32::from(max)).round() as u16;
+                quantized != max
+            }
+        }
+    }
+
+    fn may_have_alpha(self) -> bool {
+        !matches!(self, Self::Opaque)
+    }
+}
+
 struct SharedResizedFrame {
     tracked: TrackedSharedPixels,
     meta: ResizeMeta,
-    emitted_has_alpha: bool,
+    emitted_alpha: EmittedAlpha,
 }
 
 enum MaterializeOutcome {
@@ -2629,15 +2663,16 @@ fn ordered_sequential_consumers(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
-    actual_alpha: bool,
+    emitted_alpha: EmittedAlpha,
 ) -> Result<Vec<usize>, Error> {
     let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
     let mut keyed = Vec::with_capacity(group.target_indices.len());
     for (pos, &idx) in group.target_indices.iter().enumerate() {
+        let target = &planned[idx];
         let total = target_sink_reservation_bytes(
-            &planned[idx],
+            target,
             transparent,
-            actual_alpha,
+            emitted_alpha.for_depth(target.output_depth),
             is_linear_shared,
         )?;
         keyed.push((total, pos, idx));
@@ -2652,17 +2687,18 @@ fn shared_encode_peak_bytes(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
-    actual_alpha: bool,
+    emitted_alpha: EmittedAlpha,
     shared_bytes: usize,
     max_concurrent_consumers: usize,
 ) -> Result<usize, Error> {
     let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
     let mut entries = Vec::with_capacity(group.target_indices.len());
     for &idx in &group.target_indices {
+        let target = &planned[idx];
         entries.push(target_sink_reservation_split(
-            &planned[idx],
+            target,
             transparent,
-            actual_alpha,
+            emitted_alpha.for_depth(target.output_depth),
             is_linear_shared,
         )?);
     }
@@ -3006,7 +3042,7 @@ fn materialize_shared_frame(
                 group,
                 planned,
                 transparent,
-                false,
+                EmittedAlpha::Opaque,
                 bytes,
                 max_concurrent_consumers,
             )?;
@@ -3164,12 +3200,17 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
-            if emitted_has_alpha {
+            let emitted_alpha = if emitted_has_alpha {
+                EmittedAlpha::NonOpaque
+            } else {
+                EmittedAlpha::Opaque
+            };
+            if emitted_alpha.may_have_alpha() {
                 let required_actual = shared_encode_peak_bytes(
                     group,
                     planned,
                     transparent,
-                    true,
+                    emitted_alpha,
                     bytes,
                     max_concurrent_consumers,
                 )?;
@@ -3202,7 +3243,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
-                    emitted_has_alpha,
+                    emitted_alpha,
                 },
             )))
         }
@@ -3217,7 +3258,7 @@ fn materialize_shared_frame(
                 group,
                 planned,
                 transparent,
-                false,
+                EmittedAlpha::Opaque,
                 bytes,
                 max_concurrent_consumers,
             )?;
@@ -3273,28 +3314,19 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
-            let max_target_depth = group
-                .target_indices
-                .iter()
-                .map(|&idx| planned[idx].output_depth)
-                .max()
-                .unwrap_or(EIGHT);
-            let max_alpha = crate::output_depth::max_code(max_target_depth);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped alpha in 0..=1 scaled by u16 max_code fits in u16"
-            )]
-            let emitted_has_alpha = transparent
-                && (non_finite_alpha
-                    || ((min_alpha.clamp(0.0, 1.0) * f32::from(max_alpha)).round() as u16)
-                        != max_alpha);
-            if emitted_has_alpha {
+            let emitted_alpha = if !transparent {
+                EmittedAlpha::Opaque
+            } else if non_finite_alpha {
+                EmittedAlpha::NonOpaque
+            } else {
+                EmittedAlpha::LinearMin(min_alpha)
+            };
+            if emitted_alpha.may_have_alpha() {
                 let required_actual = shared_encode_peak_bytes(
                     group,
                     planned,
                     transparent,
-                    true,
+                    emitted_alpha,
                     bytes,
                     max_concurrent_consumers,
                 )?;
@@ -3321,7 +3353,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
-                    emitted_has_alpha,
+                    emitted_alpha,
                 },
             )))
         }
@@ -3678,7 +3710,7 @@ fn execute_cached_targets(
                     };
                     match outcome {
                         MaterializeOutcome::Materialized(frame) => {
-                            let emitted_alpha = frame.emitted_has_alpha;
+                            let emitted_alpha = frame.emitted_alpha;
                             if is_last_group {
                                 // Every resize is finished: free `CachedRegion`
                                 // before encoding the largest group's targets.

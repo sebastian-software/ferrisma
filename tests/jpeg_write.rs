@@ -933,6 +933,89 @@ fn recipe_emitted_opaque_alpha_after_resize_shares_jpeg_jxl() {
     }
 }
 
+#[cfg(feature = "jpeg-xl-write")]
+#[test]
+fn recipe_mixed_depth_emitted_alpha_per_target_depth_shares_jpeg_jxl() {
+    use ferrisma::pipeline::ResizeFilter;
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-6 P2 finding:
+    // Mixed-depth group (16-bit PNG + 8-bit JPEG + 8-bit JPEG XL) on a 16-bit
+    // 512x512 RGBA input with one alpha-65278 (8-bit 254) pixel resized 256x256
+    // Area: minimum alpha quantizes to 255 at 8 bits and 65471 at 16 bits, so
+    // 8-bit JXL uses the opaque 27,525,120 B model rather than the 16-bit
+    // non-opaque alpha flag.
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_2t = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+    let mut enc16 = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+        width: 512,
+        height: 512,
+        color_type: ferrisma_png::ColorType::TruecolorAlpha,
+        bit_depth: 16,
+        compression: ferrisma_png::PngCompression::Fastest,
+        filter: ferrisma_png::PngFilter::None,
+        color: ferrisma_png::ColorSignal::Srgb,
+        max_output_bytes: 8 * 1024 * 1024,
+    })
+    .unwrap();
+    let mut row16 = vec![0u16; 512 * 4];
+    for y in 0..512u32 {
+        for x in 0..512u32 {
+            let i = x as usize * 4;
+            row16[i] = ((x * 65_535) / 512) as u16;
+            row16[i + 1] = ((y * 65_535) / 512) as u16;
+            row16[i + 2] = 32_768;
+            row16[i + 3] = if x == 0 && y == 0 { 65_278 } else { 65_535 };
+        }
+        enc16.write_row_u16(&row16).unwrap();
+    }
+    let input16 = enc16.finish().unwrap();
+
+    let mixed_base = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([256]))
+        .formats([OutputFormat::Png, OutputFormat::Jpeg, OutputFormat::JpegXl])
+        .quality(Quality::High)
+        .with_filter(ResizeFilter::Area)
+        .with_encoder_overrides(
+            EncoderOverrides::default().with_jpeg_xl(
+                ferrisma::pipeline::JpegXlOptions::default()
+                    .with_depth(ferrisma::pipeline::BitDepth::Exact(8)),
+            ),
+        );
+    let mixed_seq = engine_1t
+        .run(Source::bytes(&input16, ImageFormat::Png), &mixed_base)
+        .unwrap();
+    assert_eq!(mixed_seq.report.shared_intermediates_materialized, 1);
+
+    let mixed_limit = mixed_seq.report.peak_managed_bytes;
+    let mixed_tight = mixed_base
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(mixed_limit));
+    for engine in [&engine_1t, &engine_2t] {
+        let out = engine
+            .run(Source::bytes(&input16, ImageFormat::Png), &mixed_tight)
+            .unwrap();
+        assert_eq!(out.report.shared_intermediates_materialized, 1);
+        assert!(out.report.peak_managed_bytes <= mixed_limit);
+        for (a, b) in out.targets.iter().zip(mixed_seq.targets.iter()) {
+            assert_eq!(a.bytes, b.bytes);
+        }
+    }
+    let mixed_items = [
+        RecipeBatchItem::new(Source::bytes(&input16, ImageFormat::Png), &mixed_tight),
+        RecipeBatchItem::new(Source::bytes(&input16, ImageFormat::Png), &mixed_tight),
+    ];
+    for res in engine_2t.run_batch(&mixed_items) {
+        let out = res.unwrap();
+        assert_eq!(out.report.shared_intermediates_materialized, 1);
+        assert!(out.report.peak_managed_bytes <= mixed_limit);
+        for (a, b) in out.targets.iter().zip(mixed_seq.targets.iter()) {
+            assert_eq!(a.bytes, b.bytes);
+        }
+    }
+}
+
 #[test]
 fn cli_transcodes_jpeg_end_to_end() {
     let dir = std::env::temp_dir().join(format!("ferrisma-jpeg-cli-{}", std::process::id()));
