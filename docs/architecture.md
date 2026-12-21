@@ -143,9 +143,9 @@ requires a supported native target; every engine feature builds on Rust 1.99
 or later (ADR-0040 amendment of 2026-11-15). Known simultaneous RGBA/YUV(A) frames use the existing
 reservation seam; compressed output and opaque codec scratch remain excluded.
 
-## Orientation (experimental)
+## Orientation and selective metadata preservation (experimental)
 
-JPEG and WebP sources report EXIF orientation; AVIF reports its `irot`/`imir`
+JPEG, WebP, and PNG sources report EXIF orientation; AVIF reports its `irot`/`imir`
 item transforms. A non-identity source is wrapped in `OrientedSource`, which
 streams EXIF orientation 2 (`flip_x` only) row by row in a single row buffer
 (`orientation_buffer_bytes = 0`) for row-streaming sources such as JPEG, and
@@ -155,12 +155,25 @@ reported as `orientation_buffer_bytes` (so frame-backed decoders release their
 frame before downstream resize buffers are allocated), and emits upright rows
 (copying or reversing whole rows for non-transposing orientations and tiling
 transposing gathers for 5–8 without nested thread-pool oversubscription). The
-graph therefore stays orientation-free and crops are display coordinates. Both
-JPEG XL input backends apply orientation by
-default and return upright dimensions and samples, verified against the eight
-independent fixtures. See [ADR-0019](adr/0019-source-side-orientation.md),
+graph therefore stays orientation-free and crops are display coordinates. JPEG XL
+input applies orientation by default and returns upright dimensions and samples,
+verified against the eight independent fixtures. See
+[ADR-0019](adr/0019-source-side-orientation.md),
 [ADR-0031](adr/0031-workspace-libavif-input-experiment.md) and
 [ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md).
+
+By default (`MetadataPolicy::DropAll`), non-color metadata is omitted from every
+output and reported via `ProcessingReport::discarded` (ADR-0042). Under explicit
+opt-in `MetadataPolicy::RightsOnly` or `MetadataPolicy::KeepSafe`
+([ADR-0052](adr/0052-selective-metadata-preservation.md)), a bounded pure-Rust
+sanitizer (`src/metadata.rs`) extracts EXIF, XMP, and JPEG APP13 IPTC-IIM
+attribution fields once from the source, rewrites EXIF and XMP under strict
+allowlists (always stripping `Orientation`, contradicting dimensions/crops,
+color/ICC tags, GPS, `MakerNote`, and IFD1 thumbnails), and muxes sanitized
+blocks into WebP (`EXIF`/`XMP `), AVIF (`Exif`/`mime`), JPEG XL (ISOBMFF
+`Exif`/`xml ` + `jxlc`), and PNG (`eXIf`/`iTXt`) under `max_output_bytes`.
+`ProcessingReport` records `metadata_policy`, `preserved_metadata`, and exact
+partial-strip `discarded` classes.
 
 ## Parallel execution (experimental)
 

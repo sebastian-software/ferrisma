@@ -292,6 +292,38 @@ pub(crate) trait RowConversion: Send + Sync {
     ) -> Result<(), Error>;
 }
 
+/// Raw metadata bytes returned by [`DecodeSource`] metadata getters (ADR-0052):
+/// borrowed directly from uncompressed container slices or owned in a budgeted
+/// buffer when decompressed or assembled on demand (such as JXL `brob`, PNG
+/// compressed `iTXt`, or multi-segment JPEG APP13).
+pub(crate) enum MetadataPacket<'a> {
+    #[cfg_attr(
+        not(any(
+            feature = "jpeg-read",
+            feature = "webp-read",
+            feature = "png-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
+        allow(dead_code, reason = "constructed by codec adapters")
+    )]
+    Borrowed(&'a [u8]),
+    #[cfg(any(feature = "jpeg-read", feature = "jpeg-xl-read", feature = "png-read"))]
+    Owned(crate::memory::ManagedBuffer<u8>),
+}
+
+impl std::ops::Deref for MetadataPacket<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            #[cfg(any(feature = "jpeg-read", feature = "jpeg-xl-read", feature = "png-read"))]
+            Self::Owned(buffer) => buffer.as_slice(),
+        }
+    }
+}
+
 /// XMP bytes returned by [`DecodeSource::xmp_packet`] (#546): borrowed
 /// directly from uncompressed container metadata or owned in a budgeted buffer
 /// when decompressed on demand (such as a JPEG XL `brob` box).
@@ -390,6 +422,48 @@ pub(crate) trait DecodeSource {
     /// resource exhaustion never silently changes the resolved crop.
     fn xmp_packet(&self, _budget: &MemoryBudget) -> Result<Option<XmpPacket<'_>>, Error> {
         Ok(None)
+    }
+    /// Raw EXIF payload (TIFF header with optional `Exif\0\0` prefix) queried
+    /// only when [`crate::metadata::MetadataPolicy`] preserves metadata
+    /// (ADR-0052). Queried before wrapping.
+    fn exif_packet(&self, _budget: &MemoryBudget) -> Result<Option<MetadataPacket<'_>>, Error> {
+        Ok(None)
+    }
+    /// Raw XMP packet queried for metadata preservation (ADR-0052). Unlike
+    /// [`Self::xmp_packet`] (which allows best-effort center fallback for
+    /// `Focus::Metadata`), compressed XMP errors or >1 MiB overflows fail
+    /// closed here. Queried before wrapping.
+    fn metadata_xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<MetadataPacket<'_>>, Error> {
+        Ok(self.xmp_packet(budget)?.map(|pkt| match pkt {
+            XmpPacket::Borrowed(bytes) => MetadataPacket::Borrowed(bytes),
+            #[cfg(any(feature = "jpeg-xl-read", feature = "png-read"))]
+            XmpPacket::Owned(buf) => MetadataPacket::Owned(buf),
+        }))
+    }
+    /// Raw JPEG APP13 (`Photoshop 3.0\0`) IPTC payload queried for attribution
+    /// mapping into XMP when metadata preservation is enabled (ADR-0052).
+    fn iptc_packet(&self, _budget: &MemoryBudget) -> Result<Option<MetadataPacket<'_>>, Error> {
+        Ok(None)
+    }
+    /// True when the input carried JPEG Extended XMP chunks that are not
+    /// reassembled into the preserved XMP packet (ADR-0042, ADR-0052).
+    fn has_extended_xmp(&self) -> bool {
+        false
+    }
+    /// True when the input carried additional EXIF blocks beyond the first
+    /// captured packet (or an empty/unreadable EXIF block) that are not
+    /// carried forward (ADR-0042, ADR-0052).
+    fn has_extra_exif_packets(&self) -> bool {
+        false
+    }
+    /// True when the input carried additional XMP blocks beyond the first
+    /// captured packet (or an empty/unreadable XMP block) that are not
+    /// carried forward (ADR-0042, ADR-0052).
+    fn has_extra_xmp_packets(&self) -> bool {
+        false
     }
     /// HDR container/codestream metadata read from the input header (AVIF
     /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.

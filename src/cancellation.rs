@@ -118,8 +118,52 @@ impl DecodeSource for ControlledSource<'_> {
         self.source.has_embedded_icc()
     }
 
+    fn xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
+        self.source.xmp_packet(budget)
+    }
+
+    fn exif_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        self.source.exif_packet(budget)
+    }
+
+    fn metadata_xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        self.source.metadata_xmp_packet(budget)
+    }
+
+    fn iptc_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        self.source.iptc_packet(budget)
+    }
+
+    fn has_extended_xmp(&self) -> bool {
+        self.source.has_extended_xmp()
+    }
+
+    fn has_extra_exif_packets(&self) -> bool {
+        self.source.has_extra_exif_packets()
+    }
+
+    fn has_extra_xmp_packets(&self) -> bool {
+        self.source.has_extra_xmp_packets()
+    }
+
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {
         self.source.hdr_metadata()
+    }
+
+    fn is_progressive_jpeg(&self) -> bool {
+        self.source.is_progressive_jpeg()
     }
 
     fn set_downstream_headroom(&mut self, bytes: usize) {

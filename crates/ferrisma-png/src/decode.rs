@@ -94,6 +94,78 @@ pub enum DecodedRow<'a> {
     U16(&'a [u16]),
 }
 
+/// Error returned by [`inflate_bounded_with`].
+#[derive(Debug)]
+pub enum InflateSinkError<E> {
+    /// Zlib decompression or bound error.
+    Decode(Error),
+    /// Caller sink error (for example, engine `MemoryBudget` exhaustion).
+    Sink(E),
+}
+
+/// Stream-decompress a zlib payload through an 8 KiB stack buffer into
+/// `on_chunk`, enforcing `max_bytes` without allocating an intermediate `Vec`.
+///
+/// # Errors
+/// Returns [`InflateSinkError::Decode`] with [`Error::ProfileTooLarge`] if
+/// decompressed bytes exceed `max_bytes` or [`Error::Malformed`] if the zlib
+/// stream is corrupt or truncated, or [`InflateSinkError::Sink`] if `on_chunk`
+/// returns an error.
+pub fn inflate_bounded_with<E>(
+    compressed: &[u8],
+    max_bytes: usize,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), InflateSinkError<E>> {
+    let mut decomp = Decompress::new(true);
+    let mut chunk_buf = [0_u8; 8192];
+    let mut in_pos = 0_usize;
+    let mut total_emitted = 0_usize;
+
+    loop {
+        let before_in = decomp.total_in();
+        let before_out = decomp.total_out();
+        let status = decomp
+            .decompress(&compressed[in_pos..], &mut chunk_buf, FlushDecompress::None)
+            .map_err(|_| {
+                InflateSinkError::Decode(Error::Malformed("corrupt zlib stream in metadata chunk"))
+            })?;
+        #[allow(clippy::cast_possible_truncation)]
+        let consumed = (decomp.total_in() - before_in) as usize;
+        #[allow(clippy::cast_possible_truncation)]
+        let produced = (decomp.total_out() - before_out) as usize;
+        in_pos += consumed;
+
+        if produced > 0 {
+            let new_len = total_emitted
+                .checked_add(produced)
+                .ok_or(InflateSinkError::Decode(Error::ProfileTooLarge))?;
+            if new_len > max_bytes {
+                return Err(InflateSinkError::Decode(Error::ProfileTooLarge));
+            }
+            on_chunk(&chunk_buf[..produced]).map_err(InflateSinkError::Sink)?;
+            total_emitted = new_len;
+        }
+
+        match status {
+            Status::StreamEnd => return Ok(()),
+            Status::BufError => {
+                if consumed == 0 && produced == 0 {
+                    return Err(InflateSinkError::Decode(Error::Malformed(
+                        "truncated zlib stream in metadata chunk",
+                    )));
+                }
+            }
+            Status::Ok => {
+                if consumed == 0 && produced == 0 {
+                    return Err(InflateSinkError::Decode(Error::Malformed(
+                        "stalled or truncated zlib stream in metadata chunk",
+                    )));
+                }
+            }
+        }
+    }
+}
+
 /// Decompress a zlib stream with a strict upper bound on output bytes so zip
 /// bombs fail immediately without allocating `max_bytes` up front.
 ///
@@ -102,52 +174,16 @@ pub enum DecodedRow<'a> {
 /// [`Error::Malformed`] if the zlib stream is corrupt or truncated, or
 /// [`Error::Allocation`] on allocation failure.
 pub fn inflate_bounded(compressed: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
-    let mut decomp = Decompress::new(true);
     let mut out = Vec::new();
-    let mut chunk_buf = [0_u8; 8192];
-    let mut in_pos = 0_usize;
-
-    loop {
-        let before_in = decomp.total_in();
-        let before_out = decomp.total_out();
-        let status = decomp
-            .decompress(&compressed[in_pos..], &mut chunk_buf, FlushDecompress::None)
-            .map_err(|_| Error::Malformed("corrupt zlib stream in metadata chunk"))?;
-        #[allow(clippy::cast_possible_truncation)]
-        let consumed = (decomp.total_in() - before_in) as usize;
-        #[allow(clippy::cast_possible_truncation)]
-        let produced = (decomp.total_out() - before_out) as usize;
-        in_pos += consumed;
-
-        if produced > 0 {
-            let new_len = out
-                .len()
-                .checked_add(produced)
-                .ok_or(Error::ProfileTooLarge)?;
-            if new_len > max_bytes {
-                return Err(Error::ProfileTooLarge);
-            }
-            if out.try_reserve(produced).is_err() {
-                return Err(Error::Allocation);
-            }
-            out.extend_from_slice(&chunk_buf[..produced]);
+    match inflate_bounded_with(compressed, max_bytes, |chunk| {
+        if out.try_reserve(chunk.len()).is_err() {
+            return Err(Error::Allocation);
         }
-
-        match status {
-            Status::StreamEnd => return Ok(out),
-            Status::BufError => {
-                if consumed == 0 && produced == 0 {
-                    return Err(Error::Malformed("truncated zlib stream in metadata chunk"));
-                }
-            }
-            Status::Ok => {
-                if consumed == 0 && produced == 0 {
-                    return Err(Error::Malformed(
-                        "stalled or truncated zlib stream in metadata chunk",
-                    ));
-                }
-            }
-        }
+        out.extend_from_slice(chunk);
+        Ok(())
+    }) {
+        Ok(()) => Ok(out),
+        Err(InflateSinkError::Decode(err) | InflateSinkError::Sink(err)) => Err(err),
     }
 }
 

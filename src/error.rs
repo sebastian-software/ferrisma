@@ -58,6 +58,12 @@ pub(crate) enum Error {
         pixels: u64,
         limit: u64,
     },
+    MetadataInputLimitExceeded {
+        kind: &'static str,
+        bytes: usize,
+        limit: usize,
+    },
+    MalformedMetadata(&'static str),
     JpegScanLimitExceeded {
         limit: u32,
     },
@@ -214,6 +220,15 @@ impl fmt::Display for Error {
                     f,
                     "input has {pixels} pixels, exceeding the configured {limit} pixel limit"
                 )
+            }
+            Self::MetadataInputLimitExceeded { kind, bytes, limit } => {
+                write!(
+                    f,
+                    "input {kind} metadata is {bytes} bytes, exceeding the {limit}-byte cap"
+                )
+            }
+            Self::MalformedMetadata(reason) => {
+                write!(f, "malformed image metadata: {reason}")
             }
             Self::JpegScanLimitExceeded { limit } => {
                 write!(f, "JPEG input exceeds the {limit}-scan limit")

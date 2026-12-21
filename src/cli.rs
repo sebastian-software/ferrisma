@@ -14,10 +14,10 @@ use crate::pipeline::{
     DecodeScaling, EncoderBackend, ExecutionPath, HdrOutputReport, HdrPolicy, HdrPrimaries,
     HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
     InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
-    NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings, PngCompression,
-    PngFilter, PngOptions, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter,
-    ResizeFit, ResizeOptions, Threads, ToneMapOperator, TransformOptions, WebpLossless,
-    WebpOptions, WorkingPrecision, transcode, transcode_with,
+    MetadataPolicy, NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings,
+    PngCompression, PngFilter, PngOptions, PreservedMetadata, ProcessingError, ProcessingErrorKind,
+    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads, ToneMapOperator,
+    TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -243,6 +243,9 @@ fn apply_option(
             Ok(hdr.with_source_peak_nits(Some(parse_value(option, "--hdr-peak-nits=")?)))
         })?,
         "--jpeg-shrink-on-load" => options.with_decode_scaling(DecodeScaling::JpegHalf),
+        "--metadata=drop" => options.with_metadata_policy(MetadataPolicy::DropAll),
+        "--metadata=rights" => options.with_metadata_policy(MetadataPolicy::RightsOnly),
+        "--metadata=safe" => options.with_metadata_policy(MetadataPolicy::KeepSafe),
         "--native-yuv=disabled" => options.with_native_yuv_policy(NativeYuvPolicy::Disabled),
         "--native-yuv=strict" => options.with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict),
         "--native-yuv=fallback" => {
@@ -524,7 +527,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -812,7 +815,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -843,6 +846,8 @@ fn report_line(output: &Output) -> String {
         hdr_policy_name(report.hdr_policy),
         hdr_tone_mapping_value(report.hdr_tone_mapping),
         hdr_output_value(report.hdr_output),
+        metadata_policy_name(report.metadata_policy),
+        metadata_preserved_value(report.preserved_metadata),
         discarded_value(report.discarded),
     )
 }
@@ -942,6 +947,23 @@ fn hdr_policy_name(policy: HdrPolicy) -> &'static str {
         HdrPolicy::Refuse => "refuse",
         HdrPolicy::Preserve => "preserve",
         HdrPolicy::ToneMapToSdr(_) => "tonemap",
+    }
+}
+
+fn metadata_policy_name(policy: MetadataPolicy) -> &'static str {
+    match policy {
+        MetadataPolicy::DropAll => "drop",
+        MetadataPolicy::RightsOnly => "rights",
+        MetadataPolicy::KeepSafe => "safe",
+    }
+}
+
+fn metadata_preserved_value(preserved: PreservedMetadata) -> &'static str {
+    match (preserved.exif, preserved.xmp) {
+        (false, false) => "none",
+        (true, false) => "exif",
+        (false, true) => "xmp",
+        (true, true) => "exif,xmp",
     }
 }
 
@@ -1407,6 +1429,7 @@ mod tests {
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
+                 metadata_policy=drop metadata_preserved=none \
                  discarded=none"
             )),
             "{line}"
@@ -2038,5 +2061,47 @@ mod tests {
                 "{flags:?}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn metadata_flags_parse_and_reject_invalid_and_repeated_values() {
+        assert_eq!(
+            options(OutputFormat::Png).metadata_policy(),
+            crate::pipeline::MetadataPolicy::DropAll
+        );
+        assert_eq!(
+            apply_option(options(OutputFormat::Png), "--metadata=drop")
+                .unwrap()
+                .metadata_policy(),
+            crate::pipeline::MetadataPolicy::DropAll
+        );
+        assert_eq!(
+            apply_option(options(OutputFormat::Png), "--metadata=rights")
+                .unwrap()
+                .metadata_policy(),
+            crate::pipeline::MetadataPolicy::RightsOnly
+        );
+        assert_eq!(
+            apply_option(options(OutputFormat::Png), "--metadata=safe")
+                .unwrap()
+                .metadata_policy(),
+            crate::pipeline::MetadataPolicy::KeepSafe
+        );
+        assert!(apply_option(options(OutputFormat::Png), "--metadata=all").is_err());
+
+        let dup = [
+            "ferrisma",
+            "missing.jpg",
+            "out.png",
+            "8",
+            "8",
+            "--metadata=drop",
+            "--metadata=safe",
+        ]
+        .map(String::from)
+        .to_vec();
+        let error = super::run(&dup, None).unwrap_err();
+        assert_eq!(super::exit_status(&*error), 2);
+        assert!(error.to_string().contains("may only be given once"));
     }
 }

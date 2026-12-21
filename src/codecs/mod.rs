@@ -8,7 +8,7 @@
 //! through it the public `ProcessingErrorKind` and `RefusalReason`, ADR-0042 D3
 //! and ADR-0043 D3).
 #[cfg(any(feature = "jpeg-read", feature = "webp-read", feature = "png-read"))]
-mod exif;
+pub(crate) mod exif;
 #[cfg(feature = "jpeg-read")]
 pub(crate) mod jpeg;
 #[cfg(feature = "jpeg-xl-read")]

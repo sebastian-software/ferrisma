@@ -25,7 +25,10 @@ pub(crate) struct WebpSource<'a> {
     info: DecoderInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    exif: Option<&'a [u8]>,
     xmp: Option<&'a [u8]>,
+    has_extra_exif: bool,
+    has_extra_xmp: bool,
     multithreaded: bool,
 }
 
@@ -106,7 +109,10 @@ impl<'a> WebpSource<'a> {
             features,
             orientation,
             discarded: metadata.discarded,
+            exif: metadata.exif,
             xmp: metadata.xmp,
+            has_extra_exif: metadata.has_extra_exif,
+            has_extra_xmp: metadata.has_extra_xmp,
             multithreaded: false,
             info: DecoderInfo {
                 depth: 8,
@@ -198,6 +204,21 @@ impl DecodeSource for WebpSource<'_> {
         _budget: &MemoryBudget,
     ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
         Ok(self.xmp.map(crate::decoder::XmpPacket::Borrowed))
+    }
+
+    fn exif_packet(
+        &self,
+        _budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        Ok(self.exif.map(crate::decoder::MetadataPacket::Borrowed))
+    }
+
+    fn has_extra_exif_packets(&self) -> bool {
+        self.has_extra_exif
+    }
+
+    fn has_extra_xmp_packets(&self) -> bool {
+        self.has_extra_xmp
     }
 
     fn set_decode_threads(&mut self, threads: usize) {
@@ -294,11 +315,15 @@ impl DecodeSource for WebpSource<'_> {
 }
 
 /// Metadata extracted in one bounded pass over WebP RIFF chunks (#517, #546).
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct WebpMetadata<'a> {
     pub(crate) discarded: DiscardedSet,
+    pub(crate) exif: Option<&'a [u8]>,
     pub(crate) xmp: Option<&'a [u8]>,
     pub(crate) has_iccp: bool,
     pub(crate) has_exif: bool,
+    pub(crate) has_extra_exif: bool,
+    pub(crate) has_extra_xmp: bool,
 }
 
 /// The RIFF chunks the output will not carry (ADR-0042 D2): `EXIF`,
@@ -309,15 +334,21 @@ pub(crate) struct WebpMetadata<'a> {
 /// instead of silently ignored (issue #517).
 pub(crate) fn scan_riff_metadata(bytes: &[u8]) -> WebpMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut exif = None;
     let mut xmp = None;
     let mut has_iccp = false;
     let mut has_exif = false;
+    let mut has_extra_exif = false;
+    let mut has_extra_xmp = false;
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return WebpMetadata {
             discarded,
+            exif,
             xmp,
             has_iccp,
             has_exif,
+            has_extra_exif,
+            has_extra_xmp,
         };
     }
     // Bound the walk to the declared RIFF container length (matching libwebp's
@@ -335,6 +366,14 @@ pub(crate) fn scan_riff_metadata(bytes: &[u8]) -> WebpMetadata<'_> {
             b"EXIF" => {
                 has_exif = true;
                 discarded.insert(Discarded::Exif);
+                if exif.is_none()
+                    && size > 0
+                    && let Some(end) = payload_end
+                {
+                    exif = Some(&bytes[payload_start..end]);
+                } else {
+                    has_extra_exif = true;
+                }
             }
             b"XMP " => {
                 discarded.insert(Discarded::Xmp);
@@ -343,6 +382,8 @@ pub(crate) fn scan_riff_metadata(bytes: &[u8]) -> WebpMetadata<'_> {
                     && let Some(end) = payload_end
                 {
                     xmp = Some(&bytes[payload_start..end]);
+                } else {
+                    has_extra_xmp = true;
                 }
             }
             b"ICCP" => {
@@ -363,9 +404,12 @@ pub(crate) fn scan_riff_metadata(bytes: &[u8]) -> WebpMetadata<'_> {
     }
     WebpMetadata {
         discarded,
+        exif,
         xmp,
         has_iccp,
         has_exif,
+        has_extra_exif,
+        has_extra_xmp,
     }
 }
 

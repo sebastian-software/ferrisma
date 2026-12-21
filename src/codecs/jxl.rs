@@ -25,6 +25,10 @@ pub(crate) struct JxlSource<'a> {
     max_pixels: u64,
     discarded: DiscardedSet,
     xmp: Option<super::jxl_container::JxlXmp<'a>>,
+    metadata_exif: Option<super::jxl_container::JxlXmp<'a>>,
+    metadata_xmp: Option<super::jxl_container::JxlXmp<'a>>,
+    has_extra_exif: bool,
+    has_extra_xmp: bool,
     decode_threads: usize,
 }
 
@@ -108,6 +112,10 @@ impl<'a> JxlSource<'a> {
             max_pixels,
             discarded,
             xmp: container.xmp,
+            metadata_exif: container.metadata_exif,
+            metadata_xmp: container.metadata_xmp,
+            has_extra_exif: container.has_extra_exif,
+            has_extra_xmp: container.has_extra_xmp,
             decode_threads: 1,
         })
     }
@@ -205,17 +213,146 @@ impl DecodeSource for JxlSource<'_> {
             super::jxl_container::JxlXmp::Raw(raw) => {
                 Ok(Some(crate::decoder::XmpPacket::Borrowed(raw)))
             }
+            super::jxl_container::JxlXmp::Truncated => Ok(None),
             super::jxl_container::JxlXmp::Brotli(compressed) => {
-                let Some(bytes) =
-                    ferrisma_jxl_decoder::decompress_brob_payload(compressed, MAX_BROB_XMP_BYTES)
-                        .map_err(map_decode_error)?
-                else {
-                    return Ok(None);
-                };
-                let managed = budget.allocate_copied(&bytes)?;
-                Ok(Some(crate::decoder::XmpPacket::Owned(managed)))
+                let mut managed = budget.allocate_empty::<u8>();
+                match ferrisma_jxl_decoder::decompress_brob_streaming(
+                    compressed,
+                    MAX_BROB_XMP_BYTES,
+                    |chunk| managed.try_extend_budgeted(budget, chunk),
+                ) {
+                    Ok(()) => Ok(Some(crate::decoder::XmpPacket::Owned(managed))),
+                    Err(
+                        ferrisma_jxl_decoder::BrobDecompressError::LimitExceeded
+                        | ferrisma_jxl_decoder::BrobDecompressError::Malformed,
+                    ) => Ok(None),
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Allocation) => {
+                        Err(CodecFailure::Allocation.into())
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Sink(err)) => Err(err),
+                }
             }
         }
+    }
+
+    fn exif_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        // ISO/IEC 18181-2: `Exif` box begins with a 4-byte big-endian u32
+        // TIFF header offset.
+        fn tiff_start_offset(payload: &[u8]) -> Result<usize, Error> {
+            if payload.len() < 4 {
+                return Err(Error::MalformedMetadata("JPEG XL Exif box is truncated"));
+            }
+            let offset =
+                u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+            let start = 4_usize.checked_add(offset).ok_or(Error::MalformedMetadata(
+                "JPEG XL Exif TIFF offset overflow",
+            ))?;
+            if start >= payload.len() {
+                return Err(Error::MalformedMetadata(
+                    "JPEG XL Exif TIFF offset out of bounds",
+                ));
+            }
+            Ok(start)
+        }
+        let Some(exif) = self.metadata_exif else {
+            return Ok(None);
+        };
+        match exif {
+            super::jxl_container::JxlXmp::Truncated => {
+                Err(Error::MalformedMetadata("JPEG XL Exif box is truncated"))
+            }
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                if raw.len() > crate::metadata::MAX_INPUT_EXIF_BYTES + 4 {
+                    return Err(Error::MetadataInputLimitExceeded {
+                        kind: "EXIF",
+                        bytes: raw.len(),
+                        limit: crate::metadata::MAX_INPUT_EXIF_BYTES,
+                    });
+                }
+                let start = tiff_start_offset(raw)?;
+                Ok(Some(crate::decoder::MetadataPacket::Borrowed(
+                    &raw[start..],
+                )))
+            }
+            super::jxl_container::JxlXmp::Brotli(compressed) => {
+                let cap = crate::metadata::MAX_INPUT_EXIF_BYTES + 4;
+                let mut managed = budget.allocate_empty::<u8>();
+                match ferrisma_jxl_decoder::decompress_brob_streaming(compressed, cap, |chunk| {
+                    managed.try_extend_budgeted(budget, chunk)
+                }) {
+                    Ok(()) => {
+                        let start = tiff_start_offset(managed.as_slice())?;
+                        managed.drain_prefix(start);
+                        Ok(Some(crate::decoder::MetadataPacket::Owned(managed)))
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::LimitExceeded) => {
+                        Err(Error::MetadataInputLimitExceeded {
+                            kind: "EXIF",
+                            bytes: cap + 1,
+                            limit: crate::metadata::MAX_INPUT_EXIF_BYTES,
+                        })
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Malformed) => Err(
+                        Error::MalformedMetadata("compressed JPEG XL brob/Exif box is malformed"),
+                    ),
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Allocation) => {
+                        Err(CodecFailure::Allocation.into())
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Sink(err)) => Err(err),
+                }
+            }
+        }
+    }
+
+    fn metadata_xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        let Some(xmp) = self.metadata_xmp else {
+            return Ok(None);
+        };
+        match xmp {
+            super::jxl_container::JxlXmp::Truncated => {
+                Err(Error::MalformedMetadata("JPEG XL XMP box is truncated"))
+            }
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                Ok(Some(crate::decoder::MetadataPacket::Borrowed(raw)))
+            }
+            super::jxl_container::JxlXmp::Brotli(compressed) => {
+                let cap = crate::metadata::MAX_INPUT_XMP_BYTES;
+                let mut managed = budget.allocate_empty::<u8>();
+                match ferrisma_jxl_decoder::decompress_brob_streaming(compressed, cap, |chunk| {
+                    managed.try_extend_budgeted(budget, chunk)
+                }) {
+                    Ok(()) => Ok(Some(crate::decoder::MetadataPacket::Owned(managed))),
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::LimitExceeded) => {
+                        Err(Error::MetadataInputLimitExceeded {
+                            kind: "XMP",
+                            bytes: cap + 1,
+                            limit: cap,
+                        })
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Malformed) => Err(
+                        Error::MalformedMetadata("compressed JPEG XL brob/xml box is malformed"),
+                    ),
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Allocation) => {
+                        Err(CodecFailure::Allocation.into())
+                    }
+                    Err(ferrisma_jxl_decoder::BrobDecompressError::Sink(err)) => Err(err),
+                }
+            }
+        }
+    }
+
+    fn has_extra_exif_packets(&self) -> bool {
+        self.has_extra_exif
+    }
+
+    fn has_extra_xmp_packets(&self) -> bool {
+        self.has_extra_xmp
     }
 
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {

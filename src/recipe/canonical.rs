@@ -12,8 +12,8 @@ use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, HlgReferenceMode,
-    InputProfilePolicy, JpegXlOptions, KernelLevel, OutputFormat, PngCompression, PngFilter,
-    PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
+    InputProfilePolicy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression,
+    PngFilter, PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -140,6 +140,13 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
     write_hdr_policy(&mut out, recipe.hdr_policy);
     if let Some(ceiling) = recipe.kernel_level_ceiling {
         let _ = write!(out, ",\"kernel_level\":\"{}\"", kernel_level_name(ceiling));
+    }
+    if recipe.metadata_policy != MetadataPolicy::DropAll {
+        let _ = write!(
+            out,
+            ",\"metadata_policy\":\"{}\"",
+            metadata_policy_name(recipe.metadata_policy)
+        );
     }
     let _ = write!(
         out,
@@ -507,6 +514,14 @@ fn kernel_level_name(level: KernelLevel) -> &'static str {
         KernelLevel::Neon => "neon",
         KernelLevel::Avx2 => "avx2",
         KernelLevel::Avx512 => "avx512",
+    }
+}
+
+fn metadata_policy_name(policy: MetadataPolicy) -> &'static str {
+    match policy {
+        MetadataPolicy::DropAll => "drop",
+        MetadataPolicy::RightsOnly => "rights",
+        MetadataPolicy::KeepSafe => "safe",
     }
 }
 

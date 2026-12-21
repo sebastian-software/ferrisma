@@ -111,6 +111,9 @@ impl EncoderBackend for LibavifBackend {
     fn supports_hdr_output(&self) -> bool {
         true
     }
+    fn supports_metadata(&self) -> bool {
+        true
+    }
     fn required_frame_bytes(&self, request: &EncodeRequest) -> Result<usize, EncodeError> {
         let config = Self::config(request)?;
         let bytes = if request.concurrent_row_producer {
@@ -142,7 +145,7 @@ impl EncoderBackend for LibavifBackend {
                 (color, clli)
             }
         };
-        let (bytes, frame) = if request.concurrent_row_producer {
+        let (bytes, mut frame) = if request.concurrent_row_producer {
             (
                 writer::required_frame_bytes_serial_conversion(&config)
                     .map_err(map_writer_error)?,
@@ -155,6 +158,11 @@ impl EncoderBackend for LibavifBackend {
                 writer::Frame::new_with_color(config, color, clli).map_err(map_writer_error)?,
             )
         };
+        if let Some(meta) = &request.metadata {
+            frame
+                .set_metadata(meta.exif.as_deref(), meta.xmp.as_deref())
+                .map_err(map_writer_error)?;
+        }
         Ok(Box::new(AvifRowEncoder {
             frame,
             bytes,

@@ -47,19 +47,40 @@ const MAX_THREADS: usize = 256;
 /// up to `max_bytes` even with a 24-bit window via canny ringbuffer sizing,
 /// while refusing streams that attempt to allocate multi-megabyte ringbuffers
 /// ahead of output).
+/// Typed error returned by [`decompress_brob_streaming`], distinguishing
+/// decompressed output exceeding `max_bytes` from malformed Brotli streams,
+/// allocation failure, and caller sink errors (ADR-0042, ADR-0052).
+#[derive(Debug)]
+pub enum BrobDecompressError<E> {
+    /// Decompressed output exceeded `max_bytes`.
+    LimitExceeded,
+    /// Input Brotli stream is empty, truncated, or structurally invalid.
+    Malformed,
+    /// OS OOM or internal Brotli decoder allocation cap exceeded.
+    Allocation,
+    /// Caller sink error (for example, engine `MemoryBudget` exhaustion).
+    Sink(E),
+}
+
+/// Stream-decompress a Brotli-compressed `brob` metadata payload through an
+/// 8 KiB stack buffer into `on_chunk`, distinguishing `LimitExceeded` from
+/// `Malformed` without allocating an intermediate `Vec` (ADR-0052).
 ///
-/// - `Ok(Some(bytes))`: valid Brotli stream whose full output fits in
-///   `max_bytes`.
-/// - `Ok(None)`: empty, malformed, truncated, or decompressed output exceeding
-///   `max_bytes` (deterministic input properties).
-/// - `Err(Error::Allocation)`: OS OOM or internal allocation cap exceeded
-///   (never downgraded to `Ok(None)`, ADR-0042 D3).
-pub fn decompress_brob_payload(
+/// # Errors
+/// Returns [`BrobDecompressError::LimitExceeded`] if the stream produces more
+/// than `max_bytes`, [`BrobDecompressError::Malformed`] if the stream is empty,
+/// truncated, or corrupt, [`BrobDecompressError::Allocation`] on allocation
+/// failure, or [`BrobDecompressError::Sink`] if `on_chunk` returns an error.
+pub fn decompress_brob_streaming<E>(
     compressed: &[u8],
     max_bytes: usize,
-) -> Result<Option<Vec<u8>>, Error> {
-    if compressed.is_empty() || max_bytes == 0 {
-        return Ok(None);
+    mut on_chunk: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), BrobDecompressError<E>> {
+    if compressed.is_empty() {
+        return Err(BrobDecompressError::Malformed);
+    }
+    if max_bytes == 0 {
+        return Err(BrobDecompressError::LimitExceeded);
     }
     let ring_budget = (max_bytes as u64)
         .checked_next_power_of_two()
@@ -77,27 +98,30 @@ pub fn decompress_brob_payload(
     let Some(mut decoder) =
         (unsafe { BrotliDecoderInstance::create(Some(capped_alloc), Some(capped_free), opaque) })
     else {
-        return Err(Error::Allocation);
+        return Err(BrobDecompressError::Allocation);
     };
 
     let bindings = CompoundDictionaryBindings::default();
     let mut available_in = compressed.len();
     let mut next_in = compressed.as_ptr();
     let mut total_out = 0usize;
-
-    let mut out = Vec::new();
-    let mut cap = compressed.len().saturating_mul(4).max(4096).min(max_bytes);
-    out.try_reserve_exact(cap).map_err(|_| Error::Allocation)?;
-    out.resize(cap, 0);
-    let mut written = 0usize;
+    let mut total_emitted = 0usize;
+    let mut chunk_buf = [0_u8; 8192];
 
     loop {
-        let mut available_out = out.len() - written;
-        // SAFETY: `written <= out.len()`, so `add(written)` stays within the
-        // live `out` allocation.
-        let mut next_out = unsafe { out.as_mut_ptr().add(written) };
+        let remaining = max_bytes.saturating_sub(total_emitted);
+        // When `total_emitted == max_bytes`, offer a 1-byte probe slot so
+        // streams ending at exact `max_bytes` finish with `SUCCESS` (`produced == 0`),
+        // while any extra byte triggers `LimitExceeded`.
+        let out_window = if remaining == 0 {
+            1
+        } else {
+            chunk_buf.len().min(remaining)
+        };
+        let mut available_out = out_window;
+        let mut next_out = chunk_buf.as_mut_ptr();
         // SAFETY: `next_in`/`available_in` stay within `compressed`,
-        // `next_out`/`available_out` stay within the writable tail of `out`,
+        // `next_out`/`available_out` stay within `chunk_buf[..out_window]`,
         // all cursor cells are distinct locals, and no callbacks are installed.
         let result = unsafe {
             decoder.decompress_stream_raw(
@@ -109,32 +133,58 @@ pub fn decompress_brob_payload(
                 &mut total_out,
             )
         };
-        written = out.len() - available_out;
+        let produced = out_window - available_out;
+        if produced > 0 {
+            if remaining == 0 || produced > remaining {
+                return Err(BrobDecompressError::LimitExceeded);
+            }
+            on_chunk(&chunk_buf[..produced]).map_err(BrobDecompressError::Sink)?;
+            total_emitted += produced;
+        }
 
         match result {
-            BROTLI_DECODER_RESULT_SUCCESS => {
-                out.truncate(written);
-                return Ok(Some(out));
-            }
+            BROTLI_DECODER_RESULT_SUCCESS => return Ok(()),
             BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT => {
-                if out.len() >= max_bytes {
-                    return Ok(None);
+                if remaining == 0 {
+                    // Probed with 1 byte and still needs output (or produced 1 byte above).
+                    return Err(BrobDecompressError::LimitExceeded);
                 }
-                let next_cap = cap.saturating_mul(2).min(max_bytes);
-                let extra = next_cap - out.len();
-                out.try_reserve_exact(extra)
-                    .map_err(|_| Error::Allocation)?;
-                out.resize(next_cap, 0);
-                cap = next_cap;
             }
-            BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT => return Ok(None),
+            BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT => {
+                return Err(BrobDecompressError::Malformed);
+            }
             _ => {
                 if memory_manager.manager().allocation_failed() {
-                    return Err(Error::Allocation);
+                    return Err(BrobDecompressError::Allocation);
                 }
-                return Ok(None);
+                return Err(BrobDecompressError::Malformed);
             }
         }
+    }
+}
+
+///
+/// - `Ok(Some(bytes))`: valid Brotli stream whose full output fits in
+///   `max_bytes`.
+/// - `Ok(None)`: empty, malformed, truncated, or decompressed output exceeding
+///   `max_bytes` (deterministic input properties).
+/// - `Err(Error::Allocation)`: OS OOM or internal allocation cap exceeded
+///   (never downgraded to `Ok(None)`, ADR-0042 D3).
+pub fn decompress_brob_payload(
+    compressed: &[u8],
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, Error> {
+    let mut out = Vec::new();
+    match decompress_brob_streaming(compressed, max_bytes, |chunk| {
+        out.try_reserve(chunk.len())
+            .map_err(|_| Error::Allocation)?;
+        out.extend_from_slice(chunk);
+        Ok(())
+    }) {
+        Ok(()) => Ok(Some(out)),
+        Err(BrobDecompressError::LimitExceeded | BrobDecompressError::Malformed) => Ok(None),
+        Err(BrobDecompressError::Allocation) => Err(Error::Allocation),
+        Err(BrobDecompressError::Sink(err)) => Err(err),
     }
 }
 

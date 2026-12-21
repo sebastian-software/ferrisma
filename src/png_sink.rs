@@ -95,6 +95,7 @@ impl PngSink {
         depth: u8,
         may_have_alpha: bool,
         hdr_output: Option<HdrOutputSignal>,
+        metadata: Option<&crate::metadata::SanitizedMetadata>,
     ) -> Result<Self, Error> {
         let OutputSettings::Png(png) = options.output() else {
             return Err(CodecFailure::InvalidEncodeOptions.into());
@@ -127,16 +128,20 @@ impl PngSink {
         };
 
         let intake = FrameIntake::new(size)?;
-        let encoder = StreamingEncoder::new(EncoderConfig {
-            width: size.width,
-            height: size.height,
-            color_type,
-            bit_depth: depth,
-            compression,
-            filter,
-            color,
-            max_output_bytes: options.max_output_bytes(),
-        })
+        let encoder = StreamingEncoder::new_with_metadata(
+            EncoderConfig {
+                width: size.width,
+                height: size.height,
+                color_type,
+                bit_depth: depth,
+                compression,
+                filter,
+                color,
+                max_output_bytes: options.max_output_bytes(),
+            },
+            metadata.and_then(|m| m.exif.as_deref()),
+            metadata.and_then(|m| m.xmp.as_deref()),
+        )
         .map_err(map_encode_error)?;
 
         Ok(Self {

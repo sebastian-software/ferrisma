@@ -73,6 +73,8 @@ pub struct ContainerFindings {
     pub gain_map: bool,
     pub exif: bool,
     pub xmp: bool,
+    pub extra_exif: bool,
+    pub extra_xmp: bool,
     pub other_metadata: bool,
     pub unknown_properties: bool,
 }
@@ -535,6 +537,8 @@ impl<'a> Decoder<'a> {
                 gain_map: meta.findings.gain_map,
                 exif: meta.findings.exif,
                 xmp: meta.findings.xmp,
+                extra_exif: meta.findings.extra_exif,
+                extra_xmp: meta.findings.extra_xmp,
                 other_metadata: meta.findings.other_metadata,
                 unknown_properties: meta.findings.unknown_properties,
             },
@@ -1102,6 +1106,25 @@ impl<'a> Decoder<'a> {
                 v,
                 alpha,
             })
+        }
+    }
+
+    /// Borrow the primary item's EXIF metadata parsed during
+    /// `avifDecoderParse`, if present and non-empty.
+    #[must_use]
+    pub fn exif(&self) -> Option<&[u8]> {
+        // SAFETY: `self.raw` is a live parsed decoder owned by `self`.
+        // `image` and its `exif` buffer remain owned by libavif until drop.
+        unsafe {
+            let image = self.raw.as_ref().image;
+            if image.is_null() {
+                return None;
+            }
+            let exif = &(*image).exif;
+            if exif.data.is_null() || exif.size == 0 {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(exif.data, exif.size))
         }
     }
 

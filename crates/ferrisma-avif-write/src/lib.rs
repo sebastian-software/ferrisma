@@ -9,7 +9,7 @@
 //! problem 7).
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use avif::{avif as image_api, rawdata, reformat, write};
+use avif::{avif as image_api, exif as exif_api, rawdata, reformat, write};
 use ferrisma_kernels::{Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -471,6 +471,21 @@ impl Frame {
         })
     }
 
+    /// Attach sanitized EXIF (raw TIFF payload) and/or XMP (UTF-8 XML/RDF)
+    /// metadata items to this AVIF image before encoding (ADR-0052).
+    ///
+    /// # Errors
+    /// Returns an error if the frame is poisoned or if libavif rejects or
+    /// cannot allocate the metadata payload.
+    pub fn set_metadata(
+        &mut self,
+        exif: Option<&[u8]>,
+        xmp: Option<&[u8]>,
+    ) -> Result<(), EncodeError> {
+        self.check_not_poisoned()?;
+        attach_image_metadata(&self.image, exif, xmp)
+    }
+
     fn check_not_poisoned(&self) -> Result<(), EncodeError> {
         if self.poisoned {
             return Err(EncodeError::new(
@@ -818,6 +833,20 @@ impl YuvFrame {
         })
     }
 
+    /// Attach sanitized EXIF (raw TIFF payload) and/or XMP (UTF-8 XML/RDF)
+    /// metadata items to this native YUV AVIF image before encoding (ADR-0052).
+    ///
+    /// # Errors
+    /// Returns an error if libavif rejects or cannot allocate the metadata
+    /// payload.
+    pub fn set_metadata(
+        &mut self,
+        exif: Option<&[u8]>,
+        xmp: Option<&[u8]>,
+    ) -> Result<(), EncodeError> {
+        attach_image_metadata(&self.image, exif, xmp)
+    }
+
     /// Append luma (`Y`) row `y` in increasing order as native-endian sample
     /// bytes (`width` bytes at 8-bit, `width * 2` bytes at 10/12-bit).
     ///
@@ -1122,6 +1151,45 @@ impl Drop for Image {
         // (checked at construction) and is destroyed exactly once, here.
         unsafe { image_api::avifImageDestroy(self.0) }
     }
+}
+
+fn attach_image_metadata(
+    image: &Image,
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
+) -> Result<(), EncodeError> {
+    if let Some(exif_bytes) = exif
+        && !exif_bytes.is_empty()
+    {
+        // SAFETY: `image.0` is an exclusively owned valid `avifImage` (same
+        // repr(C) struct across the `avif` and `exif` modules), and
+        // `exif_bytes` is a valid readable slice for the duration of the call.
+        // `avifImageSetMetadataExif` copies the bytes and updates `irot`/`imir`
+        // (leaving them cleared when Orientation is absent or 1).
+        let result = unsafe {
+            exif_api::avifImageSetMetadataExif(
+                image.0.cast(),
+                exif_bytes.as_ptr(),
+                exif_bytes.len(),
+            )
+        };
+        if result != AVIF_RESULT_OK {
+            return Err(failure(result, "set EXIF metadata"));
+        }
+    }
+    if let Some(xmp_bytes) = xmp
+        && !xmp_bytes.is_empty()
+    {
+        // SAFETY: `image.0` is an exclusively owned valid `avifImage`, and
+        // `xmp_bytes` is a valid readable slice for the duration of the call.
+        let result = unsafe {
+            image_api::avifImageSetMetadataXMP(image.0, xmp_bytes.as_ptr(), xmp_bytes.len())
+        };
+        if result != AVIF_RESULT_OK {
+            return Err(failure(result, "set XMP metadata"));
+        }
+    }
+    Ok(())
 }
 
 fn allocate_planes(image: &Image, has_alpha: bool) -> Result<(), EncodeError> {
