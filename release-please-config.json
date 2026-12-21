@@ -186,6 +186,16 @@
         {
           "type": "toml",
           "path": "scripts/bench/quality-match/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-libwebp' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "scripts/bench/quality-match/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-sharpyuv' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "scripts/bench/quality-match/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-simd' && !@.source)].version"
         },
         {

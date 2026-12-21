@@ -98,17 +98,17 @@ Trigger the **Batch Benchmark (Ferrisma Rust vs. Node vs. Sharp)** workflow manu
 Because Ferrisma owns its decoders, color transforms, resampler, scheduler, and encoders inside one Rust workspace (whereas Sharp bridges Node/V8 → libuv → libvips → separate C libraries), stage transitions are a primary architectural lever:
 
 - **Already fused / shared:**
-  - `Recipe` (`src/recipe/execute.rs`) decodes the union crop **once**, shares resized intermediates across formats at identical `(crop, width, height, filter)`, and drops buffers immediately after the last consumer finishes.
+  - `Recipe` (`src/recipe/execute.rs`) decodes the union crop **once**, shares resized intermediates across formats at identical `(crop, width, height, filter)`, schedules heaviest formats first (`AVIF > JXL > WebP`), and drops buffers immediately after the last consumer finishes.
+  - `Engine::run_batch` (`src/recipe/execute.rs`) executes multiple `(source, recipe)` items on one shared DAG worker pool with a bounded active-decode window (at most 2 live `CachedRegion`s) and global priority-ordered encode/resize lanes, eliminating tail stalls at photo boundaries without linear `K × source` memory growth.
+  - `WebpSink` (`src/webp_sink.rs`) uses compact `RGB24` / `RGBA` intake directly into `Picture::import(..., SampleForm::Yuva)` (dropping the intake buffer before VP8 encode) and frames `VP8X`+`ICCP` in one pre-sized buffer bit-identically to `WebPMuxAssemble`.
   - Single-image AVIF streams rows into a bounded RGB→YUV conversion strip rather than materializing full float scRGB + full sRGB frames.
   - Opt-in native AVIF planar YUV (`src/native_yuv.rs`, ADR-0046) avoids RGB materialization completely for AVIF → AVIF.
-- **High-leverage transitions to optimize next (measurable directly by this suite):**
-  1. **`WebpSink` (`src/webp_sink.rs`):** Currently packs RGBA rows into a full `u32` ARGB frame before `libwebp` converts ARGB → `YUV420(A)`. Feeding planar YUV420 directly via the shared `ferrisma-sharpyuv` core removes an entire full-frame copy and conversion boundary.
-  2. **Shared SharpYUV across WebP + AVIF in `Recipe`:** When a `responsive-fanout` recipe emits both WebP (4:2:0) and AVIF (4:2:0) at the same size, both encoders currently convert the shared RGB intermediate to YUV420 separately despite sharing `crates/libsharpyuv-core`.
-  3. **Multi-recipe batch scheduling (`Engine::run_batch`):** Running `responsive-fanout` one photo at a time leaves cores idle on the slowest `1440w` AVIF target; a shared worker pool across multiple recipes eliminates that tail stall without static `K × T` partitioning.
+- **Evaluated and intentionally rejected:**
+  - **Shared YUV planes across WebP + AVIF in `Recipe`:** WebP (`VP8`) encodes ITU-R BT.601 **limited-range** YUV (`Y: 16..235`), whereas `ferrisma-avif-write` encodes BT.601 **full-range** YUV (`0..255`, CICP `1/13/6`). Sharing planes across incompatible ranges would break bit-identity with standalone `transcode()` (ADR-0041, ADR-0045) for `< 0.5 ms` of SIMD RGB→YUV work compared to `~150–400 ms` of AV1+VP8 encoding.
 
-## 8. Planned Extensions
+## 8. Perceptual Quality Verification & Planned Extensions
 
-1. **WebP perceptual quality matching:** Extend `scripts/bench/quality-match` to decode `.webp` candidates so `thumb-webp` and `resize-webp` get automated SSIMULACRA2 + Butteraugli bisection alongside AVIF.
-2. **Concurrency sweep matrix:** Automate Sharp `(parallel × threads)` grids (`4×default`, `N×1`, `N/2×2`, `1×1`) against Ferrisma `Engine` worker counts and fan-out parallelism to plot throughput-vs-RSS Pareto curves.
-3. **Wide-gamut & multi-format inputs:** Add Display P3 / Adobe RGB ICC JPEGs plus WebP and AVIF input folders to the default batch corpus.
-4. **Quiet-host & cross-platform runs:** Capture idle-host baselines on macOS ARM64 and hosted Linux x86-64.
+- **WebP + AVIF perceptual quality scoring (implemented):** `scripts/bench/quality-match` decodes `.webp` (via workspace `ferrisma-libwebp`, bit-exact libwebp 1.6.0) alongside `.avif` and `.png`, supports `bisect ... --ext webp`, and drives `python3 -I scripts/bench/bench-batch-vs-sharp.py quality` to score Ferrisma vs. Sharp (`parity` and `defaults`) against independent linear-light `f64` Lanczos3 `.ref` ground truth with SSIMULACRA2 and Butteraugli (`max` and `3-norm`).
+- **Remaining extensions:**
+  1. **Concurrency sweep matrix:** Automate Sharp `(parallel × threads)` grids (`4×default`, `N×1`, `N/2×2`, `1×1`) against Ferrisma `Engine` worker counts to plot throughput-vs-RSS Pareto curves.
+  2. **Quiet-host & cross-platform baselines:** Archive periodic quiet-host baselines on macOS ARM64, hosted Linux x86-64, and hosted Linux ARM64 against `sebastian-software/ferrisma-assets@v1`.

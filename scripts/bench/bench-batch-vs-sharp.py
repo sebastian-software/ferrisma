@@ -655,6 +655,18 @@ def build_candidates_for_scenario(
         return cmd
 
     if scenario == "responsive-fanout":
+        if image_count > 1:
+            candidates.append(
+                {
+                    "id": "ferrisma_recipe_batch",
+                    "tool": "ferrisma",
+                    "label": f"ferrisma (Recipe batch, {effective_threads}t)",
+                    "base_cmd": ferrisma_base_cmd(
+                        0, out_dir / "outputs" / scenario / "ferrisma_batch"
+                    ),
+                    "env": None,
+                }
+            )
         candidates.append(
             {
                 "id": "ferrisma_recipe_1xall",
@@ -727,16 +739,14 @@ def build_candidates_for_scenario(
             return cmd
 
         if scenario == "responsive-fanout":
-            fanout_k = min(4, image_count) if image_count > 1 else 1
-            fanout_t = max(1, effective_threads // fanout_k)
             candidates.append(
                 {
-                    "id": f"ferrisma_node_recipe_{fanout_k}x{fanout_t}",
+                    "id": "ferrisma_node_recipe_batch",
                     "tool": "ferrisma-node",
-                    "label": f"ferrisma-node (Recipe {fanout_k}x{fanout_t}, {effective_threads}t)",
+                    "label": f"ferrisma-node (Recipe batch, {effective_threads}t)",
                     "base_cmd": ferrisma_node_base_cmd(
-                        fanout_k,
-                        out_dir / "outputs" / scenario / f"ferrisma_node_{fanout_k}x{fanout_t}",
+                        0,
+                        out_dir / "outputs" / scenario / "ferrisma_node_batch",
                     ),
                     "env": None,
                 }
@@ -1150,7 +1160,238 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Write encoded outputs from the last repetition to OUT_DIR/outputs for inspection/scoring",
     )
+
+    p_qual = sub.add_parser(
+        "quality",
+        help="Score kept Ferrisma vs. Sharp outputs with SSIMULACRA2 and Butteraugli.",
+    )
+    p_qual.add_argument("out_dir", help="Benchmark workspace directory containing outputs/")
+    p_qual.add_argument(
+        "--input-dir",
+        default="",
+        help="Original input directory used to generate outputs/ (default: OUT_DIR/corpus/mixed)",
+    )
+    p_qual.add_argument(
+        "--scenarios",
+        default="thumb-webp,resize-webp,thumb-avif",
+        help="Comma-separated single-output scenarios to score (default: thumb-webp,resize-webp,thumb-avif)",
+    )
+    p_qual.add_argument(
+        "--max-images",
+        type=int,
+        default=24,
+        help="Maximum eligible sRGB images to score per scenario (0 = all, default: 24)",
+    )
     return parser
+
+
+def quality_match_binary() -> Path:
+    exe = "ferrisma-quality-match.exe" if platform.system() == "Windows" else "ferrisma-quality-match"
+    return REPO_ROOT / "scripts" / "bench" / "quality-match" / "target" / "release" / exe
+
+
+def centered_cover_crop(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[int, int, int, int]:
+    """Match Ferrisma/Sharp centered `fit: cover` integer crop rectangle."""
+    lhs = src_w * dst_h
+    rhs = src_h * dst_w
+    if lhs > rhs:
+        crop_w = max(1, min(src_w, int(round(src_h * dst_w / dst_h))))
+        crop_h = src_h
+    elif lhs < rhs:
+        crop_w = src_w
+        crop_h = max(1, min(src_h, int(round(src_w * dst_h / dst_w))))
+    else:
+        crop_w, crop_h = src_w, src_h
+    x = (src_w - crop_w) // 2
+    y = (src_h - crop_h) // 2
+    return (x, y, crop_w, crop_h)
+
+
+def format_quality_markdown(payload: dict) -> str:
+    lines = [
+        "# Ferrisma vs. Sharp Perceptual Quality Summary (SSIMULACRA2 & Butteraugli)",
+        "",
+        f"- **Timestamp (UTC):** `{payload['timestamp_utc']}`",
+        f"- **Scored images:** `{payload['scored_images']}` (skipped non-sRGB/unsupported ICC: `{payload['skipped_images']}`)",
+        "- **Reference:** Independent linear-light `f64` Lanczos3 (`scripts/bench/quality-match`)",
+        "",
+    ]
+    for scenario, block in payload["scenarios"].items():
+        lines.append(f"## Scenario: `{scenario}` (`{block['images']}` images)")
+        lines.append("")
+        lines.append(
+            "| Config | Median SSIMULACRA2 | Mean SSIMULACRA2 | Median Butteraugli max | Median Butteraugli 3-norm | Total KiB |"
+        )
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for cand in block["candidates"]:
+            lines.append(
+                f"| `{cand['label']}` | {cand['median_ssimulacra2']:.2f} | {cand['mean_ssimulacra2']:.2f} | "
+                f"{cand['median_butteraugli_max']:.3f} | {cand['median_butteraugli_3norm']:.3f} | "
+                f"{cand['total_bytes'] / 1024.0:.1f} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def cmd_quality(args: argparse.Namespace) -> None:
+    out_dir = Path(args.out_dir).resolve()
+    qm_bin = quality_match_binary()
+    if not qm_bin.exists():
+        print("Building ferrisma-quality-match release binary...")
+        subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                str(REPO_ROOT / "scripts" / "bench" / "quality-match" / "Cargo.toml"),
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+        )
+
+    node_modules = resolve_sharp_node_modules()
+    s_env = sharp_env(node_modules)
+    input_dir = Path(args.input_dir).resolve() if args.input_dir else (out_dir / "corpus" / "mixed")
+    scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+
+    # Probe image dimensions, EXIF orientation, and ICC profile via Sharp so we
+    # score only sRGB-compatible inputs (quality-match assumes sRGB primaries).
+    probe_js = (
+        "const fs=require('fs'),path=require('path'),sharp=require('sharp');"
+        "(async()=>{"
+        "const dir=process.argv[1];"
+        "const files=fs.readdirSync(dir).filter(f=>/\\.(jpe?g|webp|avif)$/i.test(f)).sort();"
+        "const out=[];"
+        "for(const f of files){"
+        "  const p=path.join(dir,f); const m=await sharp(p).metadata();"
+        "  const orient=m.orientation||1; const swap=orient>=5&&orient<=8;"
+        "  const uw=swap?m.height:m.width, uh=swap?m.width:m.height;"
+        "  const iccDesc=m.icc?Buffer.from(m.icc).toString('latin1'):'';"
+        "  const nonSrgb=Boolean(m.icc && !/srgb/i.test(iccDesc));"
+        "  out.push({name:f,stem:path.parse(f).name,path:p,w:uw,h:uh,orient,hasAlpha:Boolean(m.hasAlpha),nonSrgb});"
+        "}"
+        "console.log(JSON.stringify(out));"
+        "})();"
+    )
+    probe = subprocess.run(
+        ["node", "-e", probe_js, str(input_dir)],
+        env=s_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    entries = json.loads(probe.stdout)
+    eligible = []
+    skipped = 0
+    for e in entries:
+        if e["nonSrgb"] or e["hasAlpha"] or e["orient"] not in (1, 3, 6, 8):
+            skipped += 1
+            continue
+        eligible.append(e)
+    if args.max_images > 0:
+        eligible = eligible[: args.max_images]
+    if not eligible:
+        raise RuntimeError(f"No sRGB opaque images eligible for quality scoring in {input_dir}")
+
+    ref_root = out_dir / "quality_refs"
+    ref_root.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "input_dir": str(input_dir),
+        "scored_images": len(eligible),
+        "skipped_images": skipped,
+        "scenarios": {},
+    }
+
+    for scenario in scenarios:
+        ext = "avif" if scenario == "thumb-avif" else "webp"
+        scen_out = out_dir / "outputs" / scenario
+        if not scen_out.exists():
+            raise RuntimeError(
+                f"Outputs not found at {scen_out}. Run 'run --keep-outputs' first."
+            )
+        cand_dirs = [
+            ("ferrisma (parity)", scen_out / "ferrisma"),
+            ("sharp parity", scen_out / "sharp_parity_default_4xauto"),
+            ("sharp defaults", scen_out / "sharp_defaults_default_4xauto"),
+        ]
+        present = [(lbl, d) for lbl, d in cand_dirs if d.exists()]
+        if not present:
+            raise RuntimeError(f"No candidate output folders found under {scen_out}")
+
+        ref_dir = ref_root / scenario
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        scores_by_cand: dict[str, list[tuple[int, float, float, float]]] = {
+            lbl: [] for lbl, _ in present
+        }
+
+        for e in eligible:
+            spec = f"{e['path']}#{e['orient']}" if e["orient"] != 1 else e["path"]
+            ref_path = ref_dir / f"{e['stem']}.ref"
+            if not ref_path.exists():
+                if scenario in ("thumb-webp", "thumb-avif"):
+                    cx, cy, cw, ch = centered_cover_crop(e["w"], e["h"], 400, 400)
+                    cmd = [
+                        str(qm_bin),
+                        "ref-crop",
+                        spec,
+                        str(cx),
+                        str(cy),
+                        str(cw),
+                        str(ch),
+                        "400",
+                        "400",
+                        str(ref_path),
+                    ]
+                elif scenario == "resize-webp":
+                    if e["w"] <= 1200:
+                        dst_w, dst_h = e["w"], e["h"]
+                    else:
+                        dst_w = 1200
+                        dst_h = max(1, int(round(e["h"] * 1200.0 / e["w"])))
+                    cmd = [str(qm_bin), "ref", spec, str(dst_w), str(dst_h), str(ref_path)]
+                else:
+                    raise RuntimeError(f"Unsupported scenario for quality scoring: {scenario}")
+                subprocess.run(cmd, capture_output=True, text=True, check=True)
+
+            cand_files = [str(d / f"{e['stem']}.{ext}") for _, d in present]
+            res = subprocess.run(
+                [str(qm_bin), "score-both", str(ref_path), *cand_files],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            for (lbl, _), line in zip(present, res.stdout.strip().splitlines()):
+                parts = line.split("\t")
+                scores_by_cand[lbl].append(
+                    (int(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]))
+                )
+
+        cand_summary = []
+        for lbl, _ in present:
+            rows = scores_by_cand[lbl]
+            cand_summary.append(
+                {
+                    "label": lbl,
+                    "images": len(rows),
+                    "total_bytes": sum(r[0] for r in rows),
+                    "median_ssimulacra2": round(statistics.median(r[1] for r in rows), 3),
+                    "mean_ssimulacra2": round(statistics.mean(r[1] for r in rows), 3),
+                    "median_butteraugli_max": round(statistics.median(r[2] for r in rows), 4),
+                    "median_butteraugli_3norm": round(statistics.median(r[3] for r in rows), 4),
+                }
+            )
+        payload["scenarios"][scenario] = {
+            "images": len(eligible),
+            "candidates": cand_summary,
+        }
+
+    md = format_quality_markdown(payload)
+    (out_dir / "quality.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "quality.md").write_text(md, encoding="utf-8")
+    print(md)
 
 
 def main() -> int:
@@ -1162,6 +1403,8 @@ def main() -> int:
         cmd_prepare(args)
     elif args.command == "run":
         cmd_run(args)
+    elif args.command == "quality":
+        cmd_quality(args)
     return 0
 
 

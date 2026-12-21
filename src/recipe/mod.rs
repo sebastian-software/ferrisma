@@ -137,6 +137,34 @@ impl Sink<'_> {
     }
 }
 
+/// One `(source, recipe)` work item for
+/// [`Engine::run_batch`](crate::pipeline::Engine::run_batch).
+#[derive(Clone, Debug)]
+pub struct RecipeBatchItem<'a> {
+    source: Source<'a>,
+    recipe: &'a Recipe,
+}
+
+impl<'a> RecipeBatchItem<'a> {
+    /// Pair `source` with `recipe` for multi-recipe batch execution.
+    #[must_use]
+    pub fn new(source: Source<'a>, recipe: &'a Recipe) -> Self {
+        Self { source, recipe }
+    }
+
+    /// Input source for this batch item.
+    #[must_use]
+    pub fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+
+    /// Recipe to execute against [`Self::source`].
+    #[must_use]
+    pub fn recipe(&self) -> &'a Recipe {
+        self.recipe
+    }
+}
+
 /// Focus specification for aspect-ratio crops ([`Crop::aspect`], ADR-0045 decision 4).
 ///
 /// Normalized coordinates use top-left origin `(0.0, 0.0)` to bottom-right
