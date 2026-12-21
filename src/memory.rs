@@ -155,6 +155,20 @@ impl MemoryBudget {
         Ok(ManagedBuffer { data, reservation })
     }
 
+    /// Create an empty budgeted buffer (0 bytes reserved) that can grow
+    /// incrementally via [`ManagedBuffer::try_extend_budgeted`] while charging
+    /// every byte to this [`MemoryBudget`] before allocating.
+    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
+    pub(crate) fn allocate_empty<T>(&self) -> ManagedBuffer<T> {
+        ManagedBuffer {
+            data: Vec::new(),
+            reservation: Reservation {
+                state: Arc::clone(&self.state),
+                bytes: 0,
+            },
+        }
+    }
+
     /// Charge memory that a component allocates on the engine's request and
     /// whose size the engine bounds, such as an encoder frame or resize plan.
     /// The reservation is released when the returned value is dropped.
@@ -235,7 +249,17 @@ struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.state.live.0.fetch_sub(self.bytes, Ordering::AcqRel);
+        if self.bytes > 0 {
+            self.state.live.0.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Reservation {
+    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
+    fn merge(&mut self, mut other: Self) {
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        other.bytes = 0;
     }
 }
 
@@ -321,6 +345,62 @@ impl<T> ManagedBuffer<T> {
         }
         self.data.extend(iter);
         Ok(())
+    }
+
+    /// Grow the underlying buffer under `budget` before copying `slice` into
+    /// it, charging the exact capacity delta to `MemoryBudget` before any heap
+    /// reallocation so decompressed streams never bypass budget accounting or
+    /// allocate a duplicate copy.
+    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
+    pub(crate) fn try_extend_budgeted(
+        &mut self,
+        budget: &MemoryBudget,
+        slice: &[u8],
+    ) -> Result<(), Error>
+    where
+        T: From<u8>,
+    {
+        if std::mem::size_of::<T>() != 1 {
+            return Err(Error::PlanInvariant);
+        }
+        let needed_len = self
+            .data
+            .len()
+            .checked_add(slice.len())
+            .ok_or(Error::GeometryOverflow)?;
+        if needed_len > self.reservation.bytes {
+            let desired = if self.reservation.bytes == 0 {
+                needed_len.max(4096)
+            } else {
+                self.reservation.bytes.saturating_mul(2).max(needed_len)
+            };
+            let max_fit = self.reservation.bytes.saturating_add(budget.available());
+            let target_cap = desired.min(max_fit).max(needed_len);
+            let extra = target_cap - self.reservation.bytes;
+            let extra_res = budget.reserve_bytes(extra)?;
+            let additional = target_cap.saturating_sub(self.data.len());
+            self.data
+                .try_reserve_exact(additional)
+                .map_err(|_| Error::AllocationFailed)?;
+            if self.reservation.bytes == 0 {
+                budget.state.allocations.0.fetch_add(1, Ordering::Relaxed);
+            }
+            budget
+                .state
+                .allocated_bytes
+                .0
+                .fetch_add(extra, Ordering::Relaxed);
+            self.reservation.merge(extra_res);
+        }
+        self.data.extend(slice.iter().copied().map(T::from));
+        Ok(())
+    }
+
+    /// Remove the first `prefix_len` elements in place without reallocating.
+    #[cfg(any(test, feature = "jpeg-xl-read"))]
+    pub(crate) fn drain_prefix(&mut self, prefix_len: usize) {
+        let n = prefix_len.min(self.data.len());
+        self.data.drain(..n);
     }
 }
 
@@ -413,5 +493,36 @@ mod tests {
         assert_eq!(final_snap.live, 0);
         assert!(final_snap.peak >= 64 * 4 + 128);
         assert_eq!(final_snap.allocations, 8 * 200 * 2);
+    }
+
+    #[test]
+    fn budgeted_streaming_growth_charges_deltas_and_enforces_limit() {
+        let budget = MemoryBudget::new(6000);
+        let mut buf = budget.allocate_empty::<u8>();
+        assert_eq!(budget.snapshot().live, 0);
+
+        buf.try_extend_budgeted(&budget, &[1_u8; 1000]).unwrap();
+        assert_eq!(buf.as_slice().len(), 1000);
+        assert_eq!(budget.snapshot().live, 4096);
+
+        // Next chunk fits near the remaining budget ceiling without overshooting.
+        buf.try_extend_budgeted(&budget, &[2_u8; 5000]).unwrap();
+        assert_eq!(buf.as_slice().len(), 6000);
+        assert_eq!(budget.snapshot().live, 6000);
+
+        // Exceeding the budget fails closed without growing the buffer.
+        assert!(matches!(
+            buf.try_extend_budgeted(&budget, &[3_u8]),
+            Err(crate::error::Error::BudgetExceeded { .. })
+        ));
+        assert_eq!(buf.as_slice().len(), 6000);
+
+        buf.drain_prefix(1000);
+        assert_eq!(buf.as_slice().len(), 5000);
+        assert_eq!(buf.as_slice()[0], 2);
+
+        drop(buf);
+        assert_eq!(budget.snapshot().live, 0);
+        assert_eq!(budget.snapshot().peak, 6000);
     }
 }

@@ -453,6 +453,18 @@ pub(crate) trait DecodeSource {
     fn has_extended_xmp(&self) -> bool {
         false
     }
+    /// True when the input carried additional EXIF blocks beyond the first
+    /// captured packet (or an empty/unreadable EXIF block) that are not
+    /// carried forward (ADR-0042, ADR-0052).
+    fn has_extra_exif_packets(&self) -> bool {
+        false
+    }
+    /// True when the input carried additional XMP blocks beyond the first
+    /// captured packet (or an empty/unreadable XMP block) that are not
+    /// carried forward (ADR-0042, ADR-0052).
+    fn has_extra_xmp_packets(&self) -> bool {
+        false
+    }
     /// HDR container/codestream metadata read from the input header (AVIF
     /// `clli`/`mdcv`, JPEG XL `intensity_target`), queried before wrapping.
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {

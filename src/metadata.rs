@@ -102,6 +102,8 @@ pub(crate) fn sanitize_metadata(
     raw_xmp: Option<&[u8]>,
     raw_iptc: Option<&[u8]>,
     has_extended_xmp: bool,
+    has_extra_exif: bool,
+    has_extra_xmp: bool,
     policy: MetadataPolicy,
 ) -> Result<SanitizedMetadata, Error> {
     if policy == MetadataPolicy::DropAll {
@@ -111,10 +113,10 @@ pub(crate) fn sanitize_metadata(
     let (exif, exif_dropped_fields) = match raw_exif {
         Some(bytes) => {
             let res = sanitize_exif(bytes, policy)?;
-            let dropped = res.dropped_any || res.bytes.is_none();
+            let dropped = has_extra_exif || res.dropped_any || res.bytes.is_none();
             (res.bytes, dropped)
         }
-        None => (None, false),
+        None => (None, has_extra_exif),
     };
 
     let iptc_fields = match raw_iptc {
@@ -124,11 +126,11 @@ pub(crate) fn sanitize_metadata(
 
     let (xmp, xmp_dropped_fields) = if let Some(bytes) = raw_xmp {
         let res = sanitize_xmp(bytes, &iptc_fields, policy)?;
-        let dropped = has_extended_xmp || res.dropped_any || res.bytes.is_none();
+        let dropped = has_extended_xmp || has_extra_xmp || res.dropped_any || res.bytes.is_none();
         (res.bytes, dropped)
     } else {
         let built = build_xmp_from_iptc(&iptc_fields)?;
-        let dropped = has_extended_xmp;
+        let dropped = has_extended_xmp || has_extra_xmp;
         (built, dropped)
     };
 
@@ -252,6 +254,138 @@ fn tiff_type_size(field_type: u16) -> Option<usize> {
     }
 }
 
+/// Permitted TIFF type and count representation for a retained EXIF tag
+/// (TIFF 6.0 / EXIF 2.32).
+#[derive(Clone, Copy)]
+enum ExifTagSpec {
+    /// TIFF ASCII (`type == 2`), `count >= 1`, NUL-terminated.
+    Ascii,
+    /// Exact `(field_type, count)`.
+    Fixed(u16, u32),
+    /// Exact `field_type` with `count >= min_count`.
+    AtLeast(u16, u32),
+}
+
+fn validate_exif_tag_representation(
+    spec: ExifTagSpec,
+    field_type: u16,
+    count: u32,
+    value: &[u8],
+) -> Result<(), Error> {
+    match spec {
+        ExifTagSpec::Ascii => {
+            if field_type != 2 || count == 0 || value.last() != Some(&0) {
+                return Err(Error::MalformedMetadata(
+                    "retained EXIF ASCII tag has invalid type, empty count, or missing NUL terminator",
+                ));
+            }
+        }
+        ExifTagSpec::Fixed(expected_type, expected_count) => {
+            if field_type != expected_type || count != expected_count {
+                return Err(Error::MalformedMetadata(
+                    "retained EXIF tag has invalid TIFF type or count",
+                ));
+            }
+        }
+        ExifTagSpec::AtLeast(expected_type, min_count) => {
+            if field_type != expected_type || count < min_count {
+                return Err(Error::MalformedMetadata(
+                    "retained EXIF tag has invalid TIFF type or count",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ifd0_tag_spec(tag: u16) -> Option<ExifTagSpec> {
+    match tag {
+        0x010E // ImageDescription
+        | 0x010F // Make
+        | 0x0110 // Model
+        | 0x0131 // Software
+        | 0x0132 // DateTime
+        | 0x013B // Artist
+        | 0x013C // HostComputer
+        | 0x8298 // Copyright
+        => Some(ExifTagSpec::Ascii),
+        _ => None,
+    }
+}
+
+fn exif_sub_tag_spec(tag: u16) -> Option<ExifTagSpec> {
+    match tag {
+        // ASCII tags (type 2, NUL-terminated)
+        0x8824 // SpectralSensitivity
+        | 0x9003 // DateTimeOriginal
+        | 0x9004 // DateTimeDigitized
+        | 0x9010 // OffsetTime
+        | 0x9011 // OffsetTimeOriginal
+        | 0x9012 // OffsetTimeDigitized
+        | 0x9290 // SubSecTime
+        | 0x9291 // SubSecTimeOriginal
+        | 0x9292 // SubSecTimeDigitized
+        | 0xA420 // ImageUniqueID
+        | 0xA430 // CameraOwnerName
+        | 0xA433 // LensMake
+        | 0xA434 // LensModel
+        => Some(ExifTagSpec::Ascii),
+        // RATIONAL (type 5), count 1
+        0x829A // ExposureTime
+        | 0x829D // FNumber
+        | 0x9202 // ApertureValue
+        | 0x9205 // MaxApertureValue
+        | 0x9206 // SubjectDistance
+        | 0x920A // FocalLength
+        | 0xA215 // ExposureIndex
+        | 0xA404 // DigitalZoomRatio
+        => Some(ExifTagSpec::Fixed(5, 1)),
+        // RATIONAL (type 5), count 4
+        0xA432 // LensSpecification
+        => Some(ExifTagSpec::Fixed(5, 4)),
+        // SRATIONAL (type 10), count 1
+        0x9201 // ShutterSpeedValue
+        | 0x9203 // BrightnessValue
+        | 0x9204 // ExposureBiasValue
+        => Some(ExifTagSpec::Fixed(10, 1)),
+        // SHORT (type 3), count 1
+        0x8822 // ExposureProgram
+        | 0x8830 // SensitivityType
+        | 0x9207 // MeteringMode
+        | 0x9208 // LightSource
+        | 0x9209 // Flash
+        | 0xA217 // SensingMethod
+        | 0xA401 // CustomRendered
+        | 0xA402 // ExposureMode
+        | 0xA403 // WhiteBalance
+        | 0xA405 // FocalLengthIn35mmFilm
+        | 0xA406 // SceneCaptureType
+        | 0xA407 // GainControl
+        | 0xA408 // Contrast
+        | 0xA409 // Saturation
+        | 0xA40A // Sharpness
+        | 0xA40C // SubjectDistanceRange
+        | 0xA460 // CompositeImage
+        => Some(ExifTagSpec::Fixed(3, 1)),
+        // SHORT (type 3), count >= 1
+        0x8827 // ISOSpeedRatings / PhotographicSensitivity
+        => Some(ExifTagSpec::AtLeast(3, 1)),
+        // LONG (type 4), count 1
+        0x8831..=0x8833 // StandardOutputSensitivity, RecommendedExposureIndex, ISOSpeed
+        => Some(ExifTagSpec::Fixed(4, 1)),
+        // UNDEFINED (type 7), fixed or minimum count
+        0x9000 // ExifVersion
+        | 0xA000 // FlashpixVersion
+        => Some(ExifTagSpec::Fixed(7, 4)),
+        0xA300 // FileSource
+        | 0xA301 // SceneType
+        => Some(ExifTagSpec::Fixed(7, 1)),
+        0x9286 // UserComment
+        => Some(ExifTagSpec::AtLeast(7, 1)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ByteOrder {
     little: bool,
@@ -368,6 +502,9 @@ fn parse_exif_sub_ifd(
                 continue;
             }
             let value = read_tiff_value(tiff, bo, field_type, count, raw_val_off)?;
+            if let Some(spec) = exif_sub_tag_spec(tag) {
+                validate_exif_tag_representation(spec, field_type, count, &value)?;
+            }
             kept_exif.push(TiffEntry {
                 tag,
                 field_type,
@@ -468,6 +605,9 @@ fn sanitize_exif(raw: &[u8], policy: MetadataPolicy) -> Result<SanitizedExif, Er
                 continue;
             }
             let value = read_tiff_value(tiff, bo, field_type, count, raw_val_off)?;
+            if let Some(spec) = ifd0_tag_spec(tag) {
+                validate_exif_tag_representation(spec, field_type, count, &value)?;
+            }
             kept_ifd0.push(TiffEntry {
                 tag,
                 field_type,
@@ -842,11 +982,15 @@ const NS_PLUS: &str = "http://ns.useplus.org/ldf/xmp/1.0/";
 const NS_CC: &str = "http://creativecommons.org/ns#";
 const NS_TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const NS_EXIF_EX: &str = "http://cipa.jp/exif/1.0/";
+const NS_AUX: &str = "http://ns.adobe.com/exif/1.0/aux/";
 const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const NS_HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
 const NS_GCONTAINER: &str = "http://ns.google.com/photos/1.0/container/";
 const NS_GIMAGE: &str = "http://ns.google.com/photos/1.0/image/";
+const NS_GPANO: &str = "http://ns.google.com/photos/1.0/panorama/";
 const NS_MWG_RS: &str = "http://www.metadataworkinggroup.com/schemas/regions/";
+const NS_XMP_NOTE: &str = "http://ns.adobe.com/xmp/note/";
 
 struct SanitizedXmp {
     bytes: Option<Vec<u8>>,
@@ -863,6 +1007,39 @@ struct XmlElement {
 #[derive(Clone, Debug)]
 enum XmlNode {
     Element(XmlElement),
+    Text(String),
+}
+
+/// Namespace-resolved XML name carried throughout XMP sanitization so local
+/// prefix rebindings can never alter a property's expanded identity during
+/// serialization (ADR-0052).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExpandedName {
+    ns: Option<String>,
+    local: String,
+    preferred_prefix: Option<String>,
+}
+
+impl ExpandedName {
+    fn namespaced(ns: &str, local: &str, preferred_prefix: Option<&str>) -> Self {
+        Self {
+            ns: Some(ns.to_owned()),
+            local: local.to_owned(),
+            preferred_prefix: preferred_prefix.map(str::to_owned),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SanitizedElement {
+    name: ExpandedName,
+    attrs: Vec<(ExpandedName, String)>,
+    children: Vec<SanitizedNode>,
+}
+
+#[derive(Clone, Debug)]
+enum SanitizedNode {
+    Element(SanitizedElement),
     Text(String),
 }
 
@@ -1204,36 +1381,103 @@ impl<'a> XmlParser<'a> {
 /// Namespace scope map (`prefix -> URI`, empty key for default `xmlns`).
 type NsMap = BTreeMap<String, String>;
 
-fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> NsMap {
+fn is_valid_ncname(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_' || first >= 0x80) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') || b >= 0x80)
+}
+
+fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
     let mut scope = parent.clone();
     for (k, v) in &elem.attrs {
         if k == "xmlns" {
-            scope.insert(String::new(), v.clone());
+            if v.is_empty() {
+                scope.remove("");
+            } else {
+                scope.insert(String::new(), v.clone());
+            }
         } else if let Some(prefix) = k.strip_prefix("xmlns:") {
+            if !is_valid_ncname(prefix) || v.is_empty() {
+                return Err(Error::MalformedMetadata(
+                    "invalid XML namespace declaration in XMP",
+                ));
+            }
+            if prefix == "xml" && v != NS_XML {
+                return Err(Error::MalformedMetadata(
+                    "illegal rebinding of reserved xml prefix in XMP",
+                ));
+            }
+            if prefix == "xmlns" {
+                return Err(Error::MalformedMetadata(
+                    "illegal declaration of reserved xmlns prefix in XMP",
+                ));
+            }
             scope.insert(prefix.to_owned(), v.clone());
         }
     }
-    scope
+    Ok(scope)
 }
 
-fn resolve_elem_ns<'a>(qname: &'a str, scope: &'a NsMap) -> (Option<&'a str>, &'a str) {
+fn split_validated_qname(qname: &str) -> Result<(Option<&str>, &str), Error> {
     let (prefix, local) = split_qname(qname);
-    let uri = match prefix {
-        Some("xml") => Some(NS_XML),
-        Some(p) => scope.get(p).map(String::as_str),
-        None => scope.get("").map(String::as_str),
+    if !is_valid_ncname(local) {
+        return Err(Error::MalformedMetadata("invalid XML local name in XMP"));
+    }
+    if let Some(p) = prefix
+        && !is_valid_ncname(p)
+    {
+        return Err(Error::MalformedMetadata("invalid XML prefix in XMP"));
+    }
+    Ok((prefix, local))
+}
+
+fn resolve_elem_expanded(qname: &str, scope: &NsMap) -> Result<ExpandedName, Error> {
+    let (prefix, local) = split_validated_qname(qname)?;
+    let ns = match prefix {
+        Some("xml") => Some(NS_XML.to_owned()),
+        Some(p) => Some(
+            scope
+                .get(p)
+                .ok_or(Error::MalformedMetadata(
+                    "unbound XML namespace prefix in XMP",
+                ))?
+                .clone(),
+        ),
+        None => scope.get("").cloned(),
     };
-    (uri, local)
+    Ok(ExpandedName {
+        ns,
+        local: local.to_owned(),
+        preferred_prefix: prefix.map(str::to_owned),
+    })
 }
 
-fn resolve_attr_ns<'a>(qname: &'a str, scope: &'a NsMap) -> (Option<&'a str>, &'a str) {
-    let (prefix, local) = split_qname(qname);
-    let uri = match prefix {
-        Some("xml") => Some(NS_XML),
-        Some(p) => scope.get(p).map(String::as_str),
+fn resolve_attr_expanded(qname: &str, scope: &NsMap) -> Result<ExpandedName, Error> {
+    let (prefix, local) = split_validated_qname(qname)?;
+    let ns = match prefix {
+        Some("xml") => Some(NS_XML.to_owned()),
+        Some(p) => Some(
+            scope
+                .get(p)
+                .ok_or(Error::MalformedMetadata(
+                    "unbound XML namespace prefix in XMP",
+                ))?
+                .clone(),
+        ),
         None => None,
     };
-    (uri, local)
+    Ok(ExpandedName {
+        ns,
+        local: local.to_owned(),
+        preferred_prefix: prefix.map(str::to_owned),
+    })
 }
 
 fn is_forbidden_xmp_property(ns: Option<&str>, local: &str) -> bool {
@@ -1272,13 +1516,51 @@ fn is_forbidden_xmp_property(ns: Option<&str>, local: &str) -> bool {
                         | "FocalPlaneXResolution"
                         | "FocalPlaneYResolution"
                         | "FocalPlaneResolutionUnit"
+                        | "BodySerialNumber"
+                        | "LensSerialNumber"
                 )
         }
-        Some(NS_PHOTOSHOP) => matches!(local, "ICCProfile" | "ColorMode"),
+        Some(NS_EXIF_EX) => matches!(
+            local,
+            "BodySerialNumber"
+                | "LensSerialNumber"
+                | "Gamma"
+                | "InteroperabilityIndex"
+                | "RelatedImageWidth"
+                | "RelatedImageLength"
+        ),
+        Some(NS_AUX) => matches!(local, "SerialNumber" | "LensSerialNumber"),
+        Some(NS_PHOTOSHOP) => {
+            matches!(
+                local,
+                "ICCProfile" | "ColorMode" | "City" | "State" | "Country"
+            )
+        }
         Some(NS_XMP) => local == "Thumbnails",
+        Some(NS_XMP_NOTE) => local == "HasExtendedXMP",
         Some(NS_DC) => local.eq_ignore_ascii_case("format"),
-        Some(NS_IPTC_EXT) => matches!(local, "RegionBoundary" | "ImageRegion"),
-        Some(NS_CRS | NS_HDRGM | NS_GCONTAINER | NS_GIMAGE | NS_MWG_RS | NS_XMP_GIMG) => true,
+        Some(NS_IPTC_CORE) => matches!(local, "Location" | "CountryCode"),
+        Some(NS_IPTC_EXT) => matches!(
+            local,
+            "RegionBoundary"
+                | "ImageRegion"
+                | "LocationCreated"
+                | "LocationShown"
+                | "Sublocation"
+                | "City"
+                | "ProvinceState"
+                | "CountryName"
+                | "CountryCode"
+                | "WorldRegion"
+                | "LocationId"
+                | "LocationName"
+                | "GPSAltitude"
+                | "GPSLatitude"
+                | "GPSLongitude"
+        ),
+        Some(
+            NS_CRS | NS_HDRGM | NS_GCONTAINER | NS_GIMAGE | NS_GPANO | NS_MWG_RS | NS_XMP_GIMG,
+        ) => true,
         _ => false,
     }
 }
@@ -1297,6 +1579,38 @@ fn is_rights_xmp_property(ns: Option<&str>, local: &str) -> bool {
     }
 }
 
+fn is_creator_contact_field(ns: Option<&str>, local: &str) -> bool {
+    ns == Some(NS_IPTC_CORE)
+        && matches!(
+            local,
+            "CiAdrCity"
+                | "CiAdrCtry"
+                | "CiAdrExtadr"
+                | "CiAdrPcode"
+                | "CiAdrRegion"
+                | "CiEmailWork"
+                | "CiTelWork"
+                | "CiUrlWork"
+        )
+}
+
+fn is_rdf_structural_element(ns: Option<&str>, local: &str) -> bool {
+    ns == Some(NS_RDF)
+        && matches!(
+            local,
+            "Seq" | "Bag" | "Alt" | "li" | "Description" | "value" | "type"
+        )
+}
+
+fn is_rdf_structural_attr(ns: Option<&str>, local: &str) -> bool {
+    (ns == Some(NS_RDF)
+        && matches!(
+            local,
+            "parseType" | "resource" | "about" | "nodeID" | "datatype"
+        ))
+        || (ns == Some(NS_XML) && local == "lang")
+}
+
 fn should_keep_xmp_property(ns: Option<&str>, local: &str, policy: MetadataPolicy) -> bool {
     if is_forbidden_xmp_property(ns, local) {
         return false;
@@ -1308,153 +1622,209 @@ fn should_keep_xmp_property(ns: Option<&str>, local: &str, policy: MetadataPolic
     }
 }
 
-fn find_rdf_root<'a>(elem: &'a XmlElement, parent_ns: &NsMap) -> Option<(&'a XmlElement, NsMap)> {
-    let scope = push_ns_scope(parent_ns, elem);
-    let (uri, local) = resolve_elem_ns(&elem.name, &scope);
-    if uri == Some(NS_RDF) && local == "RDF" {
-        return Some((elem, scope));
+fn should_keep_nested_element(
+    ns: Option<&str>,
+    local: &str,
+    policy: MetadataPolicy,
+    in_creator_contact_info: bool,
+) -> bool {
+    if is_forbidden_xmp_property(ns, local) {
+        return false;
+    }
+    match policy {
+        MetadataPolicy::DropAll => false,
+        MetadataPolicy::KeepSafe => true,
+        MetadataPolicy::RightsOnly => {
+            is_rdf_structural_element(ns, local)
+                || is_rights_xmp_property(ns, local)
+                || (in_creator_contact_info && is_creator_contact_field(ns, local))
+        }
+    }
+}
+
+fn should_keep_nested_attr(
+    ns: Option<&str>,
+    local: &str,
+    policy: MetadataPolicy,
+    in_creator_contact_info: bool,
+) -> bool {
+    if is_forbidden_xmp_property(ns, local) {
+        return false;
+    }
+    match policy {
+        MetadataPolicy::DropAll => false,
+        MetadataPolicy::KeepSafe => true,
+        MetadataPolicy::RightsOnly => {
+            is_rdf_structural_attr(ns, local)
+                || is_rights_xmp_property(ns, local)
+                || (in_creator_contact_info && is_creator_contact_field(ns, local))
+        }
+    }
+}
+
+fn find_rdf_root<'a>(
+    elem: &'a XmlElement,
+    parent_ns: &NsMap,
+) -> Result<Option<(&'a XmlElement, NsMap)>, Error> {
+    let scope = push_ns_scope(parent_ns, elem)?;
+    let expanded = resolve_elem_expanded(&elem.name, &scope)?;
+    if expanded.ns.as_deref() == Some(NS_RDF) && expanded.local == "RDF" {
+        return Ok(Some((elem, scope)));
     }
     for child in &elem.children {
         if let XmlNode::Element(child_elem) = child
-            && let Some(found) = find_rdf_root(child_elem, &scope)
+            && let Some(found) = find_rdf_root(child_elem, &scope)?
         {
-            return Some(found);
+            return Ok(Some(found));
         }
     }
-    None
+    Ok(None)
 }
 
 fn is_xmlns_attr(name: &str) -> bool {
     name == "xmlns" || name.starts_with("xmlns:")
 }
 
-/// Sanitize a descendant subtree inside an already-kept XMP property (e.g.,
-/// `<rdf:Seq><rdf:li>...</rdf:li></rdf:Seq>` or a nested struct). Any
-/// forbidden property inside the subtree is still stripped.
+/// Recursively sanitize a kept XMP property and its descendants, enforcing both
+/// the common forbidden-property set and `policy` (so `RightsOnly` strips
+/// disallowed properties even inside nested `<rdf:Description>` or structs),
+/// while preserving resolved [`ExpandedName`] identities.
 fn sanitize_kept_subtree(
     elem: &XmlElement,
     parent_ns: &NsMap,
-    used_ns: &mut BTreeMap<String, String>,
+    policy: MetadataPolicy,
+    in_creator_contact_info: bool,
+    is_top_level_property: bool,
     dropped_any: &mut bool,
-) -> Option<XmlElement> {
-    let scope = push_ns_scope(parent_ns, elem);
-    let (elem_uri, elem_local) = resolve_elem_ns(&elem.name, &scope);
-    if is_forbidden_xmp_property(elem_uri, elem_local) {
+) -> Result<Option<SanitizedElement>, Error> {
+    let scope = push_ns_scope(parent_ns, elem)?;
+    let elem_name = resolve_elem_expanded(&elem.name, &scope)?;
+    let elem_ns = elem_name.ns.as_deref();
+    if !is_top_level_property
+        && !should_keep_nested_element(elem_ns, &elem_name.local, policy, in_creator_contact_info)
+    {
         *dropped_any = true;
-        return None;
+        return Ok(None);
     }
-    record_qname_ns(&elem.name, &scope, true, used_ns);
 
+    let next_contact_ctx = in_creator_contact_info
+        || (elem_ns == Some(NS_IPTC_CORE) && elem_name.local == "CreatorContactInfo");
+
+    let mut had_meaningful_content = false;
     let mut kept_attrs = Vec::new();
     for (k, v) in &elem.attrs {
         if is_xmlns_attr(k) {
             continue;
         }
-        let (attr_uri, attr_local) = resolve_attr_ns(k, &scope);
-        if is_forbidden_xmp_property(attr_uri, attr_local) {
-            *dropped_any = true;
-            continue;
+        let attr_name = resolve_attr_expanded(k, &scope)?;
+        let attr_ns = attr_name.ns.as_deref();
+        if !is_rdf_structural_attr(attr_ns, &attr_name.local) {
+            had_meaningful_content = true;
         }
-        record_qname_ns(k, &scope, false, used_ns);
-        kept_attrs.push((k.clone(), v.clone()));
+        if should_keep_nested_attr(attr_ns, &attr_name.local, policy, next_contact_ctx) {
+            kept_attrs.push((attr_name, v.clone()));
+        } else {
+            *dropped_any = true;
+        }
     }
 
     let mut kept_children = Vec::new();
     for child in &elem.children {
         match child {
-            XmlNode::Text(t) => kept_children.push(XmlNode::Text(t.clone())),
+            XmlNode::Text(t) => {
+                if !t.trim().is_empty() {
+                    had_meaningful_content = true;
+                }
+                kept_children.push(SanitizedNode::Text(t.clone()));
+            }
             XmlNode::Element(child_elem) => {
-                if let Some(sanitized) =
-                    sanitize_kept_subtree(child_elem, &scope, used_ns, dropped_any)
-                {
-                    kept_children.push(XmlNode::Element(sanitized));
+                had_meaningful_content = true;
+                if let Some(sanitized) = sanitize_kept_subtree(
+                    child_elem,
+                    &scope,
+                    policy,
+                    next_contact_ctx,
+                    false,
+                    dropped_any,
+                )? {
+                    kept_children.push(SanitizedNode::Element(sanitized));
                 }
             }
         }
     }
 
-    Some(XmlElement {
-        name: elem.name.clone(),
+    // If stripping disallowed descendants left a non-empty container/property
+    // with no kept payload (no non-structural attrs, no rdf:resource, and no
+    // kept children), drop the empty shell too.
+    let has_kept_payload = !kept_children.is_empty()
+        || kept_attrs.iter().any(|(n, _)| {
+            let ns = n.ns.as_deref();
+            !is_rdf_structural_attr(ns, &n.local) || (ns == Some(NS_RDF) && n.local == "resource")
+        });
+    if had_meaningful_content && !has_kept_payload {
+        return Ok(None);
+    }
+
+    Ok(Some(SanitizedElement {
+        name: elem_name,
         attrs: kept_attrs,
         children: kept_children,
-    })
-}
-
-fn record_qname_ns(
-    qname: &str,
-    scope: &NsMap,
-    is_element: bool,
-    used_ns: &mut BTreeMap<String, String>,
-) {
-    let (prefix, _) = split_qname(qname);
-    match prefix {
-        Some("xml" | "rdf" | "x") => {}
-        Some(p) => {
-            if let Some(uri) = scope.get(p) {
-                used_ns.entry(p.to_owned()).or_insert_with(|| uri.clone());
-            }
-        }
-        None if is_element => {
-            if let Some(uri) = scope.get("") {
-                used_ns.entry(String::new()).or_insert_with(|| uri.clone());
-            }
-        }
-        None => {}
-    }
+    }))
 }
 
 fn sanitize_rdf_description(
     desc: &XmlElement,
     rdf_scope: &NsMap,
     policy: MetadataPolicy,
-    used_ns: &mut BTreeMap<String, String>,
     existing_props: &mut BTreeSet<(String, String)>,
     dropped_any: &mut bool,
-) -> Option<XmlElement> {
-    let desc_scope = push_ns_scope(rdf_scope, desc);
-    let (uri, local) = resolve_elem_ns(&desc.name, &desc_scope);
-    if uri != Some(NS_RDF) || local != "Description" {
+) -> Result<Option<SanitizedElement>, Error> {
+    let desc_scope = push_ns_scope(rdf_scope, desc)?;
+    let desc_name = resolve_elem_expanded(&desc.name, &desc_scope)?;
+    if desc_name.ns.as_deref() != Some(NS_RDF) || desc_name.local != "Description" {
         *dropped_any = true;
-        return None;
+        return Ok(None);
     }
 
-    let mut kept_attrs: Vec<(String, String)> = Vec::new();
+    let mut kept_attrs: Vec<(ExpandedName, String)> = Vec::new();
     let mut rdf_about: Option<String> = None;
 
     for (k, v) in &desc.attrs {
         if is_xmlns_attr(k) {
             continue;
         }
-        let (attr_uri, attr_local) = resolve_attr_ns(k, &desc_scope);
-        if attr_uri == Some(NS_RDF) && attr_local == "about" {
+        let attr_name = resolve_attr_expanded(k, &desc_scope)?;
+        let attr_ns = attr_name.ns.as_deref();
+        if attr_ns == Some(NS_RDF) && attr_name.local == "about" {
             rdf_about = Some(v.clone());
             continue;
         }
-        if should_keep_xmp_property(attr_uri, attr_local, policy) {
-            record_qname_ns(k, &desc_scope, false, used_ns);
-            if let Some(u) = attr_uri {
-                existing_props.insert((u.to_owned(), attr_local.to_owned()));
+        if should_keep_xmp_property(attr_ns, &attr_name.local, policy) {
+            if let Some(u) = attr_ns {
+                existing_props.insert((u.to_owned(), attr_name.local.clone()));
             }
-            kept_attrs.push((k.clone(), v.clone()));
+            kept_attrs.push((attr_name, v.clone()));
         } else {
             *dropped_any = true;
         }
     }
 
-    let mut kept_children: Vec<XmlNode> = Vec::new();
+    let mut kept_children: Vec<SanitizedNode> = Vec::new();
     for prop_node in &desc.children {
         let XmlNode::Element(prop) = prop_node else {
             continue;
         };
-        let prop_scope = push_ns_scope(&desc_scope, prop);
-        let (prop_uri, prop_local) = resolve_elem_ns(&prop.name, &prop_scope);
-        if should_keep_xmp_property(prop_uri, prop_local, policy) {
-            if let Some(sanitized) = sanitize_kept_subtree(prop, &desc_scope, used_ns, dropped_any)
+        let prop_scope = push_ns_scope(&desc_scope, prop)?;
+        let prop_name = resolve_elem_expanded(&prop.name, &prop_scope)?;
+        let prop_ns = prop_name.ns.as_deref();
+        if should_keep_xmp_property(prop_ns, &prop_name.local, policy) {
+            if let Some(sanitized) =
+                sanitize_kept_subtree(prop, &desc_scope, policy, false, true, dropped_any)?
             {
-                if let Some(u) = prop_uri {
-                    existing_props.insert((u.to_owned(), prop_local.to_owned()));
+                if let Some(u) = prop_ns {
+                    existing_props.insert((u.to_owned(), prop_name.local.clone()));
                 }
-                kept_children.push(XmlNode::Element(sanitized));
+                kept_children.push(SanitizedNode::Element(sanitized));
             }
         } else {
             *dropped_any = true;
@@ -1462,17 +1832,20 @@ fn sanitize_rdf_description(
     }
 
     if kept_attrs.is_empty() && kept_children.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let mut final_attrs = Vec::with_capacity(kept_attrs.len() + 1);
-    final_attrs.push(("rdf:about".to_owned(), rdf_about.unwrap_or_default()));
+    final_attrs.push((
+        ExpandedName::namespaced(NS_RDF, "about", Some("rdf")),
+        rdf_about.unwrap_or_default(),
+    ));
     final_attrs.extend(kept_attrs);
-    Some(XmlElement {
-        name: "rdf:Description".to_owned(),
+    Ok(Some(SanitizedElement {
+        name: ExpandedName::namespaced(NS_RDF, "Description", Some("rdf")),
         attrs: final_attrs,
         children: kept_children,
-    })
+    }))
 }
 
 fn sanitize_xmp(
@@ -1506,13 +1879,12 @@ fn sanitize_xmp(
     let root = parser.parse_document()?;
 
     let root_ns = NsMap::new();
-    let Some((rdf_elem, rdf_scope)) = find_rdf_root(&root, &root_ns) else {
+    let Some((rdf_elem, rdf_scope)) = find_rdf_root(&root, &root_ns)? else {
         return Err(Error::MalformedMetadata("XMP packet lacks rdf:RDF root"));
     };
 
     let mut dropped_any = false;
-    let mut descriptions: Vec<XmlElement> = Vec::new();
-    let mut used_ns: BTreeMap<String, String> = BTreeMap::new();
+    let mut descriptions: Vec<SanitizedElement> = Vec::new();
     let mut existing_props: BTreeSet<(String, String)> = BTreeSet::new();
 
     for child in &rdf_elem.children {
@@ -1521,10 +1893,9 @@ fn sanitize_xmp(
                 desc,
                 &rdf_scope,
                 policy,
-                &mut used_ns,
                 &mut existing_props,
                 &mut dropped_any,
-            )
+            )?
         {
             descriptions.push(sanitized);
         }
@@ -1532,7 +1903,7 @@ fn sanitize_xmp(
 
     // Merge missing IPTC-IIM attribution fields into XMP if present.
     if !iptc.is_empty() {
-        merge_iptc_into_descriptions(iptc, &existing_props, &mut descriptions, &mut used_ns);
+        merge_iptc_into_descriptions(iptc, &existing_props, &mut descriptions);
     }
 
     if descriptions.is_empty() {
@@ -1542,7 +1913,7 @@ fn sanitize_xmp(
         });
     }
 
-    let bytes = serialize_xmp(&descriptions, &used_ns)?;
+    let bytes = serialize_xmp(&descriptions)?;
     Ok(SanitizedXmp {
         bytes: Some(bytes),
         dropped_any,
@@ -1554,72 +1925,47 @@ fn build_xmp_from_iptc(iptc: &IptcAttribution) -> Result<Option<Vec<u8>>, Error>
         return Ok(None);
     }
     let mut descriptions = Vec::new();
-    let mut used_ns = BTreeMap::new();
     let existing = BTreeSet::new();
-    merge_iptc_into_descriptions(iptc, &existing, &mut descriptions, &mut used_ns);
+    merge_iptc_into_descriptions(iptc, &existing, &mut descriptions);
     if descriptions.is_empty() {
         return Ok(None);
     }
-    Ok(Some(serialize_xmp(&descriptions, &used_ns)?))
+    Ok(Some(serialize_xmp(&descriptions)?))
 }
 
-fn ensure_prefix_for_uri(
-    used_ns: &mut BTreeMap<String, String>,
-    preferred: &str,
-    uri: &str,
-) -> String {
-    if let Some((prefix, _)) = used_ns
-        .iter()
-        .find(|(p, u)| !p.is_empty() && u.as_str() == uri)
-    {
-        return prefix.clone();
-    }
-    let prefix = if used_ns.contains_key(preferred) {
-        let mut idx = 1_u32;
-        loop {
-            let candidate = format!("{preferred}{idx}");
-            if !used_ns.contains_key(&candidate) {
-                break candidate;
-            }
-            idx += 1;
-        }
-    } else {
-        preferred.to_owned()
-    };
-    used_ns.insert(prefix.clone(), uri.to_owned());
-    prefix
-}
-
-fn make_rdf_alt_element(qname: String, text: &str) -> XmlElement {
-    XmlElement {
-        name: qname,
+fn make_rdf_alt_element(name: ExpandedName, text: &str) -> SanitizedElement {
+    SanitizedElement {
+        name,
         attrs: Vec::new(),
-        children: vec![XmlNode::Element(XmlElement {
-            name: "rdf:Alt".to_owned(),
+        children: vec![SanitizedNode::Element(SanitizedElement {
+            name: ExpandedName::namespaced(NS_RDF, "Alt", Some("rdf")),
             attrs: Vec::new(),
-            children: vec![XmlNode::Element(XmlElement {
-                name: "rdf:li".to_owned(),
-                attrs: vec![("xml:lang".to_owned(), "x-default".to_owned())],
-                children: vec![XmlNode::Text(text.to_owned())],
+            children: vec![SanitizedNode::Element(SanitizedElement {
+                name: ExpandedName::namespaced(NS_RDF, "li", Some("rdf")),
+                attrs: vec![(
+                    ExpandedName::namespaced(NS_XML, "lang", Some("xml")),
+                    "x-default".to_owned(),
+                )],
+                children: vec![SanitizedNode::Text(text.to_owned())],
             })],
         })],
     }
 }
 
-fn make_rdf_seq_element(qname: String, items: &[String]) -> XmlElement {
-    XmlElement {
-        name: qname,
+fn make_rdf_seq_element(name: ExpandedName, items: &[String]) -> SanitizedElement {
+    SanitizedElement {
+        name,
         attrs: Vec::new(),
-        children: vec![XmlNode::Element(XmlElement {
-            name: "rdf:Seq".to_owned(),
+        children: vec![SanitizedNode::Element(SanitizedElement {
+            name: ExpandedName::namespaced(NS_RDF, "Seq", Some("rdf")),
             attrs: Vec::new(),
             children: items
                 .iter()
                 .map(|item| {
-                    XmlNode::Element(XmlElement {
-                        name: "rdf:li".to_owned(),
+                    SanitizedNode::Element(SanitizedElement {
+                        name: ExpandedName::namespaced(NS_RDF, "li", Some("rdf")),
                         attrs: Vec::new(),
-                        children: vec![XmlNode::Text(item.clone())],
+                        children: vec![SanitizedNode::Text(item.clone())],
                     })
                 })
                 .collect(),
@@ -1630,55 +1976,54 @@ fn make_rdf_seq_element(qname: String, items: &[String]) -> XmlElement {
 fn merge_iptc_into_descriptions(
     iptc: &IptcAttribution,
     existing: &BTreeSet<(String, String)>,
-    descriptions: &mut Vec<XmlElement>,
-    used_ns: &mut BTreeMap<String, String>,
+    descriptions: &mut Vec<SanitizedElement>,
 ) {
     let mut added_children = Vec::new();
     let mut added_attrs = Vec::new();
 
     if !iptc.creators.is_empty() && !existing.contains(&(NS_DC.to_owned(), "creator".to_owned())) {
-        let dc = ensure_prefix_for_uri(used_ns, "dc", NS_DC);
-        added_children.push(XmlNode::Element(make_rdf_seq_element(
-            format!("{dc}:creator"),
+        added_children.push(SanitizedNode::Element(make_rdf_seq_element(
+            ExpandedName::namespaced(NS_DC, "creator", Some("dc")),
             &iptc.creators,
         )));
     }
     if let Some(rights) = &iptc.rights
         && !existing.contains(&(NS_DC.to_owned(), "rights".to_owned()))
     {
-        let dc = ensure_prefix_for_uri(used_ns, "dc", NS_DC);
-        added_children.push(XmlNode::Element(make_rdf_alt_element(
-            format!("{dc}:rights"),
+        added_children.push(SanitizedNode::Element(make_rdf_alt_element(
+            ExpandedName::namespaced(NS_DC, "rights", Some("dc")),
             rights,
         )));
     }
     if let Some(credit) = &iptc.credit
         && !existing.contains(&(NS_PHOTOSHOP.to_owned(), "Credit".to_owned()))
     {
-        let ps = ensure_prefix_for_uri(used_ns, "photoshop", NS_PHOTOSHOP);
-        added_attrs.push((format!("{ps}:Credit"), credit.clone()));
+        added_attrs.push((
+            ExpandedName::namespaced(NS_PHOTOSHOP, "Credit", Some("photoshop")),
+            credit.clone(),
+        ));
     }
     if let Some(source) = &iptc.source
         && !existing.contains(&(NS_PHOTOSHOP.to_owned(), "Source".to_owned()))
     {
-        let ps = ensure_prefix_for_uri(used_ns, "photoshop", NS_PHOTOSHOP);
-        added_attrs.push((format!("{ps}:Source"), source.clone()));
+        added_attrs.push((
+            ExpandedName::namespaced(NS_PHOTOSHOP, "Source", Some("photoshop")),
+            source.clone(),
+        ));
     }
     if let Some(title) = &iptc.title
         && !existing.contains(&(NS_DC.to_owned(), "title".to_owned()))
     {
-        let dc = ensure_prefix_for_uri(used_ns, "dc", NS_DC);
-        added_children.push(XmlNode::Element(make_rdf_alt_element(
-            format!("{dc}:title"),
+        added_children.push(SanitizedNode::Element(make_rdf_alt_element(
+            ExpandedName::namespaced(NS_DC, "title", Some("dc")),
             title,
         )));
     }
     if let Some(description) = &iptc.description
         && !existing.contains(&(NS_DC.to_owned(), "description".to_owned()))
     {
-        let dc = ensure_prefix_for_uri(used_ns, "dc", NS_DC);
-        added_children.push(XmlNode::Element(make_rdf_alt_element(
-            format!("{dc}:description"),
+        added_children.push(SanitizedNode::Element(make_rdf_alt_element(
+            ExpandedName::namespaced(NS_DC, "description", Some("dc")),
             description,
         )));
     }
@@ -1692,40 +2037,122 @@ fn merge_iptc_into_descriptions(
         first.children.extend(added_children);
     } else {
         let mut attrs = Vec::with_capacity(added_attrs.len() + 1);
-        attrs.push(("rdf:about".to_owned(), String::new()));
+        attrs.push((
+            ExpandedName::namespaced(NS_RDF, "about", Some("rdf")),
+            String::new(),
+        ));
         attrs.extend(added_attrs);
-        descriptions.push(XmlElement {
-            name: "rdf:Description".to_owned(),
+        descriptions.push(SanitizedElement {
+            name: ExpandedName::namespaced(NS_RDF, "Description", Some("rdf")),
             attrs,
             children: added_children,
         });
     }
 }
 
-fn serialize_xmp(
-    descriptions: &[XmlElement],
-    used_ns: &BTreeMap<String, String>,
-) -> Result<Vec<u8>, Error> {
+/// Collision-free URI-to-prefix allocator for sanitized XMP serialization.
+/// Every distinct non-reserved namespace URI receives its own unique explicit
+/// prefix on `<rdf:RDF>`, preventing local rebindings or reserved-prefix
+/// shadowing from altering expanded names on output.
+struct PrefixAllocator {
+    uri_to_prefix: BTreeMap<String, String>,
+    prefix_to_uri: BTreeMap<String, String>,
+}
+
+impl PrefixAllocator {
+    fn new() -> Self {
+        let mut uri_to_prefix = BTreeMap::new();
+        let mut prefix_to_uri = BTreeMap::new();
+        for (prefix, uri) in [("xml", NS_XML), ("x", NS_X), ("rdf", NS_RDF)] {
+            uri_to_prefix.insert(uri.to_owned(), prefix.to_owned());
+            prefix_to_uri.insert(prefix.to_owned(), uri.to_owned());
+        }
+        Self {
+            uri_to_prefix,
+            prefix_to_uri,
+        }
+    }
+
+    fn assign(&mut self, name: &ExpandedName) {
+        let Some(uri) = name.ns.as_deref() else {
+            return;
+        };
+        if self.uri_to_prefix.contains_key(uri) {
+            return;
+        }
+        let base = name
+            .preferred_prefix
+            .as_deref()
+            .filter(|p| {
+                !p.is_empty() && !matches!(*p, "xml" | "xmlns" | "x" | "rdf") && is_valid_ncname(p)
+            })
+            .unwrap_or("ns");
+        let chosen = if self.prefix_to_uri.contains_key(base) {
+            let mut idx = 1_u32;
+            loop {
+                let candidate = format!("{base}{idx}");
+                if !self.prefix_to_uri.contains_key(&candidate) {
+                    break candidate;
+                }
+                idx += 1;
+            }
+        } else {
+            base.to_owned()
+        };
+        self.uri_to_prefix.insert(uri.to_owned(), chosen.clone());
+        self.prefix_to_uri.insert(chosen, uri.to_owned());
+    }
+
+    fn collect_element(&mut self, elem: &SanitizedElement) {
+        self.assign(&elem.name);
+        for (attr_name, _) in &elem.attrs {
+            self.assign(attr_name);
+        }
+        for child in &elem.children {
+            if let SanitizedNode::Element(child_elem) = child {
+                self.collect_element(child_elem);
+            }
+        }
+    }
+
+    fn format_qname(&self, name: &ExpandedName, out: &mut String) {
+        if let Some(uri) = name.ns.as_deref() {
+            let prefix = self
+                .uri_to_prefix
+                .get(uri)
+                .expect("namespace URI assigned before serialization");
+            out.push_str(prefix);
+            out.push(':');
+        }
+        out.push_str(&name.local);
+    }
+}
+
+fn serialize_xmp(descriptions: &[SanitizedElement]) -> Result<Vec<u8>, Error> {
+    let mut prefixes = PrefixAllocator::new();
+    for desc in descriptions {
+        prefixes.collect_element(desc);
+    }
+
     let mut out = String::with_capacity(512);
     out.push_str("<x:xmpmeta xmlns:x=\"");
     out.push_str(NS_X);
     out.push_str("\"><rdf:RDF xmlns:rdf=\"");
     out.push_str(NS_RDF);
     out.push('"');
-    for (prefix, uri) in used_ns {
-        if prefix.is_empty() {
-            out.push_str(" xmlns=\"");
-        } else {
-            out.push_str(" xmlns:");
-            out.push_str(prefix);
-            out.push_str("=\"");
+    for (prefix, uri) in &prefixes.prefix_to_uri {
+        if matches!(prefix.as_str(), "xml" | "x" | "rdf") {
+            continue;
         }
+        out.push_str(" xmlns:");
+        out.push_str(prefix);
+        out.push_str("=\"");
         escape_xml_attr(uri, &mut out);
         out.push('"');
     }
     out.push('>');
     for desc in descriptions {
-        serialize_element(desc, &mut out);
+        serialize_element(desc, &prefixes, &mut out);
         if out.len() > MAX_OUTPUT_XMP_BYTES {
             return Err(Error::OutputLimitExceeded {
                 needed: out.len(),
@@ -1743,12 +2170,12 @@ fn serialize_xmp(
     Ok(out.into_bytes())
 }
 
-fn serialize_element(elem: &XmlElement, out: &mut String) {
+fn serialize_element(elem: &SanitizedElement, prefixes: &PrefixAllocator, out: &mut String) {
     out.push('<');
-    out.push_str(&elem.name);
+    prefixes.format_qname(&elem.name, out);
     for (k, v) in &elem.attrs {
         out.push(' ');
-        out.push_str(k);
+        prefixes.format_qname(k, out);
         out.push_str("=\"");
         escape_xml_attr(v, out);
         out.push('"');
@@ -1759,12 +2186,12 @@ fn serialize_element(elem: &XmlElement, out: &mut String) {
         out.push('>');
         for child in &elem.children {
             match child {
-                XmlNode::Text(t) => escape_xml_text(t, out),
-                XmlNode::Element(e) => serialize_element(e, out),
+                SanitizedNode::Text(t) => escape_xml_text(t, out),
+                SanitizedNode::Element(e) => serialize_element(e, prefixes, out),
             }
         }
         out.push_str("</");
-        out.push_str(&elem.name);
+        prefixes.format_qname(&elem.name, out);
         out.push('>');
     }
 }
@@ -1885,8 +2312,16 @@ mod tests {
             true,
         );
 
-        let rights =
-            sanitize_metadata(Some(&tiff), None, None, false, MetadataPolicy::RightsOnly).unwrap();
+        let rights = sanitize_metadata(
+            Some(&tiff),
+            None,
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::RightsOnly,
+        )
+        .unwrap();
         assert!(rights.exif_dropped_fields);
         let out = rights.exif.as_ref().unwrap();
         let (tags0, tags_sub, next_ifd) = list_tiff_tags(out);
@@ -1897,8 +2332,16 @@ mod tests {
         assert_eq!(crate::codecs::exif::orientation(out), Ok(None));
 
         // Re-sanitizing already-sanitized EXIF reports zero dropped fields.
-        let roundtrip =
-            sanitize_metadata(Some(out), None, None, false, MetadataPolicy::RightsOnly).unwrap();
+        let roundtrip = sanitize_metadata(
+            Some(out),
+            None,
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::RightsOnly,
+        )
+        .unwrap();
         assert!(!roundtrip.exif_dropped_fields);
         assert_eq!(roundtrip.exif.as_deref(), Some(out.as_slice()));
     }
@@ -1950,8 +2393,16 @@ mod tests {
                 true,
             );
 
-            let safe = sanitize_metadata(Some(&tiff), None, None, false, MetadataPolicy::KeepSafe)
-                .unwrap();
+            let safe = sanitize_metadata(
+                Some(&tiff),
+                None,
+                None,
+                false,
+                false,
+                false,
+                MetadataPolicy::KeepSafe,
+            )
+            .unwrap();
             assert!(safe.exif_dropped_fields);
             let out = safe.exif.as_ref().unwrap();
             let (tags0, tags_sub, next_ifd) = list_tiff_tags(out);
@@ -1962,8 +2413,16 @@ mod tests {
             assert_eq!(crate::codecs::exif::orientation(out), Ok(None));
 
             // Re-sanitizing reports zero dropped fields and identical bytes.
-            let again =
-                sanitize_metadata(Some(out), None, None, false, MetadataPolicy::KeepSafe).unwrap();
+            let again = sanitize_metadata(
+                Some(out),
+                None,
+                None,
+                false,
+                false,
+                false,
+                MetadataPolicy::KeepSafe,
+            )
+            .unwrap();
             assert!(!again.exif_dropped_fields);
             assert_eq!(again.exif.as_deref(), Some(out.as_slice()));
         }
@@ -2025,8 +2484,16 @@ mod tests {
 </x:xmpmeta>
 <?xpacket end="w"?>"#;
 
-        let rights =
-            sanitize_metadata(None, Some(xmp), None, false, MetadataPolicy::RightsOnly).unwrap();
+        let rights = sanitize_metadata(
+            None,
+            Some(xmp),
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::RightsOnly,
+        )
+        .unwrap();
         assert!(rights.xmp_dropped_fields);
         let rights_str = std::str::from_utf8(rights.xmp.as_ref().unwrap()).unwrap();
         assert!(rights_str.contains("Studio Alpha"));
@@ -2041,8 +2508,16 @@ mod tests {
         assert!(!rights_str.contains("CropTop"));
         assert!(!rights_str.contains("image/jpeg"));
 
-        let safe =
-            sanitize_metadata(None, Some(xmp), None, false, MetadataPolicy::KeepSafe).unwrap();
+        let safe = sanitize_metadata(
+            None,
+            Some(xmp),
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::KeepSafe,
+        )
+        .unwrap();
         assert!(safe.xmp_dropped_fields);
         let safe_str = std::str::from_utf8(safe.xmp.as_ref().unwrap()).unwrap();
         assert!(safe_str.contains("Sunset"));
@@ -2058,6 +2533,8 @@ mod tests {
             None,
             safe.xmp.as_deref(),
             None,
+            false,
+            false,
             false,
             MetadataPolicy::KeepSafe,
         )
@@ -2115,17 +2592,256 @@ mod tests {
         app13.extend_from_slice(&u32::try_from(iim.len()).unwrap().to_be_bytes());
         app13.extend_from_slice(&iim);
 
-        let rights =
-            sanitize_metadata(None, None, Some(&app13), false, MetadataPolicy::RightsOnly).unwrap();
+        let rights = sanitize_metadata(
+            None,
+            None,
+            Some(&app13),
+            false,
+            false,
+            false,
+            MetadataPolicy::RightsOnly,
+        )
+        .unwrap();
         let rights_str = std::str::from_utf8(rights.xmp.as_ref().unwrap()).unwrap();
         assert!(rights_str.contains("Ada Lovelace"));
         assert!(rights_str.contains("Archive Credit"));
         assert!(rights_str.contains("(c) 2026 Ada"));
         assert!(!rights_str.contains("Portrait caption"));
 
-        let safe =
-            sanitize_metadata(None, None, Some(&app13), false, MetadataPolicy::KeepSafe).unwrap();
+        let safe = sanitize_metadata(
+            None,
+            None,
+            Some(&app13),
+            false,
+            false,
+            false,
+            MetadataPolicy::KeepSafe,
+        )
+        .unwrap();
         let safe_str = std::str::from_utf8(safe.xmp.as_ref().unwrap()).unwrap();
         assert!(safe_str.contains("Portrait caption"));
+    }
+
+    fn collect_expanded_properties(
+        elem: &XmlElement,
+        parent_ns: &NsMap,
+        out: &mut Vec<(Option<String>, String)>,
+    ) {
+        let scope = push_ns_scope(parent_ns, elem).unwrap();
+        let name = resolve_elem_expanded(&elem.name, &scope).unwrap();
+        out.push((name.ns, name.local));
+        for (k, _) in &elem.attrs {
+            if is_xmlns_attr(k) {
+                continue;
+            }
+            let attr = resolve_attr_expanded(k, &scope).unwrap();
+            out.push((attr.ns, attr.local));
+        }
+        for child in &elem.children {
+            if let XmlNode::Element(c) = child {
+                collect_expanded_properties(c, &scope, out);
+            }
+        }
+    }
+
+    #[test]
+    fn xmp_prefix_rebinding_preserves_expanded_names_and_never_creates_tiff_orientation() {
+        // First Description binds `p` to NS_TIFF (with a safe property `p:Make`),
+        // second Description rebinds `p` to a custom safe namespace and has
+        // `p:Orientation="6"`, plus a third element rebinds `x` to a custom URI.
+        // Flattening prefixes naively would turn `custom:Orientation` into
+        // `tiff:Orientation`!
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about="" xmlns:p="http://ns.adobe.com/tiff/1.0/" p:Make="Leica"/>
+    <rdf:Description rdf:about="" xmlns:p="https://example.com/custom/" p:Orientation="6">
+      <x:CustomTag xmlns:x="https://example.com/x-shadow/">hello</x:CustomTag>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#;
+
+        let safe = sanitize_metadata(
+            None,
+            Some(xmp),
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::KeepSafe,
+        )
+        .unwrap();
+        let xml = std::str::from_utf8(safe.xmp.as_ref().unwrap()).unwrap();
+        let mut parser = XmlParser::new(xml);
+        let reparsed = parser.parse_document().unwrap();
+        let mut expanded = Vec::new();
+        collect_expanded_properties(&reparsed, &NsMap::new(), &mut expanded);
+
+        assert!(expanded.contains(&(Some(NS_TIFF.to_owned()), "Make".to_owned())));
+        assert!(expanded.contains(&(
+            Some("https://example.com/custom/".to_owned()),
+            "Orientation".to_owned()
+        )));
+        assert!(expanded.contains(&(
+            Some("https://example.com/x-shadow/".to_owned()),
+            "CustomTag".to_owned()
+        )));
+        assert!(
+            !expanded.contains(&(Some(NS_TIFF.to_owned()), "Orientation".to_owned())),
+            "prefix collision must never turn custom:Orientation into tiff:Orientation: {xml}"
+        );
+    }
+
+    #[test]
+    fn xmp_keep_safe_strips_serials_locations_panorama_and_extended_xmp_refs() {
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about=""
+      xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+      xmlns:exifEX="http://cipa.jp/exif/1.0/"
+      xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+      xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+      xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+      xmlns:GPano="http://ns.google.com/photos/1.0/panorama/"
+      xmlns:xmpNote="http://ns.adobe.com/xmp/note/"
+      xmlns:dc="http://purl.org/dc/elements/1.1/"
+      aux:SerialNumber="BODY-ATTR-123"
+      aux:LensSerialNumber="LENS-ATTR-456"
+      exifEX:BodySerialNumber="EX-BODY-789"
+      Iptc4xmpCore:Location="Secret Alley"
+      photoshop:City="Berlin"
+      photoshop:Credit="Kept Credit"
+      GPano:FullPanoWidthPixels="8000"
+      xmpNote:HasExtendedXMP="0123456789ABCDEF0123456789ABCDEF">
+      <aux:LensSerialNumber>LENS-ELEM-456</aux:LensSerialNumber>
+      <exifEX:LensSerialNumber>EX-LENS-789</exifEX:LensSerialNumber>
+      <Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li>Hidden Place</rdf:li></rdf:Bag></Iptc4xmpExt:LocationCreated>
+      <Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li>Shown Place</rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>
+      <GPano:CroppedAreaImageWidthPixels>4000</GPano:CroppedAreaImageWidthPixels>
+      <xmpNote:HasExtendedXMP>FEDCBA9876543210FEDCBA9876543210</xmpNote:HasExtendedXMP>
+      <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Kept Title</rdf:li></rdf:Alt></dc:title>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#;
+
+        let safe = sanitize_metadata(
+            None,
+            Some(xmp),
+            None,
+            true,
+            false,
+            false,
+            MetadataPolicy::KeepSafe,
+        )
+        .unwrap();
+        assert!(safe.xmp_dropped_fields);
+        let xml = std::str::from_utf8(safe.xmp.as_ref().unwrap()).unwrap();
+        assert!(xml.contains("Kept Credit"));
+        assert!(xml.contains("Kept Title"));
+        for forbidden in [
+            "BODY-ATTR-123",
+            "LENS-ATTR-456",
+            "LENS-ELEM-456",
+            "EX-BODY-789",
+            "EX-LENS-789",
+            "Secret Alley",
+            "Berlin",
+            "Hidden Place",
+            "Shown Place",
+            "FullPanoWidthPixels",
+            "CroppedAreaImageWidthPixels",
+            "HasExtendedXMP",
+        ] {
+            assert!(
+                !xml.contains(forbidden),
+                "KeepSafe must strip {forbidden}, got: {xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn xmp_rights_only_filters_nested_descendants_recursively() {
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about=""
+      xmlns:dc="http://purl.org/dc/elements/1.1/"
+      xmlns:exif="http://ns.adobe.com/exif/1.0/"
+      xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+      xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">
+      <dc:creator>
+        <rdf:Seq>
+          <rdf:li>Jane Doe</rdf:li>
+          <rdf:li>
+            <rdf:Description tiff:Make="SmuggledCam" exif:Model="SmuggledModel">
+              <dc:description>SmuggledDesc</dc:description>
+            </rdf:Description>
+          </rdf:li>
+        </rdf:Seq>
+      </dc:creator>
+      <Iptc4xmpCore:CreatorContactInfo rdf:parseType="Resource" Iptc4xmpCore:CiEmailWork="jane@example.com" tiff:Software="SmuggledSoft">
+        <exif:FNumber>28/10</exif:FNumber>
+      </Iptc4xmpCore:CreatorContactInfo>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#;
+
+        let rights = sanitize_metadata(
+            None,
+            Some(xmp),
+            None,
+            false,
+            false,
+            false,
+            MetadataPolicy::RightsOnly,
+        )
+        .unwrap();
+        assert!(rights.xmp_dropped_fields);
+        let xml = std::str::from_utf8(rights.xmp.as_ref().unwrap()).unwrap();
+        assert!(xml.contains("Jane Doe"));
+        assert!(xml.contains("jane@example.com"));
+        for smuggled in [
+            "SmuggledCam",
+            "SmuggledModel",
+            "SmuggledDesc",
+            "SmuggledSoft",
+            "FNumber",
+        ] {
+            assert!(
+                !xml.contains(smuggled),
+                "RightsOnly must recursively strip {smuggled}, got: {xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn exif_rejects_invalid_retained_tag_representations() {
+        // 1. Numeric-typed Artist (LONG instead of ASCII).
+        let num = 42_u32.to_le_bytes();
+        let bad_artist_type = build_tiff(true, &[(0x013B, 4, 1, &num)], &[], false);
+        assert!(matches!(
+            sanitize_exif(&bad_artist_type, MetadataPolicy::RightsOnly),
+            Err(Error::MalformedMetadata(_))
+        ));
+
+        // 2. Non-NUL-terminated Copyright ASCII string.
+        let bad_copyright_nul = build_tiff(true, &[(0x8298, 2, 4, b"ABCD")], &[], false);
+        assert!(matches!(
+            sanitize_exif(&bad_copyright_nul, MetadataPolicy::RightsOnly),
+            Err(Error::MalformedMetadata(_))
+        ));
+
+        // 3. Wrong count for FNumber (count=2 RATIONAL instead of count=1).
+        let two_rationals = [0_u8; 16];
+        let bad_fnumber = build_tiff(true, &[], &[(0x829D, 5, 2, &two_rationals)], false);
+        assert!(matches!(
+            sanitize_exif(&bad_fnumber, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
+
+        // 4. Wrong type for ExifVersion (SHORT instead of UNDEFINED count 4).
+        let bad_ver = build_tiff(true, &[], &[(0x9000, 3, 2, &[1, 0, 2, 0])], false);
+        assert!(matches!(
+            sanitize_exif(&bad_ver, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
     }
 }

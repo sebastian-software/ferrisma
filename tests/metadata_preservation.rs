@@ -16,11 +16,12 @@
 ))]
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use ferrisma::pipeline::{
-    AvifOptions, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, Engine, ImageFormat,
-    InputProfilePolicy, JpegXlLossless, JpegXlOptions, MetadataPolicy, NativeYuvPolicy,
-    OutputFormat, OutputGeometry, OutputSettings, PngOptions, PreservedMetadata,
+    AvifOptions, BitDepth, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, Engine,
+    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, MetadataPolicy,
+    NativeYuvPolicy, OutputFormat, OutputGeometry, OutputSettings, PngOptions, PreservedMetadata,
     ProcessingErrorKind, RowEncoder, Threads, TransformOptions, WebpOptions, transcode,
     transcode_with,
 };
@@ -931,6 +932,40 @@ impl EncoderBackend for DummyBackend {
     }
 }
 
+type CapturedMetadata = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+struct MetadataAwareDummyBackend {
+    captured: Mutex<CapturedMetadata>,
+}
+
+impl MetadataAwareDummyBackend {
+    fn new() -> Self {
+        Self {
+            captured: Mutex::new((None, None)),
+        }
+    }
+}
+
+impl EncoderBackend for MetadataAwareDummyBackend {
+    fn format(&self) -> OutputFormat {
+        OutputFormat::Png
+    }
+    fn name(&self) -> &'static str {
+        "dummy-with-metadata"
+    }
+    fn supports_metadata(&self) -> bool {
+        true
+    }
+    fn begin(&self, request: &EncodeRequest) -> Result<Box<dyn RowEncoder + '_>, EncodeError> {
+        let mut guard = self.captured.lock().unwrap();
+        *guard = (
+            request.metadata_exif().map(<[u8]>::to_vec),
+            request.metadata_xmp().map(<[u8]>::to_vec),
+        );
+        Ok(Box::new(DummyRowEncoder))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 6. max_output_bytes, malformed metadata, and external backend contract
 // ---------------------------------------------------------------------------
@@ -1003,6 +1038,21 @@ fn max_output_bytes_and_malformed_metadata_fail_closed() {
             .discarded
             .contains(ferrisma::pipeline::Discarded::Xmp)
     );
+
+    // 4. External EncoderBackend opting into supports_metadata() == true
+    // receives sanitized EXIF and XMP via EncodeRequest::metadata_exif/xmp.
+    let aware = MetadataAwareDummyBackend::new();
+    let aware_out = transcode_with(&jpeg, ImageFormat::Jpeg, &ext_opts, &aware).unwrap();
+    assert!(aware_out.report.preserved_metadata.exif);
+    assert!(aware_out.report.preserved_metadata.xmp);
+    let (captured_exif, captured_xmp) = aware.captured.lock().unwrap().clone();
+    let (ifd0, _, _) = parse_tiff_tags(captured_exif.as_deref().expect("captured exif"));
+    assert!(ifd0.contains_key(&0x010F), "Make preserved");
+    assert!(!ifd0.contains_key(&0x8825), "GPS stripped");
+    let captured_xmp_str =
+        std::str::from_utf8(captured_xmp.as_deref().expect("captured xmp")).unwrap();
+    assert!(captured_xmp_str.contains("GIMP 2.10"));
+    assert!(!captured_xmp_str.contains("image/jpeg"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,9 +1075,17 @@ fn recipe_and_cli_metadata_policy_parity_and_hash_stability() {
     assert_ne!(base.hash(), rights.hash());
     assert_ne!(rights.hash(), safe.hash());
     assert_ne!(base.hash(), safe.hash());
+    assert_eq!(
+        base.hash(),
+        base.clone()
+            .with_metadata_policy(MetadataPolicy::DropAll)
+            .hash(),
+        "DropAll must keep existing v2 recipe hash unchanged"
+    );
     assert!(
+        !base.canonical_json().contains("metadata_policy"),
+        "DropAll omits metadata_policy from canonical JSON to preserve v2 cache keys: {}",
         base.canonical_json()
-            .contains("\"metadata_policy\":\"drop\"")
     );
     assert!(
         rights
@@ -1102,4 +1160,525 @@ fn recipe_and_cli_metadata_policy_parity_and_hash_stability() {
         "stderr: {}",
         String::from_utf8_lossy(&dup_out.stderr)
     );
+}
+
+// ---------------------------------------------------------------------------
+// 8. JPEG XL level-10 (16-bit lossless & 16-bit alpha) container insertion
+// ---------------------------------------------------------------------------
+
+fn inspect_jxl_box_types(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let mut boxes = Vec::new();
+    let mut at = 0_usize;
+    while at + 8 <= bytes.len() {
+        let raw_size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let kind: [u8; 4] = bytes[at + 4..at + 8].try_into().unwrap();
+        let (hdr, total) = match raw_size {
+            0 => (8, bytes.len() - at),
+            1 => (
+                16,
+                usize::try_from(u64::from_be_bytes(
+                    bytes[at + 8..at + 16].try_into().unwrap(),
+                ))
+                .unwrap(),
+            ),
+            n => (8, n as usize),
+        };
+        boxes.push((kind, bytes[at + hdr..at + total].to_vec()));
+        at += total;
+    }
+    boxes
+}
+
+fn png_chunk(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + payload.len());
+    out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(payload);
+    // Compute IEEE 802.3 CRC-32 over kind + payload.
+    let mut crc = 0xffff_ffff_u32;
+    for &b in kind.iter().chain(payload.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+    out
+}
+
+fn inject_png_chunks_before_idat(png: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let mut out = Vec::new();
+    out.extend_from_slice(&png[..8]);
+    let mut at = 8_usize;
+    let mut inserted = false;
+    while at + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        let kind = &png[at + 4..at + 8];
+        if !inserted && kind == b"IDAT" {
+            for chunk in extra {
+                out.extend_from_slice(chunk);
+            }
+            inserted = true;
+        }
+        out.extend_from_slice(&png[at..at + 12 + len]);
+        at += 12 + len;
+    }
+    assert!(inserted, "PNG missing IDAT");
+    out
+}
+
+fn jxl_box(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let total = u32::try_from(8 + payload.len()).unwrap();
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn build_jxl_container(boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    const JXL_SIG: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
+    const JXL_FTYP: &[u8] = b"\0\0\0\x14ftypjxl \0\0\0\0jxl ";
+    let mut out = Vec::new();
+    out.extend_from_slice(JXL_SIG);
+    out.extend_from_slice(JXL_FTYP);
+    for &(kind, payload) in boxes {
+        out.extend_from_slice(&jxl_box(*kind, payload));
+    }
+    out
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn jxl_level10_16bit_lossless_and_high_depth_alpha_round_trip_with_metadata() {
+    // 1. 16-bit lossless JPEG XL already emits a level-10 ISOBMFF container
+    // (`JXL ` + `ftyp` + `jxll` + `jxlc`). Metadata boxes must be inserted
+    // after `jxll` rather than double-wrapping the container inside `jxlc`.
+    let jpeg = read(&format!("{AVIF_DATA}paris_exif_xmp_icc.jpg"));
+    let opts16 = TransformOptions::new(OutputGeometry::Exact {
+        width: 16,
+        height: 12,
+    })
+    .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossless(
+        JpegXlLossless::default().with_depth(BitDepth::Exact(16)),
+    )))
+    .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
+    .with_metadata_policy(MetadataPolicy::KeepSafe)
+    .with_transform_threads(Threads::ONE);
+
+    let out16 = transcode(&jpeg, ImageFormat::Jpeg, &opts16).expect("encode 16-bit lossless JXL");
+    assert!(out16.report.preserved_metadata.exif);
+    assert!(out16.report.preserved_metadata.xmp);
+
+    let boxes = inspect_jxl_box_types(&out16.bytes);
+    let types: Vec<[u8; 4]> = boxes.iter().map(|(k, _)| *k).collect();
+    assert!(
+        types.contains(b"jxll"),
+        "16-bit lossless JXL should keep its jxll level-10 box: {types:?}"
+    );
+    assert!(types.contains(b"Exif"));
+    assert!(types.contains(b"xml "));
+    let jxlc = boxes
+        .iter()
+        .find(|(k, _)| k == b"jxlc")
+        .map(|(_, v)| v.as_slice())
+        .expect("jxlc box");
+    assert!(
+        jxlc.starts_with(b"\xff\x0a"),
+        "jxlc payload must hold a raw codestream, never a nested JXL container"
+    );
+
+    // Round-trip decode through libjxl-rs decoder and verify preserved metadata.
+    let rt_opts = TransformOptions::new(OutputGeometry::Exact {
+        width: 16,
+        height: 12,
+    })
+    .with_output(fast_settings(OutputFormat::Png))
+    .with_profile_policy(InputProfilePolicy::Strict)
+    .with_metadata_policy(MetadataPolicy::KeepSafe)
+    .with_transform_threads(Threads::ONE);
+    let rt16 =
+        transcode(&out16.bytes, ImageFormat::JpegXl, &rt_opts).expect("decode 16-bit lossless JXL");
+    assert!(rt16.report.preserved_metadata.exif);
+    assert!(rt16.report.preserved_metadata.xmp);
+    assert!(
+        !rt16
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif)
+    );
+    assert!(
+        !rt16
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp)
+    );
+
+    // Exact max_output_bytes budget uses the actual insertion overhead.
+    let err_tight = transcode(
+        &jpeg,
+        ImageFormat::Jpeg,
+        &opts16.clone().with_max_output_bytes(out16.bytes.len() - 1),
+    )
+    .unwrap_err();
+    assert_eq!(err_tight.kind(), ProcessingErrorKind::OutputLimitExceeded);
+    assert!(
+        transcode(
+            &jpeg,
+            ImageFormat::Jpeg,
+            &opts16.with_max_output_bytes(out16.bytes.len()),
+        )
+        .is_ok()
+    );
+
+    // 2. High-depth (16-bit) translucent alpha lossy JXL also emits a level-10 container.
+    let tiff = build_test_tiff(&[(0x013B, 2, 6, b"Clara\0")], &[], false);
+    let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Alpha16 Rights</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let rgba_row: Vec<u8> = [200_u8, 120, 40, 128].repeat(4);
+    let mut enc = ferrisma_png::StreamingEncoder::new_with_metadata(
+        ferrisma_png::EncoderConfig {
+            width: 4,
+            height: 4,
+            color_type: ferrisma_png::ColorType::TruecolorAlpha,
+            bit_depth: 8,
+            compression: ferrisma_png::PngCompression::Fastest,
+            filter: ferrisma_png::PngFilter::None,
+            color: ferrisma_png::ColorSignal::Srgb,
+            max_output_bytes: 64 * 1024,
+        },
+        Some(&tiff),
+        Some(xmp),
+    )
+    .expect("create translucent PNG encoder");
+    for _ in 0..4 {
+        enc.write_row_u8(&rgba_row).expect("write PNG row");
+    }
+    let alpha_png = enc.finish().expect("finish translucent PNG");
+
+    let alpha_jxl_opts = TransformOptions::new(OutputGeometry::Exact {
+        width: 4,
+        height: 4,
+    })
+    .with_output(OutputSettings::JpegXl(JpegXlOptions::Lossy(
+        JpegXlLossy::default().with_depth(BitDepth::Exact(16)),
+    )))
+    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+    .with_metadata_policy(MetadataPolicy::KeepSafe)
+    .with_transform_threads(Threads::ONE);
+    let alpha_jxl = transcode(&alpha_png, ImageFormat::Png, &alpha_jxl_opts)
+        .expect("encode 16-bit alpha lossy JXL");
+    let alpha_boxes = inspect_jxl_box_types(&alpha_jxl.bytes);
+    assert!(alpha_boxes.iter().any(|(k, _)| k == b"jxll"));
+    assert!(
+        alpha_boxes
+            .iter()
+            .find(|(k, _)| k == b"jxlc")
+            .unwrap()
+            .1
+            .starts_with(b"\xff\x0a")
+    );
+    let rt_alpha = transcode(
+        &alpha_jxl.bytes,
+        ImageFormat::JpegXl,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 4,
+            height: 4,
+        })
+        .with_output(fast_settings(OutputFormat::Png))
+        .with_profile_policy(InputProfilePolicy::Strict)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE),
+    )
+    .expect("decode 16-bit alpha lossy JXL");
+    assert!(rt_alpha.report.preserved_metadata.exif);
+    assert!(rt_alpha.report.preserved_metadata.xmp);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Multiple EXIF / XMP packets across JPEG, PNG, WebP, and JPEG XL
+// ---------------------------------------------------------------------------
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn multiple_exif_or_xmp_packets_report_discarded_across_all_container_formats() {
+    let clean_tiff = build_test_tiff(&[(0x013B, 2, 6, b"Clara\0")], &[], false);
+    let clean_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Clean Rights</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    let transcode_opts = TransformOptions::new(OutputGeometry::Exact {
+        width: 8,
+        height: 8,
+    })
+    .with_output(fast_settings(OutputFormat::Png))
+    .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+    .with_metadata_policy(MetadataPolicy::KeepSafe)
+    .with_transform_threads(Threads::ONE);
+
+    // 1. JPEG with duplicate EXIF APP1 and duplicate XMP APP1 segments.
+    let base_jpeg = read("tests/fixtures/sample.jpg");
+    let once_jpeg = inject_jpeg_segments(&base_jpeg, Some(&clean_tiff), Some(clean_xmp), None);
+    let dup_jpeg = inject_jpeg_segments(&once_jpeg, Some(&clean_tiff), Some(clean_xmp), None);
+    let out_jpeg = transcode(&dup_jpeg, ImageFormat::Jpeg, &transcode_opts).unwrap();
+    assert!(out_jpeg.report.preserved_metadata.exif);
+    assert!(out_jpeg.report.preserved_metadata.xmp);
+    assert!(
+        out_jpeg
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate JPEG EXIF segment must keep Discarded::Exif reported"
+    );
+    assert!(
+        out_jpeg
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate JPEG XMP segment must keep Discarded::Xmp reported"
+    );
+
+    // 2. PNG with duplicate eXIf and duplicate XML:com.adobe.xmp iTXt chunks.
+    let seed_png = transcode(
+        &base_jpeg,
+        ImageFormat::Jpeg,
+        &transcode_opts
+            .clone()
+            .with_metadata_policy(MetadataPolicy::DropAll),
+    )
+    .unwrap();
+    let mut itxt = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+    itxt.extend_from_slice(clean_xmp);
+    let dup_png = inject_png_chunks_before_idat(
+        &seed_png.bytes,
+        &[
+            png_chunk(*b"eXIf", &clean_tiff),
+            png_chunk(*b"eXIf", &clean_tiff),
+            png_chunk(*b"iTXt", &itxt),
+            png_chunk(*b"iTXt", &itxt),
+        ],
+    );
+    let out_png = transcode(&dup_png, ImageFormat::Png, &transcode_opts).unwrap();
+    assert!(out_png.report.preserved_metadata.exif);
+    assert!(out_png.report.preserved_metadata.xmp);
+    assert!(
+        out_png
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate PNG eXIf chunk must keep Discarded::Exif reported"
+    );
+    assert!(
+        out_png
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate PNG XMP iTXt chunk must keep Discarded::Xmp reported"
+    );
+
+    // 3. WebP with duplicate EXIF and duplicate XMP RIFF chunks.
+    let seed_webp = transcode(
+        &once_jpeg,
+        ImageFormat::Jpeg,
+        &transcode_opts
+            .clone()
+            .with_output(fast_settings(OutputFormat::WebP)),
+    )
+    .unwrap();
+    let mut dup_webp = seed_webp.bytes.clone();
+    let append_riff_chunk = |buf: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]| {
+        buf.extend_from_slice(tag);
+        buf.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        buf.extend_from_slice(payload);
+        if payload.len() & 1 == 1 {
+            buf.push(0);
+        }
+    };
+    append_riff_chunk(&mut dup_webp, b"EXIF", &clean_tiff);
+    append_riff_chunk(&mut dup_webp, b"XMP ", clean_xmp);
+    let riff_size = u32::try_from(dup_webp.len() - 8).unwrap();
+    dup_webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    let out_webp = transcode(
+        &dup_webp,
+        ImageFormat::WebP,
+        &transcode_opts
+            .clone()
+            .with_profile_policy(InputProfilePolicy::UseRenderedIcc),
+    )
+    .unwrap();
+    assert!(out_webp.report.preserved_metadata.exif);
+    assert!(out_webp.report.preserved_metadata.xmp);
+    assert!(
+        out_webp
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate WebP EXIF chunk must keep Discarded::Exif reported"
+    );
+    assert!(
+        out_webp
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate WebP XMP chunk must keep Discarded::Xmp reported"
+    );
+
+    // 4. JPEG XL container with duplicate Exif and duplicate xml boxes.
+    let bare_jxl = transcode(
+        &base_jpeg,
+        ImageFormat::Jpeg,
+        &transcode_opts
+            .clone()
+            .with_output(fast_settings(OutputFormat::JpegXl))
+            .with_metadata_policy(MetadataPolicy::DropAll),
+    )
+    .unwrap();
+    let mut exif_box_payload = vec![0, 0, 0, 0];
+    exif_box_payload.extend_from_slice(&clean_tiff);
+    let dup_jxl = build_jxl_container(&[
+        (b"Exif", &exif_box_payload),
+        (b"Exif", &exif_box_payload),
+        (b"xml ", clean_xmp),
+        (b"xml ", clean_xmp),
+        (b"jxlc", &bare_jxl.bytes),
+    ]);
+    let out_jxl = transcode(&dup_jxl, ImageFormat::JpegXl, &transcode_opts).unwrap();
+    assert!(out_jxl.report.preserved_metadata.exif);
+    assert!(out_jxl.report.preserved_metadata.xmp);
+    assert!(
+        out_jxl
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate JXL Exif box must keep Discarded::Exif reported"
+    );
+    assert!(
+        out_jxl
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate JXL xml box must keep Discarded::Xmp reported"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Compressed JXL brob error classification and extended XMP stripping
+// ---------------------------------------------------------------------------
+
+#[test]
+fn compressed_jxl_brob_error_classification_and_extended_xmp_stripping() {
+    // 14-byte valid Brotli stream expanding to 1 MiB + 1 KiB of ASCII spaces (> 1 MiB XMP cap).
+    const BROTLI_OVER_1MIB: &[u8] = &[159, 255, 3, 16, 248, 37, 64, 226, 177, 64, 32, 119, 255, 1];
+    // 142-byte valid Brotli stream expanding to ~64 KiB of valid XMP carrying dc:rights="ok".
+    const BROTLI_64K_VALID_XMP: &[u8] = &[
+        95, 199, 0, 1, 64, 86, 231, 148, 29, 232, 182, 219, 36, 170, 231, 241, 23, 14, 0, 223, 182,
+        177, 175, 10, 162, 138, 55, 26, 65, 167, 113, 138, 198, 17, 218, 219, 51, 119, 239, 148,
+        164, 39, 17, 213, 68, 54, 123, 102, 76, 118, 249, 207, 126, 243, 118, 67, 35, 191, 21, 117,
+        124, 65, 172, 87, 179, 76, 161, 138, 68, 244, 71, 213, 216, 44, 73, 71, 161, 7, 132, 119,
+        113, 154, 180, 215, 65, 194, 161, 12, 25, 3, 80, 193, 249, 47, 87, 254, 193, 114, 202, 36,
+        185, 64, 78, 214, 171, 18, 215, 118, 31, 19, 205, 170, 164, 26, 118, 210, 168, 73, 48, 111,
+        216, 47, 16, 243, 229, 222, 3, 172, 163, 160, 200, 84, 243, 212, 146, 0, 141, 150, 52, 48,
+        192, 35,
+    ];
+
+    let base_jpeg = read("tests/fixtures/sample.jpg");
+    let bare_jxl = transcode(
+        &base_jpeg,
+        ImageFormat::Jpeg,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(fast_settings(OutputFormat::JpegXl))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::ONE),
+    )
+    .unwrap();
+
+    let safe_opts = TransformOptions::new(OutputGeometry::Exact {
+        width: 8,
+        height: 8,
+    })
+    .with_output(fast_settings(OutputFormat::Png))
+    .with_profile_policy(InputProfilePolicy::Strict)
+    .with_metadata_policy(MetadataPolicy::KeepSafe)
+    .with_transform_threads(Threads::ONE);
+
+    // 1. Over-cap brob/xml must fail closed with InputLimitExceeded (not MalformedInput).
+    let mut over_brob = b"xml ".to_vec();
+    over_brob.extend_from_slice(BROTLI_OVER_1MIB);
+    let over_jxl = build_jxl_container(&[(b"brob", &over_brob), (b"jxlc", &bare_jxl.bytes)]);
+    let err_over = transcode(&over_jxl, ImageFormat::JpegXl, &safe_opts).unwrap_err();
+    assert_eq!(err_over.kind(), ProcessingErrorKind::InputLimitExceeded);
+
+    // 2. Corrupt Brotli inside brob/xml must fail closed with MalformedInput under KeepSafe,
+    // and be ignored under DropAll.
+    let mut bad_brob = b"xml ".to_vec();
+    bad_brob.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+    let bad_jxl = build_jxl_container(&[(b"brob", &bad_brob), (b"jxlc", &bare_jxl.bytes)]);
+    let err_bad = transcode(&bad_jxl, ImageFormat::JpegXl, &safe_opts).unwrap_err();
+    assert_eq!(err_bad.kind(), ProcessingErrorKind::MalformedInput);
+    assert!(
+        transcode(
+            &bad_jxl,
+            ImageFormat::JpegXl,
+            &safe_opts
+                .clone()
+                .with_metadata_policy(MetadataPolicy::DropAll),
+        )
+        .is_ok()
+    );
+
+    // 3. Valid 64 KiB compressed brob/xml streams cleanly into the budgeted buffer and preserves XMP.
+    let mut ok_brob = b"xml ".to_vec();
+    ok_brob.extend_from_slice(BROTLI_64K_VALID_XMP);
+    let ok_jxl = build_jxl_container(&[(b"brob", &ok_brob), (b"jxlc", &bare_jxl.bytes)]);
+    let ok_out = transcode(&ok_jxl, ImageFormat::JpegXl, &safe_opts).expect("valid brob/xml");
+    assert!(ok_out.report.preserved_metadata.xmp);
+    let (_, xmp_out) = extract_output_metadata(OutputFormat::Png, &ok_out.bytes);
+    assert!(
+        std::str::from_utf8(xmp_out.as_deref().unwrap())
+            .unwrap()
+            .contains("rights=\"ok\"")
+    );
+
+    // 4. Extended XMP JPEGs strip dangling xmpNote:HasExtendedXMP and report Discarded::Xmp.
+    for (fixture, profile_policy) in [
+        (
+            "paris_extended_xmp.jpg",
+            InputProfilePolicy::AssumeSrgbIfMissing,
+        ),
+        (
+            "dog_exif_extended_xmp_icc.jpg",
+            InputProfilePolicy::UseRenderedIcc,
+        ),
+    ] {
+        let bytes = read(&format!("{AVIF_DATA}{fixture}"));
+        let opts = TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 12,
+        })
+        .with_output(fast_settings(OutputFormat::Png))
+        .with_profile_policy(profile_policy)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE);
+        let out = transcode(&bytes, ImageFormat::Jpeg, &opts)
+            .unwrap_or_else(|e| panic!("{fixture}: {e}"));
+        assert!(
+            out.report
+                .discarded
+                .contains(ferrisma::pipeline::Discarded::Xmp),
+            "{fixture}: extended XMP must keep Discarded::Xmp reported"
+        );
+        let (_, xmp) = extract_output_metadata(OutputFormat::Png, &out.bytes);
+        if let Some(xmp_bytes) = xmp {
+            let s = std::str::from_utf8(&xmp_bytes).unwrap();
+            assert!(
+                !s.contains("HasExtendedXMP"),
+                "{fixture}: HasExtendedXMP must be stripped from emitted XMP: {s}"
+            );
+        }
+    }
 }

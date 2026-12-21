@@ -159,6 +159,10 @@ pub struct PngMetadata<'a> {
     pub xmp: Option<PngXmp<'a>>,
     pub has_exif: bool,
     pub has_xmp: bool,
+    /// True when more than one `eXIf` chunk (or an empty `eXIf` chunk) appeared.
+    pub has_extra_exif: bool,
+    /// True when more than one XMP `iTXt` chunk (or an empty XMP `iTXt` chunk) appeared.
+    pub has_extra_xmp: bool,
     /// True for non-XMP `tEXt`/`iTXt`/`zTXt`, `pHYs`, `bKGD`, `tIME`, `sBIT`, `hIST`, `sPLT`.
     pub has_other_metadata: bool,
     /// True for any unknown ancillary chunk (first byte lowercase).
@@ -260,8 +264,14 @@ fn parse_iccp_compressed(payload: &[u8]) -> Result<&[u8], Error> {
     Ok(&payload[nul + 2..])
 }
 
-/// Parse an `iTXt` chunk, returning `Some(PngXmp)` if its keyword is `XML:com.adobe.xmp`.
-fn parse_itxt_xmp(payload: &[u8]) -> Result<Option<PngXmp<'_>>, Error> {
+enum ItxtClassification<'a> {
+    Other,
+    XmpEmpty,
+    Xmp(PngXmp<'a>),
+}
+
+/// Parse an `iTXt` chunk, distinguishing non-XMP text, empty XMP, and populated XMP.
+fn parse_itxt_xmp(payload: &[u8]) -> Result<ItxtClassification<'_>, Error> {
     let nul1 = payload
         .iter()
         .position(|&b| b == 0)
@@ -292,12 +302,12 @@ fn parse_itxt_xmp(payload: &[u8]) -> Result<Option<PngXmp<'_>>, Error> {
         ))?;
     let text = &after_lang[nul3 + 1..];
     if keyword != b"XML:com.adobe.xmp" {
-        return Ok(None);
+        return Ok(ItxtClassification::Other);
     }
     if text.is_empty() {
-        return Ok(None);
+        return Ok(ItxtClassification::XmpEmpty);
     }
-    Ok(Some(if comp_flag == 0 {
+    Ok(ItxtClassification::Xmp(if comp_flag == 0 {
         PngXmp::Uncompressed(text)
     } else {
         PngXmp::Compressed(text)
@@ -350,6 +360,8 @@ pub fn parse_metadata(
     let mut xmp: Option<PngXmp<'_>> = None;
     let mut has_exif = false;
     let mut has_xmp = false;
+    let mut has_extra_exif = false;
+    let mut has_extra_xmp = false;
     let mut has_other_metadata = false;
     let mut has_unknown_ancillary = false;
     let mut idat_chunks: Vec<Range<usize>> = Vec::new();
@@ -561,21 +573,30 @@ pub fn parse_metadata(
                 mdcv = Some(PngMdcv(raw));
             }
             b"eXIf" => {
-                if !has_exif {
+                if has_exif {
+                    has_extra_exif = true;
+                } else {
                     exif = Some(payload);
                 }
                 has_exif = true;
             }
-            b"iTXt" => {
-                if let Some(found_xmp) = parse_itxt_xmp(payload)? {
-                    has_xmp = true;
+            b"iTXt" => match parse_itxt_xmp(payload)? {
+                ItxtClassification::Xmp(found_xmp) => {
                     if xmp.is_none() {
                         xmp = Some(found_xmp);
+                    } else {
+                        has_extra_xmp = true;
                     }
-                } else {
+                    has_xmp = true;
+                }
+                ItxtClassification::XmpEmpty => {
+                    has_xmp = true;
+                    has_extra_xmp = true;
+                }
+                ItxtClassification::Other => {
                     has_other_metadata = true;
                 }
-            }
+            },
             b"tEXt" | b"zTXt" | b"pHYs" | b"bKGD" | b"tIME" | b"sBIT" | b"hIST" | b"sPLT" => {
                 has_other_metadata = true;
             }
@@ -634,6 +655,8 @@ pub fn parse_metadata(
         xmp,
         has_exif,
         has_xmp,
+        has_extra_exif,
+        has_extra_xmp,
         has_other_metadata,
         has_unknown_ancillary,
         idat_chunks,

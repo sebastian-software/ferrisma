@@ -126,6 +126,23 @@ impl EncodeRequest {
         self.hdr_output.map(crate::hdr::HdrOutputSignal::to_report)
     }
 
+    /// Sanitized raw TIFF EXIF payload (`II*\0` or `MM\0*`, without container
+    /// prefixes such as `Exif\0\0` or a 4-byte ISOBMFF offset) when
+    /// [`EncoderBackend::supports_metadata`] is `true` and sanitized EXIF
+    /// survived filtering (ADR-0052).
+    #[must_use]
+    pub fn metadata_exif(&self) -> Option<&[u8]> {
+        self.metadata.as_deref().and_then(|m| m.exif.as_deref())
+    }
+
+    /// Sanitized UTF-8 XMP XML/RDF packet bytes when
+    /// [`EncoderBackend::supports_metadata`] is `true` and sanitized XMP
+    /// survived filtering (ADR-0052).
+    #[must_use]
+    pub fn metadata_xmp(&self) -> Option<&[u8]> {
+        self.metadata.as_deref().and_then(|m| m.xmp.as_deref())
+    }
+
     /// The requested output format, the format of [`Self::output`].
     #[must_use]
     pub fn format(&self) -> OutputFormat {
@@ -298,10 +315,11 @@ pub trait EncoderBackend: Sync {
     }
 
     /// Whether this backend attaches sanitized EXIF/XMP metadata carried on
-    /// the encode request (`MetadataPolicy::RightsOnly` / `KeepSafe`,
-    /// ADR-0052). Defaults to `false`, so external backends that do not accept
-    /// metadata keep `Discarded::Exif` and `Discarded::Xmp` reported rather
-    /// than silently clearing them.
+    /// [`EncodeRequest::metadata_exif`] and [`EncodeRequest::metadata_xmp`]
+    /// (`MetadataPolicy::RightsOnly` / `KeepSafe`, ADR-0052). Defaults to
+    /// `false`, so external backends that do not accept metadata keep
+    /// `Discarded::Exif` and `Discarded::Xmp` reported rather than silently
+    /// clearing them.
     fn supports_metadata(&self) -> bool {
         false
     }

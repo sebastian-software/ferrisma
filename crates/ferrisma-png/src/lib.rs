@@ -16,7 +16,8 @@ pub use chunk::{
     parse_metadata,
 };
 pub use decode::{
-    DecodedRow, OutputFormat, decode_adam7_rows, decode_streaming_rows, inflate_bounded,
+    DecodedRow, InflateSinkError, OutputFormat, decode_adam7_rows, decode_streaming_rows,
+    inflate_bounded, inflate_bounded_with,
 };
 pub use encode::{ColorSignal, EncoderConfig, PngCompression, PngFilter, StreamingEncoder};
 pub use error::{DecodeError, Error};

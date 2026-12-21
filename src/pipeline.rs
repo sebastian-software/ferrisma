@@ -3247,11 +3247,15 @@ pub(crate) fn extract_and_sanitize_metadata(
     let xmp = source.metadata_xmp_packet(budget)?;
     let iptc = source.iptc_packet(budget)?;
     let has_extended_xmp = source.has_extended_xmp();
+    let has_extra_exif = source.has_extra_exif_packets();
+    let has_extra_xmp = source.has_extra_xmp_packets();
     let sanitized = crate::metadata::sanitize_metadata(
         exif.as_deref(),
         xmp.as_deref(),
         iptc.as_deref(),
         has_extended_xmp,
+        has_extra_exif,
+        has_extra_xmp,
         policy,
     )?;
     Ok(Some(std::sync::Arc::new(sanitized)))

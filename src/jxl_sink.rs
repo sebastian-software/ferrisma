@@ -737,7 +737,7 @@ impl JxlSink {
         let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
         let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
         let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
-        let codestream_limit = self.codestream_output_limit()?;
+        let codestream_limit = self.codestream_output_limit(has_alpha)?;
         let mut bytes = Vec::new();
         let result = match &self.frame {
             FrameBuffer::U8(frame) => bridge::encode_lossless(
@@ -797,7 +797,7 @@ impl JxlSink {
             .checked_add(parallel_bytes)
             .ok_or(Error::GeometryOverflow)?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(total_codec_bytes)?;
-        let codestream_limit = self.codestream_output_limit()?;
+        let codestream_limit = self.codestream_output_limit(has_alpha)?;
         let mut bytes = Vec::new();
         // Not reachable for the admitted request (patches off, 8-to-16-bit
         // straight alpha, enum sRGB); kept typed, never a fallback.
@@ -872,14 +872,27 @@ impl JxlSink {
         )
     }
 
-    fn codestream_output_limit(&self) -> Result<usize, Error> {
+    fn will_emit_container(&self, has_alpha: bool) -> bool {
+        // Matches `ferrisma-jxl-encoder` / libjxl `VerifyLevelSettings`:
+        // lossless color above 12 bits or alpha above 12 bits requires codestream
+        // level 10, so the encoder emits an ISOBMFF container with `jxll`.
+        self.depth > 12 && (matches!(self.mode, Mode::Lossless) || has_alpha)
+    }
+
+    fn codestream_output_limit(&self, has_alpha: bool) -> Result<usize, Error> {
         let (exif, xmp) = self.metadata_slices();
         if exif.is_none() && xmp.is_none() {
             return Ok(self.max_output_bytes);
         }
-        // Signature (12) + ftyp (20) + Exif box (8 + 4 + len) + xml box (8 + len)
-        // + jxlc header (at least 8).
-        let overhead = jxl_container_overhead(exif, xmp, 0)?;
+        let overhead = if self.will_emit_container(has_alpha) {
+            // Encoder already writes `JXL ` + `ftyp` + `jxll` + `jxlc`/`jxlp`;
+            // we only insert the `Exif` and/or `xml ` boxes.
+            jxl_metadata_boxes_overhead(exif, xmp)?
+        } else {
+            // Signature (12) + ftyp (20) + Exif box (8 + 4 + len) + xml box (8 + len)
+            // + jxlc header (at least 8).
+            jxl_container_overhead(exif, xmp, 0)?
+        };
         if overhead >= self.max_output_bytes {
             return Err(CodecFailure::OutputLimit {
                 needed: overhead.saturating_add(1),
@@ -895,7 +908,11 @@ impl JxlSink {
         if exif.is_none() && xmp.is_none() {
             return Ok(codestream);
         }
-        wrap_jxl_isobmff_container(&codestream, exif, xmp, self.max_output_bytes)
+        if codestream.starts_with(JXL_SIGNATURE_BOX) {
+            insert_jxl_container_metadata(&codestream, exif, xmp, self.max_output_bytes)
+        } else {
+            wrap_jxl_isobmff_container(&codestream, exif, xmp, self.max_output_bytes)
+        }
     }
 }
 
@@ -913,12 +930,8 @@ fn isobmff_box_header_len(payload_len: usize) -> usize {
     }
 }
 
-fn jxl_container_overhead(
-    exif: Option<&[u8]>,
-    xmp: Option<&[u8]>,
-    codestream_len: usize,
-) -> Result<usize, Error> {
-    let mut total = JXL_SIGNATURE_BOX.len() + JXL_FTYP_BOX.len();
+fn jxl_metadata_boxes_overhead(exif: Option<&[u8]>, xmp: Option<&[u8]>) -> Result<usize, Error> {
+    let mut total = 0_usize;
     if let Some(exif_bytes) = exif {
         let payload = exif_bytes
             .len()
@@ -936,9 +949,113 @@ fn jxl_container_overhead(
             .ok_or(Error::GeometryOverflow)?;
         total = total.checked_add(box_len).ok_or(Error::GeometryOverflow)?;
     }
-    total
-        .checked_add(isobmff_box_header_len(codestream_len))
+    Ok(total)
+}
+
+fn jxl_container_overhead(
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
+    codestream_len: usize,
+) -> Result<usize, Error> {
+    let base = JXL_SIGNATURE_BOX
+        .len()
+        .checked_add(JXL_FTYP_BOX.len())
+        .and_then(|n| n.checked_add(jxl_metadata_boxes_overhead(exif, xmp).ok()?))
+        .ok_or(Error::GeometryOverflow)?;
+    base.checked_add(isobmff_box_header_len(codestream_len))
         .ok_or(Error::GeometryOverflow)
+}
+
+/// Find the byte offset in an existing JPEG XL ISOBMFF container immediately
+/// after `JXL `, `ftyp`, and any `jxll` level box so inserted `Exif`/`xml `
+/// boxes preserve the container framing and level box required by ISO/IEC 18181-2.
+fn jxl_container_metadata_insert_offset(container: &[u8]) -> Result<usize, Error> {
+    if !container.starts_with(JXL_SIGNATURE_BOX) {
+        return Err(Error::PlanInvariant);
+    }
+    let mut pos = 0_usize;
+    let mut seen_ftyp = false;
+    let mut insert_at = JXL_SIGNATURE_BOX.len();
+    while pos < container.len() {
+        let Some(header) = container.get(pos..pos + 8) else {
+            return Err(Error::PlanInvariant);
+        };
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = &header[4..8];
+        let (header_len, total) = match size {
+            0 => (8, container.len() - pos),
+            1 => {
+                let Some(large) = container.get(pos + 8..pos + 16) else {
+                    return Err(Error::PlanInvariant);
+                };
+                let large = u64::from_be_bytes(large.try_into().unwrap_or_default());
+                let total = usize::try_from(large).map_err(|_| Error::PlanInvariant)?;
+                (16, total)
+            }
+            n => (8, usize::try_from(n).map_err(|_| Error::PlanInvariant)?),
+        };
+        if total < header_len {
+            return Err(Error::PlanInvariant);
+        }
+        let next = pos.checked_add(total).ok_or(Error::GeometryOverflow)?;
+        if next > container.len() {
+            return Err(Error::PlanInvariant);
+        }
+        match kind {
+            b"JXL " => {
+                insert_at = next;
+            }
+            b"ftyp" => {
+                seen_ftyp = true;
+                insert_at = next;
+            }
+            b"jxll" if seen_ftyp => {
+                insert_at = next;
+            }
+            _ => break,
+        }
+        pos = next;
+    }
+    if !seen_ftyp {
+        return Err(Error::PlanInvariant);
+    }
+    Ok(insert_at)
+}
+
+fn insert_jxl_container_metadata(
+    container: &[u8],
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    let insert_at = jxl_container_metadata_insert_offset(container)?;
+    let extra = jxl_metadata_boxes_overhead(exif, xmp)?;
+    let total = container
+        .len()
+        .checked_add(extra)
+        .ok_or(Error::GeometryOverflow)?;
+    if total > max_output_bytes {
+        return Err(CodecFailure::OutputLimit {
+            needed: total,
+            limit: max_output_bytes,
+        }
+        .into());
+    }
+    let mut out = Vec::new();
+    if out.try_reserve_exact(total).is_err() {
+        return Err(CodecFailure::Allocation.into());
+    }
+    out.extend_from_slice(&container[..insert_at]);
+    if let Some(exif_bytes) = exif {
+        // ISO/IEC 18181-2: 4-byte big-endian TIFF header offset (0 = TIFF starts immediately).
+        push_isobmff_box(&mut out, *b"Exif", &0_u32.to_be_bytes(), exif_bytes);
+    }
+    if let Some(xmp_bytes) = xmp {
+        push_isobmff_box(&mut out, *b"xml ", &[], xmp_bytes);
+    }
+    out.extend_from_slice(&container[insert_at..]);
+    debug_assert_eq!(out.len(), total);
+    Ok(out)
 }
 
 fn push_isobmff_box(out: &mut Vec<u8>, kind: [u8; 4], prefix: &[u8], payload: &[u8]) {

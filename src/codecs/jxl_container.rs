@@ -33,21 +33,28 @@ pub(crate) struct JxlContainerMetadata<'a> {
     pub(crate) discarded: DiscardedSet,
     pub(crate) exif: Option<JxlXmp<'a>>,
     pub(crate) xmp: Option<JxlXmp<'a>>,
+    pub(crate) has_extra_exif: bool,
+    pub(crate) has_extra_xmp: bool,
 }
 
 /// Walk the boxes of a JPEG XL container once, returning the discarded metadata
 /// classes and the first EXIF (`Exif` / `brob`/`Exif`) and XMP (`xml ` /
 /// `brob`/`xml `) payloads. Empty for a bare codestream. The readers have
 /// validated the file; a walk that stops early reports what it saw.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
     let mut discarded = DiscardedSet::default();
     let mut exif = None;
     let mut xmp = None;
+    let mut has_extra_exif = false;
+    let mut has_extra_xmp = false;
     if !bytes.starts_with(SIGNATURE) {
         return JxlContainerMetadata {
             discarded,
             exif,
             xmp,
+            has_extra_exif,
+            has_extra_xmp,
         };
     }
     let mut rest = bytes;
@@ -79,38 +86,50 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             // `brob` box never borrows its inner type from the following box.
             if let Some(inner) = bounded_body.get(..4) {
                 classify(inner, &mut discarded);
-                if inner == b"Exif"
-                    && exif.is_none()
-                    && let Some(payload) = box_payload
-                    && let Some(compressed) = payload.get(4..)
-                    && !compressed.is_empty()
-                {
-                    exif = Some(JxlXmp::Brotli(compressed));
+                if inner == b"Exif" {
+                    if exif.is_none()
+                        && let Some(payload) = box_payload
+                        && let Some(compressed) = payload.get(4..)
+                        && !compressed.is_empty()
+                    {
+                        exif = Some(JxlXmp::Brotli(compressed));
+                    } else {
+                        has_extra_exif = true;
+                    }
                 }
-                if inner == b"xml "
-                    && xmp.is_none()
-                    && let Some(payload) = box_payload
-                    && let Some(compressed) = payload.get(4..)
-                    && !compressed.is_empty()
-                {
-                    xmp = Some(JxlXmp::Brotli(compressed));
+                if inner == b"xml " {
+                    if xmp.is_none()
+                        && let Some(payload) = box_payload
+                        && let Some(compressed) = payload.get(4..)
+                        && !compressed.is_empty()
+                    {
+                        xmp = Some(JxlXmp::Brotli(compressed));
+                    } else {
+                        has_extra_xmp = true;
+                    }
                 }
             }
         } else {
             classify(kind, &mut discarded);
-            if kind == b"Exif"
-                && exif.is_none()
-                && let Some(payload) = box_payload
-                && !payload.is_empty()
-            {
-                exif = Some(JxlXmp::Raw(payload));
+            if kind == b"Exif" {
+                if exif.is_none()
+                    && let Some(payload) = box_payload
+                    && !payload.is_empty()
+                {
+                    exif = Some(JxlXmp::Raw(payload));
+                } else {
+                    has_extra_exif = true;
+                }
             }
-            if kind == b"xml "
-                && xmp.is_none()
-                && let Some(payload) = box_payload
-                && !payload.is_empty()
-            {
-                xmp = Some(JxlXmp::Raw(payload));
+            if kind == b"xml " {
+                if xmp.is_none()
+                    && let Some(payload) = box_payload
+                    && !payload.is_empty()
+                {
+                    xmp = Some(JxlXmp::Raw(payload));
+                } else {
+                    has_extra_xmp = true;
+                }
             }
         }
         if total < header_len {
@@ -125,6 +144,8 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
         discarded,
         exif,
         xmp,
+        has_extra_exif,
+        has_extra_xmp,
     }
 }
 

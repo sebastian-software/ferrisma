@@ -141,11 +141,13 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
     if let Some(ceiling) = recipe.kernel_level_ceiling {
         let _ = write!(out, ",\"kernel_level\":\"{}\"", kernel_level_name(ceiling));
     }
-    let _ = write!(
-        out,
-        ",\"metadata_policy\":\"{}\"",
-        metadata_policy_name(recipe.metadata_policy)
-    );
+    if recipe.metadata_policy != MetadataPolicy::DropAll {
+        let _ = write!(
+            out,
+            ",\"metadata_policy\":\"{}\"",
+            metadata_policy_name(recipe.metadata_policy)
+        );
+    }
     let _ = write!(
         out,
         ",\"precision\":\"{}\"",
