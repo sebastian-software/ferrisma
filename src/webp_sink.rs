@@ -21,6 +21,19 @@ const ICC_CHUNK_BYTES: usize = 8 + SRGB_ICC.len().next_multiple_of(2);
 const VP8X_CHUNK_BYTES: usize = 18;
 const VP8X_FLAG_ICCP: u8 = 0x20;
 const VP8X_FLAG_ALPHA: u8 = 0x10;
+const VP8X_FLAG_EXIF: u8 = 0x08;
+const VP8X_FLAG_XMP: u8 = 0x04;
+
+fn riff_chunk_padded_bytes(payload: Option<&[u8]>) -> Result<usize, Error> {
+    let Some(bytes) = payload.filter(|b| !b.is_empty()) else {
+        return Ok(0);
+    };
+    let padded = bytes
+        .len()
+        .checked_add(bytes.len() & 1)
+        .ok_or(Error::GeometryOverflow)?;
+    8_usize.checked_add(padded).ok_or(Error::GeometryOverflow)
+}
 
 /// Parse the total padded RIFF byte length (`8 + padded_payload`) from the
 /// first WebP chunk when it carries a RIFF/WEBP header.
@@ -40,23 +53,34 @@ fn riff_total_bytes(first_chunk: &[u8]) -> Option<usize> {
 }
 
 /// Frame a still WebP bitstream (`VP8 `, `VP8L`, or `VP8X` + chunks) with an
-/// `ICCP` chunk carrying `SRGB_ICC`, matching `libwebp`'s `WebPMuxAssemble`
-/// byte-for-byte without re-parsing the RIFF stream into mux chunks.
-fn frame_webp_with_srgb_icc(
+/// `ICCP` chunk carrying `SRGB_ICC` and optional sanitized `EXIF` and `XMP `
+/// chunks (ADR-0052). When `exif` and `xmp` are both `None`, the output matches
+/// `libwebp`'s `WebPMuxAssemble` byte-for-byte.
+fn frame_webp_with_metadata(
     bytes: &[u8],
     width: usize,
     height: usize,
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
     if bytes.len() < 20 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return Err(CodecFailure::EncodeFailed.into());
     }
+    let exif = exif.filter(|b| !b.is_empty());
+    let xmp = xmp.filter(|b| !b.is_empty());
+    let extra_flags = if exif.is_some() { VP8X_FLAG_EXIF } else { 0 }
+        | if xmp.is_some() { VP8X_FLAG_XMP } else { 0 };
+
     let has_vp8x = &bytes[12..16] == b"VP8X";
     let (vp8x_flags, payload_tail) = if has_vp8x {
         if bytes.len() < 12 + VP8X_CHUNK_BYTES {
             return Err(CodecFailure::EncodeFailed.into());
         }
-        (bytes[20] | VP8X_FLAG_ICCP, &bytes[12 + VP8X_CHUNK_BYTES..])
+        (
+            bytes[20] | VP8X_FLAG_ICCP | extra_flags,
+            &bytes[12 + VP8X_CHUNK_BYTES..],
+        )
     } else {
         // For lossless VP8L bitstreams, bit 28 of the 32-bit bitstream header
         // (byte 4 of the 5-byte VP8L header, at chunk offset 12) records
@@ -65,16 +89,20 @@ fn frame_webp_with_srgb_icc(
             && bytes.len() >= 25
             && bytes[20] == 0x2f
             && (bytes[24] & 0x10) != 0;
-        let flags = VP8X_FLAG_ICCP | if vp8l_alpha { VP8X_FLAG_ALPHA } else { 0 };
+        let flags = VP8X_FLAG_ICCP | extra_flags | if vp8l_alpha { VP8X_FLAG_ALPHA } else { 0 };
         (flags, &bytes[12..])
     };
 
     let tail_pad = payload_tail.len() & 1;
+    let exif_chunk_bytes = riff_chunk_padded_bytes(exif)?;
+    let xmp_chunk_bytes = riff_chunk_padded_bytes(xmp)?;
     let total_len = 12_usize
         .checked_add(VP8X_CHUNK_BYTES)
         .and_then(|n| n.checked_add(ICC_CHUNK_BYTES))
         .and_then(|n| n.checked_add(payload_tail.len()))
         .and_then(|n| n.checked_add(tail_pad))
+        .and_then(|n| n.checked_add(exif_chunk_bytes))
+        .and_then(|n| n.checked_add(xmp_chunk_bytes))
         .ok_or(Error::GeometryOverflow)?;
     if total_len > max_output_bytes {
         return Err(CodecFailure::OutputLimit {
@@ -113,22 +141,51 @@ fn frame_webp_with_srgb_icc(
     if tail_pad == 1 {
         out.push(0);
     }
+    if let Some(exif_bytes) = exif {
+        let len = u32::try_from(exif_bytes.len()).map_err(|_| Error::GeometryOverflow)?;
+        out.extend_from_slice(b"EXIF");
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(exif_bytes);
+        if exif_bytes.len() & 1 == 1 {
+            out.push(0);
+        }
+    }
+    if let Some(xmp_bytes) = xmp {
+        let len = u32::try_from(xmp_bytes.len()).map_err(|_| Error::GeometryOverflow)?;
+        out.extend_from_slice(b"XMP ");
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(xmp_bytes);
+        if xmp_bytes.len() & 1 == 1 {
+            out.push(0);
+        }
+    }
     Ok(out)
 }
 
 pub(crate) struct WebpChunkWriter {
     bytes: Vec<u8>,
     max_output_bytes: usize,
+    metadata_chunk_bytes: usize,
     max_codec_bytes: usize,
     failure: Option<Error>,
 }
 
 impl WebpChunkWriter {
+    #[cfg(all(test, feature = "webp-read"))]
     pub(crate) fn new(max_output_bytes: usize) -> Self {
+        Self::with_extra_metadata(max_output_bytes, 0)
+    }
+
+    pub(crate) fn with_extra_metadata(
+        max_output_bytes: usize,
+        extra_metadata_bytes: usize,
+    ) -> Self {
+        let metadata_chunk_bytes = ICC_CHUNK_BYTES.saturating_add(extra_metadata_bytes);
         Self {
             bytes: Vec::new(),
             max_output_bytes,
-            max_codec_bytes: max_output_bytes.saturating_sub(ICC_CHUNK_BYTES),
+            metadata_chunk_bytes,
+            max_codec_bytes: max_output_bytes.saturating_sub(metadata_chunk_bytes),
             failure: None,
         }
     }
@@ -138,12 +195,11 @@ impl WebpChunkWriter {
             self.failure = Some(Error::GeometryOverflow);
             return false;
         };
-        // The ICC chunk is always added. VP8X may already be present.
+        // The ICC chunk (and any preserved EXIF/XMP chunks) are always added.
         if new_len > self.max_codec_bytes {
-            // The ICC chunk is added after the codec's chunks.
             self.failure = Some(
                 CodecFailure::OutputLimit {
-                    needed: new_len.saturating_add(ICC_CHUNK_BYTES),
+                    needed: new_len.saturating_add(self.metadata_chunk_bytes),
                     limit: self.max_output_bytes,
                 }
                 .into(),
@@ -156,7 +212,7 @@ impl WebpChunkWriter {
             if riff_total > self.max_codec_bytes {
                 self.failure = Some(
                     CodecFailure::OutputLimit {
-                        needed: riff_total.saturating_add(ICC_CHUNK_BYTES),
+                        needed: riff_total.saturating_add(self.metadata_chunk_bytes),
                         limit: self.max_output_bytes,
                     }
                     .into(),
@@ -239,9 +295,10 @@ fn encode_webp_chunks_observed(
     config: &Config,
     picture: &mut Picture<'_>,
     max_output_bytes: usize,
+    extra_metadata_bytes: usize,
     mut on_chunk: impl FnMut(&[u8], &Vec<u8>),
 ) -> Result<Vec<u8>, Error> {
-    let mut writer = WebpChunkWriter::new(max_output_bytes);
+    let mut writer = WebpChunkWriter::with_extra_metadata(max_output_bytes, extra_metadata_bytes);
     let result = Encoder::new(config).encode_to(picture, |chunk| {
         let ok = writer.push_chunk(chunk);
         if ok {
@@ -263,7 +320,7 @@ pub(crate) fn encode_webp_chunks_for_test(
     max_output_bytes: usize,
     on_chunk: impl FnMut(&[u8], &Vec<u8>),
 ) -> Result<Vec<u8>, Error> {
-    encode_webp_chunks_observed(config, picture, max_output_bytes, on_chunk)
+    encode_webp_chunks_observed(config, picture, max_output_bytes, 0, on_chunk)
 }
 
 enum WebpFrame {
@@ -285,6 +342,7 @@ pub(crate) struct WebpSink {
     budget: MemoryBudget,
     config: Config,
     max_output_bytes: usize,
+    metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 }
 
 impl WebpSink {
@@ -365,7 +423,16 @@ impl WebpSink {
             budget: budget.clone(),
             config,
             max_output_bytes: options.max_output_bytes(),
+            metadata: None,
         })
+    }
+
+    pub(crate) fn with_metadata(
+        mut self,
+        metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
+    ) -> Self {
+        self.metadata = metadata;
+        self
     }
 
     pub(crate) fn write_row(&mut self, y: u32, bytes: &[u8]) -> Result<(), Error> {
@@ -413,6 +480,7 @@ impl WebpSink {
             budget,
             config,
             max_output_bytes,
+            metadata,
         } = self;
         intake.ensure_complete()?;
         let width = intake.width();
@@ -421,6 +489,11 @@ impl WebpSink {
         let has_alpha = intake.has_alpha();
         let width_u32 = u32::try_from(width).map_err(|_| Error::GeometryOverflow)?;
         let height_u32 = u32::try_from(height).map_err(|_| Error::GeometryOverflow)?;
+        let exif = metadata.as_deref().and_then(|m| m.exif.as_deref());
+        let xmp = metadata.as_deref().and_then(|m| m.xmp.as_deref());
+        let extra_metadata_bytes = riff_chunk_padded_bytes(exif)?
+            .checked_add(riff_chunk_padded_bytes(xmp)?)
+            .ok_or(Error::GeometryOverflow)?;
 
         let (bytes, input_bytes, actual_converted) = match frame {
             WebpFrame::Argb(mut argb) => {
@@ -432,6 +505,7 @@ impl WebpSink {
                     &config,
                     &mut picture,
                     max_output_bytes,
+                    extra_metadata_bytes,
                     |_, _| {},
                 )?;
                 let actual_converted = picture.owned_sample_bytes();
@@ -457,6 +531,7 @@ impl WebpSink {
                     &config,
                     &mut picture,
                     max_output_bytes,
+                    extra_metadata_bytes,
                     |_, _| {},
                 )?;
                 let actual_converted = picture.owned_sample_bytes();
@@ -487,6 +562,7 @@ impl WebpSink {
                     &config,
                     &mut picture,
                     max_output_bytes,
+                    extra_metadata_bytes,
                     |_, _| {},
                 )?;
                 let actual_converted = picture.owned_sample_bytes();
@@ -494,7 +570,7 @@ impl WebpSink {
             }
         };
 
-        let encoded = frame_webp_with_srgb_icc(&bytes, width, height, max_output_bytes)?;
+        let encoded = frame_webp_with_metadata(&bytes, width, height, exif, xmp, max_output_bytes)?;
         Ok((
             EncodedImage::new(
                 OutputFormat::WebP,

@@ -496,6 +496,7 @@ pub(crate) struct JxlSink {
     encoder_threads: usize,
     max_output_bytes: usize,
     hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 }
 
 impl JxlSink {
@@ -603,6 +604,7 @@ impl JxlSink {
             encoder_threads: 1,
             max_output_bytes: options.max_output_bytes(),
             hdr_output: None,
+            metadata: None,
         })
     }
 
@@ -619,6 +621,17 @@ impl JxlSink {
         hdr_output: Option<crate::hdr::HdrOutputSignal>,
     ) -> Self {
         self.hdr_output = hdr_output;
+        self
+    }
+
+    /// Attach optional sanitized EXIF/XMP metadata. When present and non-empty,
+    /// the finished codestream is wrapped in an ISO/IEC 18181-2 JPEG XL
+    /// ISOBMFF container carrying `Exif` and/or `xml ` boxes (ADR-0052).
+    pub(crate) fn with_metadata(
+        mut self,
+        metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
+    ) -> Self {
+        self.metadata = metadata;
         self
     }
 
@@ -724,30 +737,32 @@ impl JxlSink {
         let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
         let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
         let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
+        let codestream_limit = self.codestream_output_limit()?;
         let mut bytes = Vec::new();
         let result = match &self.frame {
             FrameBuffer::U8(frame) => bridge::encode_lossless(
                 image,
                 &frame.as_slice()[..samples],
                 &mut bytes,
-                self.max_output_bytes,
+                codestream_limit,
             ),
             FrameBuffer::U16(frame) => bridge::encode_lossless_u16_with_intensity(
                 image,
                 intensity_target,
                 &frame.as_slice()[..samples],
                 &mut bytes,
-                self.max_output_bytes,
+                codestream_limit,
             ),
         };
         // Not reachable for the admitted request (effort 2, 8-to-16-bit RGB
         // with optional straight alpha, enum sRGB); typed, never a fallback.
         result.map_err(|error| {
-            map_bridge_error(
+            self.map_jxl_error(
                 error,
                 "the workspace encoder does not admit this lossless request",
             )
         })?;
+        let bytes = self.wrap_metadata_container(bytes)?;
         Ok((
             EncodedImage::new(
                 OutputFormat::JpegXl,
@@ -782,17 +797,19 @@ impl JxlSink {
             .checked_add(parallel_bytes)
             .ok_or(Error::GeometryOverflow)?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(total_codec_bytes)?;
+        let codestream_limit = self.codestream_output_limit()?;
         let mut bytes = Vec::new();
         // Not reachable for the admitted request (patches off, 8-to-16-bit
         // straight alpha, enum sRGB); kept typed, never a fallback.
         let threads = self
-            .encode_lossy(image, samples, distance, &mut bytes)
+            .encode_lossy(image, samples, distance, codestream_limit, &mut bytes)
             .map_err(|error| {
-                map_bridge_error(
+                self.map_jxl_error(
                     error,
                     "the workspace encoder does not admit this lossy request",
                 )
             })?;
+        let bytes = self.wrap_metadata_container(bytes)?;
         Ok((
             EncodedImage::new(
                 OutputFormat::JpegXl,
@@ -810,6 +827,7 @@ impl JxlSink {
         image: bridge::ImageInfo,
         samples: usize,
         distance: f32,
+        codestream_limit: usize,
         bytes: &mut Vec<u8>,
     ) -> Result<usize, bridge::Error> {
         let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
@@ -826,9 +844,153 @@ impl JxlSink {
             FrameBuffer::U16(frame) => encoder.add_frame_u16(&frame.as_slice()[..samples])?,
         }
         encoder.close_input();
-        encoder.process_output_into(bytes, self.max_output_bytes)?;
+        encoder.process_output_into(bytes, codestream_limit)?;
         Ok(encoder.encoder_threads())
     }
+
+    fn map_jxl_error(
+        &self,
+        error: bridge::Error,
+        not_admitted_reason: &'static str,
+    ) -> CodecFailure {
+        match error {
+            bridge::Error::OutputLimit { .. } => CodecFailure::OutputLimit {
+                needed: self.max_output_bytes.saturating_add(1),
+                limit: self.max_output_bytes,
+            },
+            other => map_bridge_error(other, not_admitted_reason),
+        }
+    }
+
+    fn metadata_slices(&self) -> (Option<&[u8]>, Option<&[u8]>) {
+        let Some(meta) = self.metadata.as_deref() else {
+            return (None, None);
+        };
+        (
+            meta.exif.as_deref().filter(|b| !b.is_empty()),
+            meta.xmp.as_deref().filter(|b| !b.is_empty()),
+        )
+    }
+
+    fn codestream_output_limit(&self) -> Result<usize, Error> {
+        let (exif, xmp) = self.metadata_slices();
+        if exif.is_none() && xmp.is_none() {
+            return Ok(self.max_output_bytes);
+        }
+        // Signature (12) + ftyp (20) + Exif box (8 + 4 + len) + xml box (8 + len)
+        // + jxlc header (at least 8).
+        let overhead = jxl_container_overhead(exif, xmp, 0)?;
+        if overhead >= self.max_output_bytes {
+            return Err(CodecFailure::OutputLimit {
+                needed: overhead.saturating_add(1),
+                limit: self.max_output_bytes,
+            }
+            .into());
+        }
+        Ok(self.max_output_bytes - overhead)
+    }
+
+    fn wrap_metadata_container(&self, codestream: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let (exif, xmp) = self.metadata_slices();
+        if exif.is_none() && xmp.is_none() {
+            return Ok(codestream);
+        }
+        wrap_jxl_isobmff_container(&codestream, exif, xmp, self.max_output_bytes)
+    }
+}
+
+const JXL_SIGNATURE_BOX: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
+const JXL_FTYP_BOX: &[u8] = b"\0\0\0\x14ftypjxl \0\0\0\0jxl ";
+
+fn isobmff_box_header_len(payload_len: usize) -> usize {
+    if payload_len
+        .checked_add(8)
+        .is_some_and(|total| u32::try_from(total).is_ok())
+    {
+        8
+    } else {
+        16
+    }
+}
+
+fn jxl_container_overhead(
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
+    codestream_len: usize,
+) -> Result<usize, Error> {
+    let mut total = JXL_SIGNATURE_BOX.len() + JXL_FTYP_BOX.len();
+    if let Some(exif_bytes) = exif {
+        let payload = exif_bytes
+            .len()
+            .checked_add(4)
+            .ok_or(Error::GeometryOverflow)?;
+        let box_len = payload
+            .checked_add(isobmff_box_header_len(payload))
+            .ok_or(Error::GeometryOverflow)?;
+        total = total.checked_add(box_len).ok_or(Error::GeometryOverflow)?;
+    }
+    if let Some(xmp_bytes) = xmp {
+        let box_len = xmp_bytes
+            .len()
+            .checked_add(isobmff_box_header_len(xmp_bytes.len()))
+            .ok_or(Error::GeometryOverflow)?;
+        total = total.checked_add(box_len).ok_or(Error::GeometryOverflow)?;
+    }
+    total
+        .checked_add(isobmff_box_header_len(codestream_len))
+        .ok_or(Error::GeometryOverflow)
+}
+
+fn push_isobmff_box(out: &mut Vec<u8>, kind: [u8; 4], prefix: &[u8], payload: &[u8]) {
+    let body_len = prefix.len() + payload.len();
+    let header_len = isobmff_box_header_len(body_len);
+    let total = header_len + body_len;
+    if header_len == 8 {
+        #[allow(clippy::cast_possible_truncation)]
+        out.extend_from_slice(&(total as u32).to_be_bytes());
+        out.extend_from_slice(&kind);
+    } else {
+        out.extend_from_slice(&1_u32.to_be_bytes());
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(&(total as u64).to_be_bytes());
+    }
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(payload);
+}
+
+fn wrap_jxl_isobmff_container(
+    codestream: &[u8],
+    exif: Option<&[u8]>,
+    xmp: Option<&[u8]>,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    let overhead = jxl_container_overhead(exif, xmp, codestream.len())?;
+    let total = overhead
+        .checked_add(codestream.len())
+        .ok_or(Error::GeometryOverflow)?;
+    if total > max_output_bytes {
+        return Err(CodecFailure::OutputLimit {
+            needed: total,
+            limit: max_output_bytes,
+        }
+        .into());
+    }
+    let mut out = Vec::new();
+    if out.try_reserve_exact(total).is_err() {
+        return Err(CodecFailure::Allocation.into());
+    }
+    out.extend_from_slice(JXL_SIGNATURE_BOX);
+    out.extend_from_slice(JXL_FTYP_BOX);
+    if let Some(exif_bytes) = exif {
+        // ISO/IEC 18181-2: 4-byte big-endian TIFF header offset (0 = TIFF starts immediately).
+        push_isobmff_box(&mut out, *b"Exif", &0_u32.to_be_bytes(), exif_bytes);
+    }
+    if let Some(xmp_bytes) = xmp {
+        push_isobmff_box(&mut out, *b"xml ", &[], xmp_bytes);
+    }
+    push_isobmff_box(&mut out, *b"jxlc", &[], codestream);
+    debug_assert_eq!(out.len(), total);
+    Ok(out)
 }
 
 #[allow(

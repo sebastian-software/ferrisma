@@ -527,6 +527,16 @@ pub(crate) fn execute_native_yuv(
     control.check()?;
 
     let mut writer = WriteYuvFrame::new(yuv_config).map_err(map_write_error)?;
+    let sanitized_metadata = crate::pipeline::extract_and_sanitize_metadata(
+        &source,
+        options.metadata_policy(),
+        &budget,
+    )?;
+    if let Some(meta) = sanitized_metadata.as_deref() {
+        writer
+            .set_metadata(meta.exif.as_deref(), meta.xmp.as_deref())
+            .map_err(map_write_error)?;
+    }
     source.set_decode_threads(transform_threads);
 
     let decoder_internal_memory = estimate_decoder_internal_memory(DecoderMemoryContext {
@@ -603,7 +613,15 @@ pub(crate) fn execute_native_yuv(
         )?,
     };
     let transform_time = transform_started.elapsed();
-    discarded.insert_if(hidden_color_discarded, Discarded::HiddenColor);
+    let (discarded, preserved_metadata) = crate::pipeline::finalize_target_discarded(
+        discarded,
+        false,
+        native_info.depth,
+        native_info.depth,
+        hidden_color_discarded,
+        sanitized_metadata.as_deref(),
+        true,
+    );
 
     // Release the borrowed decoded frame before encoding.
     drop(source);
@@ -695,6 +713,8 @@ pub(crate) fn execute_native_yuv(
         hdr_policy: options.hdr_policy(),
         hdr_tone_mapping: None,
         hdr_output: None,
+        metadata_policy: options.metadata_policy(),
+        preserved_metadata,
         discarded,
         timings: StageTimings {
             open,

@@ -66,6 +66,10 @@ pub struct EncodeRequest {
     /// [`EncoderBackend::supports_hdr_output`].
     #[cfg_attr(not(feature = "avif-write"), allow(dead_code))]
     pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    /// Optional sanitized metadata (EXIF / XMP) to mux into the encoded output
+    /// when [`EncoderBackend::supports_metadata`] is `true` (ADR-0052).
+    #[cfg_attr(not(feature = "avif-write"), allow(dead_code))]
+    pub(crate) metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 }
 
 impl PartialEq for EncodeRequest {
@@ -111,6 +115,7 @@ impl EncodeRequest {
             max_output_bytes: TransformOptions::DEFAULT_MAX_OUTPUT_BYTES,
             concurrent_row_producer: false,
             hdr_output: None,
+            metadata: None,
         }
     }
 
@@ -289,6 +294,15 @@ pub trait EncoderBackend: Sync {
     /// ADR-0047). Defaults to `false`, so existing SDR-only backends never
     /// silently mislabel HDR rows as sRGB.
     fn supports_hdr_output(&self) -> bool {
+        false
+    }
+
+    /// Whether this backend attaches sanitized EXIF/XMP metadata carried on
+    /// the encode request (`MetadataPolicy::RightsOnly` / `KeepSafe`,
+    /// ADR-0052). Defaults to `false`, so external backends that do not accept
+    /// metadata keep `Discarded::Exif` and `Discarded::Xmp` reported rather
+    /// than silently clearing them.
+    fn supports_metadata(&self) -> bool {
         false
     }
 

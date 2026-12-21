@@ -39,6 +39,7 @@ pub use crate::hdr::{
     HdrContentLightLevel, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
     HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
 };
+pub use crate::metadata::{MetadataPolicy, PreservedMetadata};
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
@@ -1051,6 +1052,7 @@ pub struct TransformOptions {
     transform_threads: Threads,
     profile_policy: InputProfilePolicy,
     hdr_policy: HdrPolicy,
+    metadata_policy: MetadataPolicy,
     avif_decoder: AvifDecoder,
     encoder_threads: Threads,
     max_managed_bytes: usize,
@@ -1093,6 +1095,7 @@ impl TransformOptions {
             transform_threads: Threads::Automatic,
             profile_policy: InputProfilePolicy::Strict,
             hdr_policy: HdrPolicy::Refuse,
+            metadata_policy: MetadataPolicy::DropAll,
             avif_decoder: AvifDecoder::Dav1d,
             encoder_threads: Threads::ONE,
             // 2 GiB since 2026-11-16 (owner decision, ADR-0004 amendment);
@@ -1178,6 +1181,12 @@ impl TransformOptions {
         /// How HDR transfer functions (BT.2100 PQ and HLG) are handled
         /// (ADR-0047); default [`HdrPolicy::Refuse`].
         hdr_policy, with_hdr_policy: HdrPolicy
+    );
+    setting!(
+        /// Opt-in policy governing whether sanitized EXIF, XMP, and IPTC
+        /// attribution metadata is preserved into the output (ADR-0052);
+        /// default [`MetadataPolicy::DropAll`].
+        metadata_policy, with_metadata_policy: MetadataPolicy
     );
     setting!(
         /// The resolution the decoder may use, defaulting to
@@ -1525,6 +1534,12 @@ pub struct ProcessingReport {
     /// Preserved HDR output signaling when [`HdrPolicy::Preserve`] ran on an
     /// HDR input, or `None` for SDR and tone-mapped outputs (ADR-0047).
     pub hdr_output: Option<HdrOutputReport>,
+    /// The metadata preservation policy requested in [`TransformOptions`] or
+    /// [`crate::recipe::Recipe`] (ADR-0052).
+    pub metadata_policy: MetadataPolicy,
+    /// Which sanitized metadata blocks were written into the output container
+    /// (ADR-0052).
+    pub preserved_metadata: PreservedMetadata,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -1783,12 +1798,14 @@ impl From<Error> for ProcessingError {
             | Error::OutOfBounds => Kind::InvalidOptions,
             Error::InvalidEncodeOptions => Kind::InvalidOptions,
             Error::InputPixelLimitExceeded { .. }
+            | Error::MetadataInputLimitExceeded { .. }
             | Error::JpegScanLimitExceeded { .. }
             | Error::JxlFrameLimitExceeded { .. } => Kind::InputLimitExceeded,
             Error::DecodeFailed
             | Error::IncompleteDecoderOutput
             | Error::NonFinitePixelSample
-            | Error::InvalidAlphaValue => Kind::MalformedInput,
+            | Error::InvalidAlphaValue
+            | Error::MalformedMetadata(_) => Kind::MalformedInput,
             Error::UnsupportedAlphaMode
             | Error::UnsupportedCodecLayout
             | Error::UnsupportedLayout
@@ -2530,6 +2547,7 @@ pub(crate) struct OutputSinkRequest<'a, 'b> {
     pub(crate) encoder_threads: usize,
     pub(crate) concurrent_row_producer: bool,
     pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    pub(crate) metadata: Option<&'a std::sync::Arc<crate::metadata::SanitizedMetadata>>,
     pub(crate) backend: Option<&'b dyn EncoderBackend>,
     pub(crate) budget: &'a MemoryBudget,
 }
@@ -2566,13 +2584,16 @@ pub(crate) fn open_output_sink<'b>(
             OutputFormat::WebP => {
                 #[cfg(feature = "webp-write")]
                 {
-                    Ok(Sink::WebP(Box::new(WebpSink::new_for_alpha(
-                        request.target_size,
-                        request.options,
-                        request.encoder_threads,
-                        request.transparent,
-                        request.budget,
-                    )?)))
+                    Ok(Sink::WebP(Box::new(
+                        WebpSink::new_for_alpha(
+                            request.target_size,
+                            request.options,
+                            request.encoder_threads,
+                            request.transparent,
+                            request.budget,
+                        )?
+                        .with_metadata(request.metadata.cloned()),
+                    )))
                 }
                 #[cfg(not(feature = "webp-write"))]
                 {
@@ -2591,6 +2612,7 @@ pub(crate) fn open_output_sink<'b>(
                         request.output_depth,
                         request.transparent,
                         request.hdr_output,
+                        request.metadata.map(std::sync::Arc::as_ref),
                     )?)))
                 }
                 #[cfg(not(feature = "png-write"))]
@@ -2613,7 +2635,8 @@ pub(crate) fn open_output_sink<'b>(
                             request.transparent,
                         )?
                         .with_encoder_threads(request.encoder_threads)
-                        .with_hdr_output(request.hdr_output),
+                        .with_hdr_output(request.hdr_output)
+                        .with_metadata(request.metadata.cloned()),
                     )))
                 }
                 #[cfg(not(feature = "jpeg-xl-write"))]
@@ -2625,28 +2648,37 @@ pub(crate) fn open_output_sink<'b>(
                 }
             }
         },
-        Some(backend) => {
-            let encode_request = EncodeRequest {
-                output: request.options.output.clone(),
-                width: request.target_size.width,
-                height: request.target_size.height,
-                has_alpha: request.transparent,
-                depth: request.output_depth,
-                threads: request.encoder_threads,
-                max_output_bytes: request.options.max_output_bytes,
-                concurrent_row_producer: request.concurrent_row_producer,
-                hdr_output: request.hdr_output,
-            };
-            let frame_reservation = request
-                .budget
-                .reserve_external(backend.required_frame_bytes(&encode_request)?)?;
-            Ok(Sink::Backend {
-                encoder: backend.begin(&encode_request)?,
-                failure: None,
-                frame_reservation,
-            })
-        }
+        Some(backend) => open_backend_sink(backend, request),
     }
+}
+
+fn open_backend_sink<'b>(
+    backend: &'b dyn EncoderBackend,
+    request: OutputSinkRequest<'_, 'b>,
+) -> Result<Sink<'b>, ProcessingError> {
+    let encode_request = EncodeRequest {
+        output: request.options.output.clone(),
+        width: request.target_size.width,
+        height: request.target_size.height,
+        has_alpha: request.transparent,
+        depth: request.output_depth,
+        threads: request.encoder_threads,
+        max_output_bytes: request.options.max_output_bytes,
+        concurrent_row_producer: request.concurrent_row_producer,
+        hdr_output: request.hdr_output,
+        metadata: backend
+            .supports_metadata()
+            .then(|| request.metadata.cloned())
+            .flatten(),
+    };
+    let frame_reservation = request
+        .budget
+        .reserve_external(backend.required_frame_bytes(&encode_request)?)?;
+    Ok(Sink::Backend {
+        encoder: backend.begin(&encode_request)?,
+        failure: None,
+        frame_reservation,
+    })
 }
 
 /// Parameters for finalizing an output sink and enforcing format and byte
@@ -2747,6 +2779,8 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) hdr_policy: HdrPolicy,
     pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
     pub(crate) hdr_output: Option<HdrOutputReport>,
+    pub(crate) metadata_policy: MetadataPolicy,
+    pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -2784,6 +2818,8 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         hdr_policy: params.hdr_policy,
         hdr_tone_mapping: params.hdr_tone_mapping,
         hdr_output: params.hdr_output,
+        metadata_policy: params.metadata_policy,
+        preserved_metadata: params.preserved_metadata,
         discarded: params.discarded,
         timings: params.timings,
     }
@@ -2814,6 +2850,8 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) hdr_policy: HdrPolicy,
     pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
     pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
+    pub(crate) metadata_policy: MetadataPolicy,
+    pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -2886,6 +2924,8 @@ pub(crate) fn build_linear_processing_report(
         hdr_output: params
             .hdr_output
             .map(crate::hdr::HdrOutputSignal::to_report),
+        metadata_policy: params.metadata_policy,
+        preserved_metadata: params.preserved_metadata,
         discarded: params.discarded,
         timings: params.timings,
     })
@@ -2994,6 +3034,8 @@ pub(crate) struct SourceStackOptions<'a> {
     pub(crate) pixel_count_override: Option<u64>,
     pub(crate) profile_policy: InputProfilePolicy,
     pub(crate) hdr_policy: HdrPolicy,
+    pub(crate) metadata_policy: MetadataPolicy,
+    pub(crate) budget: &'a MemoryBudget,
     pub(crate) control: ProcessingControl<'a>,
     #[cfg(feature = "icc")]
     pub(crate) icc_cache: Option<&'a crate::cms::IccTableCache>,
@@ -3049,6 +3091,7 @@ pub(crate) struct PreparedSource<'a> {
     pub(crate) hidden_color_crops: crate::discarded::HiddenColorCropProbes,
     pub(crate) hdr_tone_mapping: Option<HdrToneMappingReport>,
     pub(crate) hdr: HdrSourceContext,
+    pub(crate) sanitized_metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 }
 
 fn color_refusal_error(color: &ColorEncoding) -> ProcessingError {
@@ -3076,6 +3119,7 @@ fn apply_color_and_hdr_stack<'a>(
     hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hidden_color_crops: crate::discarded::HiddenColorCropProbes,
     hdr_metadata: crate::hdr::SourceHdrMetadata,
+    sanitized_metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 ) -> Result<PreparedSource<'a>, ProcessingError> {
     let mut color_signal = ColorSignal::Cicp;
     // Explicitly opt-in HDR (BT.2100 PQ/HLG) handling (ADR-0047):
@@ -3184,7 +3228,33 @@ fn apply_color_and_hdr_stack<'a>(
             preserve_pair: hdr_preserve_pair,
             input_transfer: hdr_input_transfer,
         },
+        sanitized_metadata,
     })
+}
+
+/// Extract and sanitize EXIF, XMP, and optional JPEG APP13 IPTC metadata once
+/// from a raw codec source before wrapping (ADR-0052). Returns `Ok(None)` when
+/// `policy` is [`MetadataPolicy::DropAll`].
+pub(crate) fn extract_and_sanitize_metadata(
+    source: &dyn DecodeSource,
+    policy: MetadataPolicy,
+    budget: &MemoryBudget,
+) -> Result<Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>, ProcessingError> {
+    if policy == MetadataPolicy::DropAll {
+        return Ok(None);
+    }
+    let exif = source.exif_packet(budget)?;
+    let xmp = source.metadata_xmp_packet(budget)?;
+    let iptc = source.iptc_packet(budget)?;
+    let has_extended_xmp = source.has_extended_xmp();
+    let sanitized = crate::metadata::sanitize_metadata(
+        exif.as_deref(),
+        xmp.as_deref(),
+        iptc.as_deref(),
+        has_extended_xmp,
+        policy,
+    )?;
+    Ok(Some(std::sync::Arc::new(sanitized)))
 }
 
 /// Wrap an opened codec source with cancellation, alpha-mode validation,
@@ -3212,6 +3282,8 @@ pub(crate) fn prepare_source_stack<'a>(
     let mut base_discarded = source.discarded();
     base_discarded.insert_if(source.has_embedded_icc(), Discarded::IccProfile);
     let hdr_metadata = source.hdr_metadata();
+    let sanitized_metadata =
+        extract_and_sanitize_metadata(&*source, options.metadata_policy, options.budget)?;
     let hidden_color = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let hidden_color_crops = std::sync::Arc::new(std::sync::OnceLock::new());
     let source: Box<dyn DecodeSource + 'a> = if matches!(
@@ -3244,22 +3316,37 @@ pub(crate) fn prepare_source_stack<'a>(
         hidden_color,
         hidden_color_crops,
         hdr_metadata,
+        sanitized_metadata,
     )
 }
 
 /// Combine source-level discards with per-target `HdrMetadata`,
-/// `PrecisionReduced`, and observed `HiddenColor` discards (ADR-0042 D2).
+/// `PrecisionReduced`, observed `HiddenColor`, and selective metadata
+/// preservation outcomes (ADR-0042 D2, ADR-0052).
 pub(crate) fn finalize_target_discarded(
     mut base_discarded: DiscardedSet,
     discard_hdr_metadata: bool,
     input_depth: u8,
     output_depth: u8,
     has_hidden_color: bool,
-) -> DiscardedSet {
+    sanitized_metadata: Option<&crate::metadata::SanitizedMetadata>,
+    supports_metadata: bool,
+) -> (DiscardedSet, PreservedMetadata) {
     base_discarded.insert_if(discard_hdr_metadata, Discarded::HdrMetadata);
     base_discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
     base_discarded.insert_if(has_hidden_color, Discarded::HiddenColor);
-    base_discarded
+    let preserved = if supports_metadata && let Some(meta) = sanitized_metadata {
+        if meta.exif.is_some() && !meta.exif_dropped_fields {
+            base_discarded.remove(Discarded::Exif);
+        }
+        if meta.xmp.is_some() && !meta.xmp_dropped_fields {
+            base_discarded.remove(Discarded::Xmp);
+        }
+        meta.preserved()
+    } else {
+        PreservedMetadata::default()
+    };
+    (base_discarded, preserved)
 }
 
 #[allow(clippy::too_many_lines)] // The stages stay visible in a small facade.
@@ -3557,6 +3644,7 @@ fn run(
         jpeg_progressive: source.is_progressive_jpeg(),
     });
     let decoder_backend = decoder_backend(format, options.avif_decoder);
+    let budget = MemoryBudget::new(options.max_managed_bytes);
     let PreparedSource {
         source: mut actual,
         color_signal,
@@ -3565,6 +3653,7 @@ fn run(
         hidden_color_crops: _,
         hdr_tone_mapping,
         hdr,
+        sanitized_metadata,
     } = prepare_source_stack(
         source,
         SourceStackOptions {
@@ -3575,12 +3664,13 @@ fn run(
             }),
             profile_policy: options.profile_policy,
             hdr_policy: options.hdr_policy,
+            metadata_policy: options.metadata_policy,
+            budget: &budget,
             control,
             #[cfg(feature = "icc")]
             icc_cache,
         },
     )?;
-    let budget = MemoryBudget::new(options.max_managed_bytes);
     let size = actual.info().size;
     let crop = if let Some(crop) = options.crop {
         Rect::new(crop.x, crop.y, crop.width, crop.height)?
@@ -3647,6 +3737,7 @@ fn run(
     } else {
         false
     };
+    let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options,
         target_size,
@@ -3655,6 +3746,7 @@ fn run(
         encoder_threads,
         concurrent_row_producer,
         hdr_output,
+        metadata: sanitized_metadata.as_ref(),
         backend,
         budget: &budget,
     })?;
@@ -3754,12 +3846,14 @@ fn run(
         sink_time,
         completed.encode_elapsed,
     );
-    let discarded = finalize_target_discarded(
+    let (discarded, preserved_metadata) = finalize_target_discarded(
         base_discarded,
         discard_hdr_metadata,
         input_depth,
         output_depth,
         hidden_color.load(std::sync::atomic::Ordering::Relaxed),
+        sanitized_metadata.as_deref(),
+        supports_metadata,
     );
     let report = build_linear_processing_report(LinearProcessingReportParams {
         crop: half_scale
@@ -3790,6 +3884,8 @@ fn run(
         hdr_policy: options.hdr_policy,
         hdr_tone_mapping,
         hdr_output,
+        metadata_policy: options.metadata_policy,
+        preserved_metadata,
         discarded,
         timings: StageTimings {
             open,

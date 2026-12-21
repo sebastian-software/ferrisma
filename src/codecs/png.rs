@@ -15,7 +15,7 @@ use super::CodecFailure;
 use crate::color::AlphaMode;
 use crate::decoder::{
     ChannelLayout, CodecWork, DecodeAccess, DecodeReport, DecodeSource, DecodedRow, DecoderInfo,
-    SampleType, WorkCount, XmpPacket,
+    MetadataPacket, SampleType, WorkCount, XmpPacket,
 };
 use crate::discarded::{Discarded, DiscardedSet};
 use crate::error::Error;
@@ -202,6 +202,39 @@ impl DecodeSource for PngSource<'_> {
                 // Malformed or >1 MiB compressed XMP falls back to center focus, matching JXL `brob`.
                 Err(_) => Ok(None),
             },
+        }
+    }
+
+    fn exif_packet(&self, _budget: &MemoryBudget) -> Result<Option<MetadataPacket<'_>>, Error> {
+        Ok(self.meta.exif.map(MetadataPacket::Borrowed))
+    }
+
+    fn metadata_xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<MetadataPacket<'_>>, Error> {
+        let Some(xmp) = self.meta.xmp else {
+            return Ok(None);
+        };
+        match xmp {
+            PngXmp::Uncompressed(slice) => Ok(Some(MetadataPacket::Borrowed(slice))),
+            PngXmp::Compressed(z) => {
+                match inflate_bounded(z, crate::metadata::MAX_INPUT_XMP_BYTES) {
+                    Ok(bytes) => {
+                        let managed = budget.allocate_copied(&bytes)?;
+                        Ok(Some(MetadataPacket::Owned(managed)))
+                    }
+                    Err(PngError::Allocation) => Err(CodecFailure::Allocation.into()),
+                    Err(PngError::ProfileTooLarge) => Err(Error::MetadataInputLimitExceeded {
+                        kind: "XMP",
+                        bytes: crate::metadata::MAX_INPUT_XMP_BYTES + 1,
+                        limit: crate::metadata::MAX_INPUT_XMP_BYTES,
+                    }),
+                    Err(_) => Err(Error::MalformedMetadata(
+                        "compressed PNG XMP iTXt payload is malformed",
+                    )),
+                }
+            }
         }
     }
 

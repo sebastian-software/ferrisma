@@ -1105,6 +1105,25 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Borrow the primary item's EXIF metadata parsed during
+    /// `avifDecoderParse`, if present and non-empty.
+    #[must_use]
+    pub fn exif(&self) -> Option<&[u8]> {
+        // SAFETY: `self.raw` is a live parsed decoder owned by `self`.
+        // `image` and its `exif` buffer remain owned by libavif until drop.
+        unsafe {
+            let image = self.raw.as_ref().image;
+            if image.is_null() {
+                return None;
+            }
+            let exif = &(*image).exif;
+            if exif.data.is_null() || exif.size == 0 {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(exif.data, exif.size))
+        }
+    }
+
     /// Borrow the primary item's XMP metadata parsed during
     /// `avifDecoderParse`, if present and non-empty.
     #[must_use]

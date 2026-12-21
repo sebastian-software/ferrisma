@@ -140,6 +140,10 @@ impl DiscardedSet {
             self.insert(class);
         }
     }
+
+    pub(crate) fn remove(&mut self, class: Discarded) {
+        self.bits &= !class.bit();
+    }
 }
 
 impl fmt::Debug for DiscardedSet {

@@ -20,29 +20,35 @@ fn classify(kind: &[u8], discarded: &mut DiscardedSet) {
     }
 }
 
-/// XMP payload found inside a JPEG XL ISOBMFF container (`xml ` or
-/// Brotli-compressed `brob` wrapping `xml `, #546).
+/// Metadata payload found inside a JPEG XL ISOBMFF container (`Exif`/`xml ` or
+/// Brotli-compressed `brob` wrapping `Exif`/`xml `, #546, ADR-0052).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JxlXmp<'a> {
     Raw(&'a [u8]),
     Brotli(&'a [u8]),
 }
 
-/// Metadata extracted in one pass over a JPEG XL ISOBMFF container (#546).
+/// Metadata extracted in one pass over a JPEG XL ISOBMFF container (#546, ADR-0052).
 pub(crate) struct JxlContainerMetadata<'a> {
     pub(crate) discarded: DiscardedSet,
+    pub(crate) exif: Option<JxlXmp<'a>>,
     pub(crate) xmp: Option<JxlXmp<'a>>,
 }
 
-/// Walk the boxes of a JPEG XL container once, returning both the discarded
-/// metadata classes and the first XMP payload (`xml ` or `brob`/`xml `). Empty
-/// for a bare codestream. The readers have validated the file; a walk that
-/// stops early reports what it saw.
+/// Walk the boxes of a JPEG XL container once, returning the discarded metadata
+/// classes and the first EXIF (`Exif` / `brob`/`Exif`) and XMP (`xml ` /
+/// `brob`/`xml `) payloads. Empty for a bare codestream. The readers have
+/// validated the file; a walk that stops early reports what it saw.
 pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut exif = None;
     let mut xmp = None;
     if !bytes.starts_with(SIGNATURE) {
-        return JxlContainerMetadata { discarded, xmp };
+        return JxlContainerMetadata {
+            discarded,
+            exif,
+            xmp,
+        };
     }
     let mut rest = bytes;
     while let Some((header, after_header)) = rest.split_at_checked(8) {
@@ -73,6 +79,14 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             // `brob` box never borrows its inner type from the following box.
             if let Some(inner) = bounded_body.get(..4) {
                 classify(inner, &mut discarded);
+                if inner == b"Exif"
+                    && exif.is_none()
+                    && let Some(payload) = box_payload
+                    && let Some(compressed) = payload.get(4..)
+                    && !compressed.is_empty()
+                {
+                    exif = Some(JxlXmp::Brotli(compressed));
+                }
                 if inner == b"xml "
                     && xmp.is_none()
                     && let Some(payload) = box_payload
@@ -84,6 +98,13 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             }
         } else {
             classify(kind, &mut discarded);
+            if kind == b"Exif"
+                && exif.is_none()
+                && let Some(payload) = box_payload
+                && !payload.is_empty()
+            {
+                exif = Some(JxlXmp::Raw(payload));
+            }
             if kind == b"xml "
                 && xmp.is_none()
                 && let Some(payload) = box_payload
@@ -100,7 +121,11 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
         };
         rest = next;
     }
-    JxlContainerMetadata { discarded, xmp }
+    JxlContainerMetadata {
+        discarded,
+        exif,
+        xmp,
+    }
 }
 
 /// The classes of the container's boxes; empty for a bare codestream.

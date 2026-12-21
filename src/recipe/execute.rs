@@ -129,6 +129,7 @@ struct ActiveRecipe<'a> {
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
+    sanitized_metadata: Option<Arc<crate::metadata::SanitizedMetadata>>,
     hidden_color: Arc<AtomicBool>,
     target_hidden_color: Vec<bool>,
     open_duration: Duration,
@@ -677,6 +678,7 @@ pub(crate) fn run_recipe_batch(
                                     active.dec_backend,
                                     active.decoder_internal_memory,
                                     active.base_discarded,
+                                    active.sanitized_metadata.as_ref(),
                                     active.target_hidden_color[target_idx],
                                     active.open_duration,
                                     active.decode_duration,
@@ -760,6 +762,7 @@ pub(crate) fn run_recipe_batch(
                                     active.dec_backend,
                                     active.decoder_internal_memory,
                                     active.base_discarded,
+                                    active.sanitized_metadata.as_ref(),
                                     &active.hidden_color,
                                     Some(active.target_hidden_color[target_idx]),
                                     active.open_duration,
@@ -1023,6 +1026,7 @@ fn decode_recipe_batch_item<'a>(
         hidden_color_crops,
         hdr_tone_mapping,
         hdr,
+        sanitized_metadata,
     } = prepare_source_stack(
         raw_source,
         SourceStackOptions {
@@ -1031,6 +1035,8 @@ fn decode_recipe_batch_item<'a>(
             pixel_count_override: None,
             profile_policy: recipe.profile_policy,
             hdr_policy: recipe.hdr_policy,
+            metadata_policy: recipe.metadata_policy,
+            budget: &budget,
             control,
             #[cfg(feature = "icc")]
             icc_cache,
@@ -1128,6 +1134,7 @@ fn decode_recipe_batch_item<'a>(
             dec_backend,
             decoder_internal_memory,
             base_discarded,
+            sanitized_metadata.as_ref(),
             &hidden_color,
             None,
             open_duration,
@@ -1216,6 +1223,7 @@ fn decode_recipe_batch_item<'a>(
             dec_backend,
             decoder_internal_memory,
             base_discarded,
+            sanitized_metadata.as_ref(),
             &hidden_color,
             &target_hidden_color,
             open_duration,
@@ -1268,6 +1276,7 @@ fn decode_recipe_batch_item<'a>(
         dec_backend,
         decoder_internal_memory,
         base_discarded,
+        sanitized_metadata,
         hidden_color,
         target_hidden_color,
         open_duration,
@@ -1384,6 +1393,7 @@ fn run_recipe_inner(
         hidden_color_crops,
         hdr_tone_mapping,
         hdr,
+        sanitized_metadata,
     } = prepare_source_stack(
         raw_source,
         SourceStackOptions {
@@ -1392,6 +1402,8 @@ fn run_recipe_inner(
             pixel_count_override: None,
             profile_policy: recipe.profile_policy,
             hdr_policy: recipe.hdr_policy,
+            metadata_policy: recipe.metadata_policy,
+            budget: &budget,
             control,
             #[cfg(feature = "icc")]
             icc_cache,
@@ -1500,6 +1512,7 @@ fn run_recipe_inner(
             dec_backend,
             decoder_internal_memory,
             base_discarded,
+            sanitized_metadata.as_ref(),
             &hidden_color,
             None,
             open_duration,
@@ -1582,6 +1595,7 @@ fn run_recipe_inner(
             dec_backend,
             decoder_internal_memory,
             base_discarded,
+            sanitized_metadata.as_ref(),
             &hidden_color,
             &target_hidden_color,
             open_duration,
@@ -2280,6 +2294,7 @@ fn encode_from_shared(
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
+    sanitized_metadata: Option<&Arc<crate::metadata::SanitizedMetadata>>,
     has_hidden_color: bool,
     open_duration: Duration,
     decode_duration: Duration,
@@ -2309,6 +2324,7 @@ fn encode_from_shared(
     #[cfg(not(feature = "avif-write"))]
     let backend: Option<&dyn EncoderBackend> = None;
 
+    let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options: &transform_options,
         target_size: target.target_size,
@@ -2317,6 +2333,7 @@ fn encode_from_shared(
         encoder_threads,
         concurrent_row_producer: false,
         hdr_output: target.hdr_output,
+        metadata: sanitized_metadata,
         backend,
         budget,
     })?;
@@ -2412,12 +2429,14 @@ fn encode_from_shared(
         sink_time,
         completed.encode_elapsed,
     );
-    let discarded = finalize_target_discarded(
+    let (discarded, preserved_metadata) = finalize_target_discarded(
         base_discarded,
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
         has_hidden_color,
+        sanitized_metadata.map(Arc::as_ref),
+        supports_metadata,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {
@@ -2443,6 +2462,8 @@ fn encode_from_shared(
         hdr_policy: recipe.hdr_policy,
         hdr_tone_mapping,
         hdr_output: target.hdr_output,
+        metadata_policy: recipe.metadata_policy,
+        preserved_metadata,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -2504,6 +2525,7 @@ fn execute_cached_targets(
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
+    sanitized_metadata: Option<&Arc<crate::metadata::SanitizedMetadata>>,
     hidden_color: &AtomicBool,
     target_hidden_color: &[bool],
     open_duration: Duration,
@@ -2550,6 +2572,7 @@ fn execute_cached_targets(
                         dec_backend,
                         decoder_internal_memory,
                         base_discarded,
+                        sanitized_metadata,
                         hidden_color,
                         Some(target_hidden_color[target_idx]),
                         open_duration,
@@ -2617,6 +2640,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
+                                    sanitized_metadata,
                                     target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
@@ -2649,6 +2673,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
+                                    sanitized_metadata,
                                     hidden_color,
                                     Some(target_hidden_color[target_idx]),
                                     open_duration,
@@ -2891,6 +2916,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
+                                    sanitized_metadata,
                                     target_hidden_color[target_idx],
                                     open_duration,
                                     decode_duration,
@@ -2935,6 +2961,7 @@ fn execute_cached_targets(
                                     dec_backend,
                                     decoder_internal_memory,
                                     base_discarded,
+                                    sanitized_metadata,
                                     hidden_color,
                                     Some(target_hidden_color[target_idx]),
                                     open_duration,
@@ -3020,6 +3047,7 @@ fn execute_single_target(
     dec_backend: &'static str,
     decoder_internal_memory: CodecMemoryEstimate,
     base_discarded: DiscardedSet,
+    sanitized_metadata: Option<&Arc<crate::metadata::SanitizedMetadata>>,
     hidden_color: &AtomicBool,
     hidden_color_override: Option<bool>,
     open_duration: Duration,
@@ -3087,6 +3115,7 @@ fn execute_single_target(
         false
     };
 
+    let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options: &transform_options,
         target_size: target.target_size,
@@ -3095,6 +3124,7 @@ fn execute_single_target(
         encoder_threads,
         concurrent_row_producer,
         hdr_output: target.hdr_output,
+        metadata: sanitized_metadata,
         backend,
         budget,
     })?;
@@ -3175,12 +3205,14 @@ fn execute_single_target(
         sink_time,
         completed.encode_elapsed,
     );
-    let discarded = finalize_target_discarded(
+    let (discarded, preserved_metadata) = finalize_target_discarded(
         base_discarded,
         target.discard_hdr_metadata,
         input_depth,
         target.output_depth,
         hidden_color_override.unwrap_or_else(|| hidden_color.load(Ordering::Relaxed)),
+        sanitized_metadata.map(Arc::as_ref),
+        supports_metadata,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {
@@ -3206,6 +3238,8 @@ fn execute_single_target(
         hdr_policy: recipe.hdr_policy,
         hdr_tone_mapping,
         hdr_output: target.hdr_output,
+        metadata_policy: recipe.metadata_policy,
+        preserved_metadata,
         discarded,
         timings: StageTimings {
             open: open_duration,

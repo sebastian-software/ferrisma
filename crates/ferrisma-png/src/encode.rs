@@ -344,8 +344,24 @@ impl StreamingEncoder {
     /// # Errors
     /// Returns [`Error::InvalidOptions`] for unsupported dimensions/depth/level
     /// or [`Error::OutputLimit`] if the header alone exceeds `max_output_bytes`.
-    #[allow(clippy::too_many_lines)]
     pub fn new(config: EncoderConfig) -> Result<Self, Error> {
+        Self::new_with_metadata(config, None, None)
+    }
+
+    /// Create a new streaming PNG encoder and emit the signature, `IHDR`,
+    /// color chunks, and optional sanitized `eXIf` (raw TIFF) and `iTXt`
+    /// (`XML:com.adobe.xmp`) chunks immediately before `IDAT` (ADR-0052).
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidOptions`] for unsupported dimensions/depth/level
+    /// or oversized metadata chunks, or [`Error::OutputLimit`] if the header
+    /// and metadata chunks exceed `max_output_bytes`.
+    #[allow(clippy::too_many_lines)]
+    pub fn new_with_metadata(
+        config: EncoderConfig,
+        exif: Option<&[u8]>,
+        xmp: Option<&[u8]>,
+    ) -> Result<Self, Error> {
         if config.width == 0
             || config.height == 0
             || config.width > MAX_PNG_U32
@@ -415,6 +431,35 @@ impl StreamingEncoder {
                     sink.write_chunk(*b"mDCV", &raw)?;
                 }
             }
+        }
+
+        // Optional sanitized metadata chunks before IDAT (ADR-0052).
+        if let Some(exif_bytes) = exif
+            && !exif_bytes.is_empty()
+        {
+            if exif_bytes.len() > MAX_PNG_U32 as usize {
+                return Err(Error::InvalidOptions("PNG eXIf chunk exceeds 2^31-1 bytes"));
+            }
+            sink.write_chunk(*b"eXIf", exif_bytes)?;
+        }
+        if let Some(xmp_bytes) = xmp
+            && !xmp_bytes.is_empty()
+        {
+            const XMP_ITXT_PREFIX: &[u8] = b"XML:com.adobe.xmp\0\0\0\0\0";
+            let payload_len = XMP_ITXT_PREFIX
+                .len()
+                .checked_add(xmp_bytes.len())
+                .ok_or(Error::InvalidOptions("PNG iTXt chunk size overflow"))?;
+            if payload_len > MAX_PNG_U32 as usize {
+                return Err(Error::InvalidOptions("PNG iTXt chunk exceeds 2^31-1 bytes"));
+            }
+            let mut itxt = Vec::new();
+            if itxt.try_reserve_exact(payload_len).is_err() {
+                return Err(Error::Allocation);
+            }
+            itxt.extend_from_slice(XMP_ITXT_PREFIX);
+            itxt.extend_from_slice(xmp_bytes);
+            sink.write_chunk(*b"iTXt", &itxt)?;
         }
 
         let backend = match config.compression {

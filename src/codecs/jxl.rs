@@ -24,6 +24,7 @@ pub(crate) struct JxlSource<'a> {
     info: DecoderInfo,
     max_pixels: u64,
     discarded: DiscardedSet,
+    exif: Option<super::jxl_container::JxlXmp<'a>>,
     xmp: Option<super::jxl_container::JxlXmp<'a>>,
     decode_threads: usize,
 }
@@ -107,6 +108,7 @@ impl<'a> JxlSource<'a> {
             info,
             max_pixels,
             discarded,
+            exif: container.exif,
             xmp: container.xmp,
             decode_threads: 1,
         })
@@ -214,6 +216,101 @@ impl DecodeSource for JxlSource<'_> {
                 };
                 let managed = budget.allocate_copied(&bytes)?;
                 Ok(Some(crate::decoder::XmpPacket::Owned(managed)))
+            }
+        }
+    }
+
+    fn exif_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        // ISO/IEC 18181-2: `Exif` box begins with a 4-byte big-endian u32
+        // TIFF header offset.
+        fn extract_tiff(payload: &[u8]) -> Result<&[u8], Error> {
+            if payload.len() < 4 {
+                return Err(Error::MalformedMetadata("JPEG XL Exif box is truncated"));
+            }
+            let offset =
+                u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+            let start = 4_usize.checked_add(offset).ok_or(Error::MalformedMetadata(
+                "JPEG XL Exif TIFF offset overflow",
+            ))?;
+            payload
+                .get(start..)
+                .filter(|s| !s.is_empty())
+                .ok_or(Error::MalformedMetadata(
+                    "JPEG XL Exif TIFF offset out of bounds",
+                ))
+        }
+        let Some(exif) = self.exif else {
+            return Ok(None);
+        };
+        match exif {
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                if raw.len() > crate::metadata::MAX_INPUT_EXIF_BYTES + 4 {
+                    return Err(Error::MetadataInputLimitExceeded {
+                        kind: "EXIF",
+                        bytes: raw.len(),
+                        limit: crate::metadata::MAX_INPUT_EXIF_BYTES,
+                    });
+                }
+                let tiff = extract_tiff(raw)?;
+                Ok(Some(crate::decoder::MetadataPacket::Borrowed(tiff)))
+            }
+            super::jxl_container::JxlXmp::Brotli(compressed) => {
+                let cap = crate::metadata::MAX_INPUT_EXIF_BYTES + 4;
+                let Some(bytes) =
+                    ferrisma_jxl_decoder::decompress_brob_payload(compressed, cap + 1)
+                        .map_err(map_decode_error)?
+                else {
+                    return Err(Error::MalformedMetadata(
+                        "compressed JPEG XL brob/Exif box is malformed or exceeds cap",
+                    ));
+                };
+                if bytes.len() > cap {
+                    return Err(Error::MetadataInputLimitExceeded {
+                        kind: "EXIF",
+                        bytes: bytes.len(),
+                        limit: crate::metadata::MAX_INPUT_EXIF_BYTES,
+                    });
+                }
+                let tiff = extract_tiff(&bytes)?;
+                let managed = budget.allocate_copied(tiff)?;
+                Ok(Some(crate::decoder::MetadataPacket::Owned(managed)))
+            }
+        }
+    }
+
+    fn metadata_xmp_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        let Some(xmp) = self.xmp else {
+            return Ok(None);
+        };
+        match xmp {
+            super::jxl_container::JxlXmp::Raw(raw) => {
+                Ok(Some(crate::decoder::MetadataPacket::Borrowed(raw)))
+            }
+            super::jxl_container::JxlXmp::Brotli(compressed) => {
+                let cap = crate::metadata::MAX_INPUT_XMP_BYTES;
+                let Some(bytes) =
+                    ferrisma_jxl_decoder::decompress_brob_payload(compressed, cap + 1)
+                        .map_err(map_decode_error)?
+                else {
+                    return Err(Error::MalformedMetadata(
+                        "compressed JPEG XL brob/xml box is malformed or exceeds cap",
+                    ));
+                };
+                if bytes.len() > cap {
+                    return Err(Error::MetadataInputLimitExceeded {
+                        kind: "XMP",
+                        bytes: bytes.len(),
+                        limit: cap,
+                    });
+                }
+                let managed = budget.allocate_copied(&bytes)?;
+                Ok(Some(crate::decoder::MetadataPacket::Owned(managed)))
             }
         }
     }

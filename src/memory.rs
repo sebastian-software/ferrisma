@@ -107,7 +107,12 @@ impl MemoryBudget {
     /// zero-filling it. Callers populate the buffer sequentially with
     /// `ManagedBuffer::extend_from_slice` or `ManagedBuffer::extend_exact`,
     /// which refuse growth beyond the reserved element count.
-    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    #[cfg(any(
+        test,
+        feature = "jpeg-read",
+        feature = "webp-write",
+        feature = "jpeg-xl-write"
+    ))]
     pub(crate) fn allocate_with_capacity<T>(
         &self,
         capacity: usize,
@@ -258,7 +263,12 @@ impl<T> ManagedBuffer<T> {
         self.reservation.bytes
     }
 
-    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    #[cfg(any(
+        test,
+        feature = "jpeg-read",
+        feature = "webp-write",
+        feature = "jpeg-xl-write"
+    ))]
     fn reserved_elements(&self) -> usize {
         let elem_size = std::mem::size_of::<T>();
         if elem_size == 0 {
@@ -270,7 +280,12 @@ impl<T> ManagedBuffer<T> {
     /// Append `slice` into capacity already charged to [`MemoryBudget`].
     /// Refuses growth past the reserved element count so the underlying
     /// vector can never reallocate beyond its budget reservation.
-    #[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+    #[cfg(any(
+        test,
+        feature = "jpeg-read",
+        feature = "webp-write",
+        feature = "jpeg-xl-write"
+    ))]
     pub(crate) fn extend_from_slice(&mut self, slice: &[T]) -> Result<(), Error>
     where
         T: Copy,

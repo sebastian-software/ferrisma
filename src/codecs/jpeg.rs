@@ -31,7 +31,10 @@ pub(crate) struct JpegSource<'a> {
     info: DecoderInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    exif: Option<&'a [u8]>,
     xmp: Option<&'a [u8]>,
+    iptc_segments: Vec<&'a [u8]>,
+    has_extended_xmp: bool,
     output: OutputOptions,
     stored_height: u32,
     progressive: bool,
@@ -136,7 +139,10 @@ impl<'a> JpegSource<'a> {
             bytes,
             orientation,
             discarded: metadata.discarded,
+            exif: metadata.exif,
             xmp: metadata.xmp,
+            iptc_segments: metadata.iptc_segments,
+            has_extended_xmp: metadata.has_extended_xmp,
             output,
             stored_height: size.height,
             progressive: decoder.header().progressive,
@@ -176,7 +182,10 @@ const JPEG_XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 /// Metadata extracted in one pass over JPEG marker segments before SOS (#546).
 pub(crate) struct JpegMetadata<'a> {
     pub(crate) discarded: DiscardedSet,
+    pub(crate) exif: Option<&'a [u8]>,
     pub(crate) xmp: Option<&'a [u8]>,
+    pub(crate) iptc_segments: Vec<&'a [u8]>,
+    pub(crate) has_extended_xmp: bool,
 }
 
 /// The metadata segments before the first scan that the output will not
@@ -189,9 +198,18 @@ pub(crate) struct JpegMetadata<'a> {
 /// validated the structure; a scan that stops early reports what it saw.
 pub(crate) fn scan_jpeg_metadata(bytes: &[u8]) -> JpegMetadata<'_> {
     let mut discarded = DiscardedSet::default();
+    let mut exif = None;
     let mut xmp = None;
+    let mut iptc_segments = Vec::new();
+    let mut has_extended_xmp = false;
     if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8 {
-        return JpegMetadata { discarded, xmp };
+        return JpegMetadata {
+            discarded,
+            exif,
+            xmp,
+            iptc_segments,
+            has_extended_xmp,
+        };
     }
     let mut at = 2;
     while let (Some(&0xff), Some(&marker)) = (bytes.get(at), bytes.get(at + 1)) {
@@ -233,7 +251,12 @@ pub(crate) fn scan_jpeg_metadata(bytes: &[u8]) -> JpegMetadata<'_> {
                 );
             }
             0xe0 if payload.starts_with(b"JFXX\0") => {}
-            0xe1 if payload.starts_with(b"Exif\0") => discarded.insert(Discarded::Exif),
+            0xe1 if payload.starts_with(b"Exif\0") => {
+                discarded.insert(Discarded::Exif);
+                if exif.is_none() && payload.starts_with(b"Exif\0\0") {
+                    exif = Some(payload);
+                }
+            }
             0xe1 if payload.starts_with(JPEG_XMP_PREFIX) => {
                 discarded.insert(Discarded::Xmp);
                 let packet = &payload[JPEG_XMP_PREFIX.len()..];
@@ -243,16 +266,27 @@ pub(crate) fn scan_jpeg_metadata(bytes: &[u8]) -> JpegMetadata<'_> {
             }
             0xe1 if payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0") => {
                 discarded.insert(Discarded::Xmp);
+                has_extended_xmp = true;
             }
             0xe2 if payload.starts_with(b"ICC_PROFILE\0") => {}
             0xe2 if payload.starts_with(b"MPF\0") => discarded.insert(Discarded::GainMap),
+            0xed if payload.starts_with(b"Photoshop 3.0\0") => {
+                discarded.insert(Discarded::OtherMetadata);
+                iptc_segments.push(payload);
+            }
             0xee if payload.starts_with(b"Adobe") => {}
             0xe0..=0xef | 0xfe => discarded.insert(Discarded::OtherMetadata),
             _ => {}
         }
         at = next;
     }
-    JpegMetadata { discarded, xmp }
+    JpegMetadata {
+        discarded,
+        exif,
+        xmp,
+        iptc_segments,
+        has_extended_xmp,
+    }
 }
 
 /// Read to the end of the image and finish the decoder; returns the number
@@ -353,6 +387,49 @@ impl DecodeSource for JpegSource<'_> {
         _budget: &MemoryBudget,
     ) -> Result<Option<crate::decoder::XmpPacket<'_>>, Error> {
         Ok(self.xmp.map(crate::decoder::XmpPacket::Borrowed))
+    }
+
+    fn exif_packet(
+        &self,
+        _budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        Ok(self.exif.map(crate::decoder::MetadataPacket::Borrowed))
+    }
+
+    fn iptc_packet(
+        &self,
+        budget: &MemoryBudget,
+    ) -> Result<Option<crate::decoder::MetadataPacket<'_>>, Error> {
+        const PREFIX: &[u8] = b"Photoshop 3.0\0";
+        match self.iptc_segments.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(crate::decoder::MetadataPacket::Borrowed(only))),
+            many => {
+                let mut total = PREFIX.len();
+                for seg in many {
+                    let body = seg.strip_prefix(PREFIX).unwrap_or(seg);
+                    total = total.saturating_add(body.len());
+                    if total > crate::metadata::MAX_INPUT_IPTC_BYTES {
+                        return Err(Error::MetadataInputLimitExceeded {
+                            kind: "IPTC",
+                            bytes: total,
+                            limit: crate::metadata::MAX_INPUT_IPTC_BYTES,
+                        });
+                    }
+                }
+                let mut buf = budget.allocate_with_capacity::<u8>(total)?;
+                buf.extend_from_slice(PREFIX)?;
+                for seg in many {
+                    let body = seg.strip_prefix(PREFIX).unwrap_or(seg);
+                    buf.extend_from_slice(body)?;
+                }
+                Ok(Some(crate::decoder::MetadataPacket::Owned(buf)))
+            }
+        }
+    }
+
+    fn has_extended_xmp(&self) -> bool {
+        self.has_extended_xmp
     }
 
     fn is_progressive_jpeg(&self) -> bool {
