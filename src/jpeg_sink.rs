@@ -4,7 +4,6 @@
 use ferrisma_jpeg_enc::{
     EncoderConfig, Error as JpegEncError, MAX_EXIF_PAYLOAD_BYTES, MAX_XMP_PAYLOAD_BYTES,
     ScanMode as CodecScanMode, StreamingEncoder, Subsampling as CodecSubsampling,
-    quantized_block_bytes,
 };
 
 use crate::codecs::CodecFailure;
@@ -103,23 +102,8 @@ impl JpegSink {
 
         let subsampling = to_codec_subsampling(jpeg.chroma());
         let scan_mode = to_codec_scan_mode(jpeg.scan_mode());
-        let block_bytes = quantized_block_bytes(size.width, size.height, subsampling)
-            .ok_or(Error::GeometryOverflow)?;
-        let (h_y, v_y) = subsampling.luma_factors();
-        let mcu_w = usize::from(h_y) * 8;
-        let mcu_h = usize::from(v_y) * 8;
-        let padded_width = usize::try_from(size.width)
-            .map_err(|_| Error::GeometryOverflow)?
-            .div_ceil(mcu_w)
-            .checked_mul(mcu_w)
-            .ok_or(Error::GeometryOverflow)?;
-        let strip_bytes = padded_width
-            .checked_mul(mcu_h)
-            .and_then(|n| n.checked_mul(3))
-            .ok_or(Error::GeometryOverflow)?;
-        let reserve_bytes = block_bytes
-            .checked_add(strip_bytes)
-            .ok_or(Error::GeometryOverflow)?;
+        let (block_bytes, reserve_bytes) =
+            crate::codecs::memory::jpeg_sink_reservation_bytes(size, jpeg.chroma())?;
         let reservation = budget.reserve_external(reserve_bytes)?;
 
         // JPEG APP1 segments are bounded to 64 KiB (`65527` B TIFF EXIF, `65502` B XMP).

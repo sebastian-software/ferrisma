@@ -1,13 +1,15 @@
 //! 2-pass optimal canonical Huffman table builder with ITU-T.81 Annex K.2
-//! 16-bit code-length limiting.
+//! 16-bit code-length limiting (zero heap allocations).
 
 /// Canonical Huffman table ready for `DHT` emission and fast symbol encoding.
 #[derive(Clone, Debug)]
 pub struct HuffmanTable {
     /// `bits[1..=16]`: number of symbols of length `i` bits (`bits[0]` unused).
     pub bits: [u8; 17],
-    /// Symbols ordered by increasing code length, then ascending symbol value.
-    pub huffval: Vec<u8>,
+    /// Symbols ordered by increasing code length, then ascending symbol value
+    /// (active prefix `0..huffval_len`).
+    huffval: [u8; 256],
+    huffval_len: usize,
     /// Bit code (right-aligned) for each symbol `0..256`.
     pub codes: [u16; 256],
     /// Code length in bits (`0` if symbol absent, `1..=16` otherwise).
@@ -15,11 +17,19 @@ pub struct HuffmanTable {
 }
 
 impl HuffmanTable {
+    /// Active ordered symbol slice (`0..=256` bytes) for `DHT` emission.
+    #[must_use]
+    pub fn huffval(&self) -> &[u8] {
+        &self.huffval[..self.huffval_len]
+    }
+
     /// Build an optimal 16-bit-limited canonical JPEG Huffman table from symbol
     /// frequency counts `freq[0..256]` (ITU-T.81 Annex K.2, Figures K.1–K.3).
     ///
-    /// Never assigns the all-1s codeword to any valid symbol (reserves dummy
-    /// symbol `256` with frequency 1 during tree construction).
+    /// Preserves the full intermediate tree depth up to 256 (exact upper bound
+    /// for 257 leaves) before running the Figure K.3 16-bit reduction, never
+    /// allocates on the heap, and never assigns the all-1s codeword to any
+    /// valid symbol (reserves dummy symbol `256` with frequency 1).
     #[must_use]
     #[allow(
         clippy::too_many_lines,
@@ -79,17 +89,23 @@ impl HuffmanTable {
             }
         }
 
-        // ITU-T.81 Figure K.2: count symbols per bit length (max 32).
-        let mut bits = [0u32; 33];
+        // ITU-T.81 Figure K.2: count symbols per bit length without clamping.
+        // A binary tree with at most 257 leaves has height at most 256, so
+        // every leaf depth fits strictly in `1..=256` and the deepest level
+        // always has an even leaf count (required by Figure K.3).
+        let mut bits = [0u32; 257];
+        let mut max_depth = 0usize;
         for &sz in &codesize {
             if sz > 0 {
-                let idx = usize::try_from(sz).unwrap_or(32).min(32);
+                let idx = usize::try_from(sz).unwrap_or(256);
+                debug_assert!(idx <= 256);
                 bits[idx] += 1;
+                max_depth = max_depth.max(idx);
             }
         }
 
         // ITU-T.81 Figure K.3: adjust tree so maximum code length is <= 16.
-        for i in (17..=32).rev() {
+        for i in (17..=max_depth).rev() {
             while bits[i] > 0 {
                 let mut j = i - 2;
                 while j > 0 && bits[j] == 0 {
@@ -120,16 +136,26 @@ impl HuffmanTable {
         }
 
         // ITU-T.81 Figure K.4: sort active real symbols (0..256) by codesize
-        // (then ascending symbol value), assigning lengths from `bits_u8`.
-        let mut symbols: Vec<(u32, u8)> = Vec::new();
+        // (then ascending symbol value) in fixed stack storage (zero heap).
+        let mut symbols = [(0u32, 0u8); 256];
+        let mut huffval_len = 0usize;
         for (sym, &sz) in codesize[..256].iter().enumerate() {
             if sz > 0 {
                 #[allow(clippy::cast_possible_truncation)]
-                symbols.push((sz, sym as u8));
+                {
+                    symbols[huffval_len] = (sz, sym as u8);
+                }
+                huffval_len += 1;
             }
         }
-        symbols.sort_unstable();
-        let huffval: Vec<u8> = symbols.into_iter().map(|(_, sym)| sym).collect();
+        symbols[..huffval_len].sort_unstable();
+        let mut huffval = [0u8; 256];
+        for (dst, &(_, sym)) in huffval[..huffval_len]
+            .iter_mut()
+            .zip(symbols[..huffval_len].iter())
+        {
+            *dst = sym;
+        }
 
         // ITU-T.81 Annex C: assign canonical codes.
         let mut codes = [0u16; 256];
@@ -150,11 +176,12 @@ impl HuffmanTable {
             }
             code <<= 1;
         }
-        debug_assert_eq!(idx, huffval.len());
+        debug_assert_eq!(idx, huffval_len);
 
         Self {
             bits: bits_u8,
             huffval,
+            huffval_len,
             codes,
             sizes,
         }

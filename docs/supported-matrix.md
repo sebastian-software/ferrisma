@@ -612,7 +612,11 @@ at a time makes linear in the measured range, but which has not been
 measured at those sizes. None exceeds JPEG XL's level-5 pixel bound
 (2^28 = 268 MP). The default input
 pixel limit (100 MP) bounds the input, not the output, so an upscale can
-reach these sizes. JPEG output does not exist and is not planned.
+reach these sizes. Opt-in still JPEG output (`jpeg-write`,
+[ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) reserves its exact
+quantized `i16` DCT block planes plus MCU strip scratch upfront in
+`MemoryBudget` (`~3 B/px` at 4:2:0, `~4 B/px` at 4:2:2, `~6 B/px` at 4:4:4;
+never the default output format).
 
 ## Limits and memory
 

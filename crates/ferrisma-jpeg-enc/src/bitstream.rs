@@ -214,10 +214,10 @@ impl BitWriter {
         if icc.is_empty() {
             return Ok(());
         }
-        let chunks: Vec<&[u8]> = icc.chunks(MAX_ICC_CHUNK_BYTES).collect();
-        let total = u8::try_from(chunks.len())
+        let chunk_count = icc.len().div_ceil(MAX_ICC_CHUNK_BYTES);
+        let total = u8::try_from(chunk_count)
             .map_err(|_| Error::InvalidOptions("ICC profile exceeds 255 JPEG APP2 chunks"))?;
-        for (i, chunk) in chunks.iter().enumerate() {
+        for (i, chunk) in icc.chunks(MAX_ICC_CHUNK_BYTES).enumerate() {
             let seq = u8::try_from(i + 1)
                 .map_err(|_| Error::InvalidOptions("ICC chunk index overflow"))?;
             let seg_len = u16::try_from(2 + JPEG_ICC_PREFIX.len() + 2 + chunk.len())
@@ -283,13 +283,14 @@ impl BitWriter {
 
     /// Write a single `DHT` marker (`tc = 0` for DC, `tc = 1` for AC; `th = 0..=3`).
     pub fn write_dht(&mut self, tc: u8, th: u8, table: &HuffmanTable) -> Result<(), Error> {
-        let seg_len = u16::try_from(2 + 1 + 16 + table.huffval.len())
+        let huffval = table.huffval();
+        let seg_len = u16::try_from(2 + 1 + 16 + huffval.len())
             .map_err(|_| Error::InvalidOptions("DHT segment length overflow"))?;
         self.write_bytes(&[0xFF, 0xC4])?;
         self.write_u16_be(seg_len)?;
         self.write_u8((tc << 4) | (th & 0x0F))?;
         self.write_bytes(&table.bits[1..=16])?;
-        self.write_bytes(&table.huffval)
+        self.write_bytes(huffval)
     }
 
     /// Write a `SOS` (Start of Scan) header.

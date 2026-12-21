@@ -490,16 +490,19 @@ impl Quality {
     /// The numeric table is derived from the committed 2026-12-08 SSIMULACRA 2
     /// calibration run (`docs/benchmarks/quality-calibration-2026-12-08.md`)
     /// and is fixed and deterministic across platforms.
-    #[must_use]
+    /// # Errors
+    /// Returns [`ProcessingErrorKind::InvalidOptions`] when [`Quality::Lossless`]
+    /// targets [`OutputFormat::Jpeg`] without an explicit
+    /// [`EncoderOverrides::with_jpeg`] override (ADR-0042: JPEG is strictly lossy).
     pub fn resolve_settings(
         self,
         format: OutputFormat,
         density: u8,
         overrides: &EncoderOverrides,
-    ) -> crate::pipeline::OutputSettings {
+    ) -> Result<crate::pipeline::OutputSettings, ProcessingError> {
         use crate::pipeline::OutputSettings;
 
-        match format {
+        Ok(match format {
             OutputFormat::Avif => OutputSettings::Avif(
                 overrides
                     .avif
@@ -513,23 +516,24 @@ impl Quality {
                     .unwrap_or_else(|| self.resolve_webp(density)),
             ),
             OutputFormat::Png => OutputSettings::Png(overrides.png.clone().unwrap_or_default()),
-            OutputFormat::Jpeg => OutputSettings::Jpeg(
-                overrides
-                    .jpeg
-                    .clone()
-                    .unwrap_or_else(|| self.resolve_jpeg(density)),
-            ),
+            OutputFormat::Jpeg => {
+                if let Some(jpeg) = &overrides.jpeg {
+                    OutputSettings::Jpeg(jpeg.clone())
+                } else {
+                    OutputSettings::Jpeg(self.resolve_jpeg(density)?)
+                }
+            }
             OutputFormat::JpegXl => OutputSettings::JpegXl(
                 overrides
                     .jpeg_xl
                     .clone()
                     .unwrap_or_else(|| self.resolve_jxl(density)),
             ),
-        }
+        })
     }
 
-    fn resolve_jpeg(self, density: u8) -> JpegOptions {
-        match self {
+    fn resolve_jpeg(self, density: u8) -> Result<JpegOptions, ProcessingError> {
+        Ok(match self {
             Self::Low => JpegOptions::default()
                 .with_quality(match density {
                     0 | 1 => 72,
@@ -555,12 +559,13 @@ impl Quality {
                 } else {
                     ChromaSubsampling::Yuv420
                 }),
-            // `Recipe::validate` refuses `Quality::Lossless` on JPEG outputs;
-            // keep a high-fidelity fallback if `resolve_settings` is called directly.
-            Self::Lossless => JpegOptions::default()
-                .with_quality(100)
-                .with_chroma(ChromaSubsampling::Yuv444),
-        }
+            Self::Lossless => {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::InvalidOptions,
+                    "Quality::Lossless is not supported for OutputFormat::Jpeg; use PNG, WebP, JPEG XL, or AVIF for lossless output",
+                ));
+            }
+        })
     }
 
     fn resolve_avif(self, density: u8) -> AvifOptions {

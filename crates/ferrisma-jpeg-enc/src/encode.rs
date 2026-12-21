@@ -848,20 +848,21 @@ impl StreamingEncoder {
         // Pass 2: emit AC refinement scan with buffered correction bits.
         let mut eobrun: u32 = 0;
         let mut eob_corr: Vec<u8> = Vec::new();
-        let mut block_corr: Vec<u8> = Vec::with_capacity(64);
+        let mut block_corr = [0u8; 64];
 
         for br in 0..by {
             for bc in 0..bx {
                 let block = &blocks[br * stride + bc];
                 let eob_idx = last_newly_nonzero(block, ss, se, al);
                 let mut r = 0u8;
-                block_corr.clear();
+                let mut block_corr_len = 0usize;
 
                 for (k, &coeff) in block.iter().enumerate().take(se + 1).skip(ss) {
                     let abs_s = coeff.unsigned_abs() >> al;
                     if k <= eob_idx {
                         if abs_s > 1 {
-                            block_corr.push((abs_s & 1) as u8);
+                            block_corr[block_corr_len] = (abs_s & 1) as u8;
+                            block_corr_len += 1;
                         } else if abs_s == 0 {
                             r += 1;
                             if r == 16 {
@@ -875,10 +876,10 @@ impl StreamingEncoder {
                                     eobrun = 0;
                                 }
                                 emit_symbol(writer, &ac_table, 0xF0)?;
-                                for &bit in &block_corr {
+                                for &bit in &block_corr[..block_corr_len] {
                                     writer.write_bits(u16::from(bit), 1)?;
                                 }
-                                block_corr.clear();
+                                block_corr_len = 0;
                                 r = 0;
                             }
                         } else {
@@ -890,10 +891,10 @@ impl StreamingEncoder {
                             emit_symbol(writer, &ac_table, (r << 4) | 1)?;
                             let sign_bit = u16::from(coeff > 0);
                             writer.write_bits(sign_bit, 1)?;
-                            for &bit in &block_corr {
+                            for &bit in &block_corr[..block_corr_len] {
                                 writer.write_bits(u16::from(bit), 1)?;
                             }
-                            block_corr.clear();
+                            block_corr_len = 0;
                             r = 0;
                         }
                     } else if abs_s > 1 {

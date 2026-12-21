@@ -59,7 +59,7 @@ Implement a clean-room, Ferrisma-owned pure-Rust ITU-T.81 / JFIF 1.01 still JPEG
   - Leaves room for optional future quality improvements (e.g., overshoot deringing or trellis quantization) without breaking an upstream bit-identity pin.
 - **Negative / trade-offs:**
   - Does not match C `libjpeg-turbo` `cjpeg` byte-for-byte (clean-room encoder under a scoped ADR-0025 exception).
-  - Phase 1 uses standard ITU-T.81 Annex K quantization tables without trellis quantization (~5–15% larger than MozJPEG at equal SSIMULACRA2, comparable to `libjpeg-turbo` with `-optimize`).
+  - Phase 1 uses standard ITU-T.81 Annex K quantization tables with 2-pass optimal Huffman coding, without trellis quantization or overshoot deringing.
   - JPEG `APP1` segments cap single-segment EXIF at 65,527 B and standard XMP at 65,502 B (sanitized metadata larger than those ceilings cannot fit in standard single-segment `APP1` and is reported as discarded).
 
 ## Alternatives considered

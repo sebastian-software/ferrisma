@@ -434,6 +434,56 @@ fn alpha_refusal_limits_and_option_validation() {
 }
 
 #[test]
+fn huffman_handles_deep_fibonacci_and_skewed_trees_above_depth_32() {
+    use ferrisma_jpeg_enc::huffman::HuffmanTable;
+
+    // Exact reproduction of depth-33 intermediate tree (P1 review finding):
+    // freq[0] = 9_437_184, freq[1..=32] = Fibonacci starting at 1, 2, 3, 5...
+    let mut fib_freq = [0u64; 256];
+    fib_freq[0] = 9_437_184;
+    let mut a = 1u64;
+    let mut b = 2u64;
+    for slot in &mut fib_freq[1..=32] {
+        *slot = a;
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    let table = HuffmanTable::from_frequencies(&fib_freq);
+    assert_eq!(table.huffval().len(), 33);
+    // Kraft inequality strictly < 1 (because all-1s dummy codeword is excluded)
+    // and every active symbol has a valid length in 1..=16.
+    let mut kraft: u32 = 0;
+    for (sym, &len) in table.sizes.iter().enumerate().take(33) {
+        assert!(
+            (1..=16).contains(&len),
+            "symbol {sym} got invalid len {len}"
+        );
+        kraft += 1u32 << (16 - u32::from(len));
+    }
+    assert!(
+        kraft < (1u32 << 16),
+        "Kraft sum {kraft} must leave room for all-1s exclusion"
+    );
+
+    // Worst-case 256-symbol deeply skewed distribution (depth > 60 before limiting).
+    let mut skewed = [0u64; 256];
+    let mut val = 1u64;
+    for slot in &mut skewed {
+        *slot = val;
+        val = val.saturating_mul(2).min(1u64 << 60);
+    }
+    let skewed_table = HuffmanTable::from_frequencies(&skewed);
+    assert_eq!(skewed_table.huffval().len(), 256);
+    let mut kraft2: u32 = 0;
+    for &len in &skewed_table.sizes {
+        assert!((1..=16).contains(&len));
+        kraft2 += 1u32 << (16 - u32::from(len));
+    }
+    assert!(kraft2 < (1u32 << 16));
+}
+
+#[test]
 #[ignore = "manual release benchmark for ADR-0053 evidence"]
 fn bench_jpeg_encode_throughput() {
     use std::time::Instant;

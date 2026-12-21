@@ -435,6 +435,74 @@ fn recipe_supports_jpeg_output_overrides_canonical_hash_and_refuses_lossless() {
     assert_eq!(out.targets[0].format, OutputFormat::Jpeg);
     assert_eq!(out.targets[1].format, OutputFormat::Png);
     assert!(out.targets[0].bytes.starts_with(&[0xFF, 0xD8]));
+
+    // Direct `Quality::Lossless.resolve_settings` for JPEG must fail closed too.
+    let direct_err = Quality::Lossless
+        .resolve_settings(OutputFormat::Jpeg, 1, &EncoderOverrides::default())
+        .unwrap_err();
+    assert_eq!(direct_err.kind(), ProcessingErrorKind::InvalidOptions);
+}
+
+fn make_srgb_rgb_png(w: u32, h: u32) -> Vec<u8> {
+    let mut enc = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+        width: w,
+        height: h,
+        color_type: ferrisma_png::ColorType::Truecolor,
+        bit_depth: 8,
+        compression: ferrisma_png::PngCompression::Fastest,
+        filter: ferrisma_png::PngFilter::None,
+        color: ferrisma_png::ColorSignal::Srgb,
+        max_output_bytes: 4 * 1024 * 1024,
+    })
+    .unwrap();
+    let mut row = vec![0u8; w as usize * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let i = x as usize * 3;
+            row[i] = ((x * 255) / w.max(1)) as u8;
+            row[i + 1] = ((y * 255) / h.max(1)) as u8;
+            row[i + 2] = 128;
+        }
+        enc.write_row_u8(&row).unwrap();
+    }
+    enc.finish().unwrap()
+}
+
+#[test]
+fn recipe_tight_budget_two_jpeg_targets_falls_back_cleanly_instead_of_oom() {
+    use ferrisma::recipe::RecipeLimits;
+
+    // 403x302 RGB8 input (3 B/px cached region = 365,118 B):
+    // Shared RGBA8 frame = 403 * 302 * 4 = 486,824 B.
+    // Quality::High 4:4:4 JPEG sink reservation = 753,984 B.
+    // Combined shared peak = 1,240,808 B, so a 1,240,807 B budget must decline
+    // shared-frame materialization and fall back to direct streaming cleanly.
+    let input = make_srgb_rgb_png(403, 302);
+    let base_recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([403]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Jpeg])
+        .quality(Quality::High);
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let shared = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &base_recipe)
+        .unwrap();
+    assert_eq!(shared.report.shared_intermediates_materialized, 1);
+    assert_eq!(shared.report.peak_managed_bytes, 1_240_808);
+
+    let tight_limit = shared.report.peak_managed_bytes - 1;
+    let tight_recipe = base_recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(tight_limit));
+    let out = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &tight_recipe)
+        .unwrap();
+    assert_eq!(out.targets.len(), 2);
+    assert_eq!(out.report.shared_intermediates_materialized, 0);
+    assert!(out.report.peak_managed_bytes <= tight_limit);
+    assert_eq!(out.targets[0].bytes, shared.targets[0].bytes);
+    assert_eq!(out.targets[1].bytes, shared.targets[1].bytes);
 }
 
 #[test]

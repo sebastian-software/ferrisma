@@ -1077,8 +1077,11 @@ fn decode_recipe_batch_item<'a>(
                         ),
                     ));
                 }
-                let output_settings =
-                    effective_quality.resolve_settings(format, density, &recipe.encoder_overrides);
+                let output_settings = effective_quality.resolve_settings(
+                    format,
+                    density,
+                    &recipe.encoder_overrides,
+                )?;
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
@@ -1463,8 +1466,11 @@ fn run_recipe_inner(
                         ),
                     ));
                 }
-                let output_settings =
-                    effective_quality.resolve_settings(format, density, &recipe.encoder_overrides);
+                let output_settings = effective_quality.resolve_settings(
+                    format,
+                    density,
+                    &recipe.encoder_overrides,
+                )?;
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
@@ -2075,6 +2081,14 @@ fn max_consumer_sink_bytes(
     let mut max_bytes = 0_usize;
     for &idx in &group.target_indices {
         let target = &planned[idx];
+        if let OutputSettings::Jpeg(jpeg) = &target.output_settings {
+            let (_, total) = crate::codecs::memory::jpeg_sink_reservation_bytes(
+                group.target_size,
+                jpeg.chroma(),
+            )?;
+            max_bytes = max_bytes.max(total);
+            continue;
+        }
         let sample_bytes = if target.output_depth > EIGHT {
             std::mem::size_of::<u16>()
         } else {
