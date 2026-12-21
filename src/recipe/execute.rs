@@ -1081,12 +1081,7 @@ pub(crate) fn run_recipe_batch(
                                             };
                                             match outcome {
                                                 MaterializeOutcome::Materialized(frame) => {
-                                                    let actual_alpha = active.transparent
-                                                        && cached_opt
-                                                            .as_ref()
-                                                            .is_some_and(|c| {
-                                                                c.has_non_opaque_alpha()
-                                                            });
+                                                    let emitted_alpha = frame.emitted_has_alpha;
                                                     if is_last_group {
                                                         release_cached(&mut cached_opt);
                                                     }
@@ -1095,7 +1090,7 @@ pub(crate) fn run_recipe_batch(
                                                             group,
                                                             &active.planned,
                                                             active.transparent,
-                                                            actual_alpha,
+                                                            emitted_alpha,
                                                         )?;
                                                     let count = ordered_targets.len();
                                                     let mut frame_opt = Some(frame);
@@ -2454,6 +2449,7 @@ struct ResizeMeta {
 struct SharedResizedFrame {
     tracked: TrackedSharedPixels,
     meta: ResizeMeta,
+    emitted_has_alpha: bool,
 }
 
 enum MaterializeOutcome {
@@ -2494,11 +2490,7 @@ fn resolve_kernels_and_level(
 /// (the max of `intake_bytes` and the `finish()` reservation after the
 /// linear quantization row is dropped and, for the final consumer, after the
 /// last `Arc<SharedResizedFrame>` is dropped).
-#[allow(
-    clippy::too_many_lines,
-    unused_variables,
-    reason = "`transparent` is only read when `jpeg-xl-write` or `avif-write` is enabled"
-)]
+#[allow(clippy::too_many_lines)]
 fn target_sink_reservation_split(
     target: &PlannedTarget,
     transparent: bool,
@@ -2585,11 +2577,11 @@ fn target_sink_reservation_split(
         }
         OutputSettings::Png(_) => (0, 0),
         OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
+            let stored_channels = if transparent { 4 } else { 3 };
             let frame_bytes = pixels
-                .checked_mul(4)
-                .and_then(|samples| samples.checked_mul(sample_bytes))
+                .checked_mul(stored_channels)
                 .ok_or(Error::GeometryOverflow)?;
-            // `WebpSink::finish` reserves YUV420(A) planes alongside its ARGB frame.
+            // `WebpSink::finish` reserves YUV420(A) planes alongside its intake frame.
             let chroma = width
                 .div_ceil(2)
                 .checked_mul(height.div_ceil(2))
@@ -2986,7 +2978,6 @@ fn materialize_shared_frame(
         .checked_mul(height)
         .ok_or(Error::GeometryOverflow)?;
 
-    let actual_alpha = transparent && cached.has_non_opaque_alpha();
     let mut view = CachedRegionView::new(cached);
     let mut graph = Graph::new();
     let input = graph.decoded_source(size, view.info().pixel_format(), view.info().semantics())?;
@@ -3006,20 +2997,20 @@ fn materialize_shared_frame(
             } else {
                 total_samples
             };
-            // Ensure the shared frame and its scheduled consumer sink peak fit
-            // within the remaining budget (accounting for `CachedRegion` release
-            // if this is the final resize), otherwise degrade cleanly to direct
-            // streaming instead of starving downstream encoders.
+            // Pre-check against the optimistic opaque finish peak first:
+            // resampling can quantize a near-opaque RGBA source to fully
+            // opaque output, so final alpha-dependent admission happens once
+            // emitted alpha is observed below.
             let encode_headroom = budget.available().saturating_add(freed_source_after_resize);
-            let required_encode_bytes = shared_encode_peak_bytes(
+            let min_required_encode_bytes = shared_encode_peak_bytes(
                 group,
                 planned,
                 transparent,
-                actual_alpha,
+                false,
                 bytes,
                 max_concurrent_consumers,
             )?;
-            if required_encode_bytes > encode_headroom {
+            if min_required_encode_bytes > encode_headroom {
                 return Ok(MaterializeOutcome::FallbackDirect);
             }
             let alloc = if depth > EIGHT {
@@ -3056,7 +3047,11 @@ fn materialize_shared_frame(
             );
             let (kernels, kernel_level, kernel_level_reason) =
                 resolve_kernels_and_level(recipe, effective_precision)?;
-            let run_f32_resize = |threads: usize, shared_buf: &mut TrackedSharedPixels| {
+            let max_alpha_u16 = crate::output_depth::max_code(depth);
+            let run_f32_resize = |threads: usize,
+                                  shared_buf: &mut TrackedSharedPixels,
+                                  emitted_alpha: &mut bool| {
+                *emitted_alpha = false;
                 let mut resize_view = CachedRegionView::new(cached);
                 execute_fast_with_transfer(
                     &graph,
@@ -3077,9 +3072,25 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
+                                if transparent
+                                    && !*emitted_alpha
+                                    && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                                {
+                                    *emitted_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
+                                if transparent
+                                    && !*emitted_alpha
+                                    && src
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .any(|px| px[3] != max_alpha_u16)
+                                {
+                                    *emitted_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             _ => return Err(Error::IncompleteOutput),
@@ -3088,16 +3099,19 @@ fn materialize_shared_frame(
                     },
                 )
             };
+            let mut emitted_has_alpha = false;
             let processed = match effective_precision {
-                WorkingPrecision::F32 => match run_f32_resize(resize_threads, &mut shared_buf) {
-                    // Parallel resize allocates per-worker scratch buffers; if
-                    // that pushes past a tight budget, retry sequentially on
-                    // the already-allocated shared frame before falling back.
-                    Err(Error::BudgetExceeded { .. }) if resize_threads > 1 => {
-                        run_f32_resize(1, &mut shared_buf)
+                WorkingPrecision::F32 => {
+                    match run_f32_resize(resize_threads, &mut shared_buf, &mut emitted_has_alpha) {
+                        // Parallel resize allocates per-worker scratch buffers; if
+                        // that pushes past a tight budget, retry sequentially on
+                        // the already-allocated shared frame before falling back.
+                        Err(Error::BudgetExceeded { .. }) if resize_threads > 1 => {
+                            run_f32_resize(1, &mut shared_buf, &mut emitted_has_alpha)
+                        }
+                        other => other,
                     }
-                    other => other,
-                },
+                }
                 WorkingPrecision::F64Reference => execute_quality_with_transfer(
                     &graph,
                     finished,
@@ -3115,9 +3129,25 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
+                                if transparent
+                                    && !emitted_has_alpha
+                                    && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                                {
+                                    emitted_has_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
+                                if transparent
+                                    && !emitted_has_alpha
+                                    && src
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .any(|px| px[3] != max_alpha_u16)
+                                {
+                                    emitted_has_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             _ => return Err(Error::IncompleteOutput),
@@ -3134,6 +3164,24 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
+            if emitted_has_alpha {
+                let required_actual = shared_encode_peak_bytes(
+                    group,
+                    planned,
+                    transparent,
+                    true,
+                    bytes,
+                    max_concurrent_consumers,
+                )?;
+                let post_resize_headroom = budget
+                    .available()
+                    .saturating_add(bytes)
+                    .saturating_add(freed_source_after_resize);
+                if required_actual > post_resize_headroom {
+                    drop(shared_buf);
+                    return Ok(MaterializeOutcome::FallbackDirect);
+                }
+            }
             let (kernel_level, kernel_level_reason) =
                 if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
                     (KernelLevel::Scalar, KernelLevelReason::Bypassed)
@@ -3154,6 +3202,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
+                    emitted_has_alpha,
                 },
             )))
         }
@@ -3164,15 +3213,15 @@ fn materialize_shared_frame(
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or(Error::GeometryOverflow)?;
             let encode_headroom = budget.available().saturating_add(freed_source_after_resize);
-            let required_encode_bytes = shared_encode_peak_bytes(
+            let min_required_encode_bytes = shared_encode_peak_bytes(
                 group,
                 planned,
                 transparent,
-                actual_alpha,
+                false,
                 bytes,
                 max_concurrent_consumers,
             )?;
-            if required_encode_bytes > encode_headroom {
+            if min_required_encode_bytes > encode_headroom {
                 return Ok(MaterializeOutcome::FallbackDirect);
             }
             let buf = match budget.allocate_typed::<f32>(total_samples) {
@@ -3184,6 +3233,8 @@ fn materialize_shared_frame(
             };
             let mut shared_buf =
                 TrackedSharedPixels::new(SharedPixels::LinearF32(buf), bytes, Arc::clone(tracker));
+            let mut min_alpha = 1.0_f32;
+            let mut non_finite_alpha = false;
             let outcome = execute_fast_linear(
                 &graph,
                 finished,
@@ -3198,6 +3249,16 @@ fn materialize_shared_frame(
                     let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
                     let start = row_idx * row_samples;
                     let end = start + row_samples;
+                    if transparent {
+                        for px in acc.as_chunks::<4>().0 {
+                            let a = px[3];
+                            if !a.is_finite() {
+                                non_finite_alpha = true;
+                            } else if a < min_alpha {
+                                min_alpha = a;
+                            }
+                        }
+                    }
                     if let SharedPixels::LinearF32(buf) = &mut shared_buf.pixels {
                         buf.as_mut_slice()[start..end].copy_from_slice(acc);
                     }
@@ -3212,6 +3273,40 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
+            let max_target_depth = group
+                .target_indices
+                .iter()
+                .map(|&idx| planned[idx].output_depth)
+                .max()
+                .unwrap_or(EIGHT);
+            let max_alpha = crate::output_depth::max_code(max_target_depth);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped alpha in 0..=1 scaled by u16 max_code fits in u16"
+            )]
+            let emitted_has_alpha = transparent
+                && (non_finite_alpha
+                    || ((min_alpha.clamp(0.0, 1.0) * f32::from(max_alpha)).round() as u16)
+                        != max_alpha);
+            if emitted_has_alpha {
+                let required_actual = shared_encode_peak_bytes(
+                    group,
+                    planned,
+                    transparent,
+                    true,
+                    bytes,
+                    max_concurrent_consumers,
+                )?;
+                let post_resize_headroom = budget
+                    .available()
+                    .saturating_add(bytes)
+                    .saturating_add(freed_source_after_resize);
+                if required_actual > post_resize_headroom {
+                    drop(shared_buf);
+                    return Ok(MaterializeOutcome::FallbackDirect);
+                }
+            }
             tracker.materialized.fetch_add(1, Ordering::Relaxed);
             tracker.resize_executions.fetch_add(1, Ordering::Relaxed);
             Ok(MaterializeOutcome::Materialized(Arc::new(
@@ -3226,6 +3321,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
+                    emitted_has_alpha,
                 },
             )))
         }
@@ -3582,6 +3678,7 @@ fn execute_cached_targets(
                     };
                     match outcome {
                         MaterializeOutcome::Materialized(frame) => {
+                            let emitted_alpha = frame.emitted_has_alpha;
                             if is_last_group {
                                 // Every resize is finished: free `CachedRegion`
                                 // before encoding the largest group's targets.
@@ -3591,7 +3688,7 @@ fn execute_cached_targets(
                                 group,
                                 planned,
                                 transparent,
-                                actual_alpha,
+                                emitted_alpha,
                             )?;
                             let count = ordered_targets.len();
                             let mut frame_opt = Some(frame);

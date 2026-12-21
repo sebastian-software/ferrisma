@@ -803,6 +803,136 @@ fn recipe_mixed_depth_and_opaque_rgba_jpeg_jxl_share_at_exact_sequential_peak() 
     }
 }
 
+#[cfg(feature = "webp-write")]
+#[test]
+fn recipe_rgb_jpeg_and_webp_shares_under_exact_900k_budget() {
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-5 P2 finding 1:
+    // 403x302 RGB8 identity recipe with Medium JPEG + WebP and a 900,000 B
+    // budget. WebP lossy allocates 3 B/px RGB intake (365,118 B, not 4 B/px),
+    // so shared encoding fits at 886,184 B while direct WebP requires 912,946 B.
+    let input = make_srgb_rgb_png(403, 302);
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_2t = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+
+    for formats in [
+        [OutputFormat::Jpeg, OutputFormat::WebP],
+        [OutputFormat::WebP, OutputFormat::Jpeg],
+    ] {
+        let base_recipe = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([403]))
+            .formats(formats)
+            .quality(Quality::Medium);
+        let unconstrained = engine_1t
+            .run(Source::bytes(&input, ImageFormat::Png), &base_recipe)
+            .unwrap();
+        let tight_recipe = base_recipe
+            .clone()
+            .with_limits(RecipeLimits::default().with_max_managed_bytes(900_000));
+
+        for engine in [&engine_1t, &engine_2t] {
+            let out = engine
+                .run(Source::bytes(&input, ImageFormat::Png), &tight_recipe)
+                .unwrap();
+            assert_eq!(out.report.shared_intermediates_materialized, 1);
+            assert!(out.report.peak_managed_bytes <= 900_000);
+            assert_eq!(out.targets[0].bytes, unconstrained.targets[0].bytes);
+            assert_eq!(out.targets[1].bytes, unconstrained.targets[1].bytes);
+        }
+
+        let items = [
+            RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+            RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+        ];
+        for res in engine_2t.run_batch(&items) {
+            let out = res.unwrap();
+            assert_eq!(out.report.shared_intermediates_materialized, 1);
+            assert!(out.report.peak_managed_bytes <= 900_000);
+            assert_eq!(out.targets[0].bytes, unconstrained.targets[0].bytes);
+            assert_eq!(out.targets[1].bytes, unconstrained.targets[1].bytes);
+        }
+    }
+}
+
+#[cfg(feature = "jpeg-xl-write")]
+#[test]
+fn recipe_emitted_opaque_alpha_after_resize_shares_jpeg_jxl() {
+    use ferrisma::pipeline::ResizeFilter;
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-5 P2 finding 2:
+    // 512x512 RGBA8 with one alpha-254 pixel and otherwise opaque pixels
+    // quantizes to fully opaque 256x256 under Area downscaling, so High
+    // JPEG + JXL fits shared encoding at 27,525,120 B instead of assuming
+    // the 30,343,168 B translucent JXL model.
+    let mut enc = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+        width: 512,
+        height: 512,
+        color_type: ferrisma_png::ColorType::TruecolorAlpha,
+        bit_depth: 8,
+        compression: ferrisma_png::PngCompression::Fastest,
+        filter: ferrisma_png::PngFilter::None,
+        color: ferrisma_png::ColorSignal::Srgb,
+        max_output_bytes: 4 * 1024 * 1024,
+    })
+    .unwrap();
+    let mut row = vec![0u8; 512 * 4];
+    for y in 0..512u32 {
+        for x in 0..512u32 {
+            let i = x as usize * 4;
+            row[i] = ((x * 255) / 512) as u8;
+            row[i + 1] = ((y * 255) / 512) as u8;
+            row[i + 2] = 128;
+            row[i + 3] = if x == 0 && y == 0 { 254 } else { 255 };
+        }
+        enc.write_row_u8(&row).unwrap();
+    }
+    let input = enc.finish().unwrap();
+
+    let base_recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([256]))
+        .formats([OutputFormat::Jpeg, OutputFormat::JpegXl])
+        .quality(Quality::High)
+        .with_filter(ResizeFilter::Area);
+
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_2t = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+    let seq = engine_1t
+        .run(Source::bytes(&input, ImageFormat::Png), &base_recipe)
+        .unwrap();
+    assert_eq!(seq.report.shared_intermediates_materialized, 1);
+
+    let tight_limit = seq.report.peak_managed_bytes;
+    let tight_recipe = base_recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(tight_limit));
+
+    for engine in [&engine_1t, &engine_2t] {
+        let out = engine
+            .run(Source::bytes(&input, ImageFormat::Png), &tight_recipe)
+            .unwrap();
+        assert_eq!(out.report.shared_intermediates_materialized, 1);
+        assert!(out.report.peak_managed_bytes <= tight_limit);
+        assert_eq!(out.targets[0].bytes, seq.targets[0].bytes);
+        assert_eq!(out.targets[1].bytes, seq.targets[1].bytes);
+    }
+
+    let items = [
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+    ];
+    for res in engine_2t.run_batch(&items) {
+        let out = res.unwrap();
+        assert_eq!(out.report.shared_intermediates_materialized, 1);
+        assert!(out.report.peak_managed_bytes <= tight_limit);
+        assert_eq!(out.targets[0].bytes, seq.targets[0].bytes);
+        assert_eq!(out.targets[1].bytes, seq.targets[1].bytes);
+    }
+}
+
 #[test]
 fn cli_transcodes_jpeg_end_to_end() {
     let dir = std::env::temp_dir().join(format!("ferrisma-jpeg-cli-{}", std::process::id()));
