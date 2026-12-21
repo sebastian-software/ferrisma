@@ -177,6 +177,8 @@ pub(crate) struct AvifSource<'a> {
     native_yuv: AvifNativeYuvInfo,
     orientation: Orientation,
     discarded: DiscardedSet,
+    has_extra_exif: bool,
+    has_extra_xmp: bool,
     hdr_metadata: crate::hdr::SourceHdrMetadata,
 }
 
@@ -327,6 +329,8 @@ impl<'a> AvifSource<'a> {
             native_yuv,
             orientation,
             discarded,
+            has_extra_exif: container.findings.extra_exif,
+            has_extra_xmp: container.findings.extra_xmp,
             hdr_metadata,
         })
     }
@@ -377,6 +381,14 @@ impl DecodeSource for AvifSource<'_> {
             .decoder
             .exif()
             .map(crate::decoder::MetadataPacket::Borrowed))
+    }
+
+    fn has_extra_exif_packets(&self) -> bool {
+        self.has_extra_exif
+    }
+
+    fn has_extra_xmp_packets(&self) -> bool {
+        self.has_extra_xmp
     }
 
     fn hdr_metadata(&self) -> crate::hdr::SourceHdrMetadata {

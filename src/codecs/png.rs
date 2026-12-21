@@ -220,7 +220,10 @@ impl DecodeSource for PngSource<'_> {
         budget: &MemoryBudget,
     ) -> Result<Option<MetadataPacket<'_>>, Error> {
         let Some(xmp) = self.meta.xmp else {
-            return Ok(None);
+            return Ok(self
+                .meta
+                .has_empty_xmp
+                .then_some(MetadataPacket::Borrowed(&[])));
         };
         match xmp {
             PngXmp::Uncompressed(slice) => Ok(Some(MetadataPacket::Borrowed(slice))),

@@ -12,10 +12,13 @@ pub struct AvifNclx {
 
 /// Container content that a successful read does not carry into the output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AvifContainerFindings {
     pub gain_map: bool,
     pub exif: bool,
     pub xmp: bool,
+    pub extra_exif: bool,
+    pub extra_xmp: bool,
     pub other_metadata: bool,
     pub unknown_properties: bool,
 }
@@ -330,9 +333,17 @@ pub unsafe fn avif_decoder_container_metadata(
         let item = unsafe { &*ptr };
         match &item.type_0 {
             b"tmap" => result.findings.gain_map = true,
-            b"Exif" => result.findings.exif = true,
+            b"Exif" => {
+                if result.findings.exif {
+                    result.findings.extra_exif = true;
+                }
+                result.findings.exif = true;
+            }
             b"mime" => {
                 if c_str_eq(&item.contentType.contentType, b"application/rdf+xml") {
+                    if result.findings.xmp {
+                        result.findings.extra_xmp = true;
+                    }
                     result.findings.xmp = true;
                 } else {
                     result.findings.other_metadata = true;

@@ -87,22 +87,16 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
             if let Some(inner) = bounded_body.get(..4) {
                 classify(inner, &mut discarded);
                 if inner == b"Exif" {
-                    if exif.is_none()
-                        && let Some(payload) = box_payload
-                        && let Some(compressed) = payload.get(4..)
-                        && !compressed.is_empty()
-                    {
+                    if exif.is_none() {
+                        let compressed = box_payload.and_then(|p| p.get(4..)).unwrap_or(&[]);
                         exif = Some(JxlXmp::Brotli(compressed));
                     } else {
                         has_extra_exif = true;
                     }
                 }
                 if inner == b"xml " {
-                    if xmp.is_none()
-                        && let Some(payload) = box_payload
-                        && let Some(compressed) = payload.get(4..)
-                        && !compressed.is_empty()
-                    {
+                    if xmp.is_none() {
+                        let compressed = box_payload.and_then(|p| p.get(4..)).unwrap_or(&[]);
                         xmp = Some(JxlXmp::Brotli(compressed));
                     } else {
                         has_extra_xmp = true;
@@ -112,21 +106,15 @@ pub(crate) fn scan_container(bytes: &[u8]) -> JxlContainerMetadata<'_> {
         } else {
             classify(kind, &mut discarded);
             if kind == b"Exif" {
-                if exif.is_none()
-                    && let Some(payload) = box_payload
-                    && !payload.is_empty()
-                {
-                    exif = Some(JxlXmp::Raw(payload));
+                if exif.is_none() {
+                    exif = Some(JxlXmp::Raw(box_payload.unwrap_or(&[])));
                 } else {
                     has_extra_exif = true;
                 }
             }
             if kind == b"xml " {
-                if xmp.is_none()
-                    && let Some(payload) = box_payload
-                    && !payload.is_empty()
-                {
-                    xmp = Some(JxlXmp::Raw(payload));
+                if xmp.is_none() {
+                    xmp = Some(JxlXmp::Raw(box_payload.unwrap_or(&[])));
                 } else {
                     has_extra_xmp = true;
                 }

@@ -255,11 +255,13 @@ fn tiff_type_size(field_type: u16) -> Option<usize> {
 }
 
 /// Permitted TIFF type and count representation for a retained EXIF tag
-/// (TIFF 6.0 / EXIF 2.32).
+/// (TIFF 6.0 / EXIF 2.32 / CIPA DC-008 Table 7).
 #[derive(Clone, Copy)]
 enum ExifTagSpec {
     /// TIFF ASCII (`type == 2`), `count >= 1`, NUL-terminated.
     Ascii,
+    /// Fixed-length TIFF ASCII (`type == 2`), exact `count`, NUL-terminated.
+    FixedAscii(u32),
     /// Exact `(field_type, count)`.
     Fixed(u16, u32),
     /// Exact `field_type` with `count >= min_count`.
@@ -277,6 +279,13 @@ fn validate_exif_tag_representation(
             if field_type != 2 || count == 0 || value.last() != Some(&0) {
                 return Err(Error::MalformedMetadata(
                     "retained EXIF ASCII tag has invalid type, empty count, or missing NUL terminator",
+                ));
+            }
+        }
+        ExifTagSpec::FixedAscii(expected_count) => {
+            if field_type != 2 || count != expected_count || value.last() != Some(&0) {
+                return Err(Error::MalformedMetadata(
+                    "retained fixed-length EXIF ASCII tag has invalid type, count, or missing NUL terminator",
                 ));
             }
         }
@@ -300,11 +309,12 @@ fn validate_exif_tag_representation(
 
 fn ifd0_tag_spec(tag: u16) -> Option<ExifTagSpec> {
     match tag {
+        0x0132 // DateTime ("YYYY:MM:DD HH:MM:SS\0")
+        => Some(ExifTagSpec::FixedAscii(20)),
         0x010E // ImageDescription
         | 0x010F // Make
         | 0x0110 // Model
         | 0x0131 // Software
-        | 0x0132 // DateTime
         | 0x013B // Artist
         | 0x013C // HostComputer
         | 0x8298 // Copyright
@@ -315,17 +325,19 @@ fn ifd0_tag_spec(tag: u16) -> Option<ExifTagSpec> {
 
 fn exif_sub_tag_spec(tag: u16) -> Option<ExifTagSpec> {
     match tag {
-        // ASCII tags (type 2, NUL-terminated)
-        0x8824 // SpectralSensitivity
-        | 0x9003 // DateTimeOriginal
+        // Fixed-length ASCII tags (CIPA DC-008 Table 7)
+        0x9003 // DateTimeOriginal
         | 0x9004 // DateTimeDigitized
-        | 0x9010 // OffsetTime
-        | 0x9011 // OffsetTimeOriginal
-        | 0x9012 // OffsetTimeDigitized
+        => Some(ExifTagSpec::FixedAscii(20)),
+        0x9010..=0x9012 // OffsetTime, OffsetTimeOriginal, OffsetTimeDigitized ("±HH:MM\0")
+        => Some(ExifTagSpec::FixedAscii(7)),
+        0xA420 // ImageUniqueID (32 ASCII hex chars + NUL)
+        => Some(ExifTagSpec::FixedAscii(33)),
+        // Variable-length ASCII tags (type 2, NUL-terminated)
+        0x8824 // SpectralSensitivity
         | 0x9290 // SubSecTime
         | 0x9291 // SubSecTimeOriginal
         | 0x9292 // SubSecTimeDigitized
-        | 0xA420 // ImageUniqueID
         | 0xA430 // CameraOwnerName
         | 0xA433 // LensMake
         | 0xA434 // LensModel
@@ -1394,10 +1406,17 @@ fn is_valid_ncname(name: &str) -> bool {
         .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') || b >= 0x80)
 }
 
+const NS_XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
 fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
     let mut scope = parent.clone();
     for (k, v) in &elem.attrs {
         if k == "xmlns" {
+            if v == NS_XML || v == NS_XMLNS {
+                return Err(Error::MalformedMetadata(
+                    "illegal default XML namespace binding to reserved URI in XMP",
+                ));
+            }
             if v.is_empty() {
                 scope.remove("");
             } else {
@@ -1409,20 +1428,47 @@ fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
                     "invalid XML namespace declaration in XMP",
                 ));
             }
-            if prefix == "xml" && v != NS_XML {
+            if prefix == "xmlns" || v == NS_XMLNS {
                 return Err(Error::MalformedMetadata(
-                    "illegal rebinding of reserved xml prefix in XMP",
+                    "illegal declaration of reserved xmlns prefix or URI in XMP",
                 ));
             }
-            if prefix == "xmlns" {
+            if (prefix == "xml") != (v == NS_XML) {
                 return Err(Error::MalformedMetadata(
-                    "illegal declaration of reserved xmlns prefix in XMP",
+                    "illegal binding of reserved xml prefix or URI in XMP",
                 ));
             }
             scope.insert(prefix.to_owned(), v.clone());
         }
     }
     Ok(scope)
+}
+
+/// Validate W3C XML Namespaces 1.0 constraints across the entire parsed XMP
+/// document BEFORE policy filtering (including inside subtrees that will later
+/// be stripped): reserved URI bindings, bound prefixes, valid `NCNames`, and
+/// expanded-name uniqueness across attributes on every element.
+fn validate_xml_namespaces(elem: &XmlElement, parent_ns: &NsMap) -> Result<(), Error> {
+    let scope = push_ns_scope(parent_ns, elem)?;
+    let _ = resolve_elem_expanded(&elem.name, &scope)?;
+    let mut seen_expanded_attrs: BTreeSet<(Option<String>, String)> = BTreeSet::new();
+    for (k, _) in &elem.attrs {
+        if is_xmlns_attr(k) {
+            continue;
+        }
+        let expanded = resolve_attr_expanded(k, &scope)?;
+        if !seen_expanded_attrs.insert((expanded.ns, expanded.local)) {
+            return Err(Error::MalformedMetadata(
+                "duplicate expanded XML attribute name in XMP",
+            ));
+        }
+    }
+    for child in &elem.children {
+        if let XmlNode::Element(child_elem) = child {
+            validate_xml_namespaces(child_elem, &scope)?;
+        }
+    }
+    Ok(())
 }
 
 fn split_validated_qname(qname: &str) -> Result<(Option<&str>, &str), Error> {
@@ -1879,6 +1925,7 @@ fn sanitize_xmp(
     let root = parser.parse_document()?;
 
     let root_ns = NsMap::new();
+    validate_xml_namespaces(&root, &root_ns)?;
     let Some((rdf_elem, rdf_scope)) = find_rdf_root(&root, &root_ns)? else {
         return Err(Error::MalformedMetadata("XMP packet lacks rdf:RDF root"));
     };
@@ -2843,5 +2890,90 @@ mod tests {
             sanitize_exif(&bad_ver, MetadataPolicy::KeepSafe),
             Err(Error::MalformedMetadata(_))
         ));
+
+        // 5. Fixed-length ASCII tags with invalid counts (CIPA DC-008 Table 7):
+        // DateTime (20), DateTimeOriginal (20), OffsetTime (7), ImageUniqueID (33).
+        let bad_datetime = build_tiff(true, &[(0x0132, 2, 5, b"2026\0")], &[], false);
+        assert!(matches!(
+            sanitize_exif(&bad_datetime, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
+        let bad_orig_time = build_tiff(true, &[], &[(0x9003, 2, 2, b"A\0")], false);
+        assert!(matches!(
+            sanitize_exif(&bad_orig_time, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
+        let bad_offset = build_tiff(true, &[], &[(0x9010, 2, 4, b"+01\0")], false);
+        assert!(matches!(
+            sanitize_exif(&bad_offset, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
+        let bad_unique_id = build_tiff(true, &[], &[(0xA420, 2, 4, b"abc\0")], false);
+        assert!(matches!(
+            sanitize_exif(&bad_unique_id, MetadataPolicy::KeepSafe),
+            Err(Error::MalformedMetadata(_))
+        ));
+
+        // Valid fixed-length ASCII counts succeed.
+        let valid_fixed = build_tiff(
+            true,
+            &[(0x0132, 2, 20, b"2026:12:21 08:00:00\0")],
+            &[
+                (0x9003, 2, 20, b"2026:12:21 08:00:00\0"),
+                (0x9010, 2, 7, b"+01:00\0"),
+                (0xA420, 2, 33, b"0123456789abcdef0123456789abcdef\0"),
+            ],
+            false,
+        );
+        let kept = sanitize_exif(&valid_fixed, MetadataPolicy::KeepSafe).unwrap();
+        assert!(kept.bytes.is_some());
+        assert!(!kept.dropped_any);
+    }
+
+    #[test]
+    fn xmp_rejects_reserved_namespace_uris_and_duplicate_expanded_attrs_even_in_discarded_subtrees()
+    {
+        let bad_packets: &[(&str, &[u8])] = &[
+            (
+                "default xmlns bound to xml URI",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns="http://www.w3.org/XML/1998/namespace" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "default xmlns bound to xmlns URI",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns="http://www.w3.org/2000/xmlns/" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "non-xml prefix bound to xml URI",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:foo="http://www.w3.org/XML/1998/namespace" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "prefix bound to xmlns URI",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:foo="http://www.w3.org/2000/xmlns/" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "duplicate expanded attribute via aliased prefixes",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="urn:example:dup" xmlns:b="urn:example:dup" a:k="1" b:k="2"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "duplicate expanded attribute inside discarded crs subtree",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" dc:rights="ok"><crs:ToneCurve xmlns:a="urn:ex" xmlns:b="urn:ex" a:k="1" b:k="2"/></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "reserved URI inside discarded subtree under RightsOnly",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" dc:rights="ok"><tiff:Make xmlns:foo="http://www.w3.org/XML/1998/namespace">Cam</tiff:Make></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+        ];
+
+        for &(label, packet) in bad_packets {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet, &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed as MalformedMetadata"
+                );
+            }
+        }
     }
 }

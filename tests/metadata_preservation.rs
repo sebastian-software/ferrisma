@@ -17,13 +17,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use ferrisma::pipeline::{
-    AvifOptions, BitDepth, EncodeError, EncodeRequest, EncodedImage, EncoderBackend, Engine,
-    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, MetadataPolicy,
-    NativeYuvPolicy, OutputFormat, OutputGeometry, OutputSettings, PngOptions, PreservedMetadata,
-    ProcessingErrorKind, RowEncoder, Threads, TransformOptions, WebpOptions, transcode,
-    transcode_with,
+    AvifOptions, BitDepth, CancellationToken, EncodeError, EncodeRequest, EncodedImage,
+    EncoderBackend, Engine, ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy,
+    JpegXlOptions, MetadataPolicy, NativeYuvPolicy, OutputFormat, OutputGeometry, OutputSettings,
+    PngOptions, PreservedMetadata, ProcessingErrorKind, RowEncoder, Threads, TransformOptions,
+    WebpOptions, transcode, transcode_with,
 };
 use ferrisma::recipe::{Crop, Quality, Recipe, Source};
 
@@ -1568,6 +1569,7 @@ fn multiple_exif_or_xmp_packets_report_discarded_across_all_container_formats() 
 // ---------------------------------------------------------------------------
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn compressed_jxl_brob_error_classification_and_extended_xmp_stripping() {
     // 14-byte valid Brotli stream expanding to 1 MiB + 1 KiB of ASCII spaces (> 1 MiB XMP cap).
     const BROTLI_OVER_1MIB: &[u8] = &[159, 255, 3, 16, 248, 37, 64, 226, 177, 64, 32, 119, 255, 1];
@@ -1644,7 +1646,48 @@ fn compressed_jxl_brob_error_classification_and_extended_xmp_stripping() {
             .contains("rights=\"ok\"")
     );
 
-    // 4. Extended XMP JPEGs strip dangling xmpNote:HasExtendedXMP and report Discarded::Xmp.
+    // 4. Empty compressed brob/Exif, empty compressed brob/xml, zero-length
+    // raw Exif, and zero-length raw xml boxes all fail closed as MalformedInput
+    // under KeepSafe while succeeding under DropAll.
+    for (label, boxes) in [
+        (
+            "empty brob/Exif",
+            vec![(b"brob", b"Exif".as_slice()), (b"jxlc", &bare_jxl.bytes)],
+        ),
+        (
+            "empty brob/xml",
+            vec![(b"brob", b"xml ".as_slice()), (b"jxlc", &bare_jxl.bytes)],
+        ),
+        (
+            "zero-length raw Exif",
+            vec![(b"Exif", &[][..]), (b"jxlc", &bare_jxl.bytes)],
+        ),
+        (
+            "zero-length raw xml",
+            vec![(b"xml ", &[][..]), (b"jxlc", &bare_jxl.bytes)],
+        ),
+    ] {
+        let jxl = build_jxl_container(&boxes);
+        assert!(
+            transcode(
+                &jxl,
+                ImageFormat::JpegXl,
+                &safe_opts
+                    .clone()
+                    .with_metadata_policy(MetadataPolicy::DropAll),
+            )
+            .is_ok(),
+            "{label}: DropAll must succeed"
+        );
+        let err = transcode(&jxl, ImageFormat::JpegXl, &safe_opts).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ProcessingErrorKind::MalformedInput,
+            "{label}: KeepSafe must fail closed with MalformedInput, got {err:?}"
+        );
+    }
+
+    // 5. Extended XMP JPEGs strip dangling xmpNote:HasExtendedXMP and report Discarded::Xmp.
     for (fixture, profile_policy) in [
         (
             "paris_extended_xmp.jpg",
@@ -1680,5 +1723,451 @@ fn compressed_jxl_brob_error_classification_and_extended_xmp_stripping() {
                 "{fixture}: HasExtendedXMP must be stripped from emitted XMP: {s}"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Cancellation token / deadline forwarding, AVIF duplicates, empty PNG XMP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cancellation_token_and_deadline_preserve_metadata_in_transcode_and_recipe() {
+    let jpeg = read(&format!("{AVIF_DATA}paris_exif_xmp_icc.jpg"));
+    let base_jpeg = read("tests/fixtures/sample.jpg");
+    let bad_xmp = b"<!DOCTYPE x><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>";
+    let hostile = inject_jpeg_segments(&base_jpeg, None, Some(bad_xmp), None);
+
+    let token = CancellationToken::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+
+    // 1. transcode with uncancelled token & with future deadline preserves EXIF/XMP
+    // and still rejects malformed metadata.
+    for (label, use_token, use_deadline) in [
+        ("token", true, false),
+        ("deadline", false, true),
+        ("both", true, true),
+    ] {
+        let mut opts = TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 12,
+        })
+        .with_output(fast_settings(OutputFormat::Png))
+        .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE);
+        if use_token {
+            opts = opts.with_cancellation_token(Some(token.clone()));
+        }
+        if use_deadline {
+            opts = opts.with_deadline(Some(deadline));
+        }
+
+        let out = transcode(&jpeg, ImageFormat::Jpeg, &opts)
+            .unwrap_or_else(|e| panic!("transcode ({label}): {e}"));
+        assert!(out.report.preserved_metadata.exif, "{label} exif");
+        assert!(out.report.preserved_metadata.xmp, "{label} xmp");
+        let (exif, xmp) = extract_output_metadata(OutputFormat::Png, &out.bytes);
+        assert!(exif.is_some(), "{label} emitted exif");
+        assert!(xmp.is_some(), "{label} emitted xmp");
+
+        let hostile_opts = opts.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+        let err = transcode(&hostile, ImageFormat::Jpeg, &hostile_opts).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ProcessingErrorKind::MalformedInput,
+            "{label}: malformed metadata must still fail closed"
+        );
+    }
+
+    // 2. Recipe with uncancelled token & future deadline preserves EXIF/XMP
+    // and still rejects malformed metadata.
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .widths([16])
+        .formats([OutputFormat::Png])
+        .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_cancellation_token(Some(token))
+        .with_deadline(Some(deadline));
+    let out = engine
+        .run(Source::bytes(&jpeg, ImageFormat::Jpeg), &recipe)
+        .expect("recipe with token+deadline");
+    assert_eq!(out.targets.len(), 1);
+    assert!(out.targets[0].report.preserved_metadata.exif);
+    assert!(out.targets[0].report.preserved_metadata.xmp);
+    let (exif, xmp) = extract_output_metadata(OutputFormat::Png, &out.targets[0].bytes);
+    assert!(exif.is_some());
+    assert!(xmp.is_some());
+
+    let hostile_recipe = recipe.with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing);
+    let err = engine
+        .run(Source::bytes(&hostile, ImageFormat::Jpeg), &hostile_recipe)
+        .unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::MalformedInput);
+}
+
+/// Duplicate the `Exif` and `mime` (`application/rdf+xml`) items in a simple
+/// `libavif`-written ISOBMFF AVIF (`iloc` v0, `off_sz=4`, `len_sz=4`,
+/// `base_sz=0`, `iinf` v0, `iref` v0) so both RGB and native YUV paths see two
+/// EXIF items and two XMP items referencing the primary image item.
+#[allow(clippy::too_many_lines)]
+fn duplicate_avif_metadata_items(avif: &[u8]) -> Vec<u8> {
+    type IlocItem = (u16, u16, Vec<(u32, u32)>);
+
+    let mut top_boxes: Vec<([u8; 4], &[u8])> = Vec::new();
+    let mut p = 0_usize;
+    while p + 8 <= avif.len() {
+        let sz = u32::from_be_bytes(avif[p..p + 4].try_into().unwrap()) as usize;
+        let kind: [u8; 4] = avif[p + 4..p + 8].try_into().unwrap();
+        let total = if sz == 0 { avif.len() - p } else { sz };
+        top_boxes.push((kind, &avif[p + 8..p + total]));
+        p += total;
+    }
+
+    let make_box = |kind: [u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&u32::try_from(8 + payload.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(payload);
+        out
+    };
+
+    let meta_payload = top_boxes
+        .iter()
+        .find(|(k, _)| k == b"meta")
+        .expect("meta box")
+        .1;
+    let meta_vf = &meta_payload[..4];
+    let mut meta_children: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    let mut mp = 4_usize;
+    while mp + 8 <= meta_payload.len() {
+        let sz = u32::from_be_bytes(meta_payload[mp..mp + 4].try_into().unwrap()) as usize;
+        let kind: [u8; 4] = meta_payload[mp + 4..mp + 8].try_into().unwrap();
+        meta_children.push((kind, meta_payload[mp + 8..mp + sz].to_vec()));
+        mp += sz;
+    }
+
+    // Parse `iinf` (v0) to find the Exif and mime infe entries and duplicate them as IDs 4 and 5.
+    let mut dup_pairs: Vec<(u16, u16)> = Vec::new(); // (orig_id, new_id)
+    let mut next_id = 1_u16;
+    for (kind, payload) in &mut meta_children {
+        if kind != b"iinf" {
+            continue;
+        }
+        assert_eq!(payload[0], 0, "expected iinf v0");
+        let count = u16::from_be_bytes(payload[4..6].try_into().unwrap());
+        let mut ip = 6_usize;
+        let mut infes: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..count {
+            let sz = u32::from_be_bytes(payload[ip..ip + 4].try_into().unwrap()) as usize;
+            let entry = payload[ip..ip + sz].to_vec();
+            let item_id = u16::from_be_bytes(entry[12..14].try_into().unwrap());
+            next_id = next_id.max(item_id + 1);
+            infes.push(entry);
+            ip += sz;
+        }
+        let mut extra = Vec::new();
+        for entry in &infes {
+            let item_type = &entry[16..20];
+            if item_type == b"Exif" || item_type == b"mime" {
+                let orig_id = u16::from_be_bytes(entry[12..14].try_into().unwrap());
+                let new_id = next_id;
+                next_id += 1;
+                let mut cloned = entry.clone();
+                cloned[12..14].copy_from_slice(&new_id.to_be_bytes());
+                extra.push(cloned);
+                dup_pairs.push((orig_id, new_id));
+            }
+        }
+        let new_count = count + u16::try_from(extra.len()).unwrap();
+        let mut new_iinf = Vec::new();
+        new_iinf.extend_from_slice(&payload[..4]);
+        new_iinf.extend_from_slice(&new_count.to_be_bytes());
+        for entry in infes.into_iter().chain(extra) {
+            new_iinf.extend_from_slice(&entry);
+        }
+        *payload = new_iinf;
+    }
+    assert_eq!(dup_pairs.len(), 2, "expected Exif + mime items");
+
+    // Duplicate `cdsc` entries in `iref` (v0).
+    for (kind, payload) in &mut meta_children {
+        if kind != b"iref" {
+            continue;
+        }
+        assert_eq!(payload[0], 0, "expected iref v0");
+        let mut rp = 4_usize;
+        let mut extra = Vec::new();
+        while rp + 8 <= payload.len() {
+            let sz = u32::from_be_bytes(payload[rp..rp + 4].try_into().unwrap()) as usize;
+            let rkind = &payload[rp + 4..rp + 8];
+            let entry = &payload[rp..rp + sz];
+            if rkind == b"cdsc" {
+                let from_id = u16::from_be_bytes(entry[8..10].try_into().unwrap());
+                if let Some(&(_, new_id)) = dup_pairs.iter().find(|&&(o, _)| o == from_id) {
+                    let mut cloned = entry.to_vec();
+                    cloned[8..10].copy_from_slice(&new_id.to_be_bytes());
+                    extra.extend_from_slice(&cloned);
+                }
+            }
+            rp += sz;
+        }
+        payload.extend_from_slice(&extra);
+    }
+
+    // Duplicate matching entries in `iloc` (v0, off_sz=4, len_sz=4, base_sz=0),
+    // then shift all extent offsets by the exact `meta` box growth delta.
+    let iloc_idx = meta_children
+        .iter()
+        .position(|(k, _)| k == b"iloc")
+        .expect("iloc box");
+    let iloc = &meta_children[iloc_idx].1;
+    assert_eq!(iloc[0], 0, "expected iloc v0");
+    assert_eq!(iloc[4], 0x44, "expected 4-byte offset and length");
+    assert_eq!(iloc[5], 0x00, "expected 0-byte base_offset");
+    let item_count = u16::from_be_bytes(iloc[6..8].try_into().unwrap());
+    let mut lp = 8_usize;
+    let mut items: Vec<IlocItem> = Vec::new();
+    for _ in 0..item_count {
+        let id = u16::from_be_bytes(iloc[lp..lp + 2].try_into().unwrap());
+        let dref = u16::from_be_bytes(iloc[lp + 2..lp + 4].try_into().unwrap());
+        let ext_cnt = u16::from_be_bytes(iloc[lp + 4..lp + 6].try_into().unwrap());
+        lp += 6;
+        let mut exts = Vec::new();
+        for _ in 0..ext_cnt {
+            let off = u32::from_be_bytes(iloc[lp..lp + 4].try_into().unwrap());
+            let len = u32::from_be_bytes(iloc[lp + 4..lp + 8].try_into().unwrap());
+            exts.push((off, len));
+            lp += 8;
+        }
+        items.push((id, dref, exts));
+    }
+    let mut extra_iloc = Vec::new();
+    for &(orig_id, new_id) in &dup_pairs {
+        let (_, dref, exts) = items.iter().find(|(id, _, _)| *id == orig_id).unwrap();
+        extra_iloc.push((new_id, *dref, exts.clone()));
+    }
+    items.extend(extra_iloc);
+
+    let encode_iloc = |items: &[IlocItem], shift: u32| -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 0, 0x44, 0x00];
+        out.extend_from_slice(&u16::try_from(items.len()).unwrap().to_be_bytes());
+        for (id, dref, exts) in items {
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&dref.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(exts.len()).unwrap().to_be_bytes());
+            for &(off, len) in exts {
+                out.extend_from_slice(&(off + shift).to_be_bytes());
+                out.extend_from_slice(&len.to_be_bytes());
+            }
+        }
+        out
+    };
+
+    // First pass with shift=0 to compute exact meta growth delta.
+    meta_children[iloc_idx].1 = encode_iloc(&items, 0);
+    let new_meta_len: usize = 4 + meta_children
+        .iter()
+        .map(|(_, p)| 8 + p.len())
+        .sum::<usize>();
+    let shift = u32::try_from(new_meta_len - meta_payload.len()).unwrap();
+    meta_children[iloc_idx].1 = encode_iloc(&items, shift);
+
+    let mut new_meta = Vec::with_capacity(new_meta_len);
+    new_meta.extend_from_slice(meta_vf);
+    for (kind, payload) in &meta_children {
+        new_meta.extend_from_slice(&make_box(*kind, payload));
+    }
+
+    let mut out = Vec::with_capacity(avif.len() + shift as usize);
+    for (kind, payload) in top_boxes {
+        if &kind == b"meta" {
+            out.extend_from_slice(&make_box(kind, &new_meta));
+        } else {
+            out.extend_from_slice(&make_box(kind, payload));
+        }
+    }
+    out
+}
+
+#[test]
+fn avif_duplicate_metadata_items_report_discarded_on_rgb_and_native_yuv_paths() {
+    let base_jpeg = read("tests/fixtures/sample.jpg");
+    let clean_tiff = build_test_tiff(&[(0x013B, 2, 6, b"Clara\0")], &[], false);
+    let clean_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Clean Rights</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let seed_jpeg = inject_jpeg_segments(&base_jpeg, Some(&clean_tiff), Some(clean_xmp), None);
+
+    let seed_avif = transcode(
+        &seed_jpeg,
+        ImageFormat::Jpeg,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_output(OutputSettings::Avif(
+            AvifOptions::default()
+                .with_speed(10)
+                .with_chroma(ferrisma::pipeline::ChromaSubsampling::Yuv420),
+        ))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE),
+    )
+    .expect("seed clean AVIF");
+
+    let dup_avif = duplicate_avif_metadata_items(&seed_avif.bytes);
+
+    // 1. RGB path (`Avif -> Png`): preserves EXIF/XMP AND keeps Discarded::Exif/Xmp reported.
+    let rgb_out = transcode(
+        &dup_avif,
+        ImageFormat::Avif,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(fast_settings(OutputFormat::Png))
+        .with_profile_policy(InputProfilePolicy::Strict)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE),
+    )
+    .expect("decode duplicate-metadata AVIF on RGB path");
+    assert!(rgb_out.report.preserved_metadata.exif);
+    assert!(rgb_out.report.preserved_metadata.xmp);
+    assert!(
+        rgb_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate AVIF Exif item must keep Discarded::Exif reported on RGB path"
+    );
+    assert!(
+        rgb_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate AVIF XMP item must keep Discarded::Xmp reported on RGB path"
+    );
+
+    // 2. Native YUV path (`Avif -> Avif` with `GammaDomainStrict`): same contract.
+    let yuv_out = transcode(
+        &dup_avif,
+        ImageFormat::Avif,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_output(OutputSettings::Avif(
+            AvifOptions::default()
+                .with_speed(10)
+                .with_chroma(ferrisma::pipeline::ChromaSubsampling::Yuv420),
+        ))
+        .with_profile_policy(InputProfilePolicy::Strict)
+        .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict)
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_transform_threads(Threads::ONE),
+    )
+    .expect("decode duplicate-metadata AVIF on native YUV path");
+    assert!(yuv_out.report.preserved_metadata.exif);
+    assert!(yuv_out.report.preserved_metadata.xmp);
+    assert!(
+        yuv_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Exif),
+        "duplicate AVIF Exif item must keep Discarded::Exif reported on native YUV path"
+    );
+    assert!(
+        yuv_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "duplicate AVIF XMP item must keep Discarded::Xmp reported on native YUV path"
+    );
+}
+
+#[test]
+fn empty_png_xmp_preserves_drop_all_report_and_tracks_opt_in_preservation() {
+    let base_jpeg = read("tests/fixtures/sample.jpg");
+    let seed_png = transcode(
+        &base_jpeg,
+        ImageFormat::Jpeg,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(fast_settings(OutputFormat::Png))
+        .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+        .with_transform_threads(Threads::ONE),
+    )
+    .unwrap();
+
+    let empty_itxt = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+    let clean_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Clean Rights</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let mut populated_itxt = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+    populated_itxt.extend_from_slice(clean_xmp);
+
+    // 1. PNG with ONLY an empty XMP iTXt chunk:
+    // - DropAll preserves pre-#666 reporting (OtherMetadata, NOT Xmp).
+    // - KeepSafe fails closed with MalformedInput.
+    let only_empty =
+        inject_png_chunks_before_idat(&seed_png.bytes, &[png_chunk(*b"iTXt", &empty_itxt)]);
+    let drop_opts = TransformOptions::new(OutputGeometry::Exact {
+        width: 8,
+        height: 8,
+    })
+    .with_output(fast_settings(OutputFormat::Png))
+    .with_profile_policy(InputProfilePolicy::Strict)
+    .with_transform_threads(Threads::ONE);
+    let drop_out = transcode(&only_empty, ImageFormat::Png, &drop_opts).unwrap();
+    assert!(
+        drop_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::OtherMetadata),
+        "empty PNG XMP iTXt under DropAll must keep Discarded::OtherMetadata"
+    );
+    assert!(
+        !drop_out
+            .report
+            .discarded
+            .contains(ferrisma::pipeline::Discarded::Xmp),
+        "empty PNG XMP iTXt under DropAll must not report Discarded::Xmp"
+    );
+
+    let safe_opts = drop_opts
+        .clone()
+        .with_metadata_policy(MetadataPolicy::KeepSafe);
+    let err = transcode(&only_empty, ImageFormat::Png, &safe_opts).unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::MalformedInput);
+
+    // 2. PNG with both an empty XMP iTXt chunk and a clean populated XMP iTXt chunk
+    // (in either order) preserves the populated XMP AND keeps Discarded::Xmp reported.
+    for (label, chunks) in [
+        (
+            "empty-before-populated",
+            vec![
+                png_chunk(*b"iTXt", &empty_itxt),
+                png_chunk(*b"iTXt", &populated_itxt),
+            ],
+        ),
+        (
+            "populated-before-empty",
+            vec![
+                png_chunk(*b"iTXt", &populated_itxt),
+                png_chunk(*b"iTXt", &empty_itxt),
+            ],
+        ),
+    ] {
+        let png = inject_png_chunks_before_idat(&seed_png.bytes, &chunks);
+        let out = transcode(&png, ImageFormat::Png, &safe_opts)
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(out.report.preserved_metadata.xmp, "{label}: xmp preserved");
+        assert!(
+            out.report
+                .discarded
+                .contains(ferrisma::pipeline::Discarded::Xmp),
+            "{label}: omitted empty XMP chunk must keep Discarded::Xmp reported"
+        );
     }
 }

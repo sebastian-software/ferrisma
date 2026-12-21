@@ -159,6 +159,10 @@ pub struct PngMetadata<'a> {
     pub xmp: Option<PngXmp<'a>>,
     pub has_exif: bool,
     pub has_xmp: bool,
+    /// True when an empty `XML:com.adobe.xmp` `iTXt` chunk appeared (keeps
+    /// `DropAll` reporting `Discarded::OtherMetadata` while preserving opt-in
+    /// error / extra-packet tracking).
+    pub has_empty_xmp: bool,
     /// True when more than one `eXIf` chunk (or an empty `eXIf` chunk) appeared.
     pub has_extra_exif: bool,
     /// True when more than one XMP `iTXt` chunk (or an empty XMP `iTXt` chunk) appeared.
@@ -360,6 +364,7 @@ pub fn parse_metadata(
     let mut xmp: Option<PngXmp<'_>> = None;
     let mut has_exif = false;
     let mut has_xmp = false;
+    let mut has_empty_xmp = false;
     let mut has_extra_exif = false;
     let mut has_extra_xmp = false;
     let mut has_other_metadata = false;
@@ -584,14 +589,23 @@ pub fn parse_metadata(
                 ItxtClassification::Xmp(found_xmp) => {
                     if xmp.is_none() {
                         xmp = Some(found_xmp);
+                        if has_empty_xmp {
+                            has_extra_xmp = true;
+                        }
                     } else {
                         has_extra_xmp = true;
                     }
                     has_xmp = true;
                 }
                 ItxtClassification::XmpEmpty => {
-                    has_xmp = true;
-                    has_extra_xmp = true;
+                    // Preserve pre-#666 DropAll reporting (`Discarded::OtherMetadata`)
+                    // while tracking the empty XMP chunk for opt-in preservation.
+                    has_other_metadata = true;
+                    if xmp.is_some() {
+                        has_extra_xmp = true;
+                    } else {
+                        has_empty_xmp = true;
+                    }
                 }
                 ItxtClassification::Other => {
                     has_other_metadata = true;
@@ -655,6 +669,7 @@ pub fn parse_metadata(
         xmp,
         has_exif,
         has_xmp,
+        has_empty_xmp,
         has_extra_exif,
         has_extra_xmp,
         has_other_metadata,
