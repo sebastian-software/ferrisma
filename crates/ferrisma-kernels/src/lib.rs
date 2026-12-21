@@ -4,11 +4,11 @@
 //! Every kernel is written once ([`body`]) against the internal
 //! [`lanes::Lanes`] trait and instantiated per instruction-set level inside
 //! a `#[target_feature]` entry. [`Kernels::best`] picks the highest level the
-//! running machine supports up to [`DEFAULT_CEILING`] (AVX2 on x86-64, NEON
-//! on aarch64; decision D6 of the ADR-0020 amendment of 2026-11-13);
-//! [`Kernels::with_ceiling`]`(IsaLevel::Avx512)` is the explicit opt-in to
-//! AVX-512. [`Kernels::for_level`] pins one level for differential tests,
-//! benchmarks and bug reports.
+//! running machine supports up to [`DEFAULT_CEILING`] (AVX-512 on x86-64,
+//! NEON on aarch64; ADR-0020 amendment of 2026-12-21, issue #245).
+//! [`Kernels::with_ceiling`] (e.g. `IsaLevel::Avx2` or `IsaLevel::Scalar`)
+//! and [`Kernels::for_level`] pin a lower level for cross-host byte pinning,
+//! differential tests, benchmarks and bug reports.
 //!
 //! `unsafe` is confined to two modules: [`lanes`] (intrinsics and their
 //! pointer loads and stores) and `dispatch` (calling a `#[target_feature]`
@@ -147,15 +147,16 @@ pub enum LevelReason {
     DefaultCeiling,
 }
 
-/// The highest level [`Kernels::best`] selects: `Avx2` on x86-64 and `Neon`
-/// on aarch64 (decision D6, ADR-0020 amendment of 2026-11-13). Higher levels
-/// stay compiled and tested, but run only through an explicit ceiling such
-/// as [`Kernels::with_ceiling`]`(IsaLevel::Avx512)`, so that default output
-/// does not depend on whether the host has AVX-512 (issue #239).
+/// The highest level [`Kernels::best`] selects: `Avx512` on x86-64 and `Neon`
+/// on aarch64 (ADR-0020 amendment of 2026-12-21, issue #245; previously capped
+/// at `Avx2` under decision D6 until hosted AVX-512 differential tests and
+/// A/B benchmarks completed). Callers that require identical `f32` bytes
+/// across mixed AVX2/AVX-512 x86-64 hosts can pin [`IsaLevel::Avx2`] via
+/// [`Kernels::with_ceiling`] or use `WorkingPrecision::F64Reference`.
 pub const DEFAULT_CEILING: IsaLevel = if cfg!(target_arch = "aarch64") {
     IsaLevel::Neon
 } else {
-    IsaLevel::Avx2
+    IsaLevel::Avx512
 };
 
 /// The highest implemented level not above `ceiling` that `supported`
@@ -459,16 +460,16 @@ impl fmt::Debug for Kernels {
 
 impl Kernels {
     /// The highest implemented level this machine supports, up to
-    /// [`DEFAULT_CEILING`]. On an AVX-512 machine this is `Avx2` with reason
-    /// [`LevelReason::DefaultCeiling`].
+    /// [`DEFAULT_CEILING`] (`Avx512` on x86-64, `Neon` on aarch64).
     #[must_use]
     pub fn best() -> Self {
         Self::selected(None)
     }
 
     /// The highest implemented, supported level not above `ceiling`. An
-    /// explicit ceiling may exceed [`DEFAULT_CEILING`]:
-    /// `with_ceiling(IsaLevel::Avx512)` is the opt-in to AVX-512.
+    /// explicit ceiling may cap an AVX-512 host to `IsaLevel::Avx2` or
+    /// `IsaLevel::Scalar` (reporting [`LevelReason::Ceiling`]), or exceed
+    /// [`DEFAULT_CEILING`] if future higher levels are gated behind it.
     #[must_use]
     pub fn with_ceiling(ceiling: IsaLevel) -> Self {
         Self::selected(Some(ceiling))
@@ -963,18 +964,18 @@ mod selection_tests {
     const ARM_NEON: &[IsaLevel] = &[IsaLevel::Neon];
 
     #[test]
-    fn the_default_ceiling_is_avx2_on_x86_64_and_neon_on_aarch64() {
+    fn the_default_ceiling_is_avx512_on_x86_64_and_neon_on_aarch64() {
         if cfg!(target_arch = "aarch64") {
             assert_eq!(DEFAULT_CEILING, IsaLevel::Neon);
+            assert!(DEFAULT_CEILING < IsaLevel::Avx512);
         } else {
-            assert_eq!(DEFAULT_CEILING, IsaLevel::Avx2);
+            assert_eq!(DEFAULT_CEILING, IsaLevel::Avx512);
         }
-        assert!(DEFAULT_CEILING < IsaLevel::Avx512);
         assert_ne!(DEFAULT_CEILING, IsaLevel::Sve2);
     }
 
     #[test]
-    fn an_avx512_machine_runs_avx2_by_default() {
+    fn an_avx512_machine_runs_avx512_by_default_and_can_pin_avx2() {
         let (highest, supported) = machine(X86_AVX512);
         assert_eq!(
             select(Some(IsaLevel::Avx2), highest, &supported),
@@ -983,13 +984,13 @@ mod selection_tests {
         if cfg!(target_arch = "x86_64") {
             assert_eq!(
                 select(None, highest, &supported),
-                (IsaLevel::Avx2, LevelReason::DefaultCeiling)
+                (IsaLevel::Avx512, LevelReason::Detected)
             );
         }
     }
 
     #[test]
-    fn an_explicit_avx512_ceiling_restores_avx512() {
+    fn an_explicit_avx512_ceiling_selects_avx512() {
         let (highest, supported) = machine(X86_AVX512);
         assert_eq!(
             select(Some(IsaLevel::Avx512), highest, &supported),

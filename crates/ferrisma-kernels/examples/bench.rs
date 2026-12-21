@@ -563,4 +563,123 @@ fn main() {
     }
 
     bench_shapes(&available, &source, &rows);
+    bench_extra_kernels(&available, &source, &eotf_src, &oetf_src);
+}
+
+#[allow(clippy::too_many_lines)]
+fn bench_extra_kernels(available: &[Kernels], source: &[f32], eotf_src: &[f32], oetf_src: &[f32]) {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    let sharp_row = &source[..OUTPUT_WIDTH * 4];
+    let blurred_row: Vec<f32> = sharp_row.iter().map(|&v| v * 0.92 + 0.04).collect();
+    let half_w3 = [0.398_942_3_f32, 0.241_970_7, 0.053_991_0, 0.004_431_8];
+    let half_w5 = [
+        0.265_961_5_f32,
+        0.212_965_3,
+        0.109_34,
+        0.035_994_0,
+        0.007_597_3,
+        0.001_028_2,
+    ];
+    println!();
+    println!(
+        "| level | gauss r=3 1.7MP ms | gauss r=5 1.7MP ms | usm opaque 1.7MP ms | usm alpha 1.7MP ms | pq_eotf 24MP ms | pq_oetf_u16 1.7MP ms | hlg_inv 24MP ms | hlg_oetf_u16 1.7MP ms |"
+    );
+    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    for kernels in available {
+        let mut g_out = vec![0.0_f32; OUTPUT_WIDTH * 4];
+        let mut u_out = vec![0.0_f32; OUTPUT_WIDTH * 4];
+        let mut f64_dst = vec![0.0_f64; SOURCE_WIDTH * 3];
+        let mut u16_dst = vec![0_u16; OUTPUT_WIDTH * 3];
+
+        let g3 = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .gaussian_horizontal_rgba(black_box(sharp_row), &half_w3, &mut g_out)
+                    .unwrap();
+                black_box(&g_out);
+            }
+        });
+        let g5 = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .gaussian_horizontal_rgba(black_box(sharp_row), &half_w5, &mut g_out)
+                    .unwrap();
+                black_box(&g_out);
+            }
+        });
+        let usm_op = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .unsharp_mask_rgba(
+                        black_box(sharp_row),
+                        black_box(&blurred_row),
+                        0.75,
+                        0.02,
+                        false,
+                        &mut u_out,
+                    )
+                    .unwrap();
+                black_box(&u_out);
+            }
+        });
+        let usm_a = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .unsharp_mask_rgba(
+                        black_box(sharp_row),
+                        black_box(&blurred_row),
+                        0.75,
+                        0.02,
+                        true,
+                        &mut u_out,
+                    )
+                    .unwrap();
+                black_box(&u_out);
+            }
+        });
+        let pq_e = best_of(3, || {
+            for _ in 0..SOURCE_HEIGHT {
+                kernels
+                    .pq_eotf_unit(black_box(eotf_src), &mut f64_dst)
+                    .unwrap();
+                black_box(&f64_dst);
+            }
+        });
+        let pq_o = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .linear_to_pq_u16(black_box(oetf_src), 1023, &mut u16_dst)
+                    .unwrap();
+                black_box(&u16_dst);
+            }
+        });
+        let hlg_e = best_of(3, || {
+            for _ in 0..SOURCE_HEIGHT {
+                kernels
+                    .hlg_inverse_oetf(black_box(eotf_src), &mut f64_dst)
+                    .unwrap();
+                black_box(&f64_dst);
+            }
+        });
+        let hlg_o = best_of(3, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .linear_to_hlg_u16(black_box(oetf_src), 1023, &mut u16_dst)
+                    .unwrap();
+                black_box(&u16_dst);
+            }
+        });
+        println!(
+            "| {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+            kernels.level(),
+            ms(g3),
+            ms(g5),
+            ms(usm_op),
+            ms(usm_a),
+            ms(pq_e),
+            ms(pq_o),
+            ms(hlg_e),
+            ms(hlg_o),
+        );
+    }
 }

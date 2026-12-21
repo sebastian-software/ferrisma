@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run only 'decoders', 'jxl-crop', 'avif-rgb-yuv', or 'avif-libaom'"
+        description: "Run only 'decoders', 'jxl-crop', 'avif-rgb-yuv', 'avif-libaom', or 'simd-eval'"
         required: false
         default: ""
 
@@ -37,7 +37,7 @@ env:
 
 jobs:
   corpus:
-    if: inputs.only != 'jxl-crop' && inputs.only != 'avif-rgb-yuv' && inputs.only != 'avif-libaom'
+    if: inputs.only != 'jxl-crop' && inputs.only != 'avif-rgb-yuv' && inputs.only != 'avif-libaom' && inputs.only != 'simd-eval'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -246,6 +246,52 @@ jobs:
             ${{ runner.temp }}/avif-libaom/*.md
             ${{ runner.temp }}/avif-libaom/*.json
           if-no-files-found: error
+          retention-days: 30
+
+  simd-eval-x86:
+    if: inputs.only == 'simd-eval'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run x86-64 AVX-512 A/B evaluation (#245)
+        run: bash scripts/bench/ci-perf/simd_eval_x86.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: simd-eval-x86
+          path: |
+            ${{ runner.temp }}/simd-eval-x86/out/*.txt
+            ${{ runner.temp }}/simd-eval-x86/out/*.md
+          if-no-files-found: ignore
+          retention-days: 30
+
+  simd-eval-arm:
+    if: inputs.only == 'simd-eval'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run ARM64 DotProd & I8MM A/B evaluation (#245)
+        run: bash scripts/bench/ci-perf/simd_eval_arm.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: simd-eval-arm
+          path: |
+            ${{ runner.temp }}/simd-eval-arm/out/*.txt
+            ${{ runner.temp }}/simd-eval-arm/out/*.md
+          if-no-files-found: ignore
           retention-days: 30
 
   engine:
