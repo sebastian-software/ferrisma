@@ -1100,14 +1100,58 @@ fn is_xml_name_char(c: char) -> bool {
     c == ':' || is_xml_ncname_char(c)
 }
 
-fn unescape_xml(raw: &str) -> Result<String, Error> {
+/// XML 1.0 §2.11 end-of-line normalization: map literal `\r\n` and standalone
+/// `\r` to `\n` before parsing or character-reference resolution.
+fn normalize_xml_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Unescape XML 1.0 character and predefined entity references.
+///
+/// When `normalize_attr_ws` is true, literal XML whitespace (`\t`, `\n`, `\r`)
+/// outside character references is normalized to `' '` per XML 1.0 §3.3.3
+/// before character references (`&#x9;`, `&#xA;`, `&#xD;`) are expanded.
+fn unescape_xml(raw: &str, normalize_attr_ws: bool) -> Result<String, Error> {
+    let push_literal = |dst: &mut String, seg: &str| {
+        if normalize_attr_ws {
+            for ch in seg.chars() {
+                if matches!(ch, '\t' | '\n' | '\r') {
+                    dst.push(' ');
+                } else {
+                    dst.push(ch);
+                }
+            }
+        } else {
+            dst.push_str(seg);
+        }
+    };
     if !raw.contains('&') {
-        return Ok(raw.to_owned());
+        if !normalize_attr_ws || !raw.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r')) {
+            return Ok(raw.to_owned());
+        }
+        let mut out = String::with_capacity(raw.len());
+        push_literal(&mut out, raw);
+        return Ok(out);
     }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
+        push_literal(&mut out, &rest[..amp]);
         let after = &rest[amp + 1..];
         let Some(semi) = after.find(';') else {
             return Err(Error::MalformedMetadata("unterminated XML entity in XMP"));
@@ -1119,8 +1163,12 @@ fn unescape_xml(raw: &str) -> Result<String, Error> {
             "gt" => out.push('>'),
             "quot" => out.push('"'),
             "apos" => out.push('\''),
-            s if s.starts_with("#x") || s.starts_with("#X") => {
-                let code = u32::from_str_radix(&s[2..], 16)
+            // XML 1.0 §4.1 [66]: `&#x` [0-9a-fA-F]+ `;` (lowercase `x`, unsigned digits only).
+            s if let Some(digits) = s.strip_prefix("#x") => {
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(Error::MalformedMetadata("invalid hex XML entity in XMP"));
+                }
+                let code = u32::from_str_radix(digits, 16)
                     .map_err(|_| Error::MalformedMetadata("invalid hex XML entity in XMP"))?;
                 let ch = char::from_u32(code)
                     .filter(|&c| is_valid_xml_char(c))
@@ -1129,8 +1177,14 @@ fn unescape_xml(raw: &str) -> Result<String, Error> {
                     ))?;
                 out.push(ch);
             }
-            s if s.starts_with('#') => {
-                let code = s[1..]
+            // XML 1.0 §4.1 [66]: `&#` [0-9]+ `;` (unsigned ASCII digits only).
+            s if let Some(digits) = s.strip_prefix('#') => {
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Error::MalformedMetadata(
+                        "invalid decimal XML entity in XMP",
+                    ));
+                }
+                let code = digits
                     .parse::<u32>()
                     .map_err(|_| Error::MalformedMetadata("invalid decimal XML entity in XMP"))?;
                 let ch = char::from_u32(code)
@@ -1144,7 +1198,7 @@ fn unescape_xml(raw: &str) -> Result<String, Error> {
         }
         rest = &after[semi + 1..];
     }
-    out.push_str(rest);
+    push_literal(&mut out, rest);
     Ok(out)
 }
 
@@ -1319,7 +1373,7 @@ impl<'a> XmlParser<'a> {
                     if raw_val.contains('<') {
                         return Err(Error::MalformedMetadata("unescaped '<' in XMP attribute"));
                     }
-                    let val = unescape_xml(raw_val)?;
+                    let val = unescape_xml(raw_val, true)?;
                     self.pos = val_end + 1;
                     if !seen_attrs.insert(attr_name.clone()) {
                         return Err(Error::MalformedMetadata("duplicate XML attribute in XMP"));
@@ -1387,7 +1441,7 @@ impl<'a> XmlParser<'a> {
                     .unwrap_or(self.bytes.len() - start);
                 let raw_text = &self.src[start..start + rel_end];
                 self.pos = start + rel_end;
-                let text = unescape_xml(raw_text)?;
+                let text = unescape_xml(raw_text, false)?;
                 if !text.trim().is_empty() || children.is_empty() {
                     children.push(XmlNode::Text(text));
                 }
@@ -1963,7 +2017,8 @@ fn sanitize_xmp(
         ));
     }
 
-    let mut parser = XmlParser::new(text);
+    let normalized = normalize_xml_line_endings(text);
+    let mut parser = XmlParser::new(&normalized);
     let root = parser.parse_document()?;
 
     let root_ns = NsMap::new();
@@ -3108,6 +3163,77 @@ mod tests {
                 ),
                 "missing whitespace between attributes under {policy:?} must fail closed"
             );
+        }
+
+        // 3. Literal attribute whitespace (\t, \r\n, \r, \n) normalizes to single
+        // spaces per XML 1.0 §2.11 + §3.3.3, while referenced whitespace stays
+        // encoded as numeric character references; literal text and CDATA CRLF/CR
+        // normalize to LF while referenced &#xD; stays &#xD;.
+        let mixed = concat!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">",
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" ",
+            "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" ",
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ",
+            "photoshop:Credit=\"A\tB\r\nC\rD\nE&#x9;F&#xA;G&#xD;H\">",
+            "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">T1\r\nT2\rT3&#xD;T4</rdf:li></rdf:Alt></dc:rights>",
+            "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\"><![CDATA[C1\r\nC2\rC3]]></rdf:li></rdf:Alt></dc:description>",
+            "</rdf:Description></rdf:RDF></x:xmpmeta>",
+        );
+        let mixed_out = sanitize_xmp(
+            mixed.as_bytes(),
+            &IptcAttribution::default(),
+            MetadataPolicy::KeepSafe,
+        )
+        .expect("mixed literal and referenced whitespace");
+        let mixed_xml = std::str::from_utf8(mixed_out.bytes.as_deref().unwrap()).unwrap();
+        assert!(
+            mixed_xml.contains(r#"photoshop:Credit="A B C D E&#x9;F&#xA;G&#xD;H""#),
+            "literal attr ws must normalize to single spaces while refs remain refs: {mixed_xml}"
+        );
+        assert!(
+            mixed_xml.contains("T1\nT2\nT3&#xD;T4"),
+            "literal text CRLF/CR must normalize to LF while &#xD; stays &#xD;: {mixed_xml}"
+        );
+        assert!(
+            mixed_xml.contains("C1\nC2\nC3"),
+            "CDATA CRLF/CR must normalize to LF: {mixed_xml}"
+        );
+
+        // 4. Malformed numeric character references (`&#X41;`, `&#x+41;`, `&#+65;`,
+        // empty `&#x;` / `&#;`) must fail closed under both policies.
+        let bad_char_refs: &[(&str, &[u8])] = &[
+            (
+                "uppercase #X hex prefix",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="&#X41;"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "signed hex char ref",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="&#x+41;"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "signed decimal char ref",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="&#+65;"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "empty hex char ref",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="&#x;"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "empty decimal char ref",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="&#;"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+        ];
+        for &(label, packet) in bad_char_refs {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet, &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed as MalformedMetadata"
+                );
+            }
         }
     }
 
