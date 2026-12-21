@@ -1380,14 +1380,13 @@ impl<'a> XmlParser<'a> {
 
         if let Some(encoding) = read_attr(self.bytes, self.src, &mut cursor, decl_end, "encoding")?
         {
-            let eb = encoding.as_bytes();
-            if eb.is_empty()
-                || !eb[0].is_ascii_alphabetic()
-                || !eb[1..]
-                    .iter()
-                    .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            {
-                return Err(Error::MalformedMetadata("invalid XML encoding in XMP"));
+            // XMP packets decoded here are strictly UTF-8; reject incompatible
+            // encoding declarations (such as `UTF-16` or `ISO-8859-1`) rather
+            // than silently misinterpreting them as UTF-8.
+            if !encoding.eq_ignore_ascii_case("UTF-8") {
+                return Err(Error::MalformedMetadata(
+                    "incompatible XML encoding declaration in XMP",
+                ));
             }
         }
 
@@ -2420,7 +2419,37 @@ impl PrefixAllocator {
     }
 }
 
+fn validate_serialized_xmp_limits(descriptions: &[SanitizedElement]) -> Result<(), Error> {
+    fn walk(elem: &SanitizedElement, depth: usize, count: &mut usize) -> Result<(), Error> {
+        if depth >= MAX_XML_DEPTH {
+            return Err(Error::MalformedMetadata(
+                "XMP XML exceeds maximum nesting depth",
+            ));
+        }
+        *count += 1;
+        if *count > MAX_XML_NODES {
+            return Err(Error::MalformedMetadata(
+                "XMP XML exceeds maximum element count",
+            ));
+        }
+        for child in &elem.children {
+            if let SanitizedNode::Element(child_elem) = child {
+                walk(child_elem, depth + 1, count)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Account for the emitted `<x:xmpmeta>` (depth 0) and `<rdf:RDF>` (depth 1) wrappers.
+    let mut count = 2_usize;
+    for desc in descriptions {
+        walk(desc, 2, &mut count)?;
+    }
+    Ok(())
+}
+
 fn serialize_xmp(descriptions: &[SanitizedElement]) -> Result<Vec<u8>, Error> {
+    validate_serialized_xmp_limits(descriptions)?;
     let mut prefixes = PrefixAllocator::new();
     for desc in descriptions {
         prefixes.collect_element(desc);
@@ -3520,6 +3549,14 @@ mod tests {
                 "malformed XMLDecl missing version",
                 br#"<?xml encoding="UTF-8"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
             ),
+            (
+                "incompatible UTF-16 encoding declaration on UTF-8 bytes",
+                br#"<?xml version="1.0" encoding="UTF-16"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "incompatible ISO-8859-1 encoding declaration on UTF-8 bytes",
+                br#"<?xml version="1.0" encoding="ISO-8859-1"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
         ];
         for &(label, packet) in bad_pis {
             for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
@@ -3532,6 +3569,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xmp_enforces_node_and_depth_limits_on_serialized_output() {
+        // A bare <rdf:RDF> with 8,188 <rdf:li> elements has exactly 8,192 input
+        // elements (rdf:RDF + rdf:Description + dc:creator + rdf:Seq + 8188 li).
+        // Wrapping it in <x:xmpmeta> during serialization would emit 8,193
+        // elements and fail retranscode; serialization must reject it up front.
+        let mut bare = String::from(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about=""><dc:creator><rdf:Seq>"#,
+        );
+        for _ in 0..8188 {
+            bare.push_str("<rdf:li>a</rdf:li>");
+        }
+        bare.push_str("</rdf:Seq></dc:creator></rdf:Description></rdf:RDF>");
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            assert!(
+                matches!(
+                    sanitize_xmp(bare.as_bytes(), &IptcAttribution::default(), policy),
+                    Err(Error::MalformedMetadata(_))
+                ),
+                "bare RDF exceeding MAX_XML_NODES after x:xmpmeta wrapping under {policy:?} must fail closed"
+            );
+        }
+
+        // Same when IPTC merge adds elements pushing total over MAX_XML_NODES
+        // (8,187 li + x:xmpmeta + rdf:RDF + rdf:Description + dc:creator + rdf:Seq = 8,192;
+        // merging IPTC dc:rights adds 3 elements -> 8,195 > 8,192).
+        let mut with_iptc = String::from(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about=""><dc:creator><rdf:Seq>"#,
+        );
+        for _ in 0..8187 {
+            with_iptc.push_str("<rdf:li>a</rdf:li>");
+        }
+        with_iptc.push_str("</rdf:Seq></dc:creator></rdf:Description></rdf:RDF>");
+        let iptc = IptcAttribution {
+            rights: Some("Copyright".to_owned()),
+            ..IptcAttribution::default()
+        };
+        assert!(matches!(
+            sanitize_xmp(with_iptc.as_bytes(), &iptc, MetadataPolicy::RightsOnly),
+            Err(Error::MalformedMetadata(_))
+        ));
+
+        // Bare RDF at depth 63 (nesting 61 elements inside rdf:Description) hits
+        // depth 64 once wrapped in <x:xmpmeta> and must also fail closed.
+        let mut deep = String::from(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about=""><dc:creator>"#,
+        );
+        for _ in 0..60 {
+            deep.push_str("<rdf:Bag><rdf:li>");
+        }
+        deep.push('x');
+        for _ in 0..60 {
+            deep.push_str("</rdf:li></rdf:Bag>");
+        }
+        deep.push_str("</dc:creator></rdf:Description></rdf:RDF>");
+        assert!(matches!(
+            sanitize_xmp(
+                deep.as_bytes(),
+                &IptcAttribution::default(),
+                MetadataPolicy::RightsOnly
+            ),
+            Err(Error::MalformedMetadata(_))
+        ));
     }
 
     #[test]
