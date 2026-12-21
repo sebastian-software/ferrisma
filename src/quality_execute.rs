@@ -200,20 +200,32 @@ pub(crate) fn reserve_resize_plan(
         };
     }
     let (input, output, filter) = resize.ok_or(Error::UnsupportedPixelOperation)?;
-    let x = tap_entry_bound(input.width, output.width, request.width, filter)?;
-    let y = tap_entry_bound(input.height, output.height, request.height, filter)?;
-    let positions = usize::try_from(u64::from(request.width) + u64::from(request.height) + 2)
+    let bytes =
+        resize_plan_reservation_bytes(input, output, request.width, request.height, filter)?;
+    budget.reserve_external(bytes)
+}
+
+/// Conservative upper bound reserved by [`reserve_resize_plan`] for resize tap
+/// and scheduling storage.
+pub(crate) fn resize_plan_reservation_bytes(
+    input: crate::geometry::Size,
+    output: crate::geometry::Size,
+    request_width: u32,
+    request_height: u32,
+    filter: Filter,
+) -> Result<usize, Error> {
+    let x = tap_entry_bound(input.width, output.width, request_width, filter)?;
+    let y = tap_entry_bound(input.height, output.height, request_height, filter)?;
+    let positions = usize::try_from(u64::from(request_width) + u64::from(request_height) + 2)
         .map_err(|_| Error::GeometryOverflow)?;
-    let bytes = x
-        .checked_add(y)
+    x.checked_add(y)
         .and_then(|entries| entries.checked_mul(ENTRY_BYTES))
         .and_then(|entries| {
             positions
                 .checked_mul(POSITION_BYTES)
                 .and_then(|slots| entries.checked_add(slots))
         })
-        .ok_or(Error::GeometryOverflow)?;
-    budget.reserve_external(bytes)
+        .ok_or(Error::GeometryOverflow)
 }
 
 pub(crate) fn tap_entry_bound(

@@ -29,7 +29,7 @@ fn make_srgb_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
         compression: ferrisma_png::PngCompression::Fastest,
         filter: ferrisma_png::PngFilter::None,
         color: ferrisma_png::ColorSignal::Srgb,
-        max_output_bytes: 4 * 1024 * 1024,
+        max_output_bytes: 16 * 1024 * 1024,
     })
     .unwrap();
     let mut row = vec![0u8; w as usize * 4];
@@ -452,7 +452,7 @@ fn make_srgb_rgb_png(w: u32, h: u32) -> Vec<u8> {
         compression: ferrisma_png::PngCompression::Fastest,
         filter: ferrisma_png::PngFilter::None,
         color: ferrisma_png::ColorSignal::Srgb,
-        max_output_bytes: 4 * 1024 * 1024,
+        max_output_bytes: 16 * 1024 * 1024,
     })
     .unwrap();
     let mut row = vec![0u8; w as usize * 3];
@@ -591,6 +591,132 @@ fn recipe_parallel_workers_tight_budget_two_jpeg_targets_do_not_oom() {
         assert!(out.report.peak_managed_bytes <= 1_260_000);
         assert_eq!(out.targets[0].bytes, unconstrained.targets[0].bytes);
         assert_eq!(out.targets[1].bytes, unconstrained.targets[1].bytes);
+    }
+}
+
+#[test]
+fn recipe_batch_reduces_per_item_concurrency_before_abandoning_sharing() {
+    use ferrisma::pipeline::ResizeFilter;
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-3 P2 finding 1:
+    // 1536x1536 RGB8 -> 1024x1024, Area, two High JPEG targets, 16 MB budget,
+    // two workers. Sequential sharing fits comfortably (~12 MB), whereas direct
+    // encoding needs >17 MB. Batch execution must scale per-item concurrency
+    // down to sequential sharing rather than abandoning sharing.
+    let input = make_srgb_rgb_png(1536, 1536);
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([1024]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Jpeg])
+        .quality(Quality::High)
+        .with_filter(ResizeFilter::Area)
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(16_000_000));
+
+    let engine = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+    let items = [
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &recipe),
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &recipe),
+    ];
+    for res in engine.run_batch(&items) {
+        let out = res.unwrap();
+        assert_eq!(out.targets.len(), 2);
+        assert_eq!(out.report.shared_intermediates_materialized, 1);
+        assert!(out.report.peak_managed_bytes <= 16_000_000);
+        assert_eq!(out.targets[0].bytes, out.targets[1].bytes);
+    }
+}
+
+#[test]
+fn recipe_multi_group_resize_tap_plan_bounds_parallel_workers() {
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-3 P2 finding 2:
+    // 512x512 RGB8 input with High JPEG widths [510, 511] under an 8 MB budget
+    // and two workers. Each Lanczos3 tap plan reserves ~4.96 MB, so running
+    // both groups concurrently would OOM; both single-recipe and batch
+    // execution must serialize cleanly within 8 MB.
+    let input = make_srgb_rgb_png(512, 512);
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([510, 511]))
+        .formats([OutputFormat::Jpeg])
+        .quality(Quality::High)
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(8_000_000));
+
+    let engine = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+    let single = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &recipe)
+        .unwrap();
+    assert_eq!(single.targets.len(), 2);
+    assert!(single.report.peak_managed_bytes <= 8_000_000);
+
+    let items = [
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &recipe),
+        RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &recipe),
+    ];
+    for res in engine.run_batch(&items) {
+        let out = res.unwrap();
+        assert_eq!(out.targets.len(), 2);
+        assert!(out.report.peak_managed_bytes <= 8_000_000);
+        assert_eq!(out.targets[0].bytes, single.targets[0].bytes);
+        assert_eq!(out.targets[1].bytes, single.targets[1].bytes);
+    }
+}
+
+#[cfg(feature = "jpeg-xl-write")]
+#[test]
+fn recipe_mixed_jpeg_and_jxl_accounts_for_jxl_codec_reservation() {
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproduction of Astra round-3 P2 finding 3:
+    // Mixed JPEG + JPEG XL targets share one geometry group; JXL reserves
+    // substantial codec working memory on top of its pixel frame. Under a
+    // budget that fits sequentially (1 worker) but not concurrently (2 workers),
+    // both `run` and `run_batch` must serialize cleanly without OOM.
+    let input = make_srgb_rgb_png(403, 302);
+    for formats in [
+        [OutputFormat::Jpeg, OutputFormat::JpegXl],
+        [OutputFormat::JpegXl, OutputFormat::Jpeg],
+    ] {
+        let base_recipe = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([403]))
+            .formats(formats)
+            .quality(Quality::High);
+
+        let engine_1t = Engine::new(Threads::ONE).unwrap();
+        let seq = engine_1t
+            .run(Source::bytes(&input, ImageFormat::Png), &base_recipe)
+            .unwrap();
+        // Exact sequential peak fits one consumer at a time, while concurrent
+        // JPEG + JXL reservations exceed it by the JPEG sink reservation (753,984 B).
+        let tight_limit = seq.report.peak_managed_bytes;
+        let tight_recipe = base_recipe
+            .clone()
+            .with_limits(RecipeLimits::default().with_max_managed_bytes(tight_limit));
+
+        let engine_2t =
+            Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+        let single_2t = engine_2t
+            .run(Source::bytes(&input, ImageFormat::Png), &tight_recipe)
+            .unwrap();
+        assert_eq!(single_2t.targets.len(), 2);
+        assert!(single_2t.report.peak_managed_bytes <= tight_limit);
+        assert_eq!(single_2t.targets[0].bytes, seq.targets[0].bytes);
+        assert_eq!(single_2t.targets[1].bytes, seq.targets[1].bytes);
+
+        let items = [
+            RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+            RecipeBatchItem::new(Source::bytes(&input, ImageFormat::Png), &tight_recipe),
+        ];
+        for res in engine_2t.run_batch(&items) {
+            let out = res.unwrap();
+            assert_eq!(out.targets.len(), 2);
+            assert!(out.report.peak_managed_bytes <= tight_limit);
+            assert_eq!(out.targets[0].bytes, seq.targets[0].bytes);
+            assert_eq!(out.targets[1].bytes, seq.targets[1].bytes);
+        }
     }
 }
 
