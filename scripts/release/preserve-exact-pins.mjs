@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 export const EXACT_PINS = {
   "ferrisma-kernels": "crates/ferrisma-kernels",
   "ferrisma-png": "crates/ferrisma-png",
+  "ferrisma-jpeg-enc": "crates/ferrisma-jpeg-enc",
   "ferrisma-avif-read": "crates/ferrisma-avif-read",
   "ferrisma-avif-write": "crates/ferrisma-avif-write",
   "ferrisma-jxl-decoder": "crates/ferrisma-jxl-decoder",

@@ -17,8 +17,8 @@ use std::fmt;
 use crate::decoder::{ChannelLayout, DecodeAccess};
 use crate::geometry::Size;
 use crate::pipeline::{
-    AvifDecoder, ChromaSubsampling, ImageFormat, JpegXlOptions, OutputSettings, PngCompression,
-    PngOptions, WebpOptions,
+    AvifDecoder, ChromaSubsampling, ImageFormat, JpegOptions, JpegScanMode, JpegXlOptions,
+    OutputSettings, PngCompression, PngOptions, WebpOptions,
 };
 
 /// Unenforced estimate of internal memory allocated inside a decoder or encoder
@@ -229,6 +229,7 @@ pub(crate) fn estimate_encoder_internal_memory(
         OutputSettings::Avif(avif) => estimate_avif_encoder(ctx, avif.chroma()),
         OutputSettings::WebP(webp) => estimate_webp_encoder(ctx, webp),
         OutputSettings::Png(png) => estimate_png_encoder(ctx, png),
+        OutputSettings::Jpeg(jpeg) => estimate_jpeg_encoder(ctx, jpeg),
         OutputSettings::JpegXl(jpeg_xl) => estimate_jxl_encoder(ctx, jpeg_xl),
     }
 }
@@ -543,6 +544,77 @@ fn estimate_png_encoder(ctx: EncoderMemoryContext<'_>, png: &PngOptions) -> Code
     };
     let bytes = fixed.saturating_add(row_bytes.saturating_mul(4));
     CodecMemoryEstimate::Estimated { bytes, basis }
+}
+
+/// Exact upfront [`MemoryBudget`](crate::memory::MemoryBudget) reservation
+/// `(quantized_block_bytes, block_plus_strip_bytes)` used by `JpegSink` and
+/// `Recipe`'s shared-frame planner so admission and allocation always agree.
+pub(crate) fn jpeg_sink_reservation_bytes(
+    size: Size,
+    chroma: ChromaSubsampling,
+) -> Result<(usize, usize), crate::error::Error> {
+    if size.width == 0
+        || size.height == 0
+        || size.width > u32::from(u16::MAX)
+        || size.height > u32::from(u16::MAX)
+    {
+        return Err(crate::error::Error::GeometryOverflow);
+    }
+    let (h_y, v_y): (usize, usize) = match chroma {
+        ChromaSubsampling::Yuv420 => (2, 2),
+        ChromaSubsampling::Yuv422 => (2, 1),
+        ChromaSubsampling::Yuv444 => (1, 1),
+    };
+    let mcu_w = h_y * 8;
+    let mcu_h = v_y * 8;
+    let w = usize::try_from(size.width).map_err(|_| crate::error::Error::GeometryOverflow)?;
+    let h = usize::try_from(size.height).map_err(|_| crate::error::Error::GeometryOverflow)?;
+    let mcu_cols = w.div_ceil(mcu_w);
+    let mcu_rows = h.div_ceil(mcu_h);
+    let y_blocks = mcu_cols
+        .checked_mul(h_y)
+        .and_then(|n| n.checked_mul(mcu_rows))
+        .and_then(|n| n.checked_mul(v_y))
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    let c_blocks = mcu_cols
+        .checked_mul(mcu_rows)
+        .and_then(|n| n.checked_mul(2))
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    let block_bytes = y_blocks
+        .checked_add(c_blocks)
+        .and_then(|n| n.checked_mul(std::mem::size_of::<[i16; 64]>()))
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    let padded_width = mcu_cols
+        .checked_mul(mcu_w)
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    let strip_bytes = padded_width
+        .checked_mul(mcu_h)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    let total = block_bytes
+        .checked_add(strip_bytes)
+        .ok_or(crate::error::Error::GeometryOverflow)?;
+    Ok((block_bytes, total))
+}
+
+fn estimate_jpeg_encoder(ctx: EncoderMemoryContext<'_>, jpeg: &JpegOptions) -> CodecMemoryEstimate {
+    // Quantized DCT block planes and MCU strip scratch are reserved upfront in
+    // `MemoryBudget` (`encoder_output_frame_bytes`); codec-internal working
+    // memory beyond that reservation consists only of Huffman frequency/code
+    // tables (~16 KiB) plus progressive EOB correction bit scratch.
+    const FIXED_HUFFMAN: usize = 16 * 1024;
+    let extra = match jpeg.scan_mode() {
+        JpegScanMode::Baseline => 0,
+        JpegScanMode::Progressive => sat_pixels(ctx.width, ctx.height) / 32,
+    };
+    let basis = match jpeg.scan_mode() {
+        JpegScanMode::Baseline => "jpeg-2pass-baseline-tables",
+        JpegScanMode::Progressive => "jpeg-2pass-progressive-tables",
+    };
+    CodecMemoryEstimate::Estimated {
+        bytes: FIXED_HUFFMAN.saturating_add(extra),
+        basis,
+    }
 }
 
 fn estimate_jxl_encoder(

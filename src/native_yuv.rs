@@ -621,6 +621,7 @@ pub(crate) fn execute_native_yuv(
         hidden_color_discarded,
         sanitized_metadata.as_deref(),
         true,
+        None,
     );
 
     // Release the borrowed decoded frame before encoding.

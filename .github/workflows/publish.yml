@@ -222,7 +222,7 @@ jobs:
       - name: Package the whole chain before uploading
         run: |
           cargo package --locked --no-verify --registry crates-io \
-            -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-png -p ferrisma-libjpeg-turbo \
+            -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc -p ferrisma-libjpeg-turbo \
             -p ferrisma-libjxl -p ferrisma-libaom -p ferrisma-dav1d-kernels -p ferrisma-dav1d \
             -p ferrisma-libwebp \
             -p ferrisma-libavif-sharpyuv -p ferrisma-libavif -p ferrisma-avif-read \
@@ -239,6 +239,7 @@ jobs:
             ferrisma-sharpyuv
             ferrisma-kernels
             ferrisma-png
+            ferrisma-jpeg-enc
             ferrisma-libjpeg-turbo
             ferrisma-libjxl
             ferrisma-libaom

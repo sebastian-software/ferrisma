@@ -12,7 +12,7 @@ use crate::pipeline::{
     transcode,
 };
 
-const ALL: [RefusalReason; 15] = [
+const ALL: [RefusalReason; 16] = [
     RefusalReason::Animation,
     RefusalReason::ColorSignalMissing,
     RefusalReason::RenderedIccRequiresOptIn,
@@ -28,6 +28,7 @@ const ALL: [RefusalReason; 15] = [
     RefusalReason::IccColorSpaceMismatch,
     RefusalReason::ChromaPhaseRequiresResampling,
     RefusalReason::NativeYuvPrecondition,
+    RefusalReason::UnsupportedOutputAlpha,
 ];
 
 /// Reasons no built-in reader produces any more; their former fixture must
@@ -185,6 +186,12 @@ fn case(reason: RefusalReason) -> (usize, Vec<u8>, ImageFormat, InputProfilePoli
             ImageFormat::Avif,
             Strict,
         ),
+        RefusalReason::UnsupportedOutputAlpha => (
+            15,
+            "tests/fixtures/avif-deep/d10-420-alpha-q60.avif".to_owned(),
+            ImageFormat::Avif,
+            Strict,
+        ),
     };
     (index, file(&path), format, policy)
 }
@@ -219,6 +226,13 @@ fn every_refusal_reason_is_produced_by_a_fixture() {
                 AvifOptions::default().with_chroma(ChromaSubsampling::Yuv444),
             ))
             .with_native_yuv_policy(NativeYuvPolicy::GammaDomainStrict)
+            .with_transform_threads(Threads::ONE)
+            .with_profile_policy(profile_policy),
+            RefusalReason::UnsupportedOutputAlpha => TransformOptions::new(OutputGeometry::Exact {
+                width: 4,
+                height: 4,
+            })
+            .with_output(OutputSettings::default_for(OutputFormat::Jpeg))
             .with_transform_threads(Threads::ONE)
             .with_profile_policy(profile_policy),
             _ => TransformOptions::new(OutputGeometry::Exact {

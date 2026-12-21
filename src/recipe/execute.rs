@@ -109,7 +109,7 @@ fn recipe_batch_work_order(items: &[RecipeBatchItem<'_>]) -> VecDeque<usize> {
 
 fn format_priority_weight(format: OutputFormat) -> u8 {
     match format {
-        OutputFormat::WebP | OutputFormat::Png => 1,
+        OutputFormat::WebP | OutputFormat::Png | OutputFormat::Jpeg => 1,
         OutputFormat::JpegXl => 2,
         OutputFormat::Avif => 3,
     }
@@ -216,6 +216,17 @@ enum BatchWork<'a> {
     DirectTarget {
         item_idx: usize,
         target_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
+    DirectGroupSerial {
+        item_idx: usize,
+        group_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
+    RunItemSequential {
+        item_idx: usize,
         active: Arc<ActiveRecipe<'a>>,
         cached: Arc<CachedRegion>,
     },
@@ -456,45 +467,92 @@ pub(crate) fn run_recipe_batch(
                                     }
                                 }
                                 Ok(DecodeBatchItemOutcome::MultiTarget { active, cached }) => {
-                                    let mut order: Vec<usize> = (0..active.groups.len()).collect();
-                                    order.sort_by_key(|&idx| {
-                                        (std::cmp::Reverse(active.groups[idx].output_pixels()), idx)
-                                    });
-                                    let group_count = order.len();
-                                    if let Ok(mut state) = lock.lock() {
-                                        let track = &mut state.item_tracks[item_idx];
-                                        track.active = Some(Arc::clone(&active));
-                                        track.remaining_tasks = group_count;
-                                        track.remaining_cached_users = group_count;
-                                        for group_idx in order {
-                                            let group = &active.groups[group_idx];
-                                            match group.mode {
-                                                GroupMode::Direct => {
-                                                    state.resize_queue.push_back(
-                                                        BatchWork::DirectTarget {
-                                                            item_idx,
-                                                            target_idx: group.target_indices[0],
-                                                            active: Arc::clone(&active),
-                                                            cached: Arc::clone(&cached),
-                                                        },
-                                                    );
-                                                }
-                                                GroupMode::SharedQuantized { .. }
-                                                | GroupMode::SharedLinearF32 => {
-                                                    state.resize_queue.push_back(
-                                                        BatchWork::MaterializeGroup {
-                                                            item_idx,
-                                                            group_idx,
-                                                            active: Arc::clone(&active),
-                                                            cached: Arc::clone(&cached),
-                                                        },
-                                                    );
+                                    let item_workers = match effective_dag_workers(
+                                        &active.groups,
+                                        &active.planned,
+                                        active.transparent,
+                                        active.transparent && cached.has_non_opaque_alpha(),
+                                        active.recipe,
+                                        cached.supports_identity_bypass(),
+                                        cached.buffer_bytes(),
+                                        active.budget.available(),
+                                        workers,
+                                    ) {
+                                        Ok(w) => w,
+                                        Err(err) => {
+                                            drop(cached);
+                                            drop(active);
+                                            if let Ok(mut state) = lock.lock() {
+                                                state.complete_item_result(item_idx, Err(err.into()));
+                                                cv.notify_all();
+                                            }
+                                            continue;
+                                        }
+                                    };
+                                    let max_item_parallelism =
+                                        workers.min(active.planned.len()).max(1);
+                                    if item_workers < max_item_parallelism {
+                                        if let Ok(mut state) = lock.lock() {
+                                            let track = &mut state.item_tracks[item_idx];
+                                            track.active = Some(Arc::clone(&active));
+                                            track.remaining_tasks = 1;
+                                            track.remaining_cached_users = 1;
+                                            state.resize_queue.push_back(
+                                                BatchWork::RunItemSequential {
+                                                    item_idx,
+                                                    active,
+                                                    cached,
+                                                },
+                                            );
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        let mut order: Vec<usize> =
+                                            (0..active.groups.len()).collect();
+                                        order.sort_by_key(|&idx| {
+                                            (
+                                                std::cmp::Reverse(
+                                                    active.groups[idx].output_pixels(),
+                                                ),
+                                                idx,
+                                            )
+                                        });
+                                        let group_count = order.len();
+                                        if let Ok(mut state) = lock.lock() {
+                                            let track = &mut state.item_tracks[item_idx];
+                                            track.active = Some(Arc::clone(&active));
+                                            track.remaining_tasks = group_count;
+                                            track.remaining_cached_users = group_count;
+                                            for group_idx in order {
+                                                let group = &active.groups[group_idx];
+                                                match group.mode {
+                                                    GroupMode::Direct => {
+                                                        state.resize_queue.push_back(
+                                                            BatchWork::DirectTarget {
+                                                                item_idx,
+                                                                target_idx: group.target_indices[0],
+                                                                active: Arc::clone(&active),
+                                                                cached: Arc::clone(&cached),
+                                                            },
+                                                        );
+                                                    }
+                                                    GroupMode::SharedQuantized { .. }
+                                                    | GroupMode::SharedLinearF32 => {
+                                                        state.resize_queue.push_back(
+                                                            BatchWork::MaterializeGroup {
+                                                                item_idx,
+                                                                group_idx,
+                                                                active: Arc::clone(&active),
+                                                                cached: Arc::clone(&cached),
+                                                            },
+                                                        );
+                                                    }
                                                 }
                                             }
+                                            drop(cached);
+                                            drop(active);
+                                            cv.notify_all();
                                         }
-                                        drop(cached);
-                                        drop(active);
-                                        cv.notify_all();
                                     }
                                 }
                                 Err(err) => {
@@ -528,12 +586,20 @@ pub(crate) fn run_recipe_batch(
                                 deadline: active.recipe.deadline(),
                             };
                             let group = &active.groups[group_idx];
+                            let freed_source_after_resize = if active.groups.len() == 1 {
+                                cached.buffer_bytes()
+                            } else {
+                                0
+                            };
+                            let max_concurrent_consumers =
+                                workers.min(group.target_indices.len()).max(1);
                             let result = contain_panic(|| {
                                 materialize_shared_frame(
                                     group,
                                     &active.planned,
                                     &cached,
-                                    0,
+                                    freed_source_after_resize,
+                                    max_concurrent_consumers,
                                     active.size,
                                     active.transparent,
                                     active.recipe,
@@ -600,30 +666,23 @@ pub(crate) fn run_recipe_batch(
                                     }
                                 }
                                 Ok(MaterializeOutcome::FallbackDirect) => {
-                                    let count = group.target_indices.len();
                                     if let Ok(mut state) = lock.lock() {
                                         if state.item_tracks[item_idx].aborted {
                                             drop(cached);
                                             drop(active);
                                             state.finish_task_for_item(item_idx);
                                         } else {
-                                            let track = &mut state.item_tracks[item_idx];
-                                            track.remaining_cached_users =
-                                                track.remaining_cached_users - 1 + count;
-                                            track.remaining_tasks =
-                                                track.remaining_tasks - 1 + count;
-                                            for &target_idx in group.target_indices.iter().rev() {
-                                                state.resize_queue.push_front(
-                                                    BatchWork::DirectTarget {
-                                                        item_idx,
-                                                        target_idx,
-                                                        active: Arc::clone(&active),
-                                                        cached: Arc::clone(&cached),
-                                                    },
-                                                );
-                                            }
-                                            drop(cached);
-                                            drop(active);
+                                            // Materialization declined due to tight budget;
+                                            // serialize this group's direct encodes so concurrent
+                                            // sinks cannot race for the item's remaining budget.
+                                            state.resize_queue.push_front(
+                                                BatchWork::DirectGroupSerial {
+                                                    item_idx,
+                                                    group_idx,
+                                                    active,
+                                                    cached,
+                                                },
+                                            );
                                         }
                                         cv.notify_all();
                                     }
@@ -791,6 +850,360 @@ pub(crate) fn run_recipe_batch(
                                         }
                                         state.finish_task_for_item(item_idx)
                                     });
+                                    if let Some(finished_arc) = ready {
+                                        let built = match Arc::try_unwrap(finished_arc) {
+                                            Ok(owned) => owned.into_output(),
+                                            Err(_) => Err(ProcessingError::new(
+                                                ProcessingErrorKind::Internal,
+                                                "recipe batch state remained referenced after final target",
+                                            )),
+                                        };
+                                        if let Ok(mut state) = lock.lock() {
+                                            state.complete_item_result(item_idx, built);
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::DirectGroupSerial {
+                            item_idx,
+                            group_idx,
+                            active,
+                            cached,
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(cached);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let group = &active.groups[group_idx];
+                            let result = contain_panic(|| {
+                                for &target_idx in &group.target_indices {
+                                    control.check()?;
+                                    let target = &active.planned[target_idx];
+                                    let mut view = CachedRegionView::new(&cached);
+                                    let output = execute_single_target(
+                                        target,
+                                        &mut view,
+                                        active.size,
+                                        active.transparent,
+                                        active.input_depth,
+                                        active.recipe,
+                                        &active.budget,
+                                        &control,
+                                        active.color_signal,
+                                        active.hdr_tone_mapping,
+                                        active.dec_backend,
+                                        active.decoder_internal_memory,
+                                        active.base_discarded,
+                                        active.sanitized_metadata.as_ref(),
+                                        &active.hidden_color,
+                                        Some(active.target_hidden_color[target_idx]),
+                                        active.open_duration,
+                                        1,
+                                        Some(active.decode_duration),
+                                    )?;
+                                    active
+                                        .tracker
+                                        .resize_executions
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(mut slot) = active.slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                }
+                                Ok(())
+                            });
+                            drop(cached);
+                            match result {
+                                Ok(()) => {
+                                    drop(active);
+                                    let ready = lock.lock().ok().and_then(|mut state| {
+                                        let track = &mut state.item_tracks[item_idx];
+                                        if track.remaining_cached_users > 0 {
+                                            track.remaining_cached_users -= 1;
+                                        }
+                                        if track.remaining_cached_users == 0 {
+                                            state.release_decode_slot(item_idx);
+                                        }
+                                        state.finish_task_for_item(item_idx)
+                                    });
+                                    if let Some(finished_arc) = ready {
+                                        let built = match Arc::try_unwrap(finished_arc) {
+                                            Ok(owned) => owned.into_output(),
+                                            Err(_) => Err(ProcessingError::new(
+                                                ProcessingErrorKind::Internal,
+                                                "recipe batch state remained referenced after final target",
+                                            )),
+                                        };
+                                        if let Ok(mut state) = lock.lock() {
+                                            state.complete_item_result(item_idx, built);
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::RunItemSequential {
+                            item_idx,
+                            active,
+                            cached,
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(cached);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let mut order: Vec<usize> = (0..active.groups.len()).collect();
+                            order.sort_by_key(|&idx| (active.groups[idx].output_pixels(), idx));
+                            let mut cached_opt = Some(cached);
+                            let release_cached = |cached_slot: &mut Option<Arc<CachedRegion>>| {
+                                if cached_slot.take().is_some()
+                                    && let Ok(mut state) = lock.lock()
+                                {
+                                    let track = &mut state.item_tracks[item_idx];
+                                    track.remaining_cached_users = 0;
+                                    state.release_decode_slot(item_idx);
+                                    cv.notify_all();
+                                }
+                            };
+                            let result = contain_panic(|| -> Result<(), ProcessingError> {
+                                for (pos, group_idx) in order.into_iter().enumerate() {
+                                    control.check()?;
+                                    let group = &active.groups[group_idx];
+                                    let is_last_group = pos + 1 == active.groups.len();
+                                    match group.mode {
+                                        GroupMode::Direct => {
+                                            let target_idx = group.target_indices[0];
+                                            let target = &active.planned[target_idx];
+                                            let cached_ref = cached_opt
+                                                .as_ref()
+                                                .expect("cached region still live for pending group");
+                                            let mut view = CachedRegionView::new(cached_ref);
+                                            let output = execute_single_target(
+                                                target,
+                                                &mut view,
+                                                active.size,
+                                                active.transparent,
+                                                active.input_depth,
+                                                active.recipe,
+                                                &active.budget,
+                                                &control,
+                                                active.color_signal,
+                                                active.hdr_tone_mapping,
+                                                active.dec_backend,
+                                                active.decoder_internal_memory,
+                                                active.base_discarded,
+                                                active.sanitized_metadata.as_ref(),
+                                                &active.hidden_color,
+                                                Some(active.target_hidden_color[target_idx]),
+                                                active.open_duration,
+                                                1,
+                                                Some(active.decode_duration),
+                                            )?;
+                                            active
+                                                .tracker
+                                                .resize_executions
+                                                .fetch_add(1, Ordering::Relaxed);
+                                            if let Ok(mut slot) = active.slots[target_idx].lock() {
+                                                *slot = Some(output);
+                                            }
+                                            if is_last_group {
+                                                release_cached(&mut cached_opt);
+                                            }
+                                        }
+                                        GroupMode::SharedQuantized { .. }
+                                        | GroupMode::SharedLinearF32 => {
+                                            let outcome = {
+                                                let cached_ref = cached_opt.as_ref().expect(
+                                                    "cached region still live for pending group",
+                                                );
+                                                materialize_shared_frame(
+                                                    group,
+                                                    &active.planned,
+                                                    cached_ref,
+                                                    if is_last_group {
+                                                        cached_ref.buffer_bytes()
+                                                    } else {
+                                                        0
+                                                    },
+                                                    1,
+                                                    active.size,
+                                                    active.transparent,
+                                                    active.recipe,
+                                                    &active.budget,
+                                                    &control,
+                                                    &active.tracker,
+                                                    1,
+                                                )?
+                                            };
+                                            match outcome {
+                                                MaterializeOutcome::Materialized(frame) => {
+                                                    let emitted_alpha = frame.emitted_alpha;
+                                                    if is_last_group {
+                                                        release_cached(&mut cached_opt);
+                                                    }
+                                                    let ordered_targets =
+                                                        ordered_sequential_consumers(
+                                                            group,
+                                                            &active.planned,
+                                                            active.transparent,
+                                                            emitted_alpha,
+                                                        )?;
+                                                    let count = ordered_targets.len();
+                                                    let mut frame_opt = Some(frame);
+                                                    for (consumer_pos, target_idx) in
+                                                        ordered_targets.into_iter().enumerate()
+                                                    {
+                                                        control.check()?;
+                                                        let target = &active.planned[target_idx];
+                                                        let consumer_frame = if consumer_pos + 1
+                                                            == count
+                                                        {
+                                                            frame_opt
+                                                                .take()
+                                                                .expect("shared frame present")
+                                                        } else {
+                                                            Arc::clone(
+                                                                frame_opt
+                                                                    .as_ref()
+                                                                    .expect("shared frame present"),
+                                                            )
+                                                        };
+                                                        let output = encode_from_shared(
+                                                            target,
+                                                            consumer_frame,
+                                                            active.transparent,
+                                                            active.input_depth,
+                                                            active.recipe,
+                                                            &active.budget,
+                                                            &control,
+                                                            active.color_signal,
+                                                            active.hdr_tone_mapping,
+                                                            active.dec_backend,
+                                                            active.decoder_internal_memory,
+                                                            active.base_discarded,
+                                                            active.sanitized_metadata.as_ref(),
+                                                            active.target_hidden_color[target_idx],
+                                                            active.open_duration,
+                                                            active.decode_duration,
+                                                        )?;
+                                                        if consumer_pos > 0 {
+                                                            active
+                                                                .tracker
+                                                                .reuses
+                                                                .fetch_add(1, Ordering::Relaxed);
+                                                        }
+                                                        if let Ok(mut slot) =
+                                                            active.slots[target_idx].lock()
+                                                        {
+                                                            *slot = Some(output);
+                                                        }
+                                                    }
+                                                }
+                                                MaterializeOutcome::FallbackDirect => {
+                                                    for &target_idx in &group.target_indices {
+                                                        control.check()?;
+                                                        let target = &active.planned[target_idx];
+                                                        let cached_ref = cached_opt.as_ref().expect(
+                                                            "cached region still live for pending group",
+                                                        );
+                                                        let mut view =
+                                                            CachedRegionView::new(cached_ref);
+                                                        let output = execute_single_target(
+                                                            target,
+                                                            &mut view,
+                                                            active.size,
+                                                            active.transparent,
+                                                            active.input_depth,
+                                                            active.recipe,
+                                                            &active.budget,
+                                                            &control,
+                                                            active.color_signal,
+                                                            active.hdr_tone_mapping,
+                                                            active.dec_backend,
+                                                            active.decoder_internal_memory,
+                                                            active.base_discarded,
+                                                            active.sanitized_metadata.as_ref(),
+                                                            &active.hidden_color,
+                                                            Some(
+                                                                active.target_hidden_color
+                                                                    [target_idx],
+                                                            ),
+                                                            active.open_duration,
+                                                            1,
+                                                            Some(active.decode_duration),
+                                                        )?;
+                                                        active
+                                                            .tracker
+                                                            .resize_executions
+                                                            .fetch_add(1, Ordering::Relaxed);
+                                                        if let Ok(mut slot) =
+                                                            active.slots[target_idx].lock()
+                                                        {
+                                                            *slot = Some(output);
+                                                        }
+                                                    }
+                                                    if is_last_group {
+                                                        release_cached(&mut cached_opt);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            });
+                            release_cached(&mut cached_opt);
+                            match result {
+                                Ok(()) => {
+                                    drop(active);
+                                    let ready = lock
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut state| state.finish_task_for_item(item_idx));
                                     if let Some(finished_arc) = ready {
                                         let built = match Arc::try_unwrap(finished_arc) {
                                             Ok(owned) => owned.into_output(),
@@ -1077,8 +1490,11 @@ fn decode_recipe_batch_item<'a>(
                         ),
                     ));
                 }
-                let output_settings =
-                    effective_quality.resolve_settings(format, density, &recipe.encoder_overrides);
+                let output_settings = effective_quality.resolve_settings(
+                    format,
+                    density,
+                    &recipe.encoder_overrides,
+                )?;
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
@@ -1463,8 +1879,11 @@ fn run_recipe_inner(
                         ),
                     ));
                 }
-                let output_settings =
-                    effective_quality.resolve_settings(format, density, &recipe.encoder_overrides);
+                let output_settings = effective_quality.resolve_settings(
+                    format,
+                    density,
+                    &recipe.encoder_overrides,
+                )?;
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
@@ -1756,6 +2175,13 @@ fn check_output_feature_enabled(format: OutputFormat) -> Result<(), ProcessingEr
             ProcessingErrorKind::FeatureDisabled,
             "enable the png-write Cargo feature",
         )),
+        #[cfg(feature = "jpeg-write")]
+        OutputFormat::Jpeg => Ok(()),
+        #[cfg(not(feature = "jpeg-write"))]
+        OutputFormat::Jpeg => Err(ProcessingError::new(
+            ProcessingErrorKind::FeatureDisabled,
+            "enable the jpeg-write Cargo feature",
+        )),
         #[cfg(feature = "jpeg-xl-write")]
         OutputFormat::JpegXl => Ok(()),
         #[cfg(not(feature = "jpeg-xl-write"))]
@@ -1790,6 +2216,12 @@ fn validate_target_encoder(
         && let OutputSettings::Png(png) = output_settings
     {
         crate::png_sink::PngSink::validate_options(png)?;
+    }
+    #[cfg(feature = "jpeg-write")]
+    if format == OutputFormat::Jpeg
+        && let OutputSettings::Jpeg(jpeg) = output_settings
+    {
+        crate::jpeg_sink::JpegSink::validate_options(jpeg)?;
     }
     #[cfg(not(feature = "jpeg-xl-write"))]
     let _ = (target_size, max_output_bytes);
@@ -2014,9 +2446,44 @@ struct ResizeMeta {
     transform_time: Duration,
 }
 
+#[derive(Clone, Copy)]
+enum EmittedAlpha {
+    /// Emitted frame is opaque at every target bit depth.
+    Opaque,
+    /// Emitted frame has non-opaque alpha (quantized frame or non-finite linear alpha).
+    NonOpaque,
+    /// Linear `f32` shared frame with its minimum finite alpha in `0..=1`,
+    /// evaluated per target bit depth using the exact quantization rule.
+    LinearMin(f32),
+}
+
+impl EmittedAlpha {
+    fn for_depth(self, depth: u8) -> bool {
+        match self {
+            Self::Opaque => false,
+            Self::NonOpaque => true,
+            Self::LinearMin(min_alpha) => {
+                let max = crate::output_depth::max_code(depth);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped alpha in 0..=1 scaled by u16 max_code fits in u16"
+                )]
+                let quantized = (min_alpha.clamp(0.0, 1.0) * f32::from(max)).round() as u16;
+                quantized != max
+            }
+        }
+    }
+
+    fn may_have_alpha(self) -> bool {
+        !matches!(self, Self::Opaque)
+    }
+}
+
 struct SharedResizedFrame {
     tracked: TrackedSharedPixels,
     meta: ResizeMeta,
+    emitted_alpha: EmittedAlpha,
 }
 
 enum MaterializeOutcome {
@@ -2051,47 +2518,477 @@ fn resolve_kernels_and_level(
     Ok((kernels, kernel_level, kernel_level_reason))
 }
 
-fn max_consumer_sink_bytes(
+/// Return `(intake_bytes, total_bytes)` reserved by a target's encoder sink:
+/// `intake_bytes` is held while reading rows (alongside any shared frame and
+/// linear quantization row), and `total_bytes` is the target's overall peak
+/// (the max of `intake_bytes` and the `finish()` reservation after the
+/// linear quantization row is dropped and, for the final consumer, after the
+/// last `Arc<SharedResizedFrame>` is dropped).
+#[allow(clippy::too_many_lines)]
+fn target_sink_reservation_split(
+    target: &PlannedTarget,
+    transparent: bool,
+    actual_alpha: bool,
+    is_linear_shared: bool,
+) -> Result<(usize, usize), Error> {
+    let width = usize::try_from(target.target_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let height = usize::try_from(target.target_size.height).map_err(|_| Error::GeometryOverflow)?;
+    let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
+    let sample_bytes = if target.output_depth > EIGHT {
+        std::mem::size_of::<u16>()
+    } else {
+        1
+    };
+    let linear_row_bytes = if is_linear_shared {
+        width
+            .checked_mul(4)
+            .and_then(|s| s.checked_mul(sample_bytes))
+            .ok_or(Error::GeometryOverflow)?
+    } else {
+        0
+    };
+    let (intake_bytes, finish_extra_bytes) = match &target.output_settings {
+        OutputSettings::Jpeg(jpeg) => {
+            let (_, total) = crate::codecs::memory::jpeg_sink_reservation_bytes(
+                target.target_size,
+                jpeg.chroma(),
+            )?;
+            (total, 0)
+        }
+        #[cfg(feature = "jpeg-xl-write")]
+        OutputSettings::JpegXl(jxl) => {
+            let stored_channels = if transparent { 4 } else { 3 };
+            let sink_frame_bytes = pixels
+                .checked_mul(stored_channels)
+                .and_then(|samples| samples.checked_mul(sample_bytes))
+                .ok_or(Error::GeometryOverflow)?;
+            let codec_bytes = match jxl {
+                crate::pipeline::JpegXlOptions::Lossless(_) => {
+                    crate::jxl_sink::lossless_codec_reservation_bytes_for_frame(
+                        width,
+                        height,
+                        actual_alpha,
+                        target.output_depth,
+                        sink_frame_bytes,
+                    )?
+                }
+                crate::pipeline::JpegXlOptions::Lossy(_) => {
+                    crate::jxl_sink::lossy_codec_reservation_bytes_for_frame(
+                        width,
+                        height,
+                        actual_alpha,
+                        target.output_depth,
+                        sink_frame_bytes,
+                    )?
+                }
+            };
+            (sink_frame_bytes, codec_bytes)
+        }
+        #[cfg(feature = "avif-write")]
+        OutputSettings::Avif(_) => {
+            let backend = crate::pipeline::LibavifBackend::new();
+            let req = crate::encoder_backend::EncodeRequest {
+                output: target.output_settings.clone(),
+                width: target.target_size.width,
+                height: target.target_size.height,
+                has_alpha: transparent,
+                depth: target.output_depth,
+                threads: 1,
+                max_output_bytes: usize::MAX,
+                concurrent_row_producer: false,
+                hdr_output: target.hdr_output,
+                metadata: None,
+            };
+            let bytes = if let Ok(bytes) = backend.required_frame_bytes(&req) {
+                bytes
+            } else {
+                pixels
+                    .checked_mul(4)
+                    .and_then(|samples| samples.checked_mul(sample_bytes))
+                    .ok_or(Error::GeometryOverflow)?
+            };
+            (bytes, 0)
+        }
+        OutputSettings::Png(_) => (0, 0),
+        OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
+            let stored_channels = if transparent { 4 } else { 3 };
+            let frame_bytes = pixels
+                .checked_mul(stored_channels)
+                .ok_or(Error::GeometryOverflow)?;
+            // `WebpSink::finish` reserves YUV420(A) planes alongside its intake frame.
+            let chroma = width
+                .div_ceil(2)
+                .checked_mul(height.div_ceil(2))
+                .and_then(|c| c.checked_mul(2))
+                .ok_or(Error::GeometryOverflow)?;
+            let extra = pixels
+                .checked_add(chroma)
+                .and_then(|n| n.checked_add(if actual_alpha { pixels } else { 0 }))
+                .ok_or(Error::GeometryOverflow)?;
+            (frame_bytes, extra)
+        }
+        _ => {
+            let frame_bytes = pixels
+                .checked_mul(4)
+                .and_then(|samples| samples.checked_mul(sample_bytes))
+                .ok_or(Error::GeometryOverflow)?;
+            (frame_bytes, 0)
+        }
+    };
+    let intake = intake_bytes
+        .checked_add(linear_row_bytes)
+        .ok_or(Error::GeometryOverflow)?;
+    // `encode_from_shared` releases the linear quantization row (`out_row`)
+    // before `finish_output_sink`, so `linear_row_bytes` and `finish_extra_bytes`
+    // are never live simultaneously.
+    let finish_peak = intake_bytes
+        .checked_add(finish_extra_bytes)
+        .ok_or(Error::GeometryOverflow)?;
+    Ok((intake, intake.max(finish_peak)))
+}
+
+fn target_sink_reservation_bytes(
+    target: &PlannedTarget,
+    transparent: bool,
+    actual_alpha: bool,
+    is_linear_shared: bool,
+) -> Result<usize, Error> {
+    Ok(target_sink_reservation_split(target, transparent, actual_alpha, is_linear_shared)?.1)
+}
+
+/// Order sequential consumers lightest-first so the consumer with the largest
+/// `finish()` reservation runs last, after `encode_from_shared` drops the final
+/// `Arc<SharedResizedFrame>`.
+fn ordered_sequential_consumers(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
+    emitted_alpha: EmittedAlpha,
+) -> Result<Vec<usize>, Error> {
+    let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+    let mut keyed = Vec::with_capacity(group.target_indices.len());
+    for (pos, &idx) in group.target_indices.iter().enumerate() {
+        let target = &planned[idx];
+        let total = target_sink_reservation_bytes(
+            target,
+            transparent,
+            emitted_alpha.for_depth(target.output_depth),
+            is_linear_shared,
+        )?;
+        keyed.push((total, pos, idx));
+    }
+    keyed.sort_unstable_by_key(|&(total, pos, _)| (total, pos));
+    Ok(keyed.into_iter().map(|(_, _, idx)| idx).collect())
+}
+
+/// Exact peak managed memory required to encode `group`'s consumers from a
+/// `shared_bytes` intermediate under `max_concurrent_consumers`.
+fn shared_encode_peak_bytes(
+    group: &GeometryGroup,
+    planned: &[PlannedTarget],
+    transparent: bool,
+    emitted_alpha: EmittedAlpha,
+    shared_bytes: usize,
+    max_concurrent_consumers: usize,
 ) -> Result<usize, Error> {
-    let width = usize::try_from(group.target_size.width).map_err(|_| Error::GeometryOverflow)?;
-    let height = usize::try_from(group.target_size.height).map_err(|_| Error::GeometryOverflow)?;
-    let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
-    let mut max_bytes = 0_usize;
+    let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+    let mut entries = Vec::with_capacity(group.target_indices.len());
     for &idx in &group.target_indices {
         let target = &planned[idx];
-        let sample_bytes = if target.output_depth > EIGHT {
-            std::mem::size_of::<u16>()
-        } else {
-            1
-        };
-        let frame_bytes = pixels
-            .checked_mul(4)
-            .and_then(|samples| samples.checked_mul(sample_bytes))
-            .ok_or(Error::GeometryOverflow)?;
-        let extra = match &target.output_settings {
-            OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
-                // `WebpSink::finish` reserves YUV420(A) planes alongside its ARGB frame.
-                let chroma = width
-                    .div_ceil(2)
-                    .checked_mul(height.div_ceil(2))
-                    .and_then(|c| c.checked_mul(2))
-                    .ok_or(Error::GeometryOverflow)?;
-                pixels
-                    .checked_add(chroma)
-                    .and_then(|n| n.checked_add(if transparent { pixels } else { 0 }))
-                    .ok_or(Error::GeometryOverflow)?
-            }
-            _ => 0,
-        };
-        let total = frame_bytes
-            .checked_add(extra)
-            .ok_or(Error::GeometryOverflow)?;
-        max_bytes = max_bytes.max(total);
+        entries.push(target_sink_reservation_split(
+            target,
+            transparent,
+            emitted_alpha.for_depth(target.output_depth),
+            is_linear_shared,
+        )?);
     }
-    Ok(max_bytes)
+    entries.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+    if max_concurrent_consumers <= 1 {
+        let (largest_intake, largest_total) = entries.first().copied().unwrap_or((0, 0));
+        let second_total = entries.get(1).map_or(0, |e| e.1);
+        Ok(shared_bytes
+            .saturating_add(second_total)
+            .max(shared_bytes.saturating_add(largest_intake))
+            .max(largest_total))
+    } else {
+        let count = max_concurrent_consumers.min(entries.len());
+        let mut sum_totals = 0_usize;
+        for &(_, total) in &entries[..count] {
+            sum_totals = sum_totals
+                .checked_add(total)
+                .ok_or(Error::GeometryOverflow)?;
+        }
+        Ok(shared_bytes.saturating_add(sum_totals))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn group_resize_reservation_bytes(
+    group: &GeometryGroup,
+    planned: &[PlannedTarget],
+    recipe: &Recipe,
+    supports_identity_bypass: bool,
+) -> Result<usize, Error> {
+    let crop_size = Size {
+        width: group.crop.width,
+        height: group.crop.height,
+    };
+    let out_size = group.target_size;
+    let first_target = &planned[group.target_indices[0]];
+    let group_depth = match group.mode {
+        GroupMode::SharedQuantized { depth } => depth,
+        GroupMode::SharedLinearF32 => group
+            .target_indices
+            .iter()
+            .map(|&idx| planned[idx].output_depth)
+            .max()
+            .unwrap_or(EIGHT),
+        GroupMode::Direct => first_target.output_depth,
+    };
+    let output_transfer = first_target.hdr_output.map_or(
+        crate::hdr::OutputTransfer::Srgb,
+        crate::hdr::HdrOutputSignal::output_transfer,
+    );
+    let effective_precision = crate::sharpen::effective_working_precision(
+        recipe.precision,
+        group_depth,
+        crop_size,
+        out_size,
+        recipe.filter,
+        recipe.sharpen,
+    );
+    let out_w = usize::try_from(out_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let sample_bytes = if group_depth > EIGHT {
+        std::mem::size_of::<u16>()
+    } else {
+        1
+    };
+    let out_row_bytes = out_w
+        .checked_mul(4)
+        .and_then(|s| s.checked_mul(sample_bytes))
+        .ok_or(Error::GeometryOverflow)?;
+    if supports_identity_bypass
+        && !matches!(group.mode, GroupMode::SharedLinearF32)
+        && crop_size == out_size
+        && recipe.sharpen.is_none()
+        && effective_precision == WorkingPrecision::F32
+        && output_transfer == crate::hdr::OutputTransfer::Srgb
+    {
+        return Ok(out_row_bytes);
+    }
+
+    let plan_bytes = crate::quality_execute::resize_plan_reservation_bytes(
+        crop_size,
+        out_size,
+        out_size.width,
+        out_size.height,
+        recipe.filter,
+    )?;
+    let elem_bytes = match effective_precision {
+        WorkingPrecision::F32 => std::mem::size_of::<f32>(),
+        WorkingPrecision::F64Reference => std::mem::size_of::<f64>(),
+    };
+    let in_w = usize::try_from(crop_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let linear_bytes = in_w
+        .checked_mul(4)
+        .and_then(|s| s.checked_mul(elem_bytes))
+        .ok_or(Error::GeometryOverflow)?;
+    let ratio_y = u64::from(crop_size.height)
+        .div_ceil(u64::from(out_size.height))
+        .max(1);
+    let taps_y = match recipe.filter {
+        crate::quality::Filter::Area => 1_u64,
+        crate::quality::Filter::Lanczos3 => 6_u64,
+    };
+    let ring_rows = usize::try_from(
+        ratio_y
+            .saturating_mul(taps_y)
+            .saturating_add(5)
+            .min(u64::from(crop_size.height))
+            .saturating_add(1),
+    )
+    .map_err(|_| Error::GeometryOverflow)?;
+    let ring_and_acc_bytes = ring_rows
+        .checked_add(1)
+        .and_then(|rows| rows.checked_mul(out_w))
+        .and_then(|px| px.checked_mul(4))
+        .and_then(|s| s.checked_mul(elem_bytes))
+        .ok_or(Error::GeometryOverflow)?;
+    let sharpen_bytes = if let Some(sharpen) = recipe.sharpen {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated positive sigma produces a bounded integer kernel radius"
+        )]
+        let radius = (3.0_f64 * f64::from(sharpen.sigma())).ceil().max(1.0) as usize;
+        let rows = radius.saturating_mul(4).saturating_add(4);
+        rows.checked_mul(out_w)
+            .and_then(|px| px.checked_mul(4))
+            .and_then(|s| s.checked_mul(elem_bytes))
+            .ok_or(Error::GeometryOverflow)?
+    } else {
+        0
+    };
+    let conversion_bytes = if supports_identity_bypass {
+        0
+    } else {
+        // Conservative scratch + converted buffers for deferred ICC conversion.
+        in_w.checked_mul(8)
+            .and_then(|s| s.checked_mul(std::mem::size_of::<f32>()))
+            .ok_or(Error::GeometryOverflow)?
+    };
+
+    plan_bytes
+        .checked_add(linear_bytes)
+        .and_then(|b| b.checked_add(ring_and_acc_bytes))
+        .and_then(|b| b.checked_add(out_row_bytes))
+        .and_then(|b| b.checked_add(sharpen_bytes))
+        .and_then(|b| b.checked_add(conversion_bytes))
+        .ok_or(Error::GeometryOverflow)
+}
+
+fn top_k_consumer_sink_bytes(
+    group: &GeometryGroup,
+    planned: &[PlannedTarget],
+    transparent: bool,
+    actual_alpha: bool,
+    max_concurrent: usize,
+) -> Result<usize, Error> {
+    let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+    let mut sinks = Vec::with_capacity(group.target_indices.len());
+    for &idx in &group.target_indices {
+        sinks.push(target_sink_reservation_bytes(
+            &planned[idx],
+            transparent,
+            actual_alpha,
+            is_linear_shared,
+        )?);
+    }
+    sinks.sort_unstable_by(|a, b| b.cmp(a));
+    let count = max_concurrent.max(1).min(sinks.len());
+    let mut total = 0_usize;
+    for &bytes in &sinks[..count] {
+        total = total.checked_add(bytes).ok_or(Error::GeometryOverflow)?;
+    }
+    Ok(total)
+}
+
+fn shared_frame_bytes(group: &GeometryGroup) -> Result<usize, Error> {
+    let width = usize::try_from(group.target_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let height = usize::try_from(group.target_size.height).map_err(|_| Error::GeometryOverflow)?;
+    let total_samples = width
+        .checked_mul(4)
+        .and_then(|row| row.checked_mul(height))
+        .ok_or(Error::GeometryOverflow)?;
+    match group.mode {
+        GroupMode::Direct => Ok(0),
+        GroupMode::SharedQuantized { depth } => {
+            if depth > EIGHT {
+                total_samples
+                    .checked_mul(std::mem::size_of::<u16>())
+                    .ok_or(Error::GeometryOverflow)
+            } else {
+                Ok(total_samples)
+            }
+        }
+        GroupMode::SharedLinearF32 => total_samples
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or(Error::GeometryOverflow),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn effective_dag_workers(
+    groups: &[GeometryGroup],
+    planned: &[PlannedTarget],
+    transparent: bool,
+    actual_alpha: bool,
+    recipe: &Recipe,
+    supports_identity_bypass: bool,
+    cached_bytes: usize,
+    available_bytes: usize,
+    requested_workers: usize,
+) -> Result<usize, Error> {
+    if requested_workers <= 1 || groups.is_empty() {
+        return Ok(requested_workers);
+    }
+    if groups.len() == 1 {
+        let group = &groups[0];
+        if group.target_indices.len() <= 1 {
+            return Ok(1);
+        }
+        let shared = shared_frame_bytes(group)?;
+        let resize_bytes =
+            group_resize_reservation_bytes(group, planned, recipe, supports_identity_bypass)?;
+        // For a single group, `CachedRegion` is dropped immediately after the
+        // shared intermediate is materialized, so concurrent consumer sinks
+        // compete only against `available_bytes + cached_bytes - shared`.
+        let shared_headroom = available_bytes.saturating_add(cached_bytes);
+        let max_k = requested_workers.min(group.target_indices.len());
+        for k in (2..=max_k).rev() {
+            let concurrent_sinks =
+                top_k_consumer_sink_bytes(group, planned, transparent, actual_alpha, k)?;
+            let fits_shared = shared > 0
+                && shared.saturating_add(resize_bytes) <= available_bytes
+                && shared.saturating_add(concurrent_sinks) <= shared_headroom;
+            let fits_direct = shared == 0
+                && concurrent_sinks.saturating_add(resize_bytes.saturating_mul(k))
+                    <= available_bytes;
+            if fits_shared || fits_direct {
+                return Ok(k);
+            }
+        }
+        return Ok(1);
+    }
+
+    // Multiple geometry groups can retain materialized frames, resize plans,
+    // and active consumer sinks simultaneously while `CachedRegion` stays
+    // alive. Scale down concurrency when needed, falling back to the
+    // smallest-first sequential schedule under budget pressure.
+    let mut total_shared = 0_usize;
+    let mut all_sinks = Vec::with_capacity(planned.len());
+    let mut all_resizes = Vec::with_capacity(groups.len());
+    for group in groups {
+        total_shared = total_shared
+            .checked_add(shared_frame_bytes(group)?)
+            .ok_or(Error::GeometryOverflow)?;
+        all_resizes.push(group_resize_reservation_bytes(
+            group,
+            planned,
+            recipe,
+            supports_identity_bypass,
+        )?);
+        let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+        for &idx in &group.target_indices {
+            all_sinks.push(target_sink_reservation_bytes(
+                &planned[idx],
+                transparent,
+                actual_alpha,
+                is_linear_shared,
+            )?);
+        }
+    }
+    all_sinks.sort_unstable_by(|a, b| b.cmp(a));
+    all_resizes.sort_unstable_by(|a, b| b.cmp(a));
+    let max_k = requested_workers.min(all_sinks.len());
+    for k in (2..=max_k).rev() {
+        let concurrent_sinks = all_sinks[..k]
+            .iter()
+            .try_fold(0_usize, |acc, &b| acc.checked_add(b))
+            .ok_or(Error::GeometryOverflow)?;
+        let concurrent_resizes = all_resizes[..k.min(all_resizes.len())]
+            .iter()
+            .try_fold(0_usize, |acc, &b| acc.checked_add(b))
+            .ok_or(Error::GeometryOverflow)?;
+        if total_shared
+            .saturating_add(concurrent_sinks)
+            .saturating_add(concurrent_resizes)
+            <= available_bytes
+        {
+            return Ok(k);
+        }
+    }
+    Ok(1)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2100,6 +2997,7 @@ fn materialize_shared_frame(
     planned: &[PlannedTarget],
     cached: &CachedRegion,
     freed_source_after_resize: usize,
+    max_concurrent_consumers: usize,
     size: Size,
     transparent: bool,
     recipe: &Recipe,
@@ -2115,7 +3013,6 @@ fn materialize_shared_frame(
     let total_samples = row_samples
         .checked_mul(height)
         .ok_or(Error::GeometryOverflow)?;
-    let consumer_frame_bytes = max_consumer_sink_bytes(group, planned, transparent)?;
 
     let mut view = CachedRegionView::new(cached);
     let mut graph = Graph::new();
@@ -2136,12 +3033,20 @@ fn materialize_shared_frame(
             } else {
                 total_samples
             };
-            // Ensure the shared frame plus at least one consumer sink frame fit
-            // within the remaining budget (accounting for `CachedRegion` release
-            // if this is the final resize), otherwise degrade cleanly to direct
-            // streaming instead of starving downstream encoders.
+            // Pre-check against the optimistic opaque finish peak first:
+            // resampling can quantize a near-opaque RGBA source to fully
+            // opaque output, so final alpha-dependent admission happens once
+            // emitted alpha is observed below.
             let encode_headroom = budget.available().saturating_add(freed_source_after_resize);
-            if bytes.saturating_add(consumer_frame_bytes) > encode_headroom {
+            let min_required_encode_bytes = shared_encode_peak_bytes(
+                group,
+                planned,
+                transparent,
+                EmittedAlpha::Opaque,
+                bytes,
+                max_concurrent_consumers,
+            )?;
+            if min_required_encode_bytes > encode_headroom {
                 return Ok(MaterializeOutcome::FallbackDirect);
             }
             let alloc = if depth > EIGHT {
@@ -2178,16 +3083,21 @@ fn materialize_shared_frame(
             );
             let (kernels, kernel_level, kernel_level_reason) =
                 resolve_kernels_and_level(recipe, effective_precision)?;
-            let processed = match effective_precision {
-                WorkingPrecision::F32 => execute_fast_with_transfer(
+            let max_alpha_u16 = crate::output_depth::max_code(depth);
+            let run_f32_resize = |threads: usize,
+                                  shared_buf: &mut TrackedSharedPixels,
+                                  emitted_alpha: &mut bool| {
+                *emitted_alpha = false;
+                let mut resize_view = CachedRegionView::new(cached);
+                execute_fast_with_transfer(
                     &graph,
                     finished,
                     input,
-                    &mut view,
+                    &mut resize_view,
                     request_rect,
                     budget,
                     &kernels,
-                    resize_threads,
+                    threads,
                     depth,
                     output_transfer,
                     recipe.sharpen,
@@ -2198,16 +3108,46 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
+                                if transparent
+                                    && !*emitted_alpha
+                                    && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                                {
+                                    *emitted_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
+                                if transparent
+                                    && !*emitted_alpha
+                                    && src
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .any(|px| px[3] != max_alpha_u16)
+                                {
+                                    *emitted_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             _ => return Err(Error::IncompleteOutput),
                         }
                         Ok(())
                     },
-                ),
+                )
+            };
+            let mut emitted_has_alpha = false;
+            let processed = match effective_precision {
+                WorkingPrecision::F32 => {
+                    match run_f32_resize(resize_threads, &mut shared_buf, &mut emitted_has_alpha) {
+                        // Parallel resize allocates per-worker scratch buffers; if
+                        // that pushes past a tight budget, retry sequentially on
+                        // the already-allocated shared frame before falling back.
+                        Err(Error::BudgetExceeded { .. }) if resize_threads > 1 => {
+                            run_f32_resize(1, &mut shared_buf, &mut emitted_has_alpha)
+                        }
+                        other => other,
+                    }
+                }
                 WorkingPrecision::F64Reference => execute_quality_with_transfer(
                     &graph,
                     finished,
@@ -2225,9 +3165,25 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
+                                if transparent
+                                    && !emitted_has_alpha
+                                    && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                                {
+                                    emitted_has_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
+                                if transparent
+                                    && !emitted_has_alpha
+                                    && src
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .any(|px| px[3] != max_alpha_u16)
+                                {
+                                    emitted_has_alpha = true;
+                                }
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             _ => return Err(Error::IncompleteOutput),
@@ -2244,6 +3200,29 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
+            let emitted_alpha = if emitted_has_alpha {
+                EmittedAlpha::NonOpaque
+            } else {
+                EmittedAlpha::Opaque
+            };
+            if emitted_alpha.may_have_alpha() {
+                let required_actual = shared_encode_peak_bytes(
+                    group,
+                    planned,
+                    transparent,
+                    emitted_alpha,
+                    bytes,
+                    max_concurrent_consumers,
+                )?;
+                let post_resize_headroom = budget
+                    .available()
+                    .saturating_add(bytes)
+                    .saturating_add(freed_source_after_resize);
+                if required_actual > post_resize_headroom {
+                    drop(shared_buf);
+                    return Ok(MaterializeOutcome::FallbackDirect);
+                }
+            }
             let (kernel_level, kernel_level_reason) =
                 if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
                     (KernelLevel::Scalar, KernelLevelReason::Bypassed)
@@ -2264,6 +3243,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
+                    emitted_alpha,
                 },
             )))
         }
@@ -2274,7 +3254,15 @@ fn materialize_shared_frame(
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or(Error::GeometryOverflow)?;
             let encode_headroom = budget.available().saturating_add(freed_source_after_resize);
-            if bytes.saturating_add(consumer_frame_bytes) > encode_headroom {
+            let min_required_encode_bytes = shared_encode_peak_bytes(
+                group,
+                planned,
+                transparent,
+                EmittedAlpha::Opaque,
+                bytes,
+                max_concurrent_consumers,
+            )?;
+            if min_required_encode_bytes > encode_headroom {
                 return Ok(MaterializeOutcome::FallbackDirect);
             }
             let buf = match budget.allocate_typed::<f32>(total_samples) {
@@ -2286,6 +3274,8 @@ fn materialize_shared_frame(
             };
             let mut shared_buf =
                 TrackedSharedPixels::new(SharedPixels::LinearF32(buf), bytes, Arc::clone(tracker));
+            let mut min_alpha = 1.0_f32;
+            let mut non_finite_alpha = false;
             let outcome = execute_fast_linear(
                 &graph,
                 finished,
@@ -2300,6 +3290,16 @@ fn materialize_shared_frame(
                     let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
                     let start = row_idx * row_samples;
                     let end = start + row_samples;
+                    if transparent {
+                        for px in acc.as_chunks::<4>().0 {
+                            let a = px[3];
+                            if !a.is_finite() {
+                                non_finite_alpha = true;
+                            } else if a < min_alpha {
+                                min_alpha = a;
+                            }
+                        }
+                    }
                     if let SharedPixels::LinearF32(buf) = &mut shared_buf.pixels {
                         buf.as_mut_slice()[start..end].copy_from_slice(acc);
                     }
@@ -2314,6 +3314,31 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
+            let emitted_alpha = if !transparent {
+                EmittedAlpha::Opaque
+            } else if non_finite_alpha {
+                EmittedAlpha::NonOpaque
+            } else {
+                EmittedAlpha::LinearMin(min_alpha)
+            };
+            if emitted_alpha.may_have_alpha() {
+                let required_actual = shared_encode_peak_bytes(
+                    group,
+                    planned,
+                    transparent,
+                    emitted_alpha,
+                    bytes,
+                    max_concurrent_consumers,
+                )?;
+                let post_resize_headroom = budget
+                    .available()
+                    .saturating_add(bytes)
+                    .saturating_add(freed_source_after_resize);
+                if required_actual > post_resize_headroom {
+                    drop(shared_buf);
+                    return Ok(MaterializeOutcome::FallbackDirect);
+                }
+            }
             tracker.materialized.fetch_add(1, Ordering::Relaxed);
             tracker.resize_executions.fetch_add(1, Ordering::Relaxed);
             Ok(MaterializeOutcome::Materialized(Arc::new(
@@ -2328,6 +3353,7 @@ fn materialize_shared_frame(
                         kernel_level_reason,
                         transform_time: processed.transform_time,
                     },
+                    emitted_alpha,
                 },
             )))
         }
@@ -2492,6 +3518,7 @@ fn encode_from_shared(
         has_hidden_color,
         sanitized_metadata.map(Arc::as_ref),
         supports_metadata,
+        completed.metadata_written_override,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {
@@ -2557,6 +3584,10 @@ enum DagTask {
         target_idx: usize,
         cached: Arc<CachedRegion>,
     },
+    DirectGroupSerial {
+        group_idx: usize,
+        cached: Arc<CachedRegion>,
+    },
 }
 
 struct DagQueueState {
@@ -2591,6 +3622,18 @@ fn execute_cached_targets(
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
     let groups = build_geometry_groups(planned, &cached, recipe.precision, recipe.sharpen);
     let tracker = Arc::new(SharedIntermediateTracker::new());
+    let actual_alpha = transparent && cached.has_non_opaque_alpha();
+    let workers = effective_dag_workers(
+        &groups,
+        planned,
+        transparent,
+        actual_alpha,
+        recipe,
+        cached.supports_identity_bypass(),
+        cached.buffer_bytes(),
+        budget.available(),
+        workers,
+    )?;
 
     if workers <= 1 {
         // Order groups smallest-first so the largest target group resizes last,
@@ -2655,6 +3698,7 @@ fn execute_cached_targets(
                             } else {
                                 0
                             },
+                            1,
                             size,
                             transparent,
                             recipe,
@@ -2666,15 +3710,22 @@ fn execute_cached_targets(
                     };
                     match outcome {
                         MaterializeOutcome::Materialized(frame) => {
+                            let emitted_alpha = frame.emitted_alpha;
                             if is_last_group {
                                 // Every resize is finished: free `CachedRegion`
                                 // before encoding the largest group's targets.
                                 cached_opt = None;
                             }
-                            let count = group.target_indices.len();
+                            let ordered_targets = ordered_sequential_consumers(
+                                group,
+                                planned,
+                                transparent,
+                                emitted_alpha,
+                            )?;
+                            let count = ordered_targets.len();
                             let mut frame_opt = Some(frame);
-                            for (consumer_pos, &target_idx) in
-                                group.target_indices.iter().enumerate()
+                            for (consumer_pos, target_idx) in
+                                ordered_targets.into_iter().enumerate()
                             {
                                 control.check()?;
                                 let target = &planned[target_idx];
@@ -2863,12 +3914,20 @@ fn execute_cached_targets(
                     match task {
                         DagTask::MaterializeGroup { group_idx, cached } => {
                             let group = &groups[group_idx];
+                            let freed_source_after_resize = if groups.len() == 1 {
+                                cached.buffer_bytes()
+                            } else {
+                                0
+                            };
+                            let max_concurrent_consumers =
+                                workers.min(group.target_indices.len()).max(1);
                             let result = contain_panic(|| {
                                 materialize_shared_frame(
                                     group,
                                     planned,
                                     &cached,
-                                    0,
+                                    freed_source_after_resize,
+                                    max_concurrent_consumers,
                                     size,
                                     transparent,
                                     recipe,
@@ -2901,7 +3960,9 @@ fn execute_cached_targets(
                                             .collect();
                                         ordered.sort_by_key(|&(pos, target_idx)| {
                                             let weight: u8 = match planned[target_idx].format {
-                                                OutputFormat::WebP | OutputFormat::Png => 1,
+                                                OutputFormat::WebP
+                                                | OutputFormat::Png
+                                                | OutputFormat::Jpeg => 1,
                                                 OutputFormat::JpegXl => 2,
                                                 OutputFormat::Avif => 3,
                                             };
@@ -2934,14 +3995,13 @@ fn execute_cached_targets(
                                         if state.aborted {
                                             return;
                                         }
-                                        let count = group.target_indices.len();
-                                        for &target_idx in group.target_indices.iter().rev() {
-                                            state.queue.push_front(DagTask::DirectTarget {
-                                                target_idx,
-                                                cached: Arc::clone(&cached),
-                                            });
-                                        }
-                                        state.remaining_tasks = state.remaining_tasks - 1 + count;
+                                        // Materialization declined due to tight budget; serialize
+                                        // this group's direct encodes so concurrent sinks cannot
+                                        // race for the remaining managed headroom.
+                                        state.queue.push_front(DagTask::DirectGroupSerial {
+                                            group_idx,
+                                            cached,
+                                        });
                                         cv.notify_all();
                                     }
                                 }
@@ -3032,6 +4092,57 @@ fn execute_cached_targets(
                                     if let Ok(mut slot) = slots[target_idx].lock() {
                                         *slot = Some(output);
                                     }
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.remaining_tasks -= 1;
+                                        if state.remaining_tasks == 0 {
+                                            cv.notify_all();
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    fail(err);
+                                    return;
+                                }
+                            }
+                        }
+                        DagTask::DirectGroupSerial { group_idx, cached } => {
+                            let group = &groups[group_idx];
+                            let result = contain_panic(|| {
+                                for &target_idx in &group.target_indices {
+                                    control.check()?;
+                                    let target = &planned[target_idx];
+                                    let mut view = CachedRegionView::new(&cached);
+                                    let output = execute_single_target(
+                                        target,
+                                        &mut view,
+                                        size,
+                                        transparent,
+                                        input_depth,
+                                        recipe,
+                                        budget,
+                                        control,
+                                        color_signal,
+                                        hdr_tone_mapping,
+                                        dec_backend,
+                                        decoder_internal_memory,
+                                        base_discarded,
+                                        sanitized_metadata,
+                                        hidden_color,
+                                        Some(target_hidden_color[target_idx]),
+                                        open_duration,
+                                        1,
+                                        Some(decode_duration),
+                                    )?;
+                                    tracker.resize_executions.fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(mut slot) = slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                }
+                                Ok(())
+                            });
+                            drop(cached);
+                            match result {
+                                Ok(()) => {
                                     if let Ok(mut state) = lock.lock() {
                                         state.remaining_tasks -= 1;
                                         if state.remaining_tasks == 0 {
@@ -3289,6 +4400,7 @@ fn execute_single_target(
         hidden_color_override.unwrap_or_else(|| hidden_color.load(Ordering::Relaxed)),
         sanitized_metadata.map(Arc::as_ref),
         supports_metadata,
+        completed.metadata_written_override,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {
@@ -3357,6 +4469,7 @@ struct CachedRegion {
     pixels: CachedPixels,
     deferred: Option<Arc<dyn RowConversion>>,
     decode_report: DecodeReport,
+    has_non_opaque_alpha: bool,
 }
 
 impl CachedRegion {
@@ -3365,6 +4478,15 @@ impl CachedRegion {
             CachedPixels::U8(buf) => buf.as_slice().len(),
             CachedPixels::F32(buf) => std::mem::size_of_val(buf.as_slice()),
         }
+    }
+
+    fn supports_identity_bypass(&self) -> bool {
+        self.deferred.is_none()
+            && self.info.semantics().color == crate::color::ColorEncoding::Cicp([1, 13, 0, 1])
+    }
+
+    fn has_non_opaque_alpha(&self) -> bool {
+        self.has_non_opaque_alpha
     }
 
     fn decode_once(
@@ -3396,6 +4518,7 @@ impl CachedRegion {
         };
 
         let mut expected_y = region.y;
+        let mut has_non_opaque_alpha = info.layout.has_alpha() && channels != 4;
         let decode_report = source.read_region(region, budget, &mut |y, row| {
             if y != expected_y || y >= region.bottom() {
                 return Err(Error::IncompleteDecoderOutput);
@@ -3409,11 +4532,27 @@ impl CachedRegion {
                     if src.len() != row_stride {
                         return Err(Error::IncompleteDecoderOutput);
                     }
+                    if !has_non_opaque_alpha
+                        && channels == 4
+                        && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                    {
+                        has_non_opaque_alpha = true;
+                    }
                     buf.as_mut_slice()[start..end].copy_from_slice(src);
                 }
                 (CachedPixels::F32(buf), DecodedRow::F32(src)) => {
                     if src.len() != row_stride {
                         return Err(Error::IncompleteDecoderOutput);
+                    }
+                    if !has_non_opaque_alpha
+                        && channels == 4
+                        && src
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|px| px[3].to_bits() != 1.0_f32.to_bits())
+                    {
+                        has_non_opaque_alpha = true;
                     }
                     buf.as_mut_slice()[start..end].copy_from_slice(src);
                 }
@@ -3434,6 +4573,7 @@ impl CachedRegion {
             pixels,
             deferred,
             decode_report,
+            has_non_opaque_alpha,
         })
     }
 }

@@ -484,11 +484,10 @@ mod cross_format_fixtures {
                 assert_eq!(tm_report.primaries, primaries);
 
                 let variant = &recipe.variants()[target.variant_index];
-                let settings = variant.quality_for(target.width).resolve_settings(
-                    target.format,
-                    target.density,
-                    recipe.encoder_overrides(),
-                );
+                let settings = variant
+                    .quality_for(target.width)
+                    .resolve_settings(target.format, target.density, recipe.encoder_overrides())
+                    .unwrap();
                 let standalone = transcode(
                     &bytes,
                     format,
@@ -2021,11 +2020,10 @@ mod hdr_passthrough_and_symmetry {
 
             // Byte-identical to standalone transcode!
             let variant = &recipe.variants()[target.variant_index];
-            let settings = variant.quality_for(target.width).resolve_settings(
-                target.format,
-                target.density,
-                recipe.encoder_overrides(),
-            );
+            let settings = variant
+                .quality_for(target.width)
+                .resolve_settings(target.format, target.density, recipe.encoder_overrides())
+                .unwrap();
             let standalone = transcode(
                 &avif_with_clli,
                 ImageFormat::Avif,

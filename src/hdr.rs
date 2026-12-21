@@ -545,8 +545,8 @@ pub(crate) fn resolve_hdr_preserve_output(
                 discard,
             )
         }
-        OutputFormat::WebP => {
-            // Unreachable when WebP is refused before execution, kept exhaustive.
+        OutputFormat::WebP | OutputFormat::Jpeg => {
+            // Unreachable when WebP/JPEG HDR Preserve is refused before execution, kept exhaustive.
             (
                 HdrOutputSignal {
                     primaries,

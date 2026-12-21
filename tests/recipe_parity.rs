@@ -132,11 +132,10 @@ mod parity {
             other => panic!("{label}: unexpected layout {other:?}"),
         };
         let output_format = variant.formats()[0];
-        let output_settings = variant.quality_for(width).resolve_settings(
-            output_format,
-            density,
-            recipe.encoder_overrides(),
-        );
+        let output_settings = variant
+            .quality_for(width)
+            .resolve_settings(output_format, density, recipe.encoder_overrides())
+            .unwrap();
         let transcode_opts = TransformOptions::new(OutputGeometry::Resize(
             ResizeOptions::default()
                 .with_width(width)

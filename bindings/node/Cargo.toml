@@ -37,6 +37,7 @@ default = ["full"]
 full = ["ferrisma/cli"]
 no-avif = [
     "ferrisma/jpeg-read",
+    "ferrisma/jpeg-write",
     "ferrisma/webp-read",
     "ferrisma/webp-write",
     "ferrisma/png-read",

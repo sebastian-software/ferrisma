@@ -1,0 +1,37 @@
+[package]
+name = "ferrisma-jpeg-enc"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Sebastian Software GmbH"]
+description = "Ferrisma-owned pure-Rust ITU-T.81 / JFIF JPEG encoder with SIMD RGB->YCbCr and 8x8 FDCT (ADR-0053)"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+license = "MIT OR Apache-2.0"
+keywords = ["jpeg", "image", "codec", "simd"]
+categories = ["multimedia::images"]
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/src/**",
+    "/tests/**",
+]
+publish = ["crates-io"]
+
+[dependencies]
+ferrisma-simd = { path = "../ferrisma-simd", version = "0.3.0" }
+
+[dev-dependencies]
+ferrisma-libjpeg-turbo = { path = "../../codecs/libjpeg-turbo-rs", version = "0.3.0" }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

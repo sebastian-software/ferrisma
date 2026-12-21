@@ -53,6 +53,7 @@ pub(crate) enum CodecFailure {
             not(test),
             not(any(
                 feature = "jpeg-read",
+                feature = "jpeg-write",
                 feature = "webp-read",
                 feature = "webp-write",
                 feature = "png-read",
@@ -225,6 +226,7 @@ pub(crate) enum CodecFailure {
         all(
             not(test),
             not(any(
+                feature = "jpeg-write",
                 feature = "webp-write",
                 feature = "png-read",
                 feature = "png-write",
@@ -240,6 +242,7 @@ pub(crate) enum CodecFailure {
         all(
             not(test),
             not(any(
+                feature = "jpeg-write",
                 feature = "webp-write",
                 feature = "png-write",
                 feature = "jpeg-xl-write",
@@ -249,6 +252,12 @@ pub(crate) enum CodecFailure {
         allow(dead_code, reason = "constructed only by built-in encoder sinks")
     )]
     InvalidEncodeOptions,
+    /// Non-opaque alpha samples targeting a format without alpha (such as JPEG).
+    #[cfg_attr(
+        all(not(test), not(feature = "jpeg-write")),
+        allow(dead_code, reason = "constructed only by no-alpha encoder sinks")
+    )]
+    UnsupportedOutputAlpha,
     /// Request outside an admitted built-in encoder profile (for example
     /// JPEG XL effort, distance, or level-5 bounds; ADR-0039).
     #[cfg_attr(
@@ -268,6 +277,7 @@ pub(crate) enum CodecFailure {
         all(
             not(test),
             not(any(
+                feature = "jpeg-write",
                 feature = "webp-write",
                 feature = "png-write",
                 feature = "jpeg-xl-write",
@@ -309,6 +319,7 @@ impl From<CodecFailure> for Error {
                 Self::OutputLimitExceeded { needed, limit }
             }
             CodecFailure::InvalidEncodeOptions => Self::InvalidEncodeOptions,
+            CodecFailure::UnsupportedOutputAlpha => Self::UnsupportedOutputAlpha,
             CodecFailure::UnsupportedEncoderProfile(reason) => {
                 Self::UnsupportedEncoderProfile(reason)
             }
@@ -344,6 +355,10 @@ mod failure_tests {
     use crate::error::Error;
     use crate::pipeline::{ProcessingError, ProcessingErrorKind, RefusalReason};
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exhaustive CodecFailure -> (Error, ProcessingErrorKind, Option<RefusalReason>) test oracle"
+    )]
     fn expected_outcome(
         failure: CodecFailure,
     ) -> (Error, ProcessingErrorKind, Option<RefusalReason>) {
@@ -433,6 +448,11 @@ mod failure_tests {
                 ProcessingErrorKind::InvalidOptions,
                 None,
             ),
+            CodecFailure::UnsupportedOutputAlpha => (
+                Error::UnsupportedOutputAlpha,
+                ProcessingErrorKind::UnsupportedInput,
+                Some(RefusalReason::UnsupportedOutputAlpha),
+            ),
             CodecFailure::UnsupportedEncoderProfile(reason) => (
                 Error::UnsupportedEncoderProfile(reason),
                 ProcessingErrorKind::InvalidOptions,
@@ -479,6 +499,7 @@ mod failure_tests {
                 limit: 16,
             },
             CodecFailure::InvalidEncodeOptions,
+            CodecFailure::UnsupportedOutputAlpha,
             CodecFailure::UnsupportedEncoderProfile("test profile"),
             CodecFailure::Cancelled,
             CodecFailure::EncodeFailed,
@@ -887,6 +908,37 @@ mod failure_tests {
             (PngError::Allocation, CodecFailure::Allocation),
         ] {
             assert_eq!(super::png::map_png_error(err), expected);
+        }
+    }
+
+    #[cfg(feature = "jpeg-write")]
+    #[test]
+    fn jpeg_sink_maps_every_encode_error_variant() {
+        use ferrisma_jpeg_enc::Error as JpegEncError;
+
+        for (err, expected) in [
+            (
+                JpegEncError::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+                CodecFailure::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+            ),
+            (
+                JpegEncError::InvalidOptions("bad"),
+                CodecFailure::InvalidEncodeOptions,
+            ),
+            (JpegEncError::Allocation, CodecFailure::Allocation),
+            (
+                JpegEncError::AlphaNotSupported,
+                CodecFailure::UnsupportedOutputAlpha,
+            ),
+            (JpegEncError::IncompleteInput, CodecFailure::EncodeFailed),
+        ] {
+            assert_eq!(crate::jpeg_sink::map_encode_error(err), expected);
         }
     }
 

@@ -17,6 +17,8 @@ use crate::error::Error;
 use crate::fast_execute::execute_fast_with_transfer;
 use crate::geometry::{Rect, Size};
 use crate::graph::Graph;
+#[cfg(feature = "jpeg-write")]
+use crate::jpeg_sink::JpegSink;
 #[cfg(feature = "jpeg-xl-write")]
 use crate::jxl_sink::JxlSink;
 use crate::memory::{ExternalReservation, MemoryBudget};
@@ -94,6 +96,9 @@ pub enum OutputFormat {
     /// Still PNG (ISO/IEC 15948:2025, 8- or 16-bit lossless, SDR sRGB or HDR
     /// `cICP`+`cLLI`+`mDCV`, ADR-0050); requires `png-write`.
     Png,
+    /// Opt-in still JPEG (ITU-T.81 / JFIF 1.01, 8-bit SDR sRGB, no alpha,
+    /// ADR-0053); requires `jpeg-write`.
+    Jpeg,
     /// A raw JPEG XL codestream (ADR-0039); requires `jpeg-xl-write`.
     JpegXl,
 }
@@ -481,6 +486,74 @@ impl PngOptions {
     );
 }
 
+/// Scan progression mode for opt-in JPEG output ([`JpegOptions::scan_mode`],
+/// ADR-0053).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JpegScanMode {
+    /// Baseline sequential DCT (`SOF0`) with 2-pass optimal Huffman tables
+    /// (default for maximum compatibility with legacy email, PDF, and embedded
+    /// decoders).
+    #[default]
+    Baseline,
+    /// Progressive DCT (`SOF2`) using a universal 10-scan script with 2-pass
+    /// optimal Huffman tables per scan.
+    Progressive,
+}
+
+/// Settings for the built-in Ferrisma-owned pure-Rust JPEG writer
+/// (`ferrisma-jpeg-enc`, ADR-0053), on the standard IJG `1..=100` quality scale
+/// (ADR-0043 D4). JPEG is strictly 8-bit SDR sRGB without alpha: non-opaque
+/// pixels (`alpha < 255`) are refused with
+/// [`RefusalReason::UnsupportedOutputAlpha`] rather than silently composited
+/// (ADR-0042).
+///
+/// ```
+/// use ferrisma::pipeline::{ChromaSubsampling, JpegOptions, JpegScanMode, OutputSettings};
+///
+/// let jpeg = OutputSettings::Jpeg(
+///     JpegOptions::default()
+///         .with_quality(82)
+///         .with_chroma(ChromaSubsampling::Yuv420)
+///         .with_scan_mode(JpegScanMode::Progressive),
+/// );
+/// assert!(matches!(jpeg, OutputSettings::Jpeg(ref opts) if opts.quality() == 82));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JpegOptions {
+    quality: u8,
+    chroma: ChromaSubsampling,
+    scan_mode: JpegScanMode,
+}
+
+impl Default for JpegOptions {
+    fn default() -> Self {
+        Self {
+            quality: 85,
+            chroma: ChromaSubsampling::Yuv420,
+            scan_mode: JpegScanMode::Baseline,
+        }
+    }
+}
+
+impl JpegOptions {
+    setting!(
+        /// Standard IJG quality scale (`1..=100`, default `85`); `0` or values
+        /// above `100` are refused with [`ProcessingErrorKind::InvalidOptions`]
+        /// before decoding.
+        quality, with_quality: u8
+    );
+    setting!(
+        /// Chroma subsampling layout; default [`ChromaSubsampling::Yuv420`].
+        chroma, with_chroma: ChromaSubsampling
+    );
+    setting!(
+        /// Scan progression mode; default [`JpegScanMode::Baseline`].
+        scan_mode, with_scan_mode: JpegScanMode
+    );
+}
+
 /// Settings for the built-in AVIF writer, libavif with its AOM encoder
 /// (ADR-0037), on libavif's own scales (ADR-0043 D4). The defaults are those
 /// of the original tool, `avifenc` of the pinned libavif 1.4.2 (ADR-0037,
@@ -582,6 +655,9 @@ pub enum OutputSettings {
     WebP(WebpOptions),
     /// Still PNG through the built-in `ferrisma-png` encoder (ADR-0050).
     Png(PngOptions),
+    /// Opt-in still JPEG through the built-in `ferrisma-jpeg-enc` encoder
+    /// (ADR-0053).
+    Jpeg(JpegOptions),
     /// A JPEG XL codestream through the built-in libjxl encoder.
     JpegXl(JpegXlOptions),
 }
@@ -594,6 +670,7 @@ impl OutputSettings {
             Self::Avif(_) => OutputFormat::Avif,
             Self::WebP(_) => OutputFormat::WebP,
             Self::Png(_) => OutputFormat::Png,
+            Self::Jpeg(_) => OutputFormat::Jpeg,
             Self::JpegXl(_) => OutputFormat::JpegXl,
         }
     }
@@ -605,6 +682,7 @@ impl OutputSettings {
             OutputFormat::Avif => Self::Avif(AvifOptions::default()),
             OutputFormat::WebP => Self::WebP(WebpOptions::default()),
             OutputFormat::Png => Self::Png(PngOptions::default()),
+            OutputFormat::Jpeg => Self::Jpeg(JpegOptions::default()),
             OutputFormat::JpegXl => Self::JpegXl(JpegXlOptions::default()),
         }
     }
@@ -615,7 +693,7 @@ impl OutputSettings {
             Self::Avif(avif) => avif.depth.requested(),
             Self::Png(png) => png.depth.requested(),
             Self::JpegXl(jpeg_xl) => jpeg_xl.depth().requested(),
-            Self::WebP(_) => None,
+            Self::WebP(_) | Self::Jpeg(_) => None,
         }
     }
 }
@@ -1719,6 +1797,12 @@ pub enum RefusalReason {
     /// identity RGB matrix, or reserved chroma siting; ADR-0046). Kind:
     /// [`ProcessingErrorKind::UnsupportedInput`].
     NativeYuvPrecondition,
+    /// The emitted image contains at least one non-opaque pixel (`alpha < 255`)
+    /// and the selected output format has no alpha channel (such as JPEG;
+    /// ADR-0042, ADR-0053). Rather than silently compositing transparency onto
+    /// a background color, the pipeline refuses. Kind:
+    /// [`ProcessingErrorKind::UnsupportedInput`].
+    UnsupportedOutputAlpha,
 }
 
 /// Public error that never exposes backend-specific types.
@@ -1822,6 +1906,7 @@ impl From<Error> for ProcessingError {
             | Error::InvalidAlphaValue
             | Error::MalformedMetadata(_) => Kind::MalformedInput,
             Error::UnsupportedAlphaMode
+            | Error::UnsupportedOutputAlpha
             | Error::UnsupportedCodecLayout
             | Error::UnsupportedLayout
             | Error::UnsupportedPixelOperation
@@ -1867,6 +1952,7 @@ impl From<Error> for ProcessingError {
             }
             Error::UnsupportedLayout => Some(RefusalReason::UnsupportedLayout),
             Error::UnsupportedAlphaMode => Some(RefusalReason::AlphaAssociation),
+            Error::UnsupportedOutputAlpha => Some(RefusalReason::UnsupportedOutputAlpha),
             Error::UnsupportedImageTransform | Error::AvifAlphaOrientationMismatch => {
                 Some(RefusalReason::GeometricTransform)
             }
@@ -2433,6 +2519,9 @@ pub(crate) struct FinishedEncode {
     pub(crate) is_builtin: bool,
     pub(crate) actual_has_alpha: Option<bool>,
     pub(crate) jxl_codec_internal_bytes: Option<usize>,
+    /// Optional per-block `(exif_written, xmp_written)` cap override for
+    /// formats with smaller container segment limits (such as JPEG 64 KiB APP1).
+    pub(crate) metadata_written_override: Option<(bool, bool)>,
 }
 
 /// The output side of one transcode: the built-in sink or a backend's.
@@ -2441,6 +2530,8 @@ pub(crate) enum Sink<'b> {
     WebP(Box<WebpSink>),
     #[cfg(feature = "png-write")]
     Png(Box<PngSink>),
+    #[cfg(feature = "jpeg-write")]
+    Jpeg(Box<JpegSink>),
     #[cfg(feature = "jpeg-xl-write")]
     JpegXl(Box<JxlSink>),
     Backend {
@@ -2461,6 +2552,8 @@ impl Sink<'_> {
             (Self::WebP(sink), OutputRow::U8(row)) => sink.write_row(y, row),
             #[cfg(feature = "png-write")]
             (Self::Png(sink), row) => sink.write_output_row(y, row),
+            #[cfg(feature = "jpeg-write")]
+            (Self::Jpeg(sink), OutputRow::U8(row)) => sink.write_row(y, row),
             #[cfg(feature = "jpeg-xl-write")]
             (Self::JpegXl(sink), row) => sink.write_output_row(y, row),
             (
@@ -2493,6 +2586,8 @@ impl Sink<'_> {
             Self::WebP(_) => error.into(),
             #[cfg(feature = "png-write")]
             Self::Png(_) => error.into(),
+            #[cfg(feature = "jpeg-write")]
+            Self::Jpeg(_) => error.into(),
             #[cfg(feature = "jpeg-xl-write")]
             Self::JpegXl(_) => error.into(),
         }
@@ -2509,6 +2604,7 @@ impl Sink<'_> {
                     is_builtin: true,
                     actual_has_alpha: Some(has_alpha),
                     jxl_codec_internal_bytes: None,
+                    metadata_written_override: None,
                 })
             }
             #[cfg(feature = "png-write")]
@@ -2520,6 +2616,19 @@ impl Sink<'_> {
                     is_builtin: true,
                     actual_has_alpha: Some(has_alpha),
                     jxl_codec_internal_bytes: None,
+                    metadata_written_override: None,
+                })
+            }
+            #[cfg(feature = "jpeg-write")]
+            Self::Jpeg(sink) => {
+                let (image, meta_written) = sink.finish()?;
+                Ok(FinishedEncode {
+                    image,
+                    encoder_threads: JpegSink::MAX_THREADS,
+                    is_builtin: true,
+                    actual_has_alpha: Some(false),
+                    jxl_codec_internal_bytes: None,
+                    metadata_written_override: Some(meta_written),
                 })
             }
             #[cfg(feature = "jpeg-xl-write")]
@@ -2531,6 +2640,7 @@ impl Sink<'_> {
                     is_builtin: true,
                     actual_has_alpha: None,
                     jxl_codec_internal_bytes: Some(codec_internal_bytes),
+                    metadata_written_override: None,
                 })
             }
             Self::Backend {
@@ -2546,6 +2656,7 @@ impl Sink<'_> {
                     is_builtin: false,
                     actual_has_alpha: None,
                     jxl_codec_internal_bytes: None,
+                    metadata_written_override: None,
                 })
             }
         }
@@ -2577,6 +2688,7 @@ pub(crate) fn encoder_backend_name(
             OutputFormat::Avif => "libavif/aom",
             OutputFormat::WebP => "libwebp",
             OutputFormat::Png => "ferrisma-png",
+            OutputFormat::Jpeg => "ferrisma-jpeg-enc",
             OutputFormat::JpegXl => "libjxl",
         },
         EncoderBackend::name,
@@ -2635,6 +2747,24 @@ pub(crate) fn open_output_sink<'b>(
                     Err(ProcessingError::new(
                         ProcessingErrorKind::FeatureDisabled,
                         "enable the png-write Cargo feature",
+                    ))
+                }
+            }
+            OutputFormat::Jpeg => {
+                #[cfg(feature = "jpeg-write")]
+                {
+                    Ok(Sink::Jpeg(Box::new(JpegSink::new(
+                        request.target_size,
+                        request.options,
+                        request.metadata.map(std::sync::Arc::as_ref),
+                        request.budget,
+                    )?)))
+                }
+                #[cfg(not(feature = "jpeg-write"))]
+                {
+                    Err(ProcessingError::new(
+                        ProcessingErrorKind::FeatureDisabled,
+                        "enable the jpeg-write Cargo feature",
                     ))
                 }
             }
@@ -2716,6 +2846,7 @@ pub(crate) struct CompletedEncode {
     pub(crate) encoder_threads: usize,
     pub(crate) encoder_internal_memory: CodecMemoryEstimate,
     pub(crate) encode_elapsed: Duration,
+    pub(crate) metadata_written_override: Option<(bool, bool)>,
 }
 
 /// Finalize `output_sink`, estimate codec-internal encoder memory, check
@@ -2741,6 +2872,7 @@ pub(crate) fn finish_output_sink(
     });
     let encoded_image = finished_encode.image;
     let encoder_threads = finished_encode.encoder_threads;
+    let metadata_written_override = finished_encode.metadata_written_override;
     params.control.check()?;
     if encoded_image.format != params.output.format() {
         return Err(ProcessingError::new(
@@ -2760,6 +2892,7 @@ pub(crate) fn finish_output_sink(
         encoder_threads,
         encoder_internal_memory,
         encode_elapsed: encode_started.elapsed(),
+        metadata_written_override,
     })
 }
 
@@ -3012,7 +3145,7 @@ pub(crate) fn resolve_output_depth_for_hdr(
                     "enable the avif-write Cargo feature",
                 ));
             }
-            OutputFormat::WebP => false,
+            OutputFormat::WebP | OutputFormat::Jpeg => false,
         },
     };
     if !supports_hdr {
@@ -3346,6 +3479,11 @@ pub(crate) fn prepare_source_stack<'a>(
 /// Combine source-level discards with per-target `HdrMetadata`,
 /// `PrecisionReduced`, observed `HiddenColor`, and selective metadata
 /// preservation outcomes (ADR-0042 D2, ADR-0052).
+#[allow(
+    clippy::fn_params_excessive_bools,
+    clippy::too_many_arguments,
+    reason = "per-target discard and metadata flags match ADR-0042 / ADR-0052 report semantics"
+)]
 pub(crate) fn finalize_target_discarded(
     mut base_discarded: DiscardedSet,
     discard_hdr_metadata: bool,
@@ -3354,18 +3492,23 @@ pub(crate) fn finalize_target_discarded(
     has_hidden_color: bool,
     sanitized_metadata: Option<&crate::metadata::SanitizedMetadata>,
     supports_metadata: bool,
+    metadata_written_override: Option<(bool, bool)>,
 ) -> (DiscardedSet, PreservedMetadata) {
     base_discarded.insert_if(discard_hdr_metadata, Discarded::HdrMetadata);
     base_discarded.insert_if(output_depth < input_depth, Discarded::PrecisionReduced);
     base_discarded.insert_if(has_hidden_color, Discarded::HiddenColor);
     let preserved = if supports_metadata && let Some(meta) = sanitized_metadata {
-        if meta.exif.is_some() && !meta.exif_dropped_fields {
+        let preserved = match metadata_written_override {
+            Some((exif, xmp)) => PreservedMetadata { exif, xmp },
+            None => meta.preserved(),
+        };
+        if preserved.exif && !meta.exif_dropped_fields {
             base_discarded.remove(Discarded::Exif);
         }
-        if meta.xmp.is_some() && !meta.xmp_dropped_fields {
+        if preserved.xmp && !meta.xmp_dropped_fields {
             base_discarded.remove(Discarded::Xmp);
         }
-        meta.preserved()
+        preserved
     } else {
         PreservedMetadata::default()
     };
@@ -3410,6 +3553,12 @@ fn run(
     } else {
         encoder_threads
     };
+    #[cfg(feature = "jpeg-write")]
+    let encoder_threads = if backend.is_none() && output_format == OutputFormat::Jpeg {
+        encoder_threads.min(JpegSink::MAX_THREADS)
+    } else {
+        encoder_threads
+    };
     // The built-in AVIF writer is the workspace libavif/AOM backend; it
     // reads every AVIF setting from the request.
     let has_external_backend = backend.is_some();
@@ -3432,6 +3581,10 @@ fn run(
     #[cfg(feature = "png-write")]
     if backend.is_none() && output_format == OutputFormat::Png {
         PngSink::validate(options)?;
+    }
+    #[cfg(feature = "jpeg-write")]
+    if backend.is_none() && output_format == OutputFormat::Jpeg {
+        JpegSink::validate(options)?;
     }
     match &options.geometry {
         OutputGeometry::Exact { width, height } => {
@@ -3909,6 +4062,7 @@ fn run(
         hidden_color.load(std::sync::atomic::Ordering::Relaxed),
         sanitized_metadata.as_deref(),
         supports_metadata,
+        completed.metadata_written_override,
     );
     let report = build_linear_processing_report(LinearProcessingReportParams {
         crop: half_scale
@@ -4244,7 +4398,7 @@ fn batch_work_order(items: &[BatchItem<'_>], workers: usize) -> Vec<usize> {
             let out_weight: u8 = match item.options.output().format() {
                 OutputFormat::Avif => 3,
                 OutputFormat::JpegXl => 2,
-                OutputFormat::WebP | OutputFormat::Png => 1,
+                OutputFormat::WebP | OutputFormat::Png | OutputFormat::Jpeg => 1,
             };
             let in_weight: u8 = match item.format {
                 ImageFormat::Avif | ImageFormat::JpegXl => 2,

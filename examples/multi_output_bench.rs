@@ -270,11 +270,10 @@ fn bench_workload(
         .iter()
         .map(|target| {
             let variant = &recipe.variants()[target.variant_index];
-            let settings = variant.quality_for(target.width).resolve_settings(
-                target.format,
-                target.density,
-                recipe.encoder_overrides(),
-            );
+            let settings = variant
+                .quality_for(target.width)
+                .resolve_settings(target.format, target.density, recipe.encoder_overrides())
+                .expect("benchmark recipe quality resolution must succeed");
             TransformOptions::new(OutputGeometry::Resize(
                 ResizeOptions::default().with_width(target.width),
             ))

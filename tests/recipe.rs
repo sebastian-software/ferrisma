@@ -445,11 +445,9 @@ mod webp_execution {
 
             let variant = &recipe.variants()[target.variant_index];
             let effective_quality = variant.quality_for(target.width);
-            let output_settings = effective_quality.resolve_settings(
-                target.format,
-                target.density,
-                recipe.encoder_overrides(),
-            );
+            let output_settings = effective_quality
+                .resolve_settings(target.format, target.density, recipe.encoder_overrides())
+                .unwrap();
             let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
                 ResizeOptions::default().with_width(target.width),
             ))
@@ -1054,11 +1052,10 @@ fn twelve_target_avif_and_webp_recipe_decodes_once_and_is_bit_identical() {
     for target in &outputs.targets {
         assert_eq!(target.report.engine_full_frame_intermediates, 1);
         let variant = &recipe.variants()[target.variant_index];
-        let settings = variant.quality_for(target.width).resolve_settings(
-            target.format,
-            target.density,
-            recipe.encoder_overrides(),
-        );
+        let settings = variant
+            .quality_for(target.width)
+            .resolve_settings(target.format, target.density, recipe.encoder_overrides())
+            .unwrap();
         let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
             ResizeOptions::default().with_width(target.width),
         ))
@@ -1211,11 +1208,10 @@ fn three_format_recipe_reuses_shared_intermediates_with_exact_budget_and_bit_ide
         assert_eq!(t1.report.engine_full_frame_intermediates, 1);
 
         let variant = &recipe.variants()[t1.variant_index];
-        let settings = variant.quality_for(t1.width).resolve_settings(
-            t1.format,
-            t1.density,
-            recipe.encoder_overrides(),
-        );
+        let settings = variant
+            .quality_for(t1.width)
+            .resolve_settings(t1.format, t1.density, recipe.encoder_overrides())
+            .unwrap();
         let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
             ResizeOptions::default().with_width(t1.width),
         ))
@@ -1293,11 +1289,10 @@ fn mixed_output_depths_with_alpha_share_linear_f32_intermediate_bit_identically(
     for (t1, ta) in out_1t.targets.iter().zip(out_auto.targets.iter()) {
         assert_eq!(t1.bytes, ta.bytes);
         let variant = &recipe.variants()[t1.variant_index];
-        let settings = variant.quality_for(t1.width).resolve_settings(
-            t1.format,
-            t1.density,
-            recipe.encoder_overrides(),
-        );
+        let settings = variant
+            .quality_for(t1.width)
+            .resolve_settings(t1.format, t1.density, recipe.encoder_overrides())
+            .unwrap();
         let standalone_opts = TransformOptions::new(OutputGeometry::Resize(
             ResizeOptions::default().with_width(t1.width),
         ))

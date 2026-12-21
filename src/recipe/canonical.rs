@@ -12,8 +12,9 @@ use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, HlgReferenceMode,
-    InputProfilePolicy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression,
-    PngFilter, PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
+    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlOptions, KernelLevel, MetadataPolicy,
+    OutputFormat, PngCompression, PngFilter, PngOptions, ResizeFilter, ToneMapOperator,
+    WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -110,6 +111,14 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         first_override = false;
         out.push_str("\"avif\":");
         write_avif_options(&mut out, avif);
+    }
+    if let Some(jpeg) = &recipe.encoder_overrides.jpeg {
+        if !first_override {
+            out.push(',');
+        }
+        first_override = false;
+        out.push_str("\"jpeg\":");
+        write_jpeg_options(&mut out, jpeg);
     }
     if let Some(jxl) = &recipe.encoder_overrides.jpeg_xl {
         if !first_override {
@@ -372,6 +381,23 @@ fn write_webp_options(out: &mut String, opts: &WebpOptions) {
     }
 }
 
+fn write_jpeg_options(out: &mut String, opts: &JpegOptions) {
+    let chroma = match opts.chroma() {
+        ChromaSubsampling::Yuv444 => "444",
+        ChromaSubsampling::Yuv422 => "422",
+        ChromaSubsampling::Yuv420 => "420",
+    };
+    let scan_mode = match opts.scan_mode() {
+        JpegScanMode::Baseline => "baseline",
+        JpegScanMode::Progressive => "progressive",
+    };
+    let _ = write!(
+        out,
+        "{{\"chroma\":\"{chroma}\",\"quality\":{},\"scan_mode\":\"{scan_mode}\"}}",
+        opts.quality(),
+    );
+}
+
 fn write_png_options(out: &mut String, opts: &PngOptions) {
     let comp = match opts.compression() {
         PngCompression::Fastest => "\"fastest\"".to_owned(),
@@ -475,6 +501,7 @@ fn format_name(format: OutputFormat) -> &'static str {
         OutputFormat::Avif => "avif",
         OutputFormat::WebP => "webp",
         OutputFormat::Png => "png",
+        OutputFormat::Jpeg => "jpeg",
         OutputFormat::JpegXl => "jxl",
     }
 }

@@ -58,6 +58,7 @@ one adapter. Since 2026-11-15 every format has one reader and one writer
 | Feature | Provides | Backend | Default role | Toolchain | Extra prerequisites | Tier (ADR-0040) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `jpeg-read` | JPEG input | workspace `ferrisma-libjpeg-turbo` | only JPEG reader | stable 1.99 | none | Stable |
+| `jpeg-write` | opt-in still JPEG output (8-bit SDR sRGB, no alpha, Baseline + Progressive) | workspace `ferrisma-jpeg-enc` | only JPEG writer ([ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)); never default | stable 1.99 | none | Experimental |
 | `webp-read` | still WebP input | workspace `ferrisma-libwebp` | only WebP reader | stable 1.99 | none | Stable |
 | `webp-write` | still WebP output | workspace `ferrisma-libwebp` | only WebP writer | stable 1.99 | none | Stable |
 | `png-read` | still PNG input (ISO/IEC 15948:2025 3rd Ed.) | workspace `ferrisma-png` | only PNG reader ([ADR-0050](adr/0050-png-codec-and-input-output.md)) | stable 1.99 | none | Experimental |
@@ -67,7 +68,7 @@ one adapter. Since 2026-11-15 every format has one reader and one writer
 | `avif-write` | AVIF output | workspace libavif/AOM via `ferrisma-avif-write` | only AVIF writer (since 2026-11-15; this name selected `rav1e` 0.8 + `avif-serialize` before, and the workspace writer was `avif-own-write`) | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Experimental |
 | `jpeg-xl-write` | JPEG XL output: lossy d1.0 (default) or lossless | workspace `ferrisma-libjxl`: public encoder through `ferrisma-jxl-encoder` (lossy), fixed-profile entry point (lossless) | only JPEG XL writer; in `cli` since 2026-11-12 | stable 1.99 | none | Experimental |
 | `icc` | rendered-ICC → sRGB conversion | `moxcms` 0.9 | needed for `UseRenderedIcc` / `--use-rendered-icc` | stable 1.99 | none | Stable |
-| `cli` | the `ferrisma` binary | `jpeg-read`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `avif-read`, `avif-write`, `icc` | — | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable command line, experimental backends |
+| `cli` | the `ferrisma` binary | `jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `avif-read`, `avif-write`, `icc` | — | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable command line, experimental backends |
 
 Since 2026-11-15 every feature builds on stable Rust, and the engine's
 minimum is **Rust 1.99 for every feature** (owner decision 2026-11-15,
@@ -93,7 +94,7 @@ with a changelog entry, and the new minimum is then at least three months old
 
 | Package group | `rust-version` | What forces it | Checked at exactly that version by |
 | --- | --- | --- | --- |
-| `ferrisma` (every feature, `cli` included), `ferrisma-kernels`, `ferrisma-png`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`, `ferrisma-avif-read`, `ferrisma-avif-write`, `ferrisma-xtask` | 1.99 | the AVIF port's C-variadic functions (the product's one number; the bridges, `ferrisma-png`, and kernels are aligned with the engine) | CI `minimum-rust` (`cargo +1.99.0`, GNU Linux x86-64): check and test of `ferrisma` and `ferrisma-kernels` with `cli`, check of the non-AVIF set, the bridges and `ferrisma-xtask` |
+| `ferrisma` (every feature, `cli` included), `ferrisma-kernels`, `ferrisma-png`, `ferrisma-jpeg-enc`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`, `ferrisma-avif-read`, `ferrisma-avif-write`, `ferrisma-xtask` | 1.99 | the AVIF port's C-variadic functions (the product's one number; the bridges, `ferrisma-png`, `ferrisma-jpeg-enc`, and kernels are aligned with the engine) | CI `minimum-rust` (`cargo +1.99.0`, GNU Linux x86-64): check and test of `ferrisma`, `ferrisma-kernels`, `ferrisma-png`, and `ferrisma-jpeg-enc` with `cli`, check of the non-AVIF set, the bridges and `ferrisma-xtask` |
 | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d` | 1.99 | C-variadic function definitions | through the engine's `cli` in `minimum-rust` |
 | `ferrisma-libavif-sharpyuv` | 1.95 | unchanged with the AVIF port | not checked separately at 1.95 |
 | `ferrisma-libwebp` | 1.95 | x86 SIMD calls `__cpuid_count` without an `unsafe` block, rejected with `E0133` by 1.93, accepted by 1.95 | `check.py --msrv` (codec PR job, `webp-check.yml`) |
@@ -611,7 +612,11 @@ at a time makes linear in the measured range, but which has not been
 measured at those sizes. None exceeds JPEG XL's level-5 pixel bound
 (2^28 = 268 MP). The default input
 pixel limit (100 MP) bounds the input, not the output, so an upscale can
-reach these sizes. JPEG output does not exist and is not planned.
+reach these sizes. Opt-in still JPEG output (`jpeg-write`,
+[ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)) reserves its exact
+quantized `i16` DCT block planes plus MCU strip scratch upfront in
+`MemoryBudget` (`~3 B/px` at 4:2:0, `~4 B/px` at 4:2:2, `~6 B/px` at 4:4:4;
+never the default output format).
 
 ## Limits and memory
 
@@ -663,6 +668,7 @@ estimates remain full-frame even when engine-managed crop buffers shrink.
 | Encode | AVIF (`libavif/aom`) | `avif-libaom-encode-state` | Reference frames, mode-info/RD state, optional alpha AV1 instance, and thread scratch beyond `required_frame_bytes` (`avif_encoder_reports_chroma_depth_and_thread_scaling`) |
 | Encode | WebP (`libwebp`) | `webp-lossy-vp8-encode` / `webp-lossy-vp8-encode-with-alpha` / `webp-lossless-vp8l-encode` | VP8 macroblock/token state (+ VP8L alpha search scaling with method) or VP8L hash/transform state scaling with preset level (`webp_encoder_reports_lossy_alpha_and_lossless_modes_and_is_not_a_budget_cap`) |
 | Encode | PNG (`ferrisma-png`) | `png-fdeflate-streaming` / `png-zlib-streaming` | O(width) scanline filter scratch + fdeflate/zlib-rs streaming compressor state (`tests/png_codec.rs`) |
+| Encode | JPEG (`ferrisma-jpeg-enc`) | `jpeg-2pass-baseline-tables` / `jpeg-2pass-progressive-tables` | Huffman frequency/code tables (+ progressive EOB scratch) beyond quantized DCT blocks & MCU strip reserved in `MemoryBudget` (`tests/jpeg_write.rs`) |
 | Encode | JPEG XL (`libjxl`) | `jxl-lossy-vardct-measured-model` / `jxl-lossless-modular-measured-model` | Measured codec-internal `PeakModel` (+ parallel lossy tile scratch), matching `JxlSink`'s reservation (`jpeg_xl_encoder_reports_lossy_and_lossless_measured_models`) |
 | Encode | External `EncoderBackend` | `external-encoder-backend` (`Opaque`) | Explicitly unmodeled (`jpeg_baseline_and_progressive_decoders_report_distinct_estimates_and_external_backend_is_opaque`) |
 
@@ -700,6 +706,7 @@ different stages, so their difference is unsuitable as a decoder reservation.
 | `ferrisma-libwebp` | `src/dsp/cpu.rs` `vp8_get_cpu_info` | none (libwebp has nothing above `kAVX2`/`kNEON`) | up to AVX2 / NEON | — | — |
 | `ferrisma-libjpeg-turbo` | `src/jsimdcpu.rs` `jpeg_simd_cpu_support` | none (libjpeg-turbo has nothing above AVX2/NEON) | up to AVX2 / NEON | — | — |
 | `ferrisma-png` | `ferrisma-simd` + `is_x86_feature_detected!` (`crates/ferrisma-png/src/filter.rs`); `zlib-rs` / `crc32fast` runtime detection | none (zero `asm!`, ADR-0044) | NEON on AArch64; SSSE3/SSE4.1/AVX2 on x86-64 | — | first-party (differential-tested bit-for-bit against scalar and `png 0.18`) |
+| `ferrisma-jpeg-enc` | `ferrisma-simd::cpu::CpuFeatures::detect()` (`crates/ferrisma-jpeg-enc/src/simd.rs`) | none (zero `asm!`, ADR-0044) | NEON on AArch64; SSE2/AVX2 on x86-64 | — | first-party (differential-tested bit-for-bit against scalar and round-trip decoded with `ferrisma-libjpeg-turbo`) |
 | rav1e 0.8.1 (third-party; until 2026-11-15 the `avif-write` encoder with `asm`; no longer in any build of this repository) | `src/cpu_features/x86.rs` in the crate | AVX-512 and AVX512ICL assembly | **not capped by Ferrisma**: AVX-512 hosts ran its AVX-512 assembly | — | set `RAV1E_CPU_TARGET=avx2` in the process environment to cap it |
 | moxcms 0.9.1 (third-party, `icc`) | crate-internal | `avx512` feature, not enabled | up to AVX2 / NEON | — | — |
 | jxl-oxide 0.12.6 (third-party; a test-only dev-dependency since 2026-11-15, not linked into the engine) | crate-internal | none (its detection stops at AVX2/FMA/SSE4.1/NEON) | up to AVX2 / NEON | — | — |
