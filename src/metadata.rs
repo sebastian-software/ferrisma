@@ -1687,13 +1687,26 @@ fn push_ns_scope(parent: &NsMap, elem: &XmlElement) -> Result<NsMap, Error> {
     Ok(scope)
 }
 
-/// Validate W3C XML Namespaces 1.0 constraints across the entire parsed XMP
-/// document BEFORE policy filtering (including inside subtrees that will later
-/// be stripped): reserved URI bindings, bound prefixes, valid `NCNames`, and
-/// expanded-name uniqueness across attributes on every element.
-fn validate_xml_namespaces(elem: &XmlElement, parent_ns: &NsMap) -> Result<(), Error> {
+/// Validate W3C XML Namespaces 1.0 constraints and `rdf:RDF` root uniqueness
+/// across the entire parsed XMP document BEFORE policy filtering (including
+/// inside subtrees that will later be stripped): reserved URI bindings, bound
+/// prefixes, valid `NCNames`, expanded-name uniqueness across attributes on
+/// every element, and at most one `rdf:RDF` element anywhere in the document.
+fn validate_xml_namespaces(
+    elem: &XmlElement,
+    parent_ns: &NsMap,
+    rdf_root_count: &mut usize,
+) -> Result<(), Error> {
     let scope = push_ns_scope(parent_ns, elem)?;
-    let _ = resolve_elem_expanded(&elem.name, &scope)?;
+    let expanded_elem = resolve_elem_expanded(&elem.name, &scope)?;
+    if expanded_elem.ns.as_deref() == Some(NS_RDF) && expanded_elem.local == "RDF" {
+        *rdf_root_count += 1;
+        if *rdf_root_count > 1 {
+            return Err(Error::MalformedMetadata(
+                "XMP packet contains multiple rdf:RDF roots",
+            ));
+        }
+    }
     let mut seen_expanded_attrs: BTreeSet<(Option<String>, String)> = BTreeSet::new();
     for (k, _) in &elem.attrs {
         if is_xmlns_attr(k) {
@@ -1708,7 +1721,7 @@ fn validate_xml_namespaces(elem: &XmlElement, parent_ns: &NsMap) -> Result<(), E
     }
     for child in &elem.children {
         if let XmlNode::Element(child_elem) = child {
-            validate_xml_namespaces(child_elem, &scope)?;
+            validate_xml_namespaces(child_elem, &scope, rdf_root_count)?;
         }
     }
     Ok(())
@@ -2207,7 +2220,8 @@ fn sanitize_xmp(
     let root = parser.parse_document()?;
 
     let root_ns = NsMap::new();
-    validate_xml_namespaces(&root, &root_ns)?;
+    let mut rdf_root_count = 0_usize;
+    validate_xml_namespaces(&root, &root_ns, &mut rdf_root_count)?;
     let lookup = find_rdf_root(&root, &root_ns)?;
     let Some((rdf_elem, rdf_scope)) = lookup.rdf else {
         return Err(Error::MalformedMetadata("XMP packet lacks rdf:RDF root"));
@@ -3680,17 +3694,23 @@ mod tests {
             Err(Error::MalformedMetadata(_))
         ));
 
-        // Multiple sibling `rdf:RDF` roots in a single XMP packet must fail
-        // closed under both policies rather than silently dropping the second block.
+        // Multiple `rdf:RDF` roots (sibling OR nested inside the first `rdf:RDF`)
+        // in a single XMP packet must fail closed under both policies.
         let dual_rdf = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="First"/></rdf:RDF><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="Second"/></rdf:RDF></x:xmpmeta>"#;
-        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
-            assert!(
-                matches!(
-                    sanitize_xmp(dual_rdf, &IptcAttribution::default(), policy),
-                    Err(Error::MalformedMetadata(_))
-                ),
-                "duplicate rdf:RDF roots under {policy:?} must fail closed"
-            );
+        let nested_rdf = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="Outer"><rdf:RDF><rdf:Description rdf:about="" dc:rights="Nested"/></rdf:RDF></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        for (label, packet) in [
+            ("sibling rdf:RDF", dual_rdf.as_slice()),
+            ("nested rdf:RDF", nested_rdf.as_slice()),
+        ] {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet, &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed"
+                );
+            }
         }
 
         // A non-RDF sibling element outside `rdf:RDF` inside `x:xmpmeta` must
