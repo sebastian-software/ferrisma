@@ -1289,6 +1289,23 @@ impl<'a> XmlParser<'a> {
         Ok(&rest[..len])
     }
 
+    fn skip_comment(&mut self) -> Result<(), Error> {
+        let body_start = self.pos + 4;
+        let Some(end) = self.src[body_start..].find("-->") else {
+            return Err(Error::MalformedMetadata("unterminated XML comment in XMP"));
+        };
+        let body = &self.src[body_start..body_start + end];
+        // XML 1.0 §2.5 [15]: `--` is forbidden inside comments, and the body
+        // may not end with `-` (which would form `--->`).
+        if body.contains("--") || body.ends_with('-') {
+            return Err(Error::MalformedMetadata(
+                "invalid '--' inside XML comment in XMP",
+            ));
+        }
+        self.pos = body_start + end + 3;
+        Ok(())
+    }
+
     fn skip_misc(&mut self) -> Result<(), Error> {
         loop {
             self.skip_ws();
@@ -1300,10 +1317,7 @@ impl<'a> XmlParser<'a> {
                 };
                 self.pos += 2 + end + 2;
             } else if self.src[self.pos..].starts_with("<!--") {
-                let Some(end) = self.src[self.pos + 4..].find("-->") else {
-                    return Err(Error::MalformedMetadata("unterminated XML comment in XMP"));
-                };
-                self.pos += 4 + end + 3;
+                self.skip_comment()?;
             } else if self.src[self.pos..].starts_with("<!") {
                 return Err(Error::MalformedMetadata(
                     "XML declarations (DOCTYPE/ENTITY) are forbidden in XMP",
@@ -1404,10 +1418,7 @@ impl<'a> XmlParser<'a> {
                     self.pos += 1;
                     break;
                 } else if self.src[self.pos..].starts_with("<!--") {
-                    let Some(end) = self.src[self.pos + 4..].find("-->") else {
-                        return Err(Error::MalformedMetadata("unterminated XML comment in XMP"));
-                    };
-                    self.pos += 4 + end + 3;
+                    self.skip_comment()?;
                 } else if self.src[self.pos..].starts_with("<?") {
                     let Some(end) = self.src[self.pos + 2..].find("?>") else {
                         return Err(Error::MalformedMetadata(
@@ -1440,9 +1451,15 @@ impl<'a> XmlParser<'a> {
                     .position(|&b| b == b'<')
                     .unwrap_or(self.bytes.len() - start);
                 let raw_text = &self.src[start..start + rel_end];
+                // XML 1.0 §2.4 [14]: literal `]]>` is forbidden in character data.
+                if raw_text.contains("]]>") {
+                    return Err(Error::MalformedMetadata(
+                        "unescaped ']]>' in XMP character data",
+                    ));
+                }
                 self.pos = start + rel_end;
                 let text = unescape_xml(raw_text, false)?;
-                if !text.trim().is_empty() || children.is_empty() {
+                if !text.is_empty() {
                     children.push(XmlNode::Text(text));
                 }
             }
@@ -3225,6 +3242,71 @@ mod tests {
             ),
         ];
         for &(label, packet) in bad_char_refs {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet, &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed as MalformedMetadata"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn xmp_preserves_cdata_whitespace_and_rejects_malformed_comments_and_cdata_end() {
+        // 1. Whitespace text fragments between CDATA / text nodes must be
+        // preserved under both KeepSafe and RightsOnly (not dropped as
+        // element-indentation whitespace).
+        let cdata_ws = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq><rdf:li><![CDATA[Jane]]>&#x20;<![CDATA[Doe]]></rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            let out = sanitize_xmp(cdata_ws, &IptcAttribution::default(), policy)
+                .expect("valid CDATA + whitespace fragment");
+            let xml = std::str::from_utf8(out.bytes.as_deref().unwrap()).unwrap();
+            assert!(
+                xml.contains("<rdf:li>Jane Doe</rdf:li>"),
+                "{policy:?}: space between CDATA fragments must be preserved: {xml}"
+            );
+        }
+
+        // 6. XML 1.0 §§2.4-2.5: reject `--` inside comments (both inside elements
+        // and outside root) and literal `]]>` in character data, while accepting
+        // escaped `]]&gt;`.
+        let escaped_cdata_end = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane]]&gt;Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            let out = sanitize_xmp(escaped_cdata_end, &IptcAttribution::default(), policy)
+                .expect("escaped ]]&gt; in character data must succeed");
+            let xml = std::str::from_utf8(out.bytes.as_deref().unwrap()).unwrap();
+            assert!(
+                xml.contains("Jane]]&gt;Doe"),
+                "{policy:?}: escaped ]]&gt; must round-trip safely: {xml}"
+            );
+        }
+
+        let bad_xml_syntax: &[(&str, &[u8])] = &[
+            (
+                "double hyphen inside element comment",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane<!--credit--author-->Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "trailing hyphen in element comment",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><!--bad---><dc:rights>ok</dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "double hyphen in prolog comment outside root",
+                br#"<!--prolog--bad--><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "double hyphen in epilog comment outside root",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta><!--epilog--bad-->"#,
+            ),
+            (
+                "unescaped ]]> in character data",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Jane]]>Doe</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+        ];
+        for &(label, packet) in bad_xml_syntax {
             for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
                 assert!(
                     matches!(
